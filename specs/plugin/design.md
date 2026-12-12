@@ -38,7 +38,7 @@ kind stays opaque.
 | --- | --- | --- |
 | Model protocol adapter | `ProviderProtocol`: Chat Completions, Responses, Anthropic Messages | [Model](../model/product.md) |
 | Bot tool | the built-in tool table (shell, file, skill, subagent, task, and so on); the MCP tools an installed Plugin contributes are data | [Bot](../bot/product.md) |
-| Sign-in method | the methods the Deployment offers: a passkey, a password, an email code, an external provider an Admin added as a Plugin, and an Authenticator | [Identity](../identity/product.md) |
+| Sign-in method | the methods the Deployment offers: a passkey, a password, an email code, an external identity provider its Operator configured, and an Authenticator | [Identity](../identity/product.md) |
 | Record event | `EventData`, matched exhaustively by the state reducer | [Space](../space/design.md#storage) |
 | Card kind | the kinds this build renders; an unknown kind stays opaque, so a reader shows a placeholder and still replays the record | [Message](../messaging/message/product.md) |
 
@@ -97,7 +97,7 @@ The built-in official Plugin index is a read-only snapshot embedded in the Neha 
 
 An Operator MAY disable it with `[plugins] builtin_index = false`. The setting changes discovery only; installed Plugins remain.
 
-The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Excalidraw, Linear, Notion, and Sentry.
+The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Excalidraw, Fastmail, Gmail, Linear, Notion, and Sentry.
 
 Built-in entries use the same validation, digest, preview, and installation path as external entries. They need no network request, and external archive rules do not apply.
 
@@ -196,7 +196,11 @@ An MCP server's credential belongs to the Space or to one User. An Admin connect
 
 A call finds the server's credential by the server's id: the Acting User's when one exists, and otherwise the Space's.
 
-For an HTTP server with neither credential, Neha sends the handshake without one. A successful handshake marks the server connected and needs no Vault entry.
+For an HTTP server with neither credential, Neha sends the handshake without one. A successful handshake marks the server connected and needs no Vault entry, unless the package declared that its server's tools need a sign-in or an Admin/Deployment OAuth client is configured for it.
+
+Protected-resource metadata alone MUST NOT make an anonymous server auth-required: a public server MAY publish it only to offer optional sign-in.
+
+A server with a credential MUST also answer the tool list before a listing calls it connected. A credential that the handshake accepts but the tool list refuses, as Gmail's personal endpoint does for a revoked token, takes the same refresh-once path and otherwise reports `auth_required`.
 
 An OAuth credential is one versioned envelope in its own `mcp:{server}:oauth-token-{scope}` row. A static bearer token stays in the row every earlier release reads, so an earlier reader finds no credential for an OAuth server instead of forwarding the envelope as a bearer.
 
@@ -204,9 +208,15 @@ A stored envelope MUST decode as version 1, and a row written for a static token
 
 Neha reports HTTP 401 or 403 as `auth_required`. Network and protocol failures use fixed safe reasons that omit URLs, headers, and credentials.
 
+A package MAY declare `extensions["ai.neha"].authRequiredServers` as an array of `mcp.json` server keys. A declared server needs a sign-in before its tools are offered, even when its handshake and tool list answer anonymously.
+
+A server that is not declared, has no configured client, and is not marked by a Deployment client stays anonymous. A tool call that still receives 401 names `auth_required` and tells the Model to ask the User to sign in or reconnect the server in Plugins.
+
 A `stdio` server's call launches without the server's credential. A server credential attached to it reaches the process as `NEHA_MCP_TOKEN`.
 
 ## OAuth
+
+An MCP OAuth sign-in is a Bot's connection to a tool provider, separate from a User's sign-in to the Control Plane. The two flows share no credential or Vault slot.
 
 An MCP server MAY name an authorization server in its protected resource metadata. The Space runs the authorization code flow with PKCE S256 and binds the code to the server's canonical URL as the RFC 8707 resource.
 
@@ -243,6 +253,7 @@ An installed Plugin holds no Record. Its calls enter the Record as Actions, and 
 | Kind | What it records |
 | --- | --- |
 | `neha.mcp.server.added`, `neha.mcp.server.updated`, `neha.mcp.server.removed` | An MCP server, its scope, and the Account that connected it |
+| `neha.mcp.server.auth_required` | A package's declaration that one of its servers needs a sign-in before its tools are offered |
 | `neha.mcp.oauth_client.set`, `neha.mcp.oauth_client.cleared` | The Space's OAuth client for an MCP server, its public metadata, and one generation for the write; never its secret |
 
 | `neha.plugin.installed`, `neha.plugin.updated`, `neha.plugin.removed` | A Plugin, its version, digest, commit, and components |
@@ -252,7 +263,7 @@ An installed Plugin holds no Record. Its calls enter the Record as Actions, and 
 | `neha.skill.added`, `neha.skill.updated`, `neha.skill.removed` | A Skill, its content, the Space or Bot it is kept for, and the Plugin that brought it when one did |
 | `neha.bot.skill.enabled`, `neha.bot.skill.disabled` | Whether a Bot can use a Skill |
 
-Each is an Authority Event, except the install's report and the two OAuth client kinds, which are Presentation. An installed Plugin declares no Event kind.
+Each is an Authority Event, except the install's report, the two OAuth client kinds, and the lazy-auth declaration, which are Presentation. The lazy-auth declaration is admitted by the `mcp_server_auth_required` capability, so a reader that predates the kind reads on without it. An installed Plugin declares no Event kind.
 
 The report's lines only state what the detail view shows, so a reader that does not know the kind skips it and reads on. The OAuth client kinds are admitted by the `mcp_oauth_client` capability, so a reader that does not name it reads on without the configuration and never stops on an unknown Authority kind.
 

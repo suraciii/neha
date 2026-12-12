@@ -8,7 +8,7 @@ use neha_space::postgres::schema::{
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, column_exists, configured_runtime_role,
     event_guard_finalized, expand_space_in_tx, finalize_event_delete_guard,
     preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
-    v38_tables_present, v40_tables_present,
+    v38_tables_present, v40_tables_present, v42_tables_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -20,6 +20,7 @@ use crate::HOST_SCHEMA_VERSION;
 use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema, ensure_host_schema,
     grant_gateway_host_role, host_v11_schema_present, host_v12_schema_present,
+    host_v13_schema_present,
 };
 
 /// The rollout phase to run.
@@ -196,10 +197,10 @@ async fn apply(
                 )));
             }
             if host_version == HOST_SCHEMA_VERSION - 2
-                && !host_v11_schema_present(connection).await?
+                && !host_v12_schema_present(connection).await?
             {
                 return Err(PostgresError::Config(
-                    "the PostgreSQL Host schema 10 baseline has no schema 11 objects; run migrate-schema --expand before startup"
+                    "the PostgreSQL Host schema 11 baseline has no schema 12 objects; run migrate-schema --expand before startup"
                         .to_owned(),
                 ));
             }
@@ -329,11 +330,13 @@ async fn verify_contract_objects_present(
     if !v37_tables_present(connection).await?
         || !v38_tables_present(connection).await?
         || !v40_tables_present(connection).await?
+        || !v42_tables_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
+        || !host_v13_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, schema 38, schema 40, and Host schema 11/12 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, and Host schema 11/12/13 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -680,14 +683,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_expand_refuses_host_nine() {
+    async fn postgres_expand_refuses_host_ten() {
         let Some(url) = test_database_url() else {
             return;
         };
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         for statement in [
-            "UPDATE host_schema SET version = 9, min_reader_version = 9",
+            "UPDATE host_schema SET version = 10, min_reader_version = 10",
             "ALTER TABLE host_sessions DROP COLUMN passkey_id",
             "ALTER TABLE space_invitations DROP COLUMN label",
             "DROP INDEX host_accounts_username",
@@ -701,14 +704,14 @@ mod tests {
                 .unwrap();
         }
         let refused = verify_schema_versions(&runtime).await.unwrap_err();
-        assert!(refused.to_string().contains("older than 10"), "{refused}");
+        assert!(refused.to_string().contains("older than 11"), "{refused}");
 
         let mut transaction = admin.begin().await.unwrap();
         let refused = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("Host 10 through 12"),
+            refused.to_string().contains("Host 11 through 13"),
             "{refused}"
         );
         transaction.rollback().await.unwrap();
@@ -898,7 +901,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v41_expand_refuses_v38_and_installs_missing_objects_on_v39() {
+    async fn postgres_v43_expand_refuses_v40_and_installs_missing_objects_on_v41() {
         let Some(url) = test_database_url() else {
             eprintln!("skipping PostgreSQL v37/v38 expand: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -913,13 +916,22 @@ mod tests {
             .await
             .unwrap();
         let refused = verify_schema_versions(&runtime).await.unwrap_err();
-        assert!(refused.to_string().contains("older than 39"), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("older than {}", SCHEMA_VERSION - 2)),
+            "{refused}"
+        );
         let mut transaction = admin.begin().await.unwrap();
         let refused = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("Space 39 through 41"),
+            refused.to_string().contains(&format!(
+                "Space {} through {}",
+                SCHEMA_VERSION - 2,
+                SCHEMA_VERSION
+            )),
             "{refused}"
         );
         transaction.rollback().await.unwrap();
@@ -956,7 +968,7 @@ mod tests {
                 .fetch_one(&mut *transaction)
                 .await
                 .unwrap();
-            assert!(present, "expand did not install {table} on v39");
+            assert!(present, "expand did not install {table} on v41");
         }
         transaction.commit().await.unwrap();
         verify_schema_versions(&admin).await.unwrap();

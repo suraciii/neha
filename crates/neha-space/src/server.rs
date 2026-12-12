@@ -17,7 +17,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware;
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, patch, post};
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES};
@@ -47,7 +47,7 @@ pub use crate::authority::{canonical_authority, same_authority};
 #[doc(hidden)]
 pub const DEFAULT_TOOL_TIMEOUT: Duration = neha_computer::local::DEFAULT_TIMEOUT;
 use crate::secrets::SecretsError;
-pub use crate::space::Running;
+use crate::space::Running;
 use crate::state::State as SpaceState;
 use crate::store::StoreError;
 use crate::ticket::{PairLimiter, TicketError};
@@ -116,7 +116,7 @@ pub(crate) use socket::{StreamError, Visibility, catch_up};
 #[doc(hidden)]
 pub use startup::{DelegatedSpaceOptions, SpaceOptions};
 #[cfg(feature = "test-support")]
-use startup::{migrate_legacy_hosted_workspaces, prepare_start_with, start_prepared_with};
+use startup::{migrate_legacy_hosted_workspaces, start_with_options};
 pub use startup::{
     prepare_start, start, start_with_tool_timeout, start_with_ui, start_with_ui_prepared,
     start_with_ui_public,
@@ -212,6 +212,9 @@ pub struct SpaceServer {
     proxy: ProxyConfig,
     /// The installed browser clients' push subscriptions.
     pub(crate) push: std::sync::Arc<crate::push::Push>,
+    /// The Space's external chat channels (WeChat ClawBot).
+    #[doc(hidden)]
+    pub channels: std::sync::Arc<crate::channel::Channels>,
     /// Serializes delegated Membership creation and its join-event repair.
     provisioning: tokio::sync::Mutex<()>,
 }
@@ -258,11 +261,10 @@ pub async fn start_with_presence_clock(
 ) -> Result<Running, ServerError> {
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = None;
-    options.worker_config = None;
+    options.workers = crate::config::WorkerPlan::LocalOnly;
     options.clock = expiry_clock;
     options.presence_clock = presence_clock;
-    let startup = prepare_start_with(port, None, None).await?;
-    start_prepared_with(options, startup).await
+    start_with_options(options, port).await
 }
 
 /// A validated start with its listener already bound.
@@ -276,7 +278,10 @@ pub struct Startup {
     addr: SocketAddr,
     public_url: Option<String>,
     proxy: ProxyConfig,
-    worker_config: Option<crate::workers::WorkerConfig>,
+    workers: crate::config::WorkerPlan,
+    kek: Option<Arc<dyn crate::kek::KekProvider>>,
+    containerized: bool,
+    database_plan: crate::config::DatabasePlan,
     /// Credential directories outside the Space home that the `stdio`
     /// sandbox must deny, resolved by the caller that knows them.
     private_roots: crate::config::PrivateRoots,
@@ -349,6 +354,14 @@ impl SpaceServer {
         self.ownership.assert_live().is_ok()
     }
 
+    /// Wakes this Space's Worker manager after a Hosting billing or credit
+    /// change so running Hosted Computers re-check admission immediately.
+    pub fn notify_compute_policy_changed(&self) {
+        if let Some(worker) = &self.plane.worker_runtime {
+            worker.notify_billing_change();
+        }
+    }
+
     /// Snapshots all User roles and the highest roster sequence under one read lock.
     pub fn roster_snapshot(&self) -> Result<RosterSnapshot, &'static str> {
         let state = self
@@ -383,6 +396,7 @@ impl SpaceServer {
         context.run_wake = Some(Arc::clone(
             self.run_wake.get_or_init(|| Arc::new(self.run_deps())),
         ));
+        context.channels = Some(&self.channels);
         context
     }
 
@@ -1283,6 +1297,7 @@ pub mod test_support {
         let run = crate::state::RunView {
             result: None,
             delivered: false,
+            tainted: None,
             id,
             chat: neha::id::Id::new(),
             thread_id: None,

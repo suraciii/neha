@@ -264,8 +264,7 @@ fn host_router(host: Host) -> Router {
                     "default_space_id": null,
                     "root_origin": host.origin,
                     "domain": "localhost",
-                    "origin": host.origin,
-                    "email_verification": false,
+                    "deployment_mode": "standalone",
                     "account": null,
                 }))
             }),

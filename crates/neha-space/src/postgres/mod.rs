@@ -10,7 +10,6 @@
 pub mod cluster;
 #[doc(hidden)]
 pub mod lease;
-mod query;
 #[doc(hidden)]
 pub mod schema;
 
@@ -27,16 +26,12 @@ use crate::config::DeploymentMode;
 use crate::config::Storage;
 use crate::home::Home;
 
-#[allow(unused_imports)]
-#[doc(hidden)]
-pub use query::{
-    PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_control,
-    space_query_scalar, space_raw_query, space_raw_query_as, space_raw_query_scalar,
-};
 #[doc(hidden)]
 pub use schema::initialize;
 pub(crate) use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
-pub(crate) use schema::{v37_tables_present, v38_tables_present, v40_tables_present};
+pub(crate) use schema::{
+    v37_tables_present, v38_tables_present, v40_tables_present, v42_tables_present,
+};
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -58,13 +53,15 @@ pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
         .clone()
 }
 
+const DEFAULT_POOL_MAX_CONNECTIONS: u32 = 10;
+
 #[doc(hidden)]
 pub fn pool_max_connections() -> u32 {
     std::env::var("NEHA_PG_MAX_CONNECTIONS")
         .ok()
         .and_then(|value| value.trim().parse().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(10)
+        .unwrap_or(DEFAULT_POOL_MAX_CONNECTIONS)
 }
 
 /// PostgreSQL startup or configuration failed.
@@ -101,6 +98,47 @@ pub struct PgPools {
     pub control: Arc<PgPool>,
 }
 
+/// Opens the database described by a pre-parsed [`crate::config::DatabasePlan`],
+/// running `init_owner` when an owner-role initialization URL is configured.
+///
+/// This never reads process environment variables.
+#[doc(hidden)]
+pub async fn open_database_with_init<F, Fut>(
+    plan: &crate::config::DatabasePlan,
+    init_owner: F,
+) -> Result<Database, PostgresError>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = Result<(), crate::schema::SchemaError>>,
+{
+    let crate::config::DatabasePlan::Postgres {
+        url,
+        init_url,
+        max_connections,
+        statement_cache,
+    } = plan
+    else {
+        return Ok(Database::Sqlite);
+    };
+    let max_connections = max_connections.unwrap_or(DEFAULT_POOL_MAX_CONNECTIONS);
+    let statement_cache = statement_cache.unwrap_or(0);
+    let pools = shared_pools_with(url, max_connections, statement_cache).await?;
+    if let Some(init_url) = init_url {
+        let owner = build_pool_with(init_url, None, max_connections, statement_cache).await?;
+        let init_result = init_owner(owner.clone()).await;
+        owner.close().await;
+        init_result?;
+    }
+    verify_runtime_role(&pools.business).await?;
+    Ok(Database::Postgres(pools))
+}
+
+/// Opens the database described by a pre-parsed [`crate::config::DatabasePlan`]
+/// for a standalone Space server.
+pub async fn open_database(plan: &crate::config::DatabasePlan) -> Result<Database, PostgresError> {
+    open_database_with_init(plan, |owner| async move { initialize(&owner).await }).await
+}
+
 /// Reads and validates `NEHA_DATABASE_URL` for the selected topology, running
 /// `init_owner` when `NEHA_PG_INIT_DATABASE_URL` is configured.
 #[doc(hidden)]
@@ -112,45 +150,11 @@ where
     F: FnOnce(PgPool) -> Fut,
     Fut: std::future::Future<Output = Result<(), crate::schema::SchemaError>>,
 {
-    let Some(value) = std::env::var_os("NEHA_DATABASE_URL") else {
-        if deployment.is_cluster() {
-            return Err(PostgresError::Config(
-                "a Cluster deployment requires NEHA_DATABASE_URL to name PostgreSQL".to_owned(),
-            ));
-        }
-        return Ok(Database::Sqlite);
-    };
-    let value = value
-        .to_str()
-        .ok_or_else(|| PostgresError::Config("NEHA_DATABASE_URL is not UTF-8".to_owned()))?;
-    let value = value.trim();
-    if value.is_empty() || value == "sqlite://" || value.starts_with("sqlite:") {
-        if deployment.is_cluster() {
-            return Err(PostgresError::Config(
-                "a Cluster deployment requires PostgreSQL, not SQLite".to_owned(),
-            ));
-        }
-        return Ok(Database::Sqlite);
-    }
-    if deployment == DeploymentMode::Local {
-        return Err(PostgresError::Config(
-            "a Local deployment uses SQLite; PostgreSQL is for Standalone or Cluster".to_owned(),
-        ));
-    }
-    if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
-        return Err(PostgresError::Config(
-            "NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL".to_owned(),
-        ));
-    }
-    let pools = shared_pools(value).await?;
-    if let Ok(init_url) = std::env::var("NEHA_PG_INIT_DATABASE_URL") {
-        let owner = build_pool(init_url.trim(), None).await?;
-        let init_result = init_owner(owner.clone()).await;
-        owner.close().await;
-        init_result?;
-    }
-    verify_runtime_role(&pools.business).await?;
-    Ok(Database::Postgres(pools))
+    let plan = crate::config::DatabasePlan::from_env(deployment).map_err(|error| match error {
+        crate::config::ConfigError::Invalid(message) => PostgresError::Config(message),
+        other => PostgresError::Config(other.to_string()),
+    })?;
+    open_database_with_init(&plan, init_owner).await
 }
 
 /// Reads and validates `NEHA_DATABASE_URL` for a standalone Space deployment.
@@ -158,20 +162,27 @@ pub async fn database_from_env(deployment: DeploymentMode) -> Result<Database, P
     database_from_env_with_init(deployment, |owner| async move { initialize(&owner).await }).await
 }
 
-/// Validates and starts the Space database for a standalone Space server.
-pub async fn startup_database(
-    deployment: DeploymentMode,
-    storage: Option<&Storage>,
+/// Opens and schema-checks the Space database from a pre-parsed [`crate::config::DatabasePlan`].
+pub async fn startup_database_from_plan(
+    plan: &crate::config::DatabasePlan,
 ) -> Result<Database, PostgresError> {
-    crate::config::validate_startup_config_with_resources(deployment, storage, true)
-        .map_err(|error| PostgresError::Config(error.to_string()))?;
-    let database = database_from_env(deployment).await?;
+    let database = open_database(plan).await?;
     verify_schema_versions(match &database {
         Database::Postgres(pools) => &pools.business,
         Database::Sqlite => return Ok(database),
     })
     .await?;
     Ok(database)
+}
+
+/// Validates and starts the Space database for a standalone Space server.
+pub async fn startup_database(
+    deployment: DeploymentMode,
+    storage: Option<&Storage>,
+) -> Result<Database, PostgresError> {
+    let resources = crate::config::parse_startup_config_with_resources(deployment, storage, true)
+        .map_err(|error| PostgresError::Config(error.to_string()))?;
+    startup_database_from_plan(&resources.database).await
 }
 
 /// Validates the Cluster-only storage and key-encryption requirements.
@@ -249,9 +260,10 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         if !schema::v37_tables_present(&mut connection).await?
             || !schema::v38_tables_present(&mut connection).await?
             || !schema::v40_tables_present(&mut connection).await?
+            || !schema::v42_tables_present(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema has no schema 37, 38, or 40 objects; run migrate-schema --expand before startup"
+                "the PostgreSQL schema has no schema 37, 38, 40, or 42 objects; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }
@@ -333,9 +345,38 @@ pub async fn shared_pool(url: &str) -> Result<Arc<PgPool>, PostgresError> {
     Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
 }
 
+async fn shared_pool_with(
+    url: &str,
+    max_connections: u32,
+    statement_cache: usize,
+) -> Result<Arc<PgPool>, PostgresError> {
+    if let Some(pool) = POOLS.lock().expect("PostgreSQL pool registry").get(url) {
+        return Ok(Arc::clone(pool));
+    }
+    let pool = Arc::new(build_pool_with(url, None, max_connections, statement_cache).await?);
+    let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
+    Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
+}
+
 /// Returns the business pool and its physically isolated control pool.
 pub async fn shared_pools(url: &str) -> Result<Arc<PgPools>, PostgresError> {
     let business = shared_pool(url).await?;
+    shared_pools_for_business(url, business).await
+}
+
+async fn shared_pools_with(
+    url: &str,
+    max_connections: u32,
+    statement_cache: usize,
+) -> Result<Arc<PgPools>, PostgresError> {
+    let business = shared_pool_with(url, max_connections, statement_cache).await?;
+    shared_pools_for_business(url, business).await
+}
+
+async fn shared_pools_for_business(
+    url: &str,
+    business: Arc<PgPool>,
+) -> Result<Arc<PgPools>, PostgresError> {
     let control = {
         let pools = CONTROL_POOLS
             .lock()
@@ -374,11 +415,6 @@ pub async fn build_pool(
         })?,
         Err(_) => pool_max_connections(),
     };
-    if max_connections < 2 {
-        return Err(PostgresError::Config(
-            "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
-        ));
-    }
     let statement_cache_capacity = match std::env::var("NEHA_PG_STATEMENT_CACHE") {
         Ok(value) => value.trim().parse::<usize>().map_err(|_| {
             PostgresError::Config(
@@ -387,6 +423,20 @@ pub async fn build_pool(
         })?,
         Err(_) => 0,
     };
+    build_pool_with(url, options, max_connections, statement_cache_capacity).await
+}
+
+async fn build_pool_with(
+    url: &str,
+    options: Option<PgConnectOptions>,
+    max_connections: u32,
+    statement_cache_capacity: usize,
+) -> Result<PgPool, PostgresError> {
+    if max_connections < 2 {
+        return Err(PostgresError::Config(
+            "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
+        ));
+    }
     let parsed = url.parse::<PgConnectOptions>()?;
     let mut options = options.unwrap_or(parsed);
     options = options.statement_cache_capacity(statement_cache_capacity);
@@ -1147,14 +1197,18 @@ mod tests {
             let connection = pool.acquire().await.unwrap();
             held.push((permit, connection));
         }
-        let value: i64 = super::space_query_scalar(other, "SELECT 1")
-            .fetch_one(&*pool)
+        let mut other_tx = crate::db::ScopedPgTx::begin_read(&pool, other)
             .await
             .unwrap();
+        let value: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(other_tx.conn_mut())
+            .await
+            .unwrap();
+        other_tx.commit().await.unwrap();
         assert_eq!(value, 1);
         assert!(super::lease::renew_for_test(&lease).await.unwrap());
         lease.release().await.unwrap();
-        let heartbeat: i64 = super::pg_query_scalar("SELECT 1")
+        let heartbeat: i32 = sqlx::query_scalar("SELECT 1")
             .fetch_one(&control_pool)
             .await
             .unwrap();

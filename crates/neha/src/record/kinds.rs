@@ -227,6 +227,8 @@ event_kinds! {
         McpServerUpdated(super::McpServerUpdated) => "neha.mcp.server.updated",
         /// An MCP server was disconnected.
         McpServerRemoved(super::McpServerRemoved) => "neha.mcp.server.removed",
+        /// A server's package declared that its tools need a sign-in.
+        McpServerAuthRequired(super::McpServerAuthRequired) => "neha.mcp.server.auth_required",
         /// An Admin preconfigured the OAuth client a server signs in with.
         McpOAuthClientSet(super::McpOAuthClientSet) => "neha.mcp.oauth_client.set",
         /// An Admin removed a server's preconfigured OAuth client.

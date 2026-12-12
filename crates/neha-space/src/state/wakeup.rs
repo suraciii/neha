@@ -24,6 +24,24 @@ use crate::state::{StandingWorkView, State, StateCollections};
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
 const MAX_ORPHAN_QUIET_OCCURRENCES: usize = 256;
 
+/// One quiet Standing Work check Run needed to seed `WakeupState` occurrence
+/// logs and orphan-quiet tracking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WakeupQuietRun {
+    pub(crate) run: Id,
+    pub(crate) work: Id,
+    pub(crate) bot: Id,
+    pub(crate) chat: Id,
+    pub(crate) scheduled_at: Timestamp,
+}
+
+/// Bounded projection rows used by [`WakeupState::from_hot_and_projections`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WakeupHydration {
+    pub(crate) standing_firings: HashMap<Id, Vec<Timestamp>>,
+    pub(crate) quiet_runs: Vec<WakeupQuietRun>,
+}
+
 /// Non-Hot Standing Work scheduling history paired with Hot [`State`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WakeupState {
@@ -123,14 +141,14 @@ impl WakeupState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_hot_and_projections(
         state: &State,
-        hydration: &crate::store::read::WakeupHydration,
+        hydration: &WakeupHydration,
     ) -> Result<Self, String> {
         Self::from_state_with_hydration(state, Some(hydration))
     }
 
     fn from_state_with_hydration(
         state: &State,
-        hydration: Option<&crate::store::read::WakeupHydration>,
+        hydration: Option<&WakeupHydration>,
     ) -> Result<Self, String> {
         let mut wakeup = Self::default();
         for (id, work) in &state.standing_work {
@@ -402,9 +420,9 @@ impl WakeupState {
     /// going away, and the wake scanner is the fallback when the owner's
     /// fire-and-forget wake never arrives. An ordinary checkpoint keeps the
     /// record's own schedule, so passivation does not force a wakeup.
-    pub(crate) fn next_wakeup_at_for_drain<S: StateCollections>(
+    pub(crate) fn next_wakeup_at_for_drain(
         &self,
-        state: &S,
+        state: &State,
         now: Timestamp,
     ) -> Option<Timestamp> {
         let next = self.next_wakeup_at(state, now);
@@ -506,16 +524,29 @@ impl WakeupState {
     }
 }
 
-/// Reports whether `state` holds Run work a new owner must resume.
+/// Reports whether `state` holds Run work a new owner must resume right away.
 ///
-/// A Run that is queued, working, or waiting for a person is unfinished, and
-/// so is a finished Subagent Run whose result no main Run read yet: both need
-/// an owner active even when the record names no later deadline.
+/// Queued and Running Runs, screen or denied-Approval waits that settle at
+/// startup, and finished non-cancelled Subagent Runs whose result no main Run
+/// read yet all need an owner active immediately. Ordinary human waits
+/// (Approvals, Questions, Credentials, and unanswered Takeovers) wait for a
+/// person and already publish any unattended `expires_at` via
+/// [`WakeupState::next_wakeup_at`].
 #[must_use]
-pub(crate) fn has_unfinished_work<S: StateCollections>(state: &S) -> bool {
-    state.runs().any(|run| {
-        run.status.is_active()
-            || (run.subagent.is_some() && run.status.is_terminal() && !run.delivered)
+pub(crate) fn has_unfinished_work(state: &State) -> bool {
+    state.runs.values().any(|run| match run.status {
+        crate::state::RunStatus::Queued | crate::state::RunStatus::Running => true,
+        crate::state::RunStatus::Waiting => {
+            crate::state::waits::startup_screen_resume(run).is_some()
+                || matches!(
+                    state.resume_kind(run),
+                    Some(crate::state::waits::ResumeKind::Denied)
+                )
+        }
+        crate::state::RunStatus::Succeeded | crate::state::RunStatus::Failed => {
+            run.subagent.is_some() && !run.delivered
+        }
+        crate::state::RunStatus::Cancelled => false,
     })
 }
 
@@ -689,5 +720,109 @@ mod tests {
 
         assert!(!has_unfinished_work(&state));
         assert_eq!(wakeup.next_wakeup_at_for_drain(&state, now), None);
+    }
+
+    #[test]
+    fn a_drain_checkpoint_ignores_ordinary_human_waits_and_cancelled_subagents() {
+        let now = Timestamp::now();
+        let wakeup = WakeupState::default();
+
+        // Ordinary human Approval/Question/Credential wait: must not force a
+        // due-now wake (unattended waits publish `expires_at` via `next_wakeup_at`).
+        let mut state = State::default();
+        let run = Id::new();
+        let mut waiting = run_view(run, RunStatus::Waiting, None, false);
+        waiting.question = Some(Id::new());
+        state.runs.insert(run, waiting);
+        assert!(!has_unfinished_work(&state));
+        assert_eq!(wakeup.next_wakeup_at_for_drain(&state, now), None);
+
+        // Cancelled Subagents do not trigger a parent delivery Run.
+        let mut cancelled_state = State::default();
+        let child = Id::new();
+        cancelled_state.runs.insert(
+            child,
+            run_view(child, RunStatus::Cancelled, Some(Id::new()), false),
+        );
+        assert!(!has_unfinished_work(&cancelled_state));
+        assert_eq!(wakeup.next_wakeup_at_for_drain(&cancelled_state, now), None);
+    }
+
+    #[test]
+    fn a_drain_checkpoint_wakes_for_startup_screen_resumes_and_denied_approvals() {
+        let now = Timestamp::now();
+        let wakeup = WakeupState::default();
+
+        // A screen Control wait ends on Space restart and must resume immediately.
+        let mut screen_state = State::default();
+        let run = Id::new();
+        let mut screen_wait = run_view(run, RunStatus::Waiting, None, false);
+        screen_wait.waiting = Some(crate::state::RunWaitView {
+            request: Some(Id::new()),
+            reason: neha::record::RunWaitReason::Control,
+            text: None,
+            answer: None,
+            computer: None,
+        });
+        screen_state.runs.insert(run, screen_wait);
+        assert!(has_unfinished_work(&screen_state));
+        assert_eq!(
+            wakeup.next_wakeup_at_for_drain(&screen_state, now),
+            Some(now)
+        );
+
+        // A denied-Approval half-state (`status == Waiting`, latest approval denied)
+        // needs the new Owner to finish failing the Run.
+        let mut denied_state = State::default();
+        let denied_run = Id::new();
+        let approval_id = Id::new();
+        let mut denied = run_view(denied_run, RunStatus::Waiting, None, false);
+        denied.approval = Some(approval_id);
+        denied_state.runs.insert(denied_run, denied);
+        denied_state.approvals.push(crate::state::ApprovalView {
+            approval: approval_id,
+            run: denied_run,
+            chat: Id::new(),
+            thread: None,
+            subagent_title: None,
+            bot: Id::new(),
+            acting: Id::new(),
+            computer: Id::new(),
+            transfer_from: None,
+            action: Id::new(),
+            step: 1,
+            index: 0,
+            call: "call-1".to_owned(),
+            tool: "run_shell".to_owned(),
+            arguments: json!({}),
+            summary: "Run command".to_owned(),
+            reason: neha::record::ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            cautions: Vec::new(),
+            decided: Some(false),
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: neha::seq::Seq::ZERO,
+        });
+        assert!(has_unfinished_work(&denied_state));
+        assert_eq!(
+            wakeup.next_wakeup_at_for_drain(&denied_state, now),
+            Some(now)
+        );
     }
 }

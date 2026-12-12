@@ -20,7 +20,7 @@ A Message carries text, and it can carry a File or a Card.
 | Text with a File | The text and the file | The text and the File's id, name, type, and size |
 | Card | A rendered card | The Card's data, valid against its schema |
 | `question` Card | A rendered Question Card | The Bot-owned question, optional options, and optional supporting text |
-| `task` Card | A Task on a Group Thread Root | The Task named by the Card |
+| `task` Card | A Task on a Board Thread Root | The Task named by the Card |
 
 The text is stored as the author wrote it. A client MAY render a Bot Message's text as the supported Markdown subset; the record stores no rendered HTML.
 
@@ -34,7 +34,7 @@ A Card has a kind. [Messaging](../product.md#cards) states the kinds Neha provid
 
 The Bot owns a `question` Card's data. [Bot product](../../bot/product.md#questions) owns its behavior.
 
-A `task` Card names a Task on a Group Thread Root. [Board](../../board/product.md) owns its state and scheduling.
+A `task` Card names a Task on a Board Thread Root. [Board](../../board/product.md) owns its state and scheduling.
 
 A `question` Card shows its answered, skipped, expired, or cancelled state from the Record. An expired or cancelled Card takes no answer.
 
@@ -68,7 +68,7 @@ The client words that range in the reader's language. The recorded prefix, path,
 
 It offers Allow once, Always allow, and Deny. The first use of a Local Computer offers Always allow only to the machine's owner.
 
-An Approval in a Group offers Allow once and Deny to every User with `Post` or `Manage`. Every Group reader sees the same action details; Read-only Users receive no answer controls.
+An Approval in a Group or Board offers Allow once and Deny to every User with `Post` or `Manage`. Every Group or Board reader sees the same action details; Read-only Users receive no answer controls.
 
 A card that the User answered shows its outcome in place of its actions: Action approved or Action denied. A card whose offer ended without an answer shows Approval expired and takes no answer.
 
@@ -94,7 +94,7 @@ The Space fixes a Message's route when it records the Message. An edit changes i
 
 A Message carries at most one File. A Message names the File by its id, and the record keeps the File's name, type, and size.
 
-A File belongs to the Chat or Group it was sent in. The Files of a Chat or Group form one list, in the order the Space recorded them. [Search](../search/product.md) covers finding a File by its name.
+A File belongs to the Chat, Group, or Board it was sent in. The Files of a Chat, Group, or Board form one list, in the order the Space recorded them. [Search](../search/product.md) covers finding a File by its name.
 
 A File enters the conversation when the Space stores its bytes. A Message can carry it, and a File that no Message carries stays in the list. [Space](../../space/product.md) covers the bytes.
 
@@ -114,11 +114,11 @@ A File is at most 32 MiB. The Space refuses a larger file, tells the sender, and
 
 ## Threads
 
-A Group's top-level Message is a Thread Root, and the Root's id names the Thread. A Reply keeps the Message it answers and belongs to that Root's Thread.
+A Group's or Board's top-level Message is a Thread Root, and the Root's id names the Thread. A Reply keeps the Message it answers and belongs to that Root's Thread.
 
-A Reply to a Reply points at the same Root, so a Thread has one level. A Thread is the Group's context and concurrency boundary.
+A Reply to a Reply points at the same Root, so a Thread has one level. A Thread is the context and concurrency boundary inside a Group or Board.
 
-A Chat has no Threads. Under a Task, the Group Thread is the work log.
+A Chat has no Threads. Under a Task, the Board Thread is the work log.
 
 ## Edits and deletion
 

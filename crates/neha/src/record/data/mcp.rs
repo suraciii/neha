@@ -662,6 +662,27 @@ pub struct McpServerUpdated {
     pub scope: Option<McpScope>,
 }
 
+/// The data of `neha.mcp.server.auth_required`.
+///
+/// A package may ship a server whose anonymous handshake and tool list
+/// succeed while every tool call still needs a bearer, as Gmail's personal
+/// endpoint does. The declaration travels as its own Presentation event, so a
+/// reader that predates it keeps the server it already read instead of
+/// refusing a newer `mcp.server.added` payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct McpServerAuthRequired {
+    /// The server the package declared.
+    pub server: Id,
+    /// Whether the server requires a sign-in before its tools are usable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auth_required: bool,
+    /// The server's scope, so the broadcast audience follows the same rule as
+    /// the server addition that precedes this declaration.
+    pub scope: McpScope,
+}
+
 /// The data of `neha.mcp.oauth_client.set`.
 ///
 /// It records the public half of the OAuth client an Admin preconfigured for a

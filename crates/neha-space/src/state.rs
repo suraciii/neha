@@ -39,7 +39,68 @@ pub(crate) fn primary_bot_offer_command(user: Id) -> Id {
     Id::from_deterministic(0, &[b"primary-bot-init", user.as_uuid().as_bytes()])
 }
 
-use crate::store::Projection;
+/// A projection of the record, rebuilt by replaying events in order.
+pub trait Projection: Send {
+    /// Applies one event, or reports why it does not fit.
+    fn apply(&mut self, event: &Event) -> Result<(), String>;
+}
+
+/// The Runs one cascade event removes, as a predicate the SQL writers apply
+/// without a Run view from Hot State.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RunScope {
+    /// Every Run of one Bot, and every Run in a private Chat that Bot owns.
+    ///
+    /// The reducer removes `run.bot == bot || bot_chats.contains(run.chat)`.
+    /// An older `RunStarted` may name a Bot that differs from its Chat's Bot,
+    /// so the owned Chats are part of the exact scope rather than implied by
+    /// the Bot id.
+    Bot { bot: Id, chats: Vec<Id> },
+    /// Every Run in the listed private Chats of a removed User.
+    Chats(Vec<Id>),
+}
+
+impl RunScope {
+    /// Whether a Run of `bot` in `chat` belongs to this scope.
+    pub(crate) fn covers(&self, bot: Id, chat: Id) -> bool {
+        match self {
+            Self::Bot { bot: scope, chats } => *scope == bot || chats.contains(&chat),
+            Self::Chats(chats) => chats.contains(&chat),
+        }
+    }
+
+    /// The private Chats whose Messages and Files this cascade removes.
+    pub(crate) fn chats(&self) -> &[Id] {
+        match self {
+            Self::Bot { chats, .. } | Self::Chats(chats) => chats,
+        }
+    }
+
+    /// A stable identity for coalescing the mutation and naming its entity
+    /// delete. Owned Chats arrive sorted and deduplicated, so equal scopes
+    /// name equal keys.
+    pub(crate) fn key(&self) -> String {
+        match self {
+            Self::Bot { bot, chats } => format!(
+                "bot:{bot}:{}",
+                chats
+                    .iter()
+                    .map(Id::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Self::Chats(chats) => format!(
+                "chats:{}",
+                chats
+                    .iter()
+                    .map(Id::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+}
+
 use neha::usage::Usage;
 
 #[cfg(test)]
@@ -128,6 +189,10 @@ pub struct McpServerView {
     /// command merges it for display. Neither ever carries the secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client: Option<McpOAuthClientView>,
+    /// Whether this server's package declared that its tools need a sign-in
+    /// before they are usable, even when the anonymous handshake succeeds.
+    #[serde(default)]
+    pub auth_required: bool,
     /// The cursor of `mcp.server.added`.
     pub seq: Seq,
 }
@@ -1191,6 +1256,18 @@ impl State {
         })
     }
 
+    /// Returns whether `account` may read `board`.
+    ///
+    /// A Board is readable by its owner, an Admin, or a reader of a Group it is
+    /// attached to: the Group's Board view names it and its Tasks.
+    pub(crate) fn board_readable(&self, board: &BoardView, account: Id, administers: bool) -> bool {
+        board.owner == account
+            || administers
+            || self.groups.values().any(|group| {
+                group.board_id == Some(board.board) && self.reads_group(group.id, account).is_some()
+            })
+    }
+
     fn page_audience_readable(
         &self,
         access: &PageAccess,
@@ -1586,6 +1663,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::McpServerAdded(data) => mcp::apply_added(state, event, data)?,
             EventData::McpServerUpdated(data) => mcp::apply_updated(state, event, data)?,
             EventData::McpServerRemoved(data) => mcp::apply_removed(state, data)?,
+            EventData::McpServerAuthRequired(data) => mcp::apply_auth_required(state, data)?,
             EventData::McpOAuthClientSet(data) => mcp::apply_oauth_client_set(state, event, data)?,
             EventData::McpOAuthClientCleared(data) => mcp::apply_oauth_client_cleared(state, data)?,
             EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(state, data)?,

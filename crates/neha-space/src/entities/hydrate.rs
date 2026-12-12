@@ -392,6 +392,7 @@ pub(crate) fn hydrate_hot_state_checked(
                     steps: Vec::new(),
                     actions: Vec::new(),
                     plan: dto.plan,
+                    tainted: dto.tainted,
                     waiting: dto.waiting,
                 };
                 if !view.quiet && view.subagent.is_none() {

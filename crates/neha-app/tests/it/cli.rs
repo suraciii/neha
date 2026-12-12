@@ -617,7 +617,7 @@ fn space_port(url: &str) -> u16 {
 fn canonical_local_origin(home: &Path, url: &str) -> String {
     format!(
         "http://{}:{}",
-        neha_host::hosting::local_domain(home),
+        neha_host::local_domain(home),
         space_port(url)
     )
 }
@@ -4294,6 +4294,40 @@ fn the_cli_edits_a_vault_entry() {
     let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
     assert!(row.contains("bots all"), "the row names every Bot: {row}");
 
+    // --no-bots records no Bot at all, and the row says so.
+    run(&home, &credential, &["vault", "edit", &entry, "--no-bots"]);
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(row.contains("bots none"), "the row names no Bot: {row}");
+    assert!(!row.contains("bots all"), "{row}");
+
+    // --no-bots contradicts --all-bots and --bot.
+    for bots in [
+        vec!["--no-bots", "--all-bots"],
+        vec!["--no-bots", "--bot", first_bot.as_str()],
+    ] {
+        let mut arguments = vec!["vault", "edit", &entry];
+        arguments.extend(bots);
+        let refused = cli(&home, &credential, &arguments);
+        assert!(
+            !refused.status.success(),
+            "--no-bots is refused with another Bots option"
+        );
+    }
+    run(&home, &credential, &["vault", "edit", &entry, "--all-bots"]);
+
+    // A single-value entry has no secret field to clear.
+    let refused = cli(
+        &home,
+        &credential,
+        &["vault", "replace", &entry, "--clear-secret", "value"],
+    );
+    assert!(!refused.status.success(), "a single value has no field");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("single value"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
     // An edit that names no change is refused and changes nothing.
     let refused = cli(&home, &credential, &["vault", "edit", &entry]);
     assert!(!refused.status.success(), "an empty edit is refused");
@@ -4909,6 +4943,39 @@ fn the_cli_saves_a_structured_vault_entry_with_files_fields_and_bots() {
         "saving an entry answers no request"
     );
 
+    // A save that omits a field stores the schema's default, and --no-bots
+    // records that no Bot may use the entry.
+    let defaulted = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "set",
+            "prod-bastion-default",
+            "--label",
+            "Production bastion with defaults",
+            "--hint",
+            "Reach the production host",
+            "--template",
+            "ssh",
+            "--field",
+            "host=10.0.1.6",
+            "--field",
+            "username=ubuntu",
+            "--secret-file",
+            &key_argument,
+            "--no-bots",
+        ],
+    );
+    let defaulted_entry = first_word(&field(&defaulted, "Saved Vault entry "));
+    let row = vault_row(
+        &run(&home, &credential, &["vault", "list"]),
+        &defaulted_entry,
+    );
+    for shown in ["port=22", "bots none"] {
+        assert!(row.contains(shown), "the row names {shown}: {row}");
+    }
+
     // A public field changes on its own; a secret field never becomes a public
     // one through --field.
     let edited = run(
@@ -5024,6 +5091,251 @@ fn the_cli_saves_a_structured_vault_entry_with_files_fields_and_bots() {
         assert!(row.contains(shown), "the row names {shown}: {row}");
     }
     assert!(!row.contains("hook-token-6f1c"), "{row}");
+
+    drop(server);
+}
+
+/// A clear removes an optional field or secret; an unknown key, a secret named
+/// as public, a required field, and one key named both ways are refused before
+/// anything is sent.
+#[test]
+fn the_cli_clears_optional_vault_fields_and_secrets() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+
+    let key = directory.path().join("id_ed25519");
+    std::fs::write(&key, KEY_BODY).unwrap();
+    let key_argument = format!("private_key={}", key.display());
+    let passphrase = directory.path().join("passphrase");
+    std::fs::write(&passphrase, "bastion-passphrase\n").unwrap();
+    let passphrase_argument = format!("passphrase={}", passphrase.display());
+
+    let saved = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "set",
+            "prod-bastion",
+            "--label",
+            "Production bastion",
+            "--hint",
+            "Reach the production host",
+            "--template",
+            "ssh",
+            "--field",
+            "host=10.0.1.5",
+            "--field",
+            "port=2222",
+            "--field",
+            "username=ubuntu",
+            "--secret-file",
+            &key_argument,
+        ],
+    );
+    let entry = first_word(&field(&saved, "Saved Vault entry "));
+
+    // --clear-field removes one optional value and keeps the others.
+    run(
+        &home,
+        &credential,
+        &["vault", "edit", &entry, "--clear-field", "port"],
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(
+        !row.contains("port="),
+        "the cleared field is not listed: {row}"
+    );
+    assert!(row.contains("host=10.0.1.5"), "{row}");
+    assert!(row.contains("username=ubuntu"), "{row}");
+
+    // An unknown, a secret, and a required public field are refused, and a key
+    // is never both set and cleared.
+    for (arguments, expected) in [
+        (vec!["--clear-field", "nope"], "no field"),
+        (vec!["--clear-field", "private_key"], "secret"),
+        (vec!["--clear-field", "host"], "required"),
+        (
+            vec!["--field", "port=2222", "--clear-field", "port"],
+            "both --field and --clear-field",
+        ),
+    ] {
+        let mut call = vec!["vault", "edit", entry.as_str()];
+        call.extend(arguments);
+        let refused = cli(&home, &credential, &call);
+        assert!(!refused.status.success(), "an edit clear is refused");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains(expected), "expected {expected:?}: {stderr}");
+    }
+
+    // An unknown and a non-secret key are refused, and a secret is never both
+    // set from a file and cleared.
+    for (arguments, expected) in [
+        (vec!["--clear-secret", "nope"], "no field"),
+        (vec!["--clear-secret", "host"], "not secret"),
+        (
+            vec![
+                "--secret-file",
+                passphrase_argument.as_str(),
+                "--clear-secret",
+                "passphrase",
+            ],
+            "both --secret-file and --clear-secret",
+        ),
+    ] {
+        let mut call = vec!["vault", "replace", entry.as_str()];
+        call.extend(arguments);
+        let refused = cli(&home, &credential, &call);
+        assert!(!refused.status.success(), "a secret clear is refused");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains(expected), "expected {expected:?}: {stderr}");
+    }
+
+    // The SSH template requires no secret, so a required secret field is
+    // refused against a custom entry's schema.
+    let schema = directory.path().join("schema.json");
+    std::fs::write(
+        &schema,
+        r#"{
+            "type": "object",
+            "fields": [
+                {"key": "endpoint", "title": "Endpoint", "type": "string"},
+                {"key": "token", "title": "Token", "type": "string", "x-secret": true}
+            ],
+            "required": ["endpoint", "token"]
+        }"#,
+    )
+    .unwrap();
+    let token = directory.path().join("token");
+    std::fs::write(&token, "hook-token-6f1c\n").unwrap();
+    let token_argument = format!("token={}", token.display());
+    let saved = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "set",
+            "webhook-endpoint",
+            "--label",
+            "Webhook",
+            "--hint",
+            "Post the report to it",
+            "--template",
+            "custom",
+            "--schema-file",
+            schema.to_str().unwrap(),
+            "--field",
+            "endpoint=https://example.test/hook",
+            "--secret-file",
+            &token_argument,
+        ],
+    );
+    let custom_entry = first_word(&field(&saved, "Saved Vault entry "));
+    let refused = cli(
+        &home,
+        &credential,
+        &["vault", "replace", &custom_entry, "--clear-secret", "token"],
+    );
+    assert!(
+        !refused.status.success(),
+        "a required secret is not cleared"
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("required"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // A `secret` template's one value is replaced, never cleared.
+    let value = directory.path().join("value");
+    std::fs::write(&value, "template-secret-3b7d\n").unwrap();
+    let value_argument = format!("value={}", value.display());
+    let saved = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "set",
+            "templated-key",
+            "--label",
+            "Templated key",
+            "--hint",
+            "Use it for deploys",
+            "--template",
+            "secret",
+            "--secret-file",
+            &value_argument,
+        ],
+    );
+    let templated = first_word(&field(&saved, "Saved Vault entry "));
+    let refused = cli(
+        &home,
+        &credential,
+        &["vault", "replace", &templated, "--clear-secret", "value"],
+    );
+    assert!(
+        !refused.status.success(),
+        "a single value has no secret field to clear"
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("single value"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // A replacement clears one optional secret, sets one, or combines both.
+    run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "replace",
+            &entry,
+            "--secret-file",
+            &passphrase_argument,
+        ],
+    );
+    run(
+        &home,
+        &credential,
+        &["vault", "replace", &entry, "--clear-secret", "passphrase"],
+    );
+    run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "replace",
+            &entry,
+            "--secret-file",
+            &passphrase_argument,
+            "--clear-secret",
+            "private_key",
+        ],
+    );
+
+    // Clearing the last secret is the Space's refusal, and the CLI shows it.
+    let refused = cli(
+        &home,
+        &credential,
+        &["vault", "replace", &entry, "--clear-secret", "passphrase"],
+    );
+    assert!(!refused.status.success(), "the last secret is not cleared");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("secret"), "{stderr}");
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(!row.contains("needs attention"), "{row}");
+
+    // A replacement restores the entry after the refusal.
+    run(
+        &home,
+        &credential,
+        &["vault", "replace", &entry, "--secret-file", &key_argument],
+    );
 
     drop(server);
 }
@@ -5564,14 +5876,121 @@ async fn a_one_off_structured_vault_answer_uses_the_scoped_command() {
         scoped.values,
         Some(BTreeMap::from([
             ("host".to_owned(), serde_json::json!("10.0.1.5")),
+            ("port".to_owned(), serde_json::json!(22)),
             ("username".to_owned(), serde_json::json!("ubuntu")),
         ])),
-        "the card's public defaults reach the Space"
+        "the card's values and the schema's default reach the Space"
     );
     assert_eq!(
         scoped.secrets.as_ref().unwrap()["private_key"].as_str(),
         "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-body\n-----END OPENSSH PRIVATE KEY-----\n",
         "the file's bytes are the secret field"
+    );
+    drop(commands);
+    space.abort();
+}
+
+/// The card's own defaults win over the schema's, and an explicit `--field`
+/// wins over both, so an answer carries the values the User saw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_answer_merges_card_and_command_values() {
+    use neha::surface::CommandCall;
+
+    let request = neha::id::Id::new();
+    let entry = neha::id::Id::new();
+    let run = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::VaultList { .. } => Ok(fake_vault_list(
+            request,
+            run,
+            chat,
+            bot,
+            Some("ssh"),
+            Some(serde_json::json!({
+                "host": "10.0.1.5",
+                "port": 2200,
+                "username": "ubuntu",
+            })),
+        )),
+        CommandCall::VaultSubmitScoped(..) => Ok(serde_json::json!({
+            "request": request,
+            "entry": entry,
+            "run": run,
+            "user": neha::id::Id::new(),
+            "granted": false,
+            "ephemeral": true,
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let key = directory.path().join("id_ed25519");
+    std::fs::write(&key, KEY_BODY).unwrap();
+    let argument = format!("private_key={}", key.display());
+    let request_id = request.to_string();
+
+    // Without --field the card's port is the answer.
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "submit",
+            &request_id,
+            "--secret-file",
+            &argument,
+            "--ephemeral",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // With --field the command's port replaces both.
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "submit",
+            &request_id,
+            "--secret-file",
+            &argument,
+            "--field",
+            "port=2222",
+            "--ephemeral",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let commands = commands.lock().unwrap();
+    let ports = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::VaultSubmitScoped(submission) => submission
+                .values
+                .as_ref()
+                .and_then(|values| values.get("port").cloned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ports,
+        [serde_json::json!(2200), serde_json::json!(2222),],
+        "the card's default is used, and --field wins: {commands:?}"
     );
     drop(commands);
     space.abort();

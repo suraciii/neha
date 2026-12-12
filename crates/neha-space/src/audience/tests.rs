@@ -639,6 +639,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::McpServerAdded
         | EventKind::McpServerUpdated
         | EventKind::McpServerRemoved
+        | EventKind::McpServerAuthRequired
         | EventKind::McpOAuthClientSet
         | EventKind::McpOAuthClientCleared => Kind::McpScope,
         EventKind::BotCreated
@@ -682,7 +683,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 115);
+    assert_eq!(EventKind::ALL.len(), 116);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
@@ -1956,6 +1957,17 @@ fn page_change_candidates_include_both_sides_of_the_audience() {
     };
     assert!(accounts.contains(&fixture.admin));
     assert!(!accounts.contains(&fixture.member));
+
+    let shared_declaration = event(
+        EventKind::McpServerAuthRequired,
+        Author::User(fixture.admin),
+        json!({"server": Id::new(), "auth_required": true, "scope": "space"}),
+    );
+    assert_eq!(
+        candidate_accounts(&shared_declaration, &context),
+        Audience::Everyone,
+        "a Space server's declaration reaches the same members as its addition"
+    );
 }
 
 #[test]
@@ -2022,4 +2034,43 @@ fn an_old_reader_skips_a_paused_entry_that_its_rules_refuse() {
     };
     assert!(project_for_viewer(viewer, updated.clone(), &view, &baseline).is_none());
     assert!(project_for_viewer(viewer, updated, &view, &capable).is_some());
+}
+
+#[test]
+fn a_group_management_card_is_answerable_only_by_its_actor_or_the_bot_owner() {
+    let fixture = fixture();
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": Id::new(),
+            "action": Id::new(),
+            "tool": "space_create_bot",
+            "arguments": {"name": "Shared"},
+            "summary": "space_create_bot: Shared",
+            "reason": "space_management",
+            "cautions": [],
+            "acting": fixture.member,
+        }),
+    );
+    requested.acting = Some(fixture.member);
+    let can_answer = |viewer: Id| {
+        full_projection(&fixture.state, viewer, requested.clone(), &HashSet::new())
+            .expect("the Group reader sees the management card")
+            .data["can_answer"]
+            .clone()
+    };
+    // A Post writer who neither acts for the Run nor owns the Bot is refused,
+    // even though the card travels through the Group.
+    assert_eq!(can_answer(fixture.admin), json!(false));
+    // The acting User reads the complete card (the hint is only for others),
+    // and the Bot's owner answers it.
+    assert!(
+        can_answer(fixture.member).is_null(),
+        "the actor reads the complete card without the can_answer hint"
+    );
+    assert_eq!(can_answer(fixture.owner), json!(true));
 }

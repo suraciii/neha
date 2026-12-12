@@ -18,8 +18,8 @@ const config: DeploymentConfig = {
   default_space_id: "s1",
   root_origin: "http://neha.test",
   domain: "neha.test",
-  origin: "http://neha.test",
-  email_verification: true,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 

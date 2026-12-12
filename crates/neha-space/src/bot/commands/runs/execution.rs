@@ -30,16 +30,51 @@ use crate::bot::run::{
 use crate::commands::provider_protocol;
 use crate::commands::{selected_mcp_credential, stdio_spec};
 use crate::computer_link::ComputerLinks;
+use crate::error::ApiError;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
-use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
+use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 use crate::state::RunStatus;
 use crate::store::ProjectedStore;
 
 use super::recovery::CommandRecovery;
 use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
+
+/// Builds the lazy Computer authority for one Run.
+///
+/// The connector owns the billing, Worker, queue, and cancel seams; the
+/// Runtime that wraps it binds only when a tool first needs the machine.
+fn lazy_connector(
+    deps: &RunDeps,
+    pending: &PendingRun,
+    computer: Id,
+    owner: Id,
+    hosted: bool,
+    reason: &'static str,
+) -> Arc<RemoteConnector> {
+    let budget = deps.plane.state.read().ok().and_then(|state| {
+        state
+            .runs
+            .get(&pending.run)
+            .and_then(|run| run.budget_deadline)
+    });
+    Arc::new(RemoteConnector::new(
+        computer,
+        owner,
+        pending.acting,
+        pending.run,
+        hosted,
+        reason,
+        Arc::clone(&deps.plane.links),
+        deps.plane.worker_runtime.clone(),
+        deps.plane.compute_meter.clone(),
+        Arc::clone(&deps.plane.runs),
+        deps.plane.state.clone(),
+        deps.plane.runs.stop_changes(),
+        budget,
+    ))
+}
 
 /// Runs one quiet Watcher check without calling the Model.
 ///
@@ -146,20 +181,13 @@ pub(crate) async fn finish_quiet_run(
             }
         }
         (Some("local"), _) | (Some("hosted"), true) => {
-            let Some(link) = links.link(pending.computer) else {
-                return finish_quiet_terminal(
-                    store,
-                    state,
-                    &pending,
-                    runs,
-                    false,
-                    "the Computer is offline",
-                )
-                .await;
-            };
+            let hosted = kind.as_deref() == Some("hosted");
+            let owner = computer_view
+                .as_ref()
+                .map_or(pending.acting, |view| view.owner);
             RunRuntime::Remote(
-                RemoteRuntime::new(
-                    link,
+                RemoteRuntime::lazy(
+                    lazy_connector(deps, &pending, pending.computer, owner, hosted, "watcher"),
                     pending.bot.id,
                     links.ids(),
                     tool_timeout.saturating_add(TIMEOUT_GRACE),
@@ -263,17 +291,10 @@ pub(crate) async fn finish_quiet_run(
         plane: Some(Arc::clone(plane)),
     };
     // A quiet check reads no history: its own shell result taints it while it
-    // runs, and a recorded Action rebuilds that from the record.
-    let (tainted, externally_tainted) = match state.read() {
-        Ok(state) => match state.runs.get(&pending.run) {
-            Some(run) => (
-                crate::bot::run::auto_review::run_tainted(&state, run),
-                crate::bot::run::auto_review::run_externally_tainted(&state, run),
-            ),
-            None => (false, false),
-        },
-        Err(_) => (true, true),
-    };
+    // runs, and a recorded Action rebuilds that from the record. The record
+    // read happens after the lock is released, so no read guard crosses the
+    // await.
+    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -289,7 +310,6 @@ pub(crate) async fn finish_quiet_run(
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted,
-        externally_tainted,
         frozen_instruction: None,
         instruction_refresh: false,
     };
@@ -471,6 +491,9 @@ async fn finish_quiet_terminal(
     succeeded: bool,
     error: &str,
 ) -> Result<Finished, ApiError> {
+    // The recorded Actions rebuild the taint this quiet check already read;
+    // the end persists it so a child delivery cannot launder it.
+    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
@@ -487,6 +510,7 @@ async fn finish_quiet_terminal(
         None,
         neha::usage::Usage::default(),
         (!succeeded).then(|| error.to_owned()),
+        Some(tainted),
     );
     let appended = crate::commit::append(
         store,
@@ -507,6 +531,9 @@ async fn finish_quiet_cancelled(
     runs: &RunQueue,
     error: &str,
 ) -> Result<Finished, ApiError> {
+    // The recorded Actions rebuild the taint this quiet check already read;
+    // the end persists it so a child delivery cannot launder it.
+    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
@@ -519,6 +546,7 @@ async fn finish_quiet_cancelled(
         None,
         neha::usage::Usage::default(),
         Some(error.to_owned()),
+        Some(tainted),
     );
     let appended = crate::commit::append(
         store,
@@ -546,32 +574,33 @@ fn build_run_usage_meter(
 ) -> Arc<crate::billing::RunUsageMeter> {
     let (space_id, delegated_models) = match deps.plane.delegated_models() {
         Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
-        // A single-Space deployment has no delegated seam but still has a
-        // stable Space identity. The usage meter keeps it so a Model debit can
-        // wake the owner's running Hosted Computer.
+        // A single-Space deployment has no delegated seam but still carries
+        // its stable Space identity.
         None => (deps.plane.space_id.parse::<Id>().ok(), None),
     };
     let is_group = matches!(pending.chat, crate::state::ConversationView::Group(_));
-    Arc::new(
-        crate::billing::RunUsageMeter::new(
-            deps.plane.store.record().clone(),
-            deps.plane.expiry.clock(),
-            delegated_models,
-            space_id,
-            pending.acting,
-            pending.bot.id,
-            pending.bot.name.clone(),
-            pending.run,
-            crate::billing::call_kind_for_run(pending.origin, is_group),
-            pending.provider.scope,
-            pending.provider.id,
-            crate::billing::provider_label(&pending.provider),
-            pending.model.id,
-            pending.model.name.clone(),
-            pending.model.pricing.clone(),
-        )
-        .with_reservations(Arc::clone(&deps.plane.quota_reservations)),
+    let mut meter = crate::billing::RunUsageMeter::new(
+        deps.plane.store.record().clone(),
+        deps.plane.expiry.clock(),
+        delegated_models,
+        space_id,
+        pending.acting,
+        pending.bot.id,
+        pending.bot.name.clone(),
+        pending.run,
+        crate::billing::call_kind_for_run(pending.origin, is_group),
+        pending.provider.scope,
+        pending.provider.id,
+        crate::billing::provider_label(&pending.provider),
+        pending.model.id,
+        pending.model.name.clone(),
+        pending.model.pricing.clone(),
     )
+    .with_reservations(Arc::clone(&deps.plane.quota_reservations));
+    if let Some(worker) = deps.plane.worker_runtime.as_ref() {
+        meter = meter.with_worker_runtime(Arc::downgrade(worker));
+    }
+    Arc::new(meter)
 }
 
 pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {
@@ -602,7 +631,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         state,
         local_plugins,
         blobs,
-        plane.config.policy.security,
+        plane.config.policy.security.clone(),
         &plane.oauth,
         &plane.config.mcp.oauth_clients,
         secrets,
@@ -647,14 +676,11 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         if log.pod_draining() {
             return Err("the Pod is draining".to_owned());
         }
-        match log.draining_refusal() {
-            // A drained Computer pays for no more Model work: the compaction
-            // before the first step ends the Run with the drain reason instead.
-            Some(reason) => Err(reason),
-            None => match log.budget_exceeded() {
-                Some(budget) => Err(budget.message()),
-                None => Ok(()),
-            },
+        // Hosted Compute draining refuses Computer tools, not the compaction
+        // that prepares a textual step.
+        match log.budget_exceeded() {
+            Some(budget) => Err(budget.message()),
+            None => Ok(()),
         }
     };
     let meter = build_run_usage_meter(deps, &pending);
@@ -762,9 +788,9 @@ pub(crate) async fn finish_run_with(
         .find(|(key, _)| key == "NEHA_BOT_TOKEN")
         .map(|(_, value)| value.clone());
     // The Computer's kind picks the runtime: a hosted Computer runs inside
-    // the Space, a local one across its channel. The queue never starts a run
-    // whose local Computer is offline; starting one here anyway fails it the
-    // way a User would see a Computer that went away.
+    // the Space, a local one across its lazy channel. A purely textual Run
+    // never binds, so an offline Local Computer does not block the Model; the
+    // first Computer tool answers with the bind failure.
     let computer_view = state
         .read()
         .ok()
@@ -795,8 +821,10 @@ pub(crate) async fn finish_run_with(
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
                     };
-                    return Box::pin(finish_completion(store, state, &pending, outcome, runs))
-                        .await;
+                    return Box::pin(finish_completion(
+                        store, state, &pending, outcome, runs, None,
+                    ))
+                    .await;
                 }
             }
         }
@@ -808,19 +836,18 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
+                return Box::pin(finish_completion(
+                    store, state, &pending, outcome, runs, None,
+                ))
+                .await;
             }
-            let Some(link) = links.link(computer) else {
-                let outcome = RunOutcome::Reply {
-                    text: "I could not start my Computer: it is offline.".to_owned(),
-                    usage: neha::usage::Usage::default(),
-                    succeeded: false,
-                };
-                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
-            };
+            let hosted = kind.as_deref() == Some("hosted");
+            let owner = computer_view
+                .as_ref()
+                .map_or(pending.acting, |view| view.owner);
             RunRuntime::Remote({
-                let mut runtime = RemoteRuntime::new(
-                    link,
+                let mut runtime = RemoteRuntime::lazy(
+                    lazy_connector(deps, &pending, computer, owner, hosted, "action"),
                     pending.bot.id,
                     links.ids(),
                     tool_timeout.saturating_add(TIMEOUT_GRACE),
@@ -846,7 +873,10 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
+                return Box::pin(finish_completion(
+                    store, state, &pending, outcome, runs, None,
+                ))
+                .await;
             }
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
@@ -858,7 +888,10 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
+                return Box::pin(finish_completion(
+                    store, state, &pending, outcome, runs, None,
+                ))
+                .await;
             };
             let workspace = plane
                 .runtime
@@ -894,8 +927,10 @@ pub(crate) async fn finish_run_with(
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
                     };
-                    return Box::pin(finish_completion(store, state, &pending, outcome, runs))
-                        .await;
+                    return Box::pin(finish_completion(
+                        store, state, &pending, outcome, runs, None,
+                    ))
+                    .await;
                 }
             }
         }
@@ -1110,7 +1145,7 @@ pub(crate) struct CommandMcp<'a> {
 
 impl RunMcpCapabilities for CommandMcp<'_> {
     fn security(&self) -> crate::config::SecurityPolicy {
-        self.security
+        self.security.clone()
     }
 
     fn oauth(&self) -> &crate::oauth::OAuthClient {
@@ -1131,7 +1166,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
             secrets,
             self.oauth,
             self.deployment,
-            self.security,
+            self.security.clone(),
             server,
             acting,
         ))

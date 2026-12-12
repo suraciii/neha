@@ -30,7 +30,6 @@ lease_pid=
 watch_pid=
 delete_watch_pid=
 port_forward_pid=
-single_space_ws_pid=
 cluster_ready=0
 single_space=${NEHA_CHAOS_SINGLE_SPACE:-0}
 dry_run=${NEHA_CHAOS_DRY_RUN:-0}
@@ -43,13 +42,15 @@ resume_budget_ms=${NEHA_CHAOS_RESUME_BUDGET_MS:-3000}
 rollout_timeout=${NEHA_CHAOS_ROLLOUT_TIMEOUT:-600s}
 run_timeout=${NEHA_CHAOS_RUN_TIMEOUT:-300}
 foreground_model_ms=${NEHA_CHAOS_FOREGROUND_MODEL_MS:-45000}
+edge_model_ms=${NEHA_CHAOS_EDGE_MODEL_MS:-20000}
 unattended_action_seconds=${NEHA_CHAOS_UNATTENDED_ACTION_SECONDS:-60}
 public_port=7337
-quiet_space=0
 quiet_space_id=
 quiet_address=quiet
 model_offset=0
 model_pod=
+round_label=
+round_expected_edge=0
 round_handover_required=1
 
 if [[ $single_space != 0 && $single_space != 1 ]]; then
@@ -99,7 +100,7 @@ k() {
 cleanup() {
   local status=$?
   trap - EXIT
-  for pid in "$ws_pid" "$http_pid" "$lease_pid" "$watch_pid" "$delete_watch_pid" "$port_forward_pid" "$single_space_ws_pid"; do
+  for pid in "$ws_pid" "$http_pid" "$lease_pid" "$watch_pid" "$delete_watch_pid" "$port_forward_pid"; do
     if [[ -n "$pid" ]]; then
       kill "$pid" 2>/dev/null || true
       pkill -TERM -P "$pid" 2>/dev/null || true
@@ -134,11 +135,9 @@ cleanup_cluster_resources() {
   k -n neha-system delete service "$model_name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   k -n neha-system delete configmap "$model_name" "$credential_name" \
     --ignore-not-found >/dev/null 2>&1 || true
-  k -n neha-system delete networkpolicy neha-chaos-model-egress neha-chaos-model-ingress \
-    --ignore-not-found >/dev/null 2>&1 || true
-  k -n neha-system delete networkpolicy neha-chaos-worker-ingress \
-    --ignore-not-found >/dev/null 2>&1 || true
-  k -n neha-workers delete networkpolicy neha-chaos-worker-to-gateway \
+  k -n neha-system delete networkpolicy \
+    neha-chaos-model-egress neha-chaos-model-ingress \
+    neha-chaos-cli-egress neha-chaos-cli-gateway-ingress \
     --ignore-not-found >/dev/null 2>&1 || true
 }
 
@@ -150,8 +149,11 @@ import sys
 
 root = Path(sys.argv[1])
 sensitive = re.compile(
-    r"(?i)(set-cookie|authorization:|bearer |cookie|__auth\?code=|"
-    r"handoff.*code|password|secret|token|kek|host-key|runtime-url|gateway-url|init-url)"
+    r"(?i)(set-cookie|authorization:|bearer |cookie\s*[:=]|"
+    r"neha_host=|neha_space_|__auth\?code=|handoff.*code|"
+    r"password|secret|kek|host-key|runtime-url|gateway-url|init-url|"
+    r"(?:operator|supervisor|access|refresh|session|auth|api|device|setup|invit(?:ation|e)|csrf)[-_]?token|"
+    r"(?<![a-z0-9_])['\"]?token['\"]?\s*[:=])"
 )
 for path in sorted(root.rglob("*")):
     if not path.is_file() or path.is_symlink():
@@ -511,18 +513,46 @@ def main() -> int:
                         args, connection, framer, args.version
                     )
                     if outcome != "hello":
-                        if pending_handover is not None:
-                            pending_handover["retry_errors"] = (
-                                pending_handover.get("retry_errors", 0) + 1
+                        if outcome == "closed" and frame.get("code") == 1012:
+                            evidence["reconnects"] += 1
+                            if pending_handover is None:
+                                pending_handover = {
+                                    "close_at_ms": now_ms(),
+                                    "close_code": 1012,
+                                    "last_cursor_at_close": last_cursor,
+                                    "hello_at_ms": None,
+                                    "resume_at_ms": None,
+                                    "handover_ms": None,
+                                    "extra_closes": [],
+                                }
+                            else:
+                                pending_handover["extra_closes"].append(
+                                    {
+                                        "close_at_ms": now_ms(),
+                                        "close_code": 1012,
+                                        "last_cursor_at_close": last_cursor,
+                                    }
+                                )
+                            attempt = 0
+                            backoff = retry_delay(0)
+                        elif outcome == "closed":
+                            evidence["unexpected_closes"].append(
+                                {
+                                    "at_ms": now_ms(),
+                                    "during": "hello",
+                                    "code": frame.get("code"),
+                                }
                             )
+                            attempt += 1
+                            backoff = retry_delay(attempt)
                         else:
                             evidence["protocol_errors"].append(
                                 {"where": "hello", "outcome": outcome, "frame": frame}
                             )
+                            attempt += 1
+                            backoff = retry_delay(attempt)
                         connection.close()
                         connection = None
-                        attempt += 1
-                        backoff = retry_delay(attempt)
                         continue
                     evidence["connections"] += 1
                     if args.ready_file is not None:
@@ -580,18 +610,13 @@ def main() -> int:
                 connection = None
                 attempt += 1
                 backoff = retry_delay(attempt)
-                if pending_handover is not None:
-                    pending_handover["retry_errors"] = (
-                        pending_handover.get("retry_errors", 0) + 1
-                    )
-                else:
-                    evidence["unexpected_closes"].append(
-                        {
-                            "at_ms": now_ms(),
-                            "during": "read",
-                            "error": str(error),
-                        }
-                    )
+                evidence["unexpected_closes"].append(
+                    {
+                        "at_ms": now_ms(),
+                        "during": "read",
+                        "error": str(error),
+                    }
+                )
                 continue
 
             reconnecting = False
@@ -626,18 +651,13 @@ def main() -> int:
                         attempt = 0
                         backoff = retry_delay(0)
                     else:
-                        if pending_handover is not None:
-                            pending_handover["retry_errors"] = (
-                                pending_handover.get("retry_errors", 0) + 1
-                            )
-                        else:
-                            evidence["unexpected_closes"].append(
-                                {
-                                    "at_ms": now_ms(),
-                                    "during": "close",
-                                    "code": code,
-                                }
-                            )
+                        evidence["unexpected_closes"].append(
+                            {
+                                "at_ms": now_ms(),
+                                "during": "close",
+                                "code": code,
+                            }
+                        )
                         attempt += 1
                         backoff = retry_delay(attempt)
                     reconnecting = True
@@ -1012,6 +1032,8 @@ REQUESTS_LOCK = threading.Lock()
 def marker_of(text: str) -> str:
     if "CHAOS_ACTIONS:" in text:
         return "unattended"
+    if "CHAOS_EDGE:" in text:
+        return "edge"
     if "CHAOS_SLOW_MS:" in text:
         return "foreground"
     return "other"
@@ -1530,6 +1552,16 @@ root_origin = f"https://{root_authority}"
 documents = [document for document in yaml.safe_load_all(Path(source).read_text()) if document]
 namespaces = []
 resources = []
+def set_env(container: dict, name: str, value: str) -> None:
+    entries = container.setdefault("env", [])
+    for entry in entries:
+        if entry["name"] == name:
+            entry.pop("valueFrom", None)
+            entry["value"] = value
+            return
+    entries.append({"name": name, "value": value})
+
+
 for document in documents:
     kind = document.get("kind")
     if kind in {"Ingress", "Certificate"}:
@@ -1598,15 +1630,18 @@ for document in documents:
             # The exercise creates a second, client-free Space for the
             # unattended Run; the default per-Account quota of one Space would
             # refuse it.
-            entries = document["spec"]["template"]["spec"]["containers"][0].setdefault(
-                "env", []
+            set_env(
+                document["spec"]["template"]["spec"]["containers"][0],
+                "NEHA_DEFAULT_SPACE_QUOTA",
+                "5",
             )
-            if not any(
-                entry["name"] == "NEHA_DEFAULT_SPACE_QUOTA" for entry in entries
-            ):
-                entries.append(
-                    {"name": "NEHA_DEFAULT_SPACE_QUOTA", "value": "5"}
-                )
+        if kind == "Deployment" and metadata.get("name") == "neha-space":
+            # The in-cluster chaos Model Service uses a private ClusterIP.
+            set_env(
+                document["spec"]["template"]["spec"]["containers"][0],
+                "NEHA_ALLOW_PRIVATE_ENDPOINTS",
+                "1",
+            )
     if kind == "Job":
         (jobs_dir / f"{metadata['name']}.yaml").write_text(yaml.safe_dump(document, sort_keys=False))
     else:
@@ -1694,6 +1729,12 @@ space_env = {
     for entry in deployments["neha-space"]["spec"]["template"]["spec"]["containers"][0]["env"]
 }
 assert space_env["NEHA_WORKER_IMAGE"] == expected_worker
+assert space_env["NEHA_ALLOW_PRIVATE_ENDPOINTS"] == "1"
+host_env = {
+    entry["name"]: entry.get("value", "")
+    for entry in deployments["neha-host"]["spec"]["template"]["spec"]["containers"][0]["env"]
+}
+assert host_env["NEHA_DEFAULT_SPACE_QUOTA"] == "5"
 for path in Path(jobs_dir).glob("*.yaml"):
     for document in yaml.safe_load_all(path.read_text()):
         if not document:
@@ -1805,13 +1846,16 @@ if [[ ${SKIP_BUILD:-0} != 1 ]]; then
   unset CARGO_TARGET_DIR
   cargo build --locked -p neha-app --features postgres
   cargo build --locked -p neha-computer --bin neha-worker --features daemon
+  cargo build --locked -p neha-supervisor-k8s
 fi
 binary="$repo/target/debug/neha"
 worker_binary="$repo/target/debug/neha-worker"
-[[ -x "$binary" && -x "$worker_binary" ]]
+supervisor_binary="$repo/target/debug/neha-supervisor-k8s"
+[[ -x "$binary" && -x "$worker_binary" && -x "$supervisor_binary" ]]
 mkdir -p "$run_tmp/image"
 cp "$binary" "$run_tmp/image/neha"
 cp "$worker_binary" "$run_tmp/image/neha-worker"
+cp "$supervisor_binary" "$run_tmp/image/neha-supervisor-k8s"
 # The continuous static-resource load needs the real browser client. Fail
 # before the cluster work rather than reporting a skipped load as passed.
 if [[ ! -f "$repo/ui/dist/index.html" ]]; then
@@ -1850,11 +1894,22 @@ USER 10001:10001
 WORKDIR /workspace
 ENTRYPOINT ["neha-worker"]
 DOCKERFILE
+cat > "$run_tmp/image/Dockerfile.supervisor" <<'DOCKERFILE'
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 neha \
+    && useradd --uid 10001 --gid neha --no-create-home --shell /usr/sbin/nologin neha
+COPY neha-supervisor-k8s /usr/local/bin/neha-supervisor-k8s
+USER 10001:10001
+EXPOSE 8787
+ENTRYPOINT ["neha-supervisor-k8s"]
+DOCKERFILE
 "$docker_bin" build -f "$run_tmp/image/Dockerfile.space" -t "$space_image" "$run_tmp/image" >/dev/null
 "$docker_bin" tag "$space_image" "$space_image_next"
 "$docker_bin" build -f "$run_tmp/image/Dockerfile.worker" -t "$worker_image" "$run_tmp/image" >/dev/null
 "$docker_bin" tag "$worker_image" "$worker_image_next"
-"$docker_bin" tag neha-supervisor-k8s:dev "$supervisor_image"
+"$docker_bin" build -f "$run_tmp/image/Dockerfile.supervisor" -t "$supervisor_image" "$run_tmp/image" >/dev/null
 "$docker_bin" save "$space_image" "$space_image_next" "$worker_image" "$worker_image_next" \
   "$supervisor_image" -o "$run_tmp/image.tar"
 "$kind_bin" load image-archive --name "$cluster" "$run_tmp/image.tar"
@@ -1919,11 +1974,7 @@ for _ in $(seq 1 60); do
 done
 curl -fsS --max-time 5 -H "Host: $root_authority" "http://127.0.0.1:$gateway_port/healthz" > "$evidence/gateway-healthz.json"
 
-if [[ $single_space == 1 ]]; then
-  operator_token=$(k -n neha-system get secret neha-operator-token -o jsonpath='{.data.token}' | base64 -d)
-else
-  operator_token=$(k -n neha-system exec deployment/neha-host -- cat /data/host/operator-token)
-fi
+operator_token=$(k -n neha-system exec deployment/neha-host -- cat /data/host/operator-token)
 OPERATOR_TOKEN="$operator_token" python3 - <<'PY' | curl -fsS --max-time 10 -X POST \
   "http://127.0.0.1:$gateway_port/api/host/setup" \
   -H "Host: $root_authority" -H "Origin: $root_origin" \
@@ -1952,48 +2003,26 @@ for line in Path(sys.argv[1]).read_text().splitlines():
 PY
 )
 [[ -n "$host_cookie" ]]
-if [[ $single_space == 1 ]]; then
-  curl -fsS --max-time 10 -H "Host: $root_authority" \
-    -H "Cookie: $host_cookie" "http://127.0.0.1:$gateway_port/api/host/config" \
-    -o "$run_tmp/config.json"
-  space_id=$(python3 - "$run_tmp/config.json" <<'PY'
-import json
-from pathlib import Path
-import sys
-print(json.loads(Path(sys.argv[1]).read_text())["default_space_id"])
-PY
-)
-  account_id=$(python3 - "$run_tmp/setup.json" <<'PY'
-import json
-from pathlib import Path
-import sys
-print(json.loads(Path(sys.argv[1]).read_text())["id"])
-PY
-  )
-  [[ -n "$space_id" && -n "$account_id" ]]
-  space_address=default
-  echo "Default Space bootstrapped at the root origin: $space_id"
-else
-  curl -fsS --max-time 10 -X POST "http://127.0.0.1:$gateway_port/api/host/spaces" \
-    -H "Host: $root_authority" -H "Origin: $root_origin" \
-    -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
-    --data '{"name":"Home","address":"home"}' -o "$run_tmp/space.json"
-  space_id=$(python3 - "$run_tmp/space.json" <<'PY'
+curl -fsS --max-time 10 -X POST "http://127.0.0.1:$gateway_port/api/host/spaces" \
+  -H "Host: $root_authority" -H "Origin: $root_origin" \
+  -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
+  --data '{"name":"Home","address":"home"}' -o "$run_tmp/space.json"
+space_id=$(python3 - "$run_tmp/space.json" <<'PY'
 import json
 from pathlib import Path
 import sys
 print(json.loads(Path(sys.argv[1]).read_text())["space"]["id"])
 PY
-  )
-  [[ -n "$space_id" ]]
-  space_address=home
-  echo "Space created: $space_id"
-  curl -fsS --max-time 10 -X POST \
-    "http://127.0.0.1:$gateway_port/api/host/spaces/$space_id/enter" \
-    -H "Host: $root_authority" -H "Origin: $root_origin" \
-    -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
-    --data '{}' -o "$run_tmp/handoff.json"
-  handoff_path=$(python3 - "$run_tmp/handoff.json" <<'PY'
+)
+[[ -n "$space_id" ]]
+space_address=home
+echo "Space created: $space_id"
+curl -fsS --max-time 10 -X POST \
+  "http://127.0.0.1:$gateway_port/api/host/spaces/$space_id/enter" \
+  -H "Host: $root_authority" -H "Origin: $root_origin" \
+  -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
+  --data '{}' -o "$run_tmp/handoff.json"
+handoff_path=$(python3 - "$run_tmp/handoff.json" <<'PY'
 from urllib.parse import urlsplit
 import json
 from pathlib import Path
@@ -2002,60 +2031,13 @@ url = urlsplit(json.loads(Path(sys.argv[1]).read_text())["url"])
 print(url.path + ("?" + url.query if url.query else ""))
 PY
 )
-  curl -sS --max-time 10 --resolve "home.$chaos_domain:$gateway_port:127.0.0.1" \
-    -H "Host: home.$chaos_domain:$public_port" \
-    -H "Referer: $root_origin/" \
-    "http://home.$chaos_domain:$gateway_port$handoff_path" \
-    -D "$run_tmp/handoff.headers" -o /dev/null
-  cp "$run_tmp/handoff.headers" "$evidence/handoff.headers"
-  token=$(python3 - "$run_tmp/handoff.headers" "$space_id" <<'PY'
-from pathlib import Path
-import sys
-needle = f"neha_space_{sys.argv[2]}="
-for line in Path(sys.argv[1]).read_text().splitlines():
-    if line.lower().startswith("set-cookie:") and needle in line:
-        print(line.split(":", 1)[1].strip().split(";", 1)[0].split("=", 1)[1])
-        break
-PY
-  )
-  [[ -n "$token" ]]
-  echo "Space handoff complete."
-  # The unattended Run needs a Space with no browser subscription and no HTTP
-  # sampler: a client-free Space proves the wake/index fallback, not another
-  # client's reconnect.
-  curl -fsS --max-time 10 -X POST "http://127.0.0.1:$gateway_port/api/host/spaces" \
-    -H "Host: $root_authority" -H "Origin: $root_origin" \
-    -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
-    --data '{"name":"Quiet","address":"quiet"}' -o "$run_tmp/quiet-space.json"
-  quiet_space_id=$(python3 - "$run_tmp/quiet-space.json" <<'PY'
-import json
-from pathlib import Path
-import sys
-print(json.loads(Path(sys.argv[1]).read_text())["space"]["id"])
-PY
-)
-  [[ -n "$quiet_space_id" ]]
-  curl -fsS --max-time 10 -X POST \
-    "http://127.0.0.1:$gateway_port/api/host/spaces/$quiet_space_id/enter" \
-    -H "Host: $root_authority" -H "Origin: $root_origin" \
-    -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
-    --data '{}' -o "$run_tmp/quiet-handoff.json"
-  quiet_handoff_path=$(python3 - "$run_tmp/quiet-handoff.json" <<'PY'
-from urllib.parse import urlsplit
-import json
-from pathlib import Path
-import sys
-url = urlsplit(json.loads(Path(sys.argv[1]).read_text())["url"])
-print(url.path + ("?" + url.query if url.query else ""))
-PY
-)
-  curl -sS --max-time 10 --resolve "quiet.$chaos_domain:$gateway_port:127.0.0.1" \
-    -H "Host: quiet.$chaos_domain:$public_port" \
-    -H "Referer: $root_origin/" \
-    "http://quiet.$chaos_domain:$gateway_port$quiet_handoff_path" \
-    -D "$run_tmp/quiet-handoff.headers" -o /dev/null
-  cp "$run_tmp/quiet-handoff.headers" "$evidence/quiet-handoff.headers"
-  quiet_token=$(python3 - "$run_tmp/quiet-handoff.headers" "$quiet_space_id" <<'PY'
+curl -sS --max-time 10 --resolve "home.$chaos_domain:$gateway_port:127.0.0.1" \
+  -H "Host: home.$chaos_domain:$public_port" \
+  -H "Referer: $root_origin/" \
+  "http://home.$chaos_domain:$gateway_port$handoff_path" \
+  -D "$run_tmp/handoff.headers" -o /dev/null
+cp "$run_tmp/handoff.headers" "$evidence/handoff.headers"
+token=$(python3 - "$run_tmp/handoff.headers" "$space_id" <<'PY'
 from pathlib import Path
 import sys
 needle = f"neha_space_{sys.argv[2]}="
@@ -2065,14 +2047,59 @@ for line in Path(sys.argv[1]).read_text().splitlines():
         break
 PY
 )
-  [[ -n "$quiet_token" ]]
-  curl -fsS --max-time 10 --resolve "quiet.$chaos_domain:$gateway_port:127.0.0.1" \
-    -H "Host: quiet.$chaos_domain:$public_port" \
-    -H "Authorization: Bearer $quiet_token" \
-    "http://quiet.$chaos_domain:$gateway_port/api/me" -o "$run_tmp/quiet-me.json"
-  quiet_space=1
-  echo "Quiet Space handed off: $quiet_space_id (no client)"
-fi
+[[ -n "$token" ]]
+echo "Space handoff complete."
+# The unattended Run needs a Space with no browser subscription and no HTTP
+# sampler: a client-free Space proves the wake/index fallback, not another
+# client's reconnect.
+curl -fsS --max-time 10 -X POST "http://127.0.0.1:$gateway_port/api/host/spaces" \
+  -H "Host: $root_authority" -H "Origin: $root_origin" \
+  -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
+  --data '{"name":"Quiet","address":"quiet"}' -o "$run_tmp/quiet-space.json"
+quiet_space_id=$(python3 - "$run_tmp/quiet-space.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+print(json.loads(Path(sys.argv[1]).read_text())["space"]["id"])
+PY
+)
+[[ -n "$quiet_space_id" ]]
+curl -fsS --max-time 10 -X POST \
+  "http://127.0.0.1:$gateway_port/api/host/spaces/$quiet_space_id/enter" \
+  -H "Host: $root_authority" -H "Origin: $root_origin" \
+  -H "Cookie: $host_cookie" -H 'Content-Type: application/json' \
+  --data '{}' -o "$run_tmp/quiet-handoff.json"
+quiet_handoff_path=$(python3 - "$run_tmp/quiet-handoff.json" <<'PY'
+from urllib.parse import urlsplit
+import json
+from pathlib import Path
+import sys
+url = urlsplit(json.loads(Path(sys.argv[1]).read_text())["url"])
+print(url.path + ("?" + url.query if url.query else ""))
+PY
+)
+curl -sS --max-time 10 --resolve "quiet.$chaos_domain:$gateway_port:127.0.0.1" \
+  -H "Host: quiet.$chaos_domain:$public_port" \
+  -H "Referer: $root_origin/" \
+  "http://quiet.$chaos_domain:$gateway_port$quiet_handoff_path" \
+  -D "$run_tmp/quiet-handoff.headers" -o /dev/null
+cp "$run_tmp/quiet-handoff.headers" "$evidence/quiet-handoff.headers"
+quiet_token=$(python3 - "$run_tmp/quiet-handoff.headers" "$quiet_space_id" <<'PY'
+from pathlib import Path
+import sys
+needle = f"neha_space_{sys.argv[2]}="
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if line.lower().startswith("set-cookie:") and needle in line:
+        print(line.split(":", 1)[1].strip().split(";", 1)[0].split("=", 1)[1])
+        break
+PY
+)
+[[ -n "$quiet_token" ]]
+curl -fsS --max-time 10 --resolve "quiet.$chaos_domain:$gateway_port:127.0.0.1" \
+  -H "Host: quiet.$chaos_domain:$public_port" \
+  -H "Authorization: Bearer $quiet_token" \
+  "http://quiet.$chaos_domain:$gateway_port/api/me" -o "$run_tmp/quiet-me.json"
+echo "Quiet Space handed off: $quiet_space_id (no client)"
 
 protocol_version=$(python3 - "$repo/crates/neha/src/surface.rs" <<'PY'
 import re
@@ -2092,15 +2119,9 @@ assert match
 print(match.group(1))
 PY
 )
-if [[ $single_space == 1 ]]; then
-  space_origin="$root_authority"
-  space_auth_token=$host_cookie
-  space_auth=("--cookie" "$host_cookie")
-else
-  space_origin="home.$chaos_domain:$gateway_port"
-  space_auth_token=$token
-  space_auth=("--bearer" "$token")
-fi
+space_origin="home.$chaos_domain:$gateway_port"
+space_auth_token=$token
+space_auth=("--bearer" "$token")
 
 k get pods -n neha-system -w -o custom-columns='NAME:.metadata.name,PHASE:.status.phase,NODE:.spec.nodeName' \
   | while IFS= read -r line; do printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line"; done \
@@ -2158,12 +2179,12 @@ model_request_count() {
 }
 
 capture_model_calls() {
-  local label=$1 expected_foreground=$2 expected_unattended=$3
+  local label=$1 expected_foreground=$2 expected_edge=$3 expected_unattended=$4
   local full="$evidence/model-requests-$label.json"
   local slice="$evidence/model-round-$label.json"
   model_requests_json > "$full"
   python3 - "$full" "$model_offset" "$label" "$slice" \
-    "$expected_foreground" "$expected_unattended" <<'PY'
+    "$expected_foreground" "$expected_edge" "$expected_unattended" <<'PY'
 import json
 import sys
 
@@ -2173,10 +2194,12 @@ import sys
     label,
     slice_path,
     expected_foreground,
+    expected_edge,
     expected_unattended,
 ) = sys.argv[1:]
 offset = int(offset)
 expected_foreground = int(expected_foreground)
+expected_edge = int(expected_edge)
 expected_unattended = int(expected_unattended)
 requests = json.load(open(full_path))["requests"]
 round_requests = requests[offset:]
@@ -2185,7 +2208,7 @@ json.dump(
     open(slice_path, "w"),
     indent=2,
 )
-counts = {"foreground": 0, "unattended": 0, "other": 0}
+counts = {"foreground": 0, "edge": 0, "unattended": 0, "other": 0}
 for item in round_requests:
     marker = item.get("marker", "other")
     counts[marker] = counts.get(marker, 0) + 1
@@ -2193,6 +2216,11 @@ if counts["foreground"] != expected_foreground:
     raise SystemExit(
         f"{label}: expected {expected_foreground} foreground Model requests, "
         f"found {counts['foreground']}"
+    )
+if counts["edge"] != expected_edge:
+    raise SystemExit(
+        f"{label}: expected {expected_edge} edge-rollout Model requests, "
+        f"found {counts['edge']}"
     )
 if counts["unattended"] != expected_unattended:
     raise SystemExit(
@@ -2217,7 +2245,7 @@ if repeated:
         f"{label}: a completed Model request body was repeated: {repeated}"
     )
 print(
-    f"{label}: {counts['foreground']} foreground + "
+    f"{label}: {counts['foreground']} foreground + {counts['edge']} edge + "
     f"{counts['unattended']} unattended Model requests, "
     "no repeated completed request"
 )
@@ -2268,14 +2296,16 @@ print(bot.group(1), chat.group(1), computer.group(1))
 
 send_run() {
   local command=$1 bot=$2 text=$3 out
-  out=$("$command" chat send --bot "$bot" --no-wait "$text")
+  # Always pass `--queue` so the concurrent WS writer's `steer`/`queue`
+  # toggles can never steer an existing chaos Run instead of starting a new one.
+  out=$("$command" chat send --bot "$bot" --no-wait --queue "$text")
   printf '%s\n' "$out" >&2
   printf '%s\n' "$out" | python3 -c '
 import re
 import sys
-match = re.search(r"run\s+([0-9a-f-]{36})", sys.stdin.read())
+match = re.search(r"queued\s+\(position\s+\d+\)\s+run\s+([0-9a-f-]{36})", sys.stdin.read())
 if match is None:
-    raise SystemExit("neha chat send named no Run")
+    raise SystemExit("neha chat send did not queue a Run")
 print(match.group(1))
 '
 }
@@ -2296,6 +2326,8 @@ if want == "action":
     raise SystemExit(0 if actions else 1)
 if want == "active":
     raise SystemExit(0 if status in {"queued", "running", "waiting"} else 1)
+if want == "running":
+    raise SystemExit(0 if status == "running" else 1)
 if want == "done":
     raise SystemExit(0 if status in {"succeeded", "failed", "cancelled"} else 1)
 raise SystemExit(1)
@@ -2432,19 +2464,19 @@ PY
 }
 
 build_credential() {
-  local host_path=$1 space_path=$2 cookie_path=$3 space_id=$4 address=$5 single=$6
+  local host_path=$1 space_path=$2 cookie_path=$3 space_id=$4 address=$5
   python3 - "$host_path" "$space_path" "$cookie_path" "$space_id" "$address" \
-    "$chaos_domain" "$single" <<'PY'
+    "$chaos_domain" <<'PY'
 import json
 import sys
 
-host_path, space_path, cookie_path, space_id, address, domain, single = sys.argv[1:]
+host_path, space_path, cookie_path, space_id, address, domain = sys.argv[1:]
 host = json.load(open(host_path))
 space = json.load(open(space_path))
 cookie = open(cookie_path, encoding="utf-8").read().strip()
 token = cookie.split("=", 1)[1]
 root_url = f"http://{domain}:7337"
-space_url = root_url if single == "1" else f"http://{address}.{domain}:7337"
+space_url = f"http://{address}.{domain}:7337"
 account = space.get("account", space)
 print(
     json.dumps(
@@ -2480,37 +2512,28 @@ start_acceptance_harness() {
   gateway_ip=$(k -n neha-system get service neha-gateway -o jsonpath='{.spec.clusterIP}')
   [[ -n "$gateway_ip" ]]
   cli_root_host="$chaos_domain:7337"
-  if [[ $single_space == 1 ]]; then
-    cli_space_host="$chaos_domain:7337"
-  else
-    cli_space_host="home.$chaos_domain:7337"
-  fi
+  cli_space_host="home.$chaos_domain:7337"
 
   curl -fsS --max-time 10 -H "Host: $root_authority" -H "Cookie: $host_cookie" \
     "http://127.0.0.1:$gateway_port/api/host/me" -o "$run_tmp/host-me.json"
-  if [[ $single_space == 1 ]]; then
-    curl -fsS --max-time 10 -H "Host: $root_authority" -H "Cookie: $host_cookie" \
-      "http://127.0.0.1:$gateway_port/api/me" -o "$run_tmp/space-me.json"
-  else
-    curl -fsS --max-time 10 --resolve "home.$chaos_domain:$gateway_port:127.0.0.1" \
-      -H "Host: home.$chaos_domain:$public_port" \
-      -H "Authorization: Bearer $token" \
-      "http://home.$chaos_domain:$gateway_port/api/me" -o "$run_tmp/space-me.json"
-  fi
+  curl -fsS --max-time 10 --resolve "home.$chaos_domain:$gateway_port:127.0.0.1" \
+    -H "Host: home.$chaos_domain:$public_port" \
+    -H "Authorization: Bearer $token" \
+    "http://home.$chaos_domain:$gateway_port/api/me" -o "$run_tmp/space-me.json"
   printf '%s' "$host_cookie" > "$run_tmp/host.cookie"
   chmod 600 "$run_tmp/host.cookie"
   build_credential "$run_tmp/host-me.json" "$run_tmp/space-me.json" \
-    "$run_tmp/host.cookie" "$space_id" "$space_address" "$single_space" \
+    "$run_tmp/host.cookie" "$space_id" "$space_address" \
     > "$run_tmp/credential.json"
   chmod 600 "$run_tmp/credential.json"
-  local configmap_args=(--from-file=credential.json="$run_tmp/credential.json")
-  if [[ $quiet_space == 1 ]]; then
-    build_credential "$run_tmp/host-me.json" "$run_tmp/quiet-me.json" \
-      "$run_tmp/host.cookie" "$quiet_space_id" "$quiet_address" 0 \
-      > "$run_tmp/quiet.json"
-    chmod 600 "$run_tmp/quiet.json"
-    configmap_args+=(--from-file=quiet.json="$run_tmp/quiet.json")
-  fi
+  build_credential "$run_tmp/host-me.json" "$run_tmp/quiet-me.json" \
+    "$run_tmp/host.cookie" "$quiet_space_id" "$quiet_address" \
+    > "$run_tmp/quiet.json"
+  chmod 600 "$run_tmp/quiet.json"
+  local configmap_args=(
+    --from-file=credential.json="$run_tmp/credential.json"
+    --from-file=quiet.json="$run_tmp/quiet.json"
+  )
   k -n neha-system delete pod "$cli_pod" --ignore-not-found --wait=true >/dev/null
   k -n neha-system create configmap "$credential_name" \
     "${configmap_args[@]}" \
@@ -2525,7 +2548,7 @@ metadata:
   name: $cli_pod
   namespace: neha-system
   labels:
-    app.kubernetes.io/name: neha-host
+    app.kubernetes.io/name: neha-chaos-cli
     app.kubernetes.io/part-of: neha
     neha.chaos/run: "$run_id"
 spec:
@@ -2697,26 +2720,19 @@ spec:
         - protocol: TCP
           port: 8080
 ---
-# A Hosted Computer connects its channel to the Space through the Gateway.
-# The Cluster overlay's worker egress selects Space Pods directly, so the
-# disposable exercise supplies the worker-to-Gateway allowance itself; this
-# keeps the gap visible instead of changing the production overlay here.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: neha-chaos-worker-to-gateway
-  namespace: neha-workers
+  name: neha-chaos-cli-egress
+  namespace: neha-system
 spec:
   podSelector:
     matchLabels:
-      neha.worker: "1"
+      app.kubernetes.io/name: neha-chaos-cli
   policyTypes: ["Egress"]
   egress:
     - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: neha-system
-          podSelector:
+        - podSelector:
             matchLabels:
               app.kubernetes.io/name: neha-gateway
       ports:
@@ -2726,7 +2742,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: neha-chaos-worker-ingress
+  name: neha-chaos-cli-gateway-ingress
   namespace: neha-system
 spec:
   podSelector:
@@ -2735,12 +2751,9 @@ spec:
   policyTypes: ["Ingress"]
   ingress:
     - from:
-        - namespaceSelector:
+        - podSelector:
             matchLabels:
-              kubernetes.io/metadata.name: neha-workers
-          podSelector:
-            matchLabels:
-              neha.worker: "1"
+              app.kubernetes.io/name: neha-chaos-cli
       ports:
         - protocol: TCP
           port: 7337
@@ -2768,21 +2781,17 @@ YAML
   read -r bot_foreground chat_foreground computer_foreground <<< "$bot_line"
   [[ -n "$bot_foreground" ]]
   cli bot full-access "$bot_foreground" true --yes
-  bot_unattended=
-  computer_unattended=
-  if [[ $quiet_space == 1 ]]; then
-    cli_quiet provider add \
-      --base-url "http://$model_name.neha-system.svc.cluster.local:8080/v1" \
-      --protocol chat-completions --model chaos-model --default-model chaos-model \
-      --context-limit 8192 --max-output 1024 \
-      | tee "$evidence/provider-add-quiet.txt"
-    cli_quiet preference approval-mode never-ask \
-      | tee "$evidence/preference-quiet.txt"
-    bot_line=$(create_bot cli_quiet "Chaos Unattended")
-    read -r bot_unattended chat_unattended computer_unattended <<< "$bot_line"
-    [[ -n "$bot_unattended" ]]
-    cli_quiet bot full-access "$bot_unattended" true --yes
-  fi
+  cli_quiet provider add \
+    --base-url "http://$model_name.neha-system.svc.cluster.local:8080/v1" \
+    --protocol chat-completions --model chaos-model --default-model chaos-model \
+    --context-limit 8192 --max-output 1024 \
+    | tee "$evidence/provider-add-quiet.txt"
+  cli_quiet preference approval-mode never-ask \
+    | tee "$evidence/preference-quiet.txt"
+  bot_line=$(create_bot cli_quiet "Chaos Unattended")
+  read -r bot_unattended chat_unattended computer_unattended <<< "$bot_line"
+  [[ -n "$bot_unattended" ]]
+  cli_quiet bot full-access "$bot_unattended" true --yes
 
   run=$(send_run cli "$bot_foreground" "CHAOS_SHELL: echo chaos-warmup-ok")
   wait_run_state cli "$run" "$run_tmp/warmup-foreground.json" done
@@ -2794,18 +2803,16 @@ data = json.load(open(sys.argv[1]))
 assert data["run"]["status"] == "succeeded", data["run"]
 PY
   wait_for_worker "$computer_foreground"
-  if [[ $quiet_space == 1 ]]; then
-    run=$(send_run cli_quiet "$bot_unattended" "CHAOS_SHELL: echo chaos-warmup-ok")
-    wait_run_state cli_quiet "$run" "$run_tmp/warmup-unattended.json" done
-    python3 - "$run_tmp/warmup-unattended.json" <<'PY'
+  run=$(send_run cli_quiet "$bot_unattended" "CHAOS_SHELL: echo chaos-warmup-ok")
+  wait_run_state cli_quiet "$run" "$run_tmp/warmup-unattended.json" done
+  python3 - "$run_tmp/warmup-unattended.json" <<'PY'
 import json
 import sys
 
 data = json.load(open(sys.argv[1]))
 assert data["run"]["status"] == "succeeded", data["run"]
 PY
-    wait_for_worker "$computer_unattended"
-  fi
+  wait_for_worker "$computer_unattended"
   model_offset=$(model_request_count)
   printf 'model_requests=%s\n' "$model_offset" > "$evidence/model-baseline.txt"
   worker_foreground_pod="neha-worker-$computer_foreground"
@@ -2900,52 +2907,67 @@ stop_acceptance_loads() {
 
 run_round() {
   local label=$1 rollout=$2 assert_quiet=${3:-1}
-  local owner start_ms unattended= foreground
-  local expected_foreground=2 expected_unattended=0
+  local owner start_ms unattended foreground
+  local expected_foreground=2 expected_unattended=3
+  round_label=$label
+  round_expected_edge=0
   round_handover_required=1
-  if [[ $quiet_space == 1 ]]; then
-    unattended=$(send_run cli_quiet "$bot_unattended" \
-      "CHAOS_ACTIONS: 2 CHAOS_SHELL: sleep $unattended_action_seconds && echo chaos-unattended-ok")
-    printf '%s\n' "$unattended" > "$run_tmp/$label-unattended"
-    # The quiet Space must have zero online clients before the measured
-    # handover; observe its Action from the projection, not a CLI poll.
-    wait_run_action_db "$unattended"
-    expected_unattended=3
-    if [[ $assert_quiet == 1 ]]; then
-      owner=$(current_owner "$quiet_space_id")
-      [[ -n "$owner" ]]
-      start_lease_watch "$label" "$owner" "$quiet_space_id" "$unattended"
-    fi
+  unattended=$(send_run cli_quiet "$bot_unattended" \
+    "CHAOS_ACTIONS: 2 CHAOS_SHELL: sleep $unattended_action_seconds && echo chaos-unattended-ok")
+  printf '%s\n' "$unattended" > "$run_tmp/$label-unattended"
+  # The quiet Space must have zero online clients before the measured
+  # handover; observe its Action from the projection, not a CLI poll.
+  wait_run_action_db "$unattended"
+  if [[ $assert_quiet == 1 ]]; then
+    owner=$(current_owner "$quiet_space_id")
+    [[ -n "$owner" ]]
+    start_lease_watch "$label" "$owner" "$quiet_space_id" "$unattended"
   fi
   foreground=$(send_run cli "$bot_foreground" \
     "CHAOS_SLOW_MS: $foreground_model_ms CHAOS_SHELL: printf 'chaos-bot-cli-callback\n' > /workspace/chaos-callback.txt && neha chat send --file /workspace/chaos-callback.txt 'chaos-bot-cli-callback' && echo chaos-foreground-ok")
+  round_foreground=$foreground
   printf '%s\n' "$foreground" > "$run_tmp/$label-foreground"
   wait_run_state cli "$foreground" "$run_tmp/$label-foreground.json" active
   start_ms=$(now_ms)
   "$rollout"
   # The quiet-Space observer is DB-only and runs before any client command
   # against that Space: a CLI status poll is itself a client and could wake it.
-  if [[ $quiet_space == 1 && $assert_quiet == 1 ]]; then
+  if [[ $assert_quiet == 1 ]]; then
     touch "$run_tmp/lease-$label.stop"
     wait "$lease_pid" || true
     lease_pid=
     assert_lease_gate "$label" "$unattended"
   fi
-  if [[ $quiet_space == 1 ]]; then
-    assert_run_trace cli_quiet "$unattended" "$label-unattended" \
-      chaos-unattended-ok "$evidence/run-$label-unattended.json" 3 2
-  fi
+  assert_run_trace cli_quiet "$unattended" "$label-unattended" \
+    chaos-unattended-ok "$evidence/run-$label-unattended.json" 3 2
   assert_run_trace cli "$foreground" "$label-foreground" chaos-foreground-ok \
     "$evidence/run-$label-foreground.json" 2 1
-  capture_model_calls "$label" "$expected_foreground" "$expected_unattended"
+  capture_model_calls "$label" "$expected_foreground" "$round_expected_edge" "$expected_unattended"
   printf '%s,%s,%s,%s\n' "$label" "$start_ms" "$(now_ms)" "$round_handover_required" \
     >> "$run_tmp/round-windows.csv"
 }
 
-rollout_upgrade() {
-  k apply -f "$run_tmp/release-2-space.yaml"
-  k -n neha-system rollout status deployment/neha-space --timeout="$rollout_timeout" \
-    | tee "$evidence/rollout-upgrade-space.txt"
+run_edge_overlap() {
+  local rollout_fn=$1
+  local edge_run
+  # Wait for the Space-rollout foreground Run to complete on the new Owner so
+  # `edge_run` enters its slow Model call immediately rather than queueing
+  # behind it, then overlap `edge_run` (plus the continuous WS writer, HTTP
+  # sampler, and surviving Worker Pod) across the Supervisor Recreate, Host,
+  # and Gateway rollouts, finishing with a Bot CLI callback through the new
+  # Gateway.
+  wait_run_state cli "$round_foreground" "$run_tmp/$round_label-foreground-done.json" done
+  edge_run=$(send_run cli "$bot_foreground" \
+    "CHAOS_EDGE: $round_label CHAOS_SLOW_MS: $edge_model_ms CHAOS_SHELL: printf 'chaos-edge-callback\n' > /workspace/chaos-edge.txt && neha chat send --file /workspace/chaos-edge.txt 'chaos-edge-callback' && echo chaos-edge-ok")
+  printf '%s\n' "$edge_run" > "$run_tmp/$round_label-edge"
+  wait_run_state cli "$edge_run" "$run_tmp/$round_label-edge.json" running
+  "$rollout_fn"
+  assert_run_trace cli "$edge_run" "$round_label-edge" chaos-edge-ok \
+    "$evidence/run-$round_label-edge.json" 2 1
+  round_expected_edge=2
+}
+
+rollout_upgrade_edge() {
   k apply -f "$run_tmp/release-2-edge.yaml"
   for deployment in neha-supervisor neha-host neha-gateway; do
     k -n neha-system rollout status "deployment/$deployment" --timeout="$rollout_timeout" \
@@ -2953,10 +2975,14 @@ rollout_upgrade() {
   done
 }
 
-rollout_rollback() {
-  k -n neha-system rollout undo deployment/neha-space
+rollout_upgrade() {
+  k apply -f "$run_tmp/release-2-space.yaml"
   k -n neha-system rollout status deployment/neha-space --timeout="$rollout_timeout" \
-    | tee "$evidence/rollout-rollback-space.txt"
+    | tee "$evidence/rollout-upgrade-space.txt"
+  run_edge_overlap rollout_upgrade_edge
+}
+
+rollout_rollback_edge() {
   k -n neha-system rollout undo deployment/neha-supervisor
   k -n neha-system rollout status deployment/neha-supervisor --timeout="$rollout_timeout" \
     | tee -a "$evidence/rollout-rollback-edge.txt"
@@ -2966,6 +2992,13 @@ rollout_rollback() {
     | tee -a "$evidence/rollout-rollback-edge.txt"
   k -n neha-system rollout status deployment/neha-gateway --timeout="$rollout_timeout" \
     | tee -a "$evidence/rollout-rollback-edge.txt"
+}
+
+rollout_rollback() {
+  k -n neha-system rollout undo deployment/neha-space
+  k -n neha-system rollout status deployment/neha-space --timeout="$rollout_timeout" \
+    | tee "$evidence/rollout-rollback-space.txt"
+  run_edge_overlap rollout_rollback_edge
 }
 
 pod_for_owner() {
@@ -2979,14 +3012,85 @@ data = json.load(sys.stdin)
 print(next(p["metadata"]["name"] for p in data["items"] if p["status"].get("podIP") == sys.argv[1]))' "$ip"
 }
 
+wait_space_replicas_ready() {
+  local desired ready
+  desired=$(k -n neha-system get deployment neha-space -o jsonpath='{.spec.replicas}')
+  for _ in $(seq 1 240); do
+    ready=$(k -n neha-system get deployment neha-space -o jsonpath='{.status.readyReplicas}')
+    if [[ "${ready:-0}" == "$desired" ]]; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "neha-space did not restore $desired Ready replicas (ready=${ready:-0})" >&2
+  return 1
+}
+
+drain_owner_node() {
+  local node=$1 space=$2 old_owner=$3 old_pod=$4 rto_suffix=$5
+  local rto_ms
+  drained_node=$node
+  rm -f "$run_tmp/drain-rto-ms" "$evidence/rto${rto_suffix}.txt"
+  # Observe replacement ownership concurrently with `kubectl drain`: on a node
+  # holding multiple Space Pods, `kubectl drain` continues evicting unrelated
+  # Space Pods one-by-one against the PDB long after `$old_pod` has already
+  # handed off `$space`.
+  (
+    local kill_at new_owner="" new_addr="" new_ip="" ready="" measured=""
+    while k -n neha-system get pod "$old_pod" >/dev/null 2>&1; do
+      sleep 0.1
+    done
+    kill_at=$(date +%s%3N)
+    for _ in $(seq 1 300); do
+      new_owner=$(current_owner "$space")
+      if [[ -n "$new_owner" && "$new_owner" != "$old_owner" ]]; then
+        new_addr=$(sql "SELECT pod_addr FROM cluster_nodes WHERE pod_id = '$new_owner'")
+        new_ip=${new_addr%:*}
+        ready=$(k -n neha-system get pods -l app.kubernetes.io/name=neha-space -o json \
+          | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+print(any(
+    p["status"].get("podIP") == sys.argv[1]
+    and any(c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", []))
+    for p in data["items"]
+))' "$new_ip")
+        if [[ "$ready" == True ]]; then
+          measured=$(( $(date +%s%3N) - kill_at ))
+          break
+        fi
+      fi
+      sleep 0.1
+    done
+    if [[ -z "$measured" ]]; then
+      echo "No Ready replacement Owner for $space: old=$old_owner new=${new_owner:-none}" >&2
+      exit 1
+    fi
+    printf 'target_space=%s\nold_owner=%s\nnew_owner=%s\nnew_addr=%s\ndrained_node=%s\nrto_ms=%s\n' \
+      "$space" "$old_owner" "$new_owner" "$new_addr" "$node" "$measured" \
+      > "$evidence/rto${rto_suffix}.txt"
+    printf '%s\n' "$measured" > "$run_tmp/drain-rto-ms"
+  ) &
+  delete_watch_pid=$!
+  # The Kind local-path Worker PVC is bound to its node, so a full node drain
+  # would leave the replacement Worker Pending. Evict just the Space pods that
+  # the handover gate measures; a production drain with a zonal PVC moves the
+  # Worker inside its availability zone instead.
+  k drain "$node" --ignore-daemonsets --delete-emptydir-data \
+    --pod-selector='app.kubernetes.io/name=neha-space' --timeout=300s \
+    | tee -a "$evidence/drain.txt"
+  wait "$delete_watch_pid"
+  delete_watch_pid=
+  rto_ms=$(cat "$run_tmp/drain-rto-ms")
+  [[ -n "$rto_ms" && $rto_ms -le 16000 ]]
+  k uncordon "$node" | tee -a "$evidence/drain.txt"
+  drained_node=
+  wait_space_replicas_ready
+}
+
 rollout_drain() {
-  local target_space=$space_id
+  local target_space=$quiet_space_id
   local target_owner target_pod target_node
-  local home_owner home_pod home_node
-  local node kill_at new_owner new_addr new_ip ready rto_ms
-  if [[ $quiet_space == 1 ]]; then
-    target_space=$quiet_space_id
-  fi
+  local home_owner home_pod home_node home_owner_after
   target_owner=$(current_owner "$target_space")
   [[ -n "$target_owner" ]]
   target_pod=$(pod_for_owner "$target_space" "$target_owner")
@@ -2999,72 +3103,23 @@ rollout_drain() {
   [[ -n "$home_pod" ]]
   home_node=$(k -n neha-system get pod "$home_pod" -o jsonpath='{.spec.nodeName}')
   [[ -n "$home_node" ]]
-  # Both gates are measured in one drain: fail explicitly when the scheduler
-  # spread the two owners over different nodes instead of silently dropping
-  # the Home handover gate.
-  if [[ "$home_node" != "$target_node" ]]; then
-    echo "unsupported drain placement: Home owner $home_pod is on $home_node," >&2
-    echo "but the client-free Space owner $target_pod is on $target_node." >&2
-    echo "The drain round needs both owner Pods on the drained node." >&2
-    exit 1
-  fi
-  node=$target_node
   round_handover_required=1
-  printf 'home_owner=%s\nhome_pod=%s\nhome_node=%s\nquiet_owner=%s\nquiet_pod=%s\ndrained_node=%s\n' \
-    "$home_owner" "$home_pod" "$home_node" "$target_owner" "$target_pod" "$node" \
+  : > "$evidence/drain.txt"
+  printf 'home_owner=%s\nhome_pod=%s\nhome_node=%s\nquiet_owner=%s\nquiet_pod=%s\nquiet_node=%s\n' \
+    "$home_owner" "$home_pod" "$home_node" "$target_owner" "$target_pod" "$target_node" \
     > "$evidence/drain-placement.txt"
-  drained_node=$node
-  rm -f "$run_tmp/drain-kill-at"
-  (
-    while k -n neha-system get pod "$target_pod" >/dev/null 2>&1; do
-      sleep 0.1
-    done
-    date +%s%3N > "$run_tmp/drain-kill-at"
-  ) &
-  delete_watch_pid=$!
-  # The Kind local-path Worker PVC is bound to its node, so a full node drain
-  # would leave the replacement Worker Pending. Evict just the Space pods that
-  # the handover gate measures; a production drain with a zonal PVC moves the
-  # Worker inside its availability zone instead.
-  k drain "$node" --ignore-daemonsets --delete-emptydir-data \
-    --pod-selector='app.kubernetes.io/name=neha-space' --timeout=300s \
-    | tee "$evidence/drain.txt"
-  wait "$delete_watch_pid"
-  delete_watch_pid=
-  kill_at=$(cat "$run_tmp/drain-kill-at")
-  new_owner=
-  new_addr=
-  rto_ms=
-  for _ in $(seq 1 300); do
-    new_owner=$(current_owner "$target_space")
-    if [[ -n "$new_owner" && "$new_owner" != "$target_owner" ]]; then
-      new_addr=$(sql "SELECT pod_addr FROM cluster_nodes WHERE pod_id = '$new_owner'")
-      new_ip=${new_addr%:*}
-      ready=$(k -n neha-system get pods -l app.kubernetes.io/name=neha-space -o json \
-        | python3 -c 'import json,sys
-data = json.load(sys.stdin)
-print(any(
-    p["status"].get("podIP") == sys.argv[1]
-    and any(c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", []))
-    for p in data["items"]
-))' "$new_ip")
-      if [[ "$ready" == True ]]; then
-        rto_ms=$(( $(date +%s%3N) - kill_at ))
-        break
-      fi
+  drain_owner_node "$target_node" "$target_space" "$target_owner" "$target_pod" ""
+  # When Home and Quiet sit on different worker nodes, drain Home's owner node
+  # next (after restoring all replicas so the Space PDB allows eviction) so
+  # both handover gates are verified in every run.
+  if [[ "$home_node" != "$target_node" ]]; then
+    home_owner_after=$(current_owner "$space_id")
+    if [[ "$home_owner_after" == "$home_owner" ]]; then
+      home_pod=$(pod_for_owner "$space_id" "$home_owner_after")
+      home_node=$(k -n neha-system get pod "$home_pod" -o jsonpath='{.spec.nodeName}')
+      drain_owner_node "$home_node" "$space_id" "$home_owner_after" "$home_pod" "-home"
     fi
-    sleep 0.1
-  done
-  if [[ -z "$rto_ms" ]]; then
-    echo "No Ready replacement Owner: old=$target_owner new=${new_owner:-none}" >&2
-    exit 1
   fi
-  printf 'target_space=%s\nold_owner=%s\nnew_owner=%s\nnew_addr=%s\nhome_node=%s\ndrained_node=%s\nrto_ms=%s\n' \
-    "$target_space" "$target_owner" "$new_owner" "$new_addr" "$home_node" "$node" \
-    "$rto_ms" > "$evidence/rto.txt"
-  [[ $rto_ms -le 16000 ]]
-  k uncordon "$node" | tee -a "$evidence/drain.txt"
-  drained_node=
 }
 
 assert_worker_survived() {
@@ -3082,13 +3137,13 @@ assert_worker_survived() {
 
 assert_seamless_release_gates() {
   python3 - "$evidence/ws-client.json" "$evidence/http-sampler.json" \
-    "$run_tmp/round-windows.csv" "$handover_budget_ms" "$quiet_space" \
+    "$run_tmp/round-windows.csv" "$handover_budget_ms" \
     "$evidence/gates.json" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-ws_path, http_path, windows_path, budget, quiet_space, gates_path = sys.argv[1:]
+ws_path, http_path, windows_path, budget, gates_path = sys.argv[1:]
 budget = int(budget)
 errors = []
 
@@ -3134,6 +3189,8 @@ if ws.get("command_errors"):
     errors.append(f"command errors: {ws['command_errors'][:3]}")
 if ws.get("cursor_expired"):
     errors.append("a cursor expired during a resume")
+if ws.get("duplicate_events"):
+    errors.append(f"duplicate events: {ws['duplicate_events'][:3]}")
 if ws.get("unexpected_closes"):
     errors.append(f"unexpected closes: {ws['unexpected_closes'][:3]}")
 if ws.get("unfinished_handovers"):
@@ -3212,6 +3269,7 @@ for path in sorted(Path(gates_path).parent.glob("model-round-*.json")):
 gates = {
     "handover_budget_ms": budget,
     "handovers": handovers,
+    "duplicate_events": len(ws.get("duplicate_events") or []),
     "writer_commands": len(ws.get("writer", {}).get("ids") or []),
     "http": {
         "completed": http.get("completed"),
@@ -3228,11 +3286,7 @@ gates = {
     "rounds": windows,
     "round_handovers": round_handovers,
     "model_rounds": model_rounds,
-    "unattended_gate": (
-        "client-free Space measured in the upgrade, rollback, and drain rounds"
-        if quiet_space == "1"
-        else "unsupported: single-origin overlay serves one Space"
-    ),
+    "unattended_gate": "client-free Space measured in the upgrade, rollback, and drain rounds",
     "errors": errors,
 }
 open(gates_path, "w", encoding="utf-8").write(json.dumps(gates, indent=2) + "\n")
@@ -3252,7 +3306,7 @@ PY
 write_harness_scripts
 start_acceptance_harness
 run_protocol_probe before
-# Gate mapping (plans/seamless-release-plan.md §1):
+# Gate mapping:
 # 1. 0 user-visible errors: the WS client's protocol/command errors and the
 #    HTTP sampler's visible_errors after its own 421/502/503 retries.
 # 2. at most a 3s handover with no disconnect notice: every 1012 close to

@@ -94,10 +94,41 @@ Every Deployment signs in through its Control Plane. The identifier is email in 
 | Way | When the Control Plane offers it |
 | --- | --- |
 | Passkey | The authentication origin is secure HTTPS or a Local Space's loopback `.localhost` address |
-| Password | Every Deployment |
+| Password | Every Deployment whose Operator has not disabled password sign-in |
 | Email code | A Hosted Deployment with email delivery configured |
-| An external provider | An Admin has added one as a Plugin |
+| An external identity provider | The Deployment's Operator configured it |
 | An Authenticator code | The User has added an Authenticator |
+
+### External identity providers
+
+A Hosted Deployment MAY offer the external identity providers its Operator configured. A Local Deployment offers none, shows none, and refuses such configuration.
+
+Each configured provider has an `id`, a display name, and a kind: Google, GitHub, Microsoft, or a standard OIDC provider. The sign-in page offers one button per provider, in configured order, branded for a preset and named by its display name otherwise.
+
+A link keys on `(provider_id, subject)`, not on an email address. A subject stays the same when the provider reports a new address, so the changed address still reaches the same Account.
+
+An external address links to an existing Account only when the provider reports it verified and the Account's own address is verified. An address that matches an unverified Account MUST NOT merge into it; that User signs in another way, verifies the address, and links the provider afterward.
+
+A provider that reports no verified address MUST be refused unless its standard OIDC configuration asserts the address verified. A GitHub sign-in uses GitHub's primary verified address, including one that ends in `users.noreply.github.com`; without one it is refused.
+
+An external sign-in admits an existing Account without an Authenticator code, as a passkey does. The Authenticator still guards password sign-in, Email-code sign-in, and the changes that [Changing the sign-in email](#changing-the-sign-in-email) lists.
+
+An external sign-in creates an Account only in `open` registration mode, with a valid Account or Space invitation, or through a provider whose configuration allows sign-up. The new Account starts without a password, with its address verified, and joins as [Registration and admission](#registration-and-admission) states.
+
+A provider MAY limit sign-in and sign-up to a list of email domains. An address outside that list is refused.
+
+An Operator MAY turn off password sign-in. Every password flow then answers `403 password_login_disabled`: sign-in, registration, reset, and change.
+
+A Deployment that turns password sign-in off MUST configure at least one external identity provider. Setup still creates its first Operator Account, and external providers, a passkey, and device sign-in stay available.
+
+A User MAY link and unlink an external identity from the Account security page. Unlinking MUST leave the Account at least one usable sign-in method:
+
+- a password
+- a passkey
+- another external identity
+- a verified address on a Deployment that delivers email
+
+An unlink that would leave none MUST be answered with `400 last_sign_in_method`. A way in counts only when the Deployment would offer it. A stored password with password sign-in off, a link to a provider removed from `[auth]`, and an Email code for an unverified address MUST all be counted as gone.
 
 ## Registration and admission
 

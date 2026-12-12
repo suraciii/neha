@@ -22,7 +22,7 @@ Neha embeds a read-only official Plugin index with the identifier `builtin://off
 
 An Operator MAY disable the built-in index with `[plugins] builtin_index = false`. Disabling it hides the built-in entries from discovery and leaves installed Plugins unchanged.
 
-The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Excalidraw, Linear, Notion, and Sentry.
+The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Excalidraw, Fastmail, Gmail, Linear, Notion, and Sentry.
 
 A built-in Plugin receives the same preview and validation as any other Plugin.
 
@@ -73,6 +73,8 @@ Neha refreshes the credential without the person's involvement. A revoked author
 An Admin MAY configure the Space's OAuth client for a server. A Deployment Operator MAY configure one for every Space in `config.toml`.
 
 Neha uses the Space's client first, the Operator's client second, and dynamic client registration last. A server that offers none of them shows that an Admin MUST configure a client.
+
+A package MAY declare that one of its servers needs a sign-in before its tools are usable even when the anonymous handshake succeeds. Gmail's personal endpoint is such a server: Plugins shows Sign-in required until the User connects it. A public server that publishes OAuth metadata only for optional sign-in, such as Context7, stays Connected without one.
 
 The Plugins view shows the exact Redirect URI to register at the provider. A stored client secret is never shown again.
 

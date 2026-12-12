@@ -18,7 +18,9 @@ use neha::record::{
 };
 use serde_json::{Value, json};
 
+use super::authority::{require_still_administers, still_administers};
 use crate::blobs::{Blobs, BlobsError};
+use crate::error::ApiError;
 use crate::home::Home;
 use crate::identity::Account;
 use crate::mcp::{HeaderClass, header_class};
@@ -30,8 +32,6 @@ use crate::plugins::{
     planned_package_root, read_authorized_directory, read_installed_package,
     repository_source_identity, validate,
 };
-use crate::server::ApiError;
-use crate::space::authority::{require_still_administers, still_administers};
 use crate::state::State;
 
 use super::mcp::recorded_working_directory;
@@ -579,7 +579,7 @@ pub(super) async fn read_index_package(
     // index that answered a moment ago is the index an install reads.
     let (document, _) = context
         .plugin_indexes
-        .document(index, false, context.config.policy.security)
+        .document(index, false, context.config.policy.security.clone())
         .await
         .map_err(ApiError::invalid_argument)?;
     let Some(entry) = document
@@ -604,7 +604,7 @@ pub(super) async fn read_index_package(
     let bytes = crate::package_index::fetch_index_archive(
         &archive,
         &entry.sha256,
-        context.config.policy.security,
+        context.config.policy.security.clone(),
     )
     .await
     .map_err(ApiError::invalid_argument)?;
@@ -1794,6 +1794,22 @@ fn component_events(
                 data,
             ));
         }
+        // A package may declare a lazy-auth server: the handshake and tool
+        // list succeed anonymously, but every tool call needs a bearer. The
+        // declaration rides its own Presentation event so an older reader
+        // keeps the server and replays the addition unchanged.
+        let was_required = existing.is_some_and(|old| old.auth_required);
+        if server.auth_required != was_required {
+            server_drafts.push(EventDraft::new(
+                EventKind::McpServerAuthRequired,
+                Author::User(account),
+                json!({
+                    "server": id,
+                    "auth_required": server.auth_required,
+                    "scope": McpScope::Space,
+                }),
+            ));
+        }
     }
     let removed_server_ids: Vec<Id> = old_servers
         .iter()
@@ -2012,7 +2028,7 @@ pub(super) async fn plugin_browse(
         &installed,
         context.config.plugins.builtin_index,
         refresh,
-        context.config.policy.security,
+        context.config.policy.security.clone(),
     )
     .await;
     // A browse answer rides one command frame like a package page. Drop a

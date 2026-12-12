@@ -2781,7 +2781,7 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         [child]
     );
     assert!(
-        !crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&parent).unwrap()),
+        !crate::bot::run::auto_review::run_tainted_hot(&state, parent),
         "a finished child that the parent has not read taints nothing"
     );
     assert_eq!(
@@ -2831,15 +2831,8 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
     // The reply records the delivery it read, so the record rebuilds the
     // parent's taint even after the child leaves Hot on a restart.
     assert!(
-        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&parent).unwrap()),
+        crate::bot::run::auto_review::run_tainted_hot(&state, parent),
         "reading a Subagent delivery taints the parent Run"
-    );
-    assert!(
-        crate::bot::run::auto_review::run_externally_tainted(
-            &state,
-            state.runs.get(&parent).unwrap()
-        ),
-        "reading a Subagent delivery externally taints the parent Run"
     );
 
     // The finished parent's reply history is pruned; the child keeps both the
@@ -2859,7 +2852,7 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
 }
 
 #[test]
-fn run_taint_uses_recorded_calls_rather_than_answer_substrings() {
+fn space_reads_leave_a_run_clean_and_an_external_result_taints_it() {
     let owner = Id::new();
     let bot_id = Id::new();
     let (computer, chat, group) = (Id::new(), Id::new(), Id::new());
@@ -2946,12 +2939,12 @@ fn run_taint_uses_recorded_calls_rather_than_answer_substrings() {
         ))
         .unwrap();
     assert!(
-        !crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&chat_run).unwrap()),
+        !crate::bot::run::auto_review::run_tainted_hot(&state, chat_run),
         "1:1 list_memories answer text must not trigger substring taint"
     );
 
-    // Group `search_history` taints the Run on replay, without marking it
-    // externally tainted (it read only the Group's own conversation).
+    // Group `search_history` reads only the Group's own conversation. A Space
+    // is a circle of trust, so it taints nothing on replay.
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -3000,18 +2993,11 @@ fn run_taint_uses_recorded_calls_rather_than_answer_substrings() {
         ))
         .unwrap();
     assert!(
-        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&group_run).unwrap()),
-        "Group search_history taints the Run on replay"
-    );
-    assert!(
-        !crate::bot::run::auto_review::run_externally_tainted(
-            &state,
-            state.runs.get(&group_run).unwrap()
-        ),
-        "Group history read alone does not count as external tool taint"
+        !crate::bot::run::auto_review::run_tainted_hot(&state, group_run),
+        "Group search_history reads trusted Space text and taints nothing"
     );
 
-    // Group `read_history` also taints on replay without external taint.
+    // Group `read_history` reads the same trusted circle.
     let read_run = Id::new();
     state
         .apply(&acted_event(
@@ -3061,19 +3047,11 @@ fn run_taint_uses_recorded_calls_rather_than_answer_substrings() {
         ))
         .unwrap();
     assert!(
-        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&read_run).unwrap()),
-        "Group read_history taints the Run on replay"
-    );
-    assert!(
-        !crate::bot::run::auto_review::run_externally_tainted(
-            &state,
-            state.runs.get(&read_run).unwrap()
-        ),
-        "Group read_history alone is not external tool taint"
+        !crate::bot::run::auto_review::run_tainted_hot(&state, read_run),
+        "Group read_history reads trusted Space text and taints nothing"
     );
 
-    // A finished external `shell` action marks both `run_tainted` and
-    // `run_externally_tainted`.
+    // A finished external `shell` action still taints the Run.
     let action = Id::new();
     state
         .apply(&acted_event(
@@ -3107,12 +3085,8 @@ fn run_taint_uses_recorded_calls_rather_than_answer_substrings() {
         ))
         .unwrap();
     assert!(
-        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&chat_run).unwrap())
-            && crate::bot::run::auto_review::run_externally_tainted(
-                &state,
-                state.runs.get(&chat_run).unwrap()
-            ),
-        "a finished shell action marks the Run externally tainted"
+        crate::bot::run::auto_review::run_tainted_hot(&state, chat_run),
+        "a finished shell action marks the Run tainted"
     );
 }
 
@@ -3361,7 +3335,7 @@ fn a_resumed_run_rebuilds_its_taint_from_its_finished_actions() {
             .unwrap();
         seq += 2;
         assert_eq!(
-            crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&run).unwrap()),
+            crate::bot::run::auto_review::run_tainted_hot(&state, run),
             index == 1,
             "{tool}"
         );
@@ -3369,7 +3343,7 @@ fn a_resumed_run_rebuilds_its_taint_from_its_finished_actions() {
 }
 
 #[test]
-fn a_resumed_run_rebuilds_its_canvas_taint() {
+fn a_subagent_detail_refusal_is_not_external_text() {
     let (mut state, owner, bot, chat) = bot_state(1);
     let run = Id::new();
     let data = run_data(chat, bot, run);
@@ -3391,8 +3365,205 @@ fn a_resumed_run_rebuilds_its_canvas_taint() {
             5,
         ))
         .unwrap();
-    // A Canvas read in a Chat is refused, but the refusal still means the Run
-    // reached for another member's text; a restart must keep that taint.
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "detail-1",
+                    "tool": neha_loop::tools::SUBAGENT_LIST,
+                    "arguments": {"subagent": Id::new()},
+                }],
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::SubagentAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "detail-1",
+                "answer": "No such Subagent belongs to this Conversation.",
+            }),
+            7,
+        ))
+        .unwrap();
+    assert!(
+        !crate::bot::run::auto_review::run_tainted_hot(&state, run),
+        "a definite no-such-Subagent refusal carries no external text"
+    );
+}
+
+#[test]
+fn a_subagent_detail_answer_replays_its_children_taint() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let detail = |tainted: bool| {
+        serde_json::json!({
+            "subagent": Id::new().to_string(),
+            "title": "Research",
+            "status": "succeeded",
+            "run": Id::new().to_string(),
+            "started_at": null,
+            "error": null,
+            "steps": 1,
+            "plan": [],
+            "runs": 1,
+            "output": "the child found 42",
+            "tainted": tainted,
+        })
+    };
+    let legacy = serde_json::json!({
+        "subagent": Id::new().to_string(),
+        "title": "Research",
+        "status": "succeeded",
+        "run": Id::new().to_string(),
+        "started_at": null,
+        "error": null,
+        "steps": 1,
+        "plan": [],
+        "runs": 1,
+        "output": "the child found 42",
+    });
+    for (index, (answer, expected)) in
+        [(detail(false), false), (detail(true), true), (legacy, true)]
+            .into_iter()
+            .enumerate()
+    {
+        let run = Id::new();
+        let data = run_data(chat, bot, run);
+        let seq = 10 + index as i64 * 3;
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                data.clone(),
+                seq,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                data,
+                seq + 1,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [{
+                        "call": "detail-1",
+                        "tool": neha_loop::tools::SUBAGENT_LIST,
+                        "arguments": {"subagent": Id::new()},
+                    }],
+                }),
+                seq + 2,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::SubagentAnswered,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "detail-1",
+                    "answer": answer.to_string(),
+                }),
+                seq + 3,
+            ))
+            .unwrap();
+        assert_eq!(
+            crate::bot::run::auto_review::run_tainted_hot(&state, run),
+            expected,
+            "detail answer {index}"
+        );
+    }
+}
+
+#[test]
+fn an_ended_run_without_a_taint_flag_fails_closed() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let data = run_data(chat, bot, run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            data,
+            5,
+        ))
+        .unwrap();
+    // A record written before the field existed has no taint value.
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"run": run, "status": "succeeded"}),
+            6,
+        ))
+        .unwrap();
+    assert_eq!(state.runs[&run].tainted, None);
+    assert!(
+        crate::bot::run::auto_review::run_tainted_hot(&state, run),
+        "an end that cannot prove itself clean reads as tainted"
+    );
+}
+
+#[test]
+fn a_resumed_run_does_not_rebuild_canvas_taint() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let data = run_data(chat, bot, run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            data,
+            5,
+        ))
+        .unwrap();
+    // A Canvas read is trusted Space text. Even a refusal carries no external
+    // text, so a restart rebuilds no taint.
     state
         .apply(&acted_event(
             EventKind::MemoryAnswered,
@@ -3407,10 +3578,7 @@ fn a_resumed_run_rebuilds_its_canvas_taint() {
             6,
         ))
         .unwrap();
-    assert!(crate::bot::run::auto_review::run_tainted(
-        &state,
-        state.runs.get(&run).unwrap()
-    ));
+    assert!(!crate::bot::run::auto_review::run_tainted_hot(&state, run));
 }
 
 #[test]
@@ -3471,11 +3639,12 @@ fn an_mcp_catalog_load_does_not_taint_the_resumed_run() {
         ))
         .unwrap();
     assert!(
-        !crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&run).unwrap()),
+        !crate::bot::run::auto_review::run_tainted_hot(&state, run),
         "an MCP catalog answer taints nothing"
     );
 
-    // The same words in a Memory answer that is not a load do taint the Run.
+    // The same words in another Memory answer taint nothing either: reading
+    // the record is not reading external untrusted text.
     state
         .apply(&acted_event(
             EventKind::MemoryAnswered,
@@ -3491,8 +3660,8 @@ fn an_mcp_catalog_load_does_not_taint_the_resumed_run() {
         ))
         .unwrap();
     assert!(
-        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&run).unwrap()),
-        "another tool's answer still taints"
+        !crate::bot::run::auto_review::run_tainted_hot(&state, run),
+        "a Memory answer's words never taint a Run"
     );
 }
 

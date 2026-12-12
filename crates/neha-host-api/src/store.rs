@@ -111,6 +111,27 @@ fn active_status() -> String {
     "active".to_owned()
 }
 
+/// One external identity linked to an Account.
+///
+/// `(provider_id, subject)` is the pair the identity provider keeps stable, so
+/// an Account stays the same Account when the User changes their address there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostIdentity {
+    /// The link's identifier.
+    pub id: Id,
+    /// The Account it signs in.
+    pub account_id: Id,
+    /// The configured provider this identity belongs to.
+    pub provider_id: String,
+    /// The provider's stable subject for this User.
+    pub subject: String,
+    /// The address the provider reported when the link was last used.
+    pub email: Option<String>,
+    /// When the link was made.
+    pub created_at: i64,
+}
+
 /// One Account invitation, without its bearer token.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]

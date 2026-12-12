@@ -47,15 +47,11 @@ pub fn workers_disabled_from_env() -> bool {
 }
 
 /// The environment settings of a worker-backed Hosted Space.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WorkerConfig {
     supervisor_url: String,
     supervisor_token: String,
     space_id: Option<String>,
-    /// The identity the in-process manager registry uses for billing
-    /// notifications. A single-Space deployment sets it without adding a
-    /// Supervisor query parameter.
-    register_space: Option<String>,
     public_host: Option<String>,
     image: Option<String>,
     reset_lost_window: Duration,
@@ -67,6 +63,56 @@ pub struct WorkerConfig {
     compute_settle: Duration,
     /// How long a draining Worker may keep serving in-flight requests.
     compute_drain_grace: Duration,
+    /// Bounded connect-refusal retry policy across a Supervisor `Recreate` window.
+    connect_retry: ConnectRetryPolicy,
+}
+
+impl std::fmt::Debug for WorkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerConfig")
+            .field("supervisor_url", &self.supervisor_url)
+            .field("supervisor_token", &"<redacted>")
+            .field("space_id", &self.space_id)
+            .field("public_host", &self.public_host)
+            .field("image", &self.image)
+            .field("reset_lost_window", &self.reset_lost_window)
+            .field("always_on", &self.always_on)
+            .field("idle", &self.idle)
+            .field("desktops_per_user", &self.desktops_per_user)
+            .field("desktops_per_space", &self.desktops_per_space)
+            .field("compute_settle", &self.compute_settle)
+            .field("compute_drain_grace", &self.compute_drain_grace)
+            .field("connect_retry", &self.connect_retry)
+            .finish()
+    }
+}
+
+/// Bounded retry policy for Supervisor TCP connect refusals across a
+/// `Recreate` restart window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConnectRetryPolicy {
+    base: Duration,
+    max_delay: Duration,
+    budget: Duration,
+}
+
+impl ConnectRetryPolicy {
+    const fn production() -> Self {
+        Self {
+            base: CONNECT_RETRY_BASE,
+            max_delay: CONNECT_RETRY_MAX,
+            budget: CONNECT_RETRY_BUDGET,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    const fn for_test() -> Self {
+        Self {
+            base: TEST_CONNECT_RETRY_BASE,
+            max_delay: TEST_CONNECT_RETRY_MAX,
+            budget: TEST_CONNECT_RETRY_BUDGET,
+        }
+    }
 }
 
 /// How long a draining Worker may finish an Action before it is stopped.
@@ -85,6 +131,17 @@ const WAKE_HOLD: Duration = Duration::from_secs(10 * 60);
 const SUPERVISOR_ATTEMPTS: usize = 4;
 const SUPERVISOR_RETRY_BASE: Duration = Duration::from_millis(25);
 const SUPERVISOR_RETRY_MAX: Duration = Duration::from_millis(250);
+/// Backoff parameters for Supervisor TCP connect refusals across a `Recreate`
+/// restart window: 100ms, 200ms, 400ms, 800ms, 1.6s, then 2s steps up to 12s.
+const CONNECT_RETRY_BASE: Duration = Duration::from_millis(100);
+const CONNECT_RETRY_MAX: Duration = Duration::from_secs(2);
+const CONNECT_RETRY_BUDGET: Duration = Duration::from_secs(12);
+#[cfg(any(test, feature = "test-support"))]
+const TEST_CONNECT_RETRY_BASE: Duration = Duration::from_millis(10);
+#[cfg(any(test, feature = "test-support"))]
+const TEST_CONNECT_RETRY_MAX: Duration = Duration::from_millis(40);
+#[cfg(any(test, feature = "test-support"))]
+const TEST_CONNECT_RETRY_BUDGET: Duration = Duration::from_millis(150);
 /// The wait the Local Supervisor's pull contract defaults to when its
 /// `Retry-After` header is unusable.
 const DEFAULT_IMAGE_PULL_RETRY: Duration = Duration::from_secs(2);
@@ -120,60 +177,6 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 /// Desktop for minutes between manager passes.
 const IMAGE_PULL_RETRY_MAX: Duration = Duration::from_secs(30);
 
-/// The live Worker runtimes of this process, by Space.
-///
-/// A Model debit is recorded outside the Worker manager's own handles, so this
-/// Weak registry lets it wake the manager that may need to stop a Worker
-/// without owning or keeping that runtime alive.
-static RUNTIMES: std::sync::LazyLock<Mutex<HashMap<Id, Weak<WorkerRuntime>>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Wakes one Space's Worker manager because the Space's Hosted Compute
-/// eligibility may have changed (an exhausted credit, a paused policy).
-pub fn notify_demand_for_space(space_id: Id) {
-    let runtime = RUNTIMES
-        .lock()
-        .ok()
-        .and_then(|runtimes| runtimes.get(&space_id).and_then(Weak::upgrade));
-    if let Some(runtime) = runtime {
-        runtime.notify_billing_change();
-    }
-}
-
-/// Wakes one Space's Worker manager because one owner's monthly limit may have
-/// been spent by a Space-provided Model call.
-pub fn notify_owner_demand_for_space(space_id: Id, owner: Id) {
-    let runtime = RUNTIMES
-        .lock()
-        .ok()
-        .and_then(|runtimes| runtimes.get(&space_id).and_then(Weak::upgrade));
-    if let Some(runtime) = runtime {
-        runtime.notify_owner_billing_change(owner);
-    }
-}
-
-/// Registers a Worker runtime so a Model debit can wake its manager.
-///
-/// A single-Space deployment registers with its own Space identity without
-/// adding a Supervisor query parameter; a runtime with no identity at all
-/// cannot be named by a billing debit.
-fn register_runtime(runtime: &Arc<WorkerRuntime>) {
-    let Some(space_id) = runtime
-        .config
-        .register_space
-        .as_deref()
-        .or(runtime.config.space_id.as_deref())
-        .and_then(|value| value.parse::<Id>().ok())
-    else {
-        return;
-    };
-    let Ok(mut runtimes) = RUNTIMES.lock() else {
-        return;
-    };
-    runtimes.retain(|_, runtime| runtime.strong_count() > 0);
-    runtimes.insert(space_id, Arc::downgrade(runtime));
-}
-
 impl WorkerConfig {
     /// Reads the deployment's worker settings, when it has any.
     ///
@@ -187,33 +190,42 @@ impl WorkerConfig {
             return None;
         }
         let supervisor_url = supervisor_url_from_env()?;
-        let supervisor_token = std::env::var("NEHA_WORKER_SUPERVISOR_TOKEN").unwrap_or_default();
-        let always_on = std::env::var("NEHA_WORKER_ALWAYS_ON")
-            .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))
-            .unwrap_or(false);
-        let idle = std::env::var("NEHA_WORKER_IDLE_SECONDS")
-            .ok()
+        Some(Self::from_supervisor_url_lookup(supervisor_url, |name| {
+            std::env::var_os(name)
+        }))
+    }
+
+    /// Builds a [`WorkerConfig`] for an already-validated Supervisor base URL
+    /// using a caller-supplied environment lookup.
+    pub(crate) fn from_supervisor_url_lookup(
+        supervisor_url: String,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Self {
+        let env_str = |lookup: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>, name: &str| {
+            lookup(name).and_then(|value| value.into_string().ok())
+        };
+        let supervisor_token =
+            env_str(&mut lookup, "NEHA_WORKER_SUPERVISOR_TOKEN").unwrap_or_default();
+        let always_on = env_str(&mut lookup, "NEHA_WORKER_ALWAYS_ON")
+            .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
+        let idle = env_str(&mut lookup, "NEHA_WORKER_IDLE_SECONDS")
             .and_then(|value| value.parse::<u64>().ok())
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(600));
-        let desktops_per_user = std::env::var("NEHA_DESKTOPS_PER_USER")
-            .ok()
+        let desktops_per_user = env_str(&mut lookup, "NEHA_DESKTOPS_PER_USER")
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(3);
-        let desktops_per_space = std::env::var("NEHA_DESKTOPS_PER_SPACE")
-            .ok()
+        let desktops_per_space = env_str(&mut lookup, "NEHA_DESKTOPS_PER_SPACE")
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(10);
-        let image = std::env::var("NEHA_WORKER_IMAGE")
-            .ok()
+        let image = env_str(&mut lookup, "NEHA_WORKER_IMAGE")
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
 
-        Some(Self {
+        Self {
             supervisor_url,
             supervisor_token,
             space_id: None,
-            register_space: None,
             public_host: None,
             image,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
@@ -223,7 +235,8 @@ impl WorkerConfig {
             desktops_per_space,
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
-        })
+            connect_retry: ConnectRetryPolicy::production(),
+        }
     }
 
     /// Builds settings for a test Space with an explicit Supervisor.
@@ -239,7 +252,6 @@ impl WorkerConfig {
             supervisor_url: supervisor_url.into(),
             supervisor_token: supervisor_token.into(),
             space_id: None,
-            register_space: None,
             public_host: None,
             image: None,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
@@ -249,23 +261,14 @@ impl WorkerConfig {
             desktops_per_space: 10,
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
+            connect_retry: ConnectRetryPolicy::for_test(),
         }
     }
 
     /// Binds this Space's workers to one hosted Space identifier.
     #[must_use]
     pub fn with_space(mut self, space_id: impl Into<String>) -> Self {
-        let space_id = space_id.into();
-        self.space_id = Some(space_id.clone());
-        self.register_space = Some(space_id);
-        self
-    }
-
-    /// Binds this runtime to a Space identity for in-process billing
-    /// notifications without changing the Supervisor request shape.
-    #[must_use]
-    pub fn with_registration_space(mut self, space_id: impl Into<String>) -> Self {
-        self.register_space = Some(space_id.into());
+        self.space_id = Some(space_id.into());
         self
     }
 
@@ -289,6 +292,24 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_reset_lost_window(mut self, window: Duration) -> Self {
         self.reset_lost_window = window;
+        self
+    }
+
+    /// Sets the connect-refusal retry policy so tests can exercise restart
+    /// recovery in milliseconds without sleeping for the production window.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_connect_retry(
+        mut self,
+        base: Duration,
+        max_delay: Duration,
+        budget: Duration,
+    ) -> Self {
+        self.connect_retry = ConnectRetryPolicy {
+            base,
+            max_delay,
+            budget,
+        };
         self
     }
 
@@ -342,6 +363,39 @@ struct SupervisorClient {
     public_host: Option<String>,
     image: Option<String>,
     reset_lost_window: Duration,
+    connect_retry: ConnectRetryPolicy,
+}
+
+/// Transport error produced before any HTTP status arrives from the Supervisor.
+enum TransportError {
+    /// The request builder could not be cloned for retries.
+    NotCloneable,
+    /// The HTTP client returned a transport error.
+    Http(reqwest::Error),
+}
+
+/// Test-only hook forcing one `ComputerReset` command settlement to fail so
+/// tests can verify settle-before-release and recovery settlement.
+#[cfg(any(test, feature = "test-support"))]
+static FAIL_RESET_SETTLES: std::sync::LazyLock<Mutex<HashSet<Id>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Fails the next foreground `settle_command` for `command` once, for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_reset_settle_for_test(command: Id) {
+    FAIL_RESET_SETTLES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(command);
+}
+
+/// Consumes a one-shot settle-failure injection for `command`, if armed.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn take_fail_reset_settle_for_test(command: Id) -> bool {
+    FAIL_RESET_SETTLES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&command)
 }
 
 /// What one Worker create did with the image.
@@ -428,6 +482,10 @@ struct ResetTracking {
     none_since: Option<tokio::time::Instant>,
     saw_running: bool,
     foreground: bool,
+    /// Set once the Supervisor has confirmed this reset complete, so a retry
+    /// of a failed `settle_command` still settles the row even if the
+    /// Supervisor later restarts and loses its in-memory reset status.
+    confirmed_complete: bool,
 }
 
 #[derive(Debug)]
@@ -486,6 +544,7 @@ impl SupervisorClient {
             public_host: config.public_host.clone(),
             image: config.image.clone(),
             reset_lost_window: config.reset_lost_window,
+            connect_retry: config.connect_retry,
         })
     }
 
@@ -714,13 +773,14 @@ impl SupervisorClient {
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
+        let connect_deadline = tokio::time::Instant::now() + self.connect_retry.budget;
         let mut maybe_accepted = false;
         let mut delay = SUPERVISOR_RETRY_BASE;
         for attempt in 1..=SUPERVISOR_ATTEMPTS {
-            let Some(request) = request.try_clone() else {
-                return ResetPostOutcome::Unknown;
-            };
-            let response = match request.send().await {
+            let response = match self
+                .send_retrying_connect("reset", &request, connect_deadline)
+                .await
+            {
                 Ok(response) => response,
                 Err(_) => return ResetPostOutcome::Unknown,
             };
@@ -831,6 +891,7 @@ impl SupervisorClient {
             none_since: None,
             saw_running: false,
             foreground: true,
+            confirmed_complete: false,
         };
         match self.post_reset(computer, epoch).await {
             ResetPostOutcome::Accepted(target) => tracking.target = Some(target),
@@ -861,6 +922,46 @@ impl SupervisorClient {
         }
     }
 
+    /// Sends one request, retrying TCP connect refusals up to
+    /// `connect_deadline`.
+    ///
+    /// A connect refusal guarantees no bytes reached the Supervisor, so
+    /// retrying survives a Supervisor `Recreate` restart window cleanly and is
+    /// safe even for non-idempotent POSTs such as `/reset`.
+    async fn send_retrying_connect(
+        &self,
+        operation: &str,
+        request: &reqwest::RequestBuilder,
+        connect_deadline: tokio::time::Instant,
+    ) -> Result<reqwest::Response, TransportError> {
+        let mut delay = self.connect_retry.base;
+        let mut attempt: usize = 0;
+        loop {
+            attempt += 1;
+            let Some(cloned) = request.try_clone() else {
+                return Err(TransportError::NotCloneable);
+            };
+            match cloned.send().await {
+                Ok(response) => return Ok(response),
+                Err(error) if error.is_connect() => {
+                    let remaining =
+                        connect_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err(TransportError::Http(error));
+                    }
+                    tracing::debug!(
+                        operation,
+                        attempt,
+                        "the Supervisor connection was refused; retrying"
+                    );
+                    tokio::time::sleep(delay.min(remaining)).await;
+                    delay = delay.saturating_mul(2).min(self.connect_retry.max_delay);
+                }
+                Err(error) => return Err(TransportError::Http(error)),
+            }
+        }
+    }
+
     /// Sends one request, retrying only the Supervisor's bounded transient
     /// failures. A 409 or 400 is final; the caller needs its status and body
     /// to act on it.
@@ -871,31 +972,28 @@ impl SupervisorClient {
     /// first attempt and the manager asks again on its next interval.
     ///
     /// A refused connection is a transient failure too: recreating the
-    /// Supervisor process leaves a window with no endpoint, and the same
-    /// bounded backoff hides it from the caller.
+    /// Supervisor process leaves a multi-second window with no endpoint, so
+    /// connect refusals use their own capped exponential backoff budget
+    /// separate from the short HTTP `503`/`429` retry loop.
     async fn send(
         &self,
         operation: &str,
         request: reqwest::RequestBuilder,
     ) -> Result<SupervisorReply, String> {
+        let connect_deadline = tokio::time::Instant::now() + self.connect_retry.budget;
         let mut delay = SUPERVISOR_RETRY_BASE;
         for attempt in 1..=SUPERVISOR_ATTEMPTS {
-            let request = request
-                .try_clone()
-                .ok_or_else(|| "the Supervisor request cannot be retried".to_owned())?;
-            let response = match request.send().await {
+            let response = match self
+                .send_retrying_connect(operation, &request, connect_deadline)
+                .await
+            {
                 Ok(response) => response,
-                Err(error) if error.is_connect() && attempt < SUPERVISOR_ATTEMPTS => {
-                    tracing::debug!(
-                        operation,
-                        attempt,
-                        "the Supervisor connection was refused; retrying"
-                    );
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
-                    continue;
+                Err(TransportError::NotCloneable) => {
+                    return Err("the Supervisor request cannot be retried".to_owned());
                 }
-                Err(error) => return Err(supervisor_failure(operation, &error)),
+                Err(TransportError::Http(error)) => {
+                    return Err(supervisor_failure(operation, &error));
+                }
             };
             let status = response.status();
             if !matches!(
@@ -985,6 +1083,10 @@ struct DrainState {
     reason: String,
     /// The stable machine code naming that refusal.
     code: DrainCode,
+    /// Monotonic per-Computer generation. Every mark bumps it, even when the
+    /// reason and code are unchanged, so a conditional clear can tell a new
+    /// refusal from the mark it captured before admission.
+    generation: u64,
     /// When the drain stops waiting for in-flight Actions.
     deadline: Option<Instant>,
 }
@@ -1056,6 +1158,9 @@ pub(crate) struct BillingRecheck {
 
 /// The one worker runtime a Space uses: the Supervisor client, each Desktop's
 /// phase, and the manual holds that keep a Desktop awake without work.
+/// Run demand per Computer: `computer -> { run -> (acting User, holders) }`.
+type RunDemands = Mutex<HashMap<Id, HashMap<Id, (Id, usize)>>>;
+
 pub struct WorkerRuntime {
     config: WorkerConfig,
     client: SupervisorClient,
@@ -1083,12 +1188,24 @@ pub struct WorkerRuntime {
     /// Set when another resource spent the shared credit or limit, so the
     /// manager re-checks every running Computer before its next slice.
     billing_recheck_all: AtomicBool,
+    /// Active Run demand per Computer: `computer -> { run -> (acting, holders) }`.
+    ///
+    /// A Run acquires one guard when it first needs a Worker-backed Computer
+    /// and releases it when that turn ends. A short-lived auxiliary runtime
+    /// (a transfer target) may hold a second guard for the same pair, so the
+    /// count keeps the demand until the last holder drops it. This is the only
+    /// evidence that a Worker must stay up for Run work; a queued, waiting, or
+    /// purely textual Run does not appear here.
+    run_demands: RunDemands,
     /// Owners whose monthly limit a Space Model call may have reached, so the
     /// manager re-checks only their running Computers.
     billing_recheck_owners: Mutex<HashSet<Id>>,
     /// Computers whose Hosted Compute eligibility was revoked: they take no
     /// new Worker and stop the running one after its in-flight Action.
     draining: Mutex<HashMap<Id, DrainState>>,
+    /// Monotonic drain generation across clears and re-marks. A per-Computer
+    /// counter reset on removal would repeat a generation after an ABA.
+    drain_generation: std::sync::atomic::AtomicU64,
     /// Bumped on every drain-state transition, so a viewer waiting for a
     /// sleeping Computer ends at once instead of waiting out the attach limit.
     drain_changes: tokio::sync::watch::Sender<u64>,
@@ -1105,6 +1222,97 @@ pub struct WorkerRuntime {
 struct PullFailure {
     message: String,
     at: Instant,
+}
+
+/// Keeps one Run's demand for one Computer until the turn ends.
+///
+/// The guard is held by the runtime that first needed the Computer, so a
+/// multi-step turn keeps its Worker up between actions. Dropping it (the Run
+/// ended, failed, was cancelled, or entered `Waiting`) releases the demand and
+/// lets the normal idle window stop the Worker.
+pub(crate) struct RunDemandGuard {
+    runtime: Arc<WorkerRuntime>,
+    computer: Id,
+    run: Id,
+}
+
+impl Drop for RunDemandGuard {
+    fn drop(&mut self) {
+        let empty = if let Ok(mut demands) = self.runtime.run_demands.lock() {
+            let empty = match demands.get_mut(&self.computer) {
+                Some(runs) => {
+                    if let Some((_, holders)) = runs.get_mut(&self.run) {
+                        *holders = holders.saturating_sub(1);
+                        if *holders == 0 {
+                            runs.remove(&self.run);
+                        }
+                    }
+                    runs.is_empty()
+                }
+                None => true,
+            };
+            if empty {
+                demands.remove(&self.computer);
+            }
+            empty
+        } else {
+            false
+        };
+        if empty {
+            // The manager re-reads demand before it stops; waking it lets the
+            // idle transition happen promptly instead of one reconcile later.
+            self.runtime.notify_demand();
+        }
+    }
+}
+
+/// Holds a confirmed Worker reset's tracking entry until the caller settles
+/// its command row in the record.
+///
+/// Dropping the lease without calling [`Self::complete`] (on a failed
+/// `settle_command` or a cancelled command task) hands the confirmed entry to
+/// background recovery and wakes the manager so `reconcile_reset` retries
+/// settlement and releases the Computer only once the row is durable.
+pub struct WorkerResetLease<'a> {
+    runtime: &'a WorkerRuntime,
+    computer: Id,
+    op_id: Id,
+    completed: bool,
+}
+
+impl std::fmt::Debug for WorkerResetLease<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WorkerResetLease")
+            .field("computer", &self.computer)
+            .field("op_id", &self.op_id)
+            .field("completed", &self.completed)
+            .finish()
+    }
+}
+
+impl WorkerResetLease<'_> {
+    /// Forgets the reset tracking after the command row has been durably settled.
+    pub fn complete(mut self) {
+        self.completed = true;
+        self.runtime.forget_reset(self.computer, self.op_id);
+    }
+
+    /// Hands the confirmed reset to background recovery and wakes the manager.
+    pub fn handoff(mut self) {
+        self.completed = true;
+        self.runtime.handoff_reset(self.op_id);
+        self.runtime.notify_demand();
+    }
+}
+
+impl Drop for WorkerResetLease<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.runtime.handoff_reset(self.op_id);
+            self.runtime.notify_demand();
+        }
+    }
 }
 
 impl WorkerRuntime {
@@ -1133,13 +1341,14 @@ impl WorkerRuntime {
             reconcile: Mutex::new(HashSet::new()),
             demand: tokio::sync::Notify::new(),
             billing_recheck_all: AtomicBool::new(false),
+            run_demands: Mutex::new(HashMap::new()),
             billing_recheck_owners: Mutex::new(HashSet::new()),
             draining: Mutex::new(HashMap::new()),
+            drain_generation: std::sync::atomic::AtomicU64::new(0),
             drain_changes: tokio::sync::watch::channel(0).0,
             links: Mutex::new(None),
             lifecycle: Mutex::new(HashMap::new()),
         });
-        register_runtime(&runtime);
         Ok(runtime)
     }
 
@@ -1149,6 +1358,61 @@ impl WorkerRuntime {
     /// arrives before the manager waits is not lost.
     pub fn notify_demand(&self) {
         self.demand.notify_one();
+    }
+
+    /// Records one Run's demand for a Computer and wakes the manager.
+    ///
+    /// The caller holds the returned guard for the whole turn. The table is
+    /// only locked for the insert; the notification happens after the lock is
+    /// released, so no lock is held across a wake or an await.
+    pub(crate) fn acquire_run_demand(
+        self: &Arc<Self>,
+        computer: Id,
+        run: Id,
+        acting: Id,
+    ) -> RunDemandGuard {
+        if let Ok(mut demands) = self.run_demands.lock() {
+            let runs = demands.entry(computer).or_default();
+            match runs.get_mut(&run) {
+                Some((known, holders)) => {
+                    *known = acting;
+                    *holders += 1;
+                }
+                None => {
+                    runs.insert(run, (acting, 1));
+                }
+            }
+        }
+        self.notify_demand();
+        RunDemandGuard {
+            runtime: Arc::clone(self),
+            computer,
+            run,
+        }
+    }
+
+    /// Whether any Run currently needs this Computer.
+    #[must_use]
+    pub(crate) fn has_run_demand(&self, computer: Id) -> bool {
+        self.run_demands
+            .lock()
+            .map(|demands| demands.get(&computer).is_some_and(|runs| !runs.is_empty()))
+            .unwrap_or(false)
+    }
+
+    /// The User whose Run first asked for this Computer, in a stable order.
+    ///
+    /// The manager uses it for Hosted Compute admission. The smallest Run id
+    /// makes the choice deterministic when several Runs wait together.
+    #[must_use]
+    pub(crate) fn demand_acting(&self, computer: Id) -> Option<Id> {
+        self.run_demands.lock().ok().and_then(|demands| {
+            demands.get(&computer).and_then(|runs| {
+                runs.iter()
+                    .min_by_key(|(run, _)| **run)
+                    .map(|(_, (acting, _))| *acting)
+            })
+        })
     }
 
     /// Points the runtime at the Space's channel table after the server is
@@ -1310,21 +1574,26 @@ impl WorkerRuntime {
 
     /// Marks one Computer as draining with the stable code naming the refusal.
     pub fn mark_draining_with_code(&self, computer: Id, reason: &str, code: DrainCode) {
+        let generation = self
+            .drain_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .wrapping_add(1);
         let changed = {
             let Ok(mut draining) = self.draining.lock() else {
                 return;
             };
             match draining.entry(computer) {
                 Entry::Occupied(mut entry) => {
-                    let changed = entry.get().reason != reason || entry.get().code != code;
                     entry.get_mut().reason = reason.to_owned();
                     entry.get_mut().code = code;
-                    changed
+                    entry.get_mut().generation = generation;
+                    true
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(DrainState {
                         reason: reason.to_owned(),
                         code,
+                        generation,
                         deadline: Some(Instant::now() + self.config.compute_drain_grace),
                     });
                     true
@@ -1344,6 +1613,37 @@ impl WorkerRuntime {
             .lock()
             .map(|draining| draining.contains_key(&computer))
             .unwrap_or(false)
+    }
+    /// The current drain generation of one Computer, if it is draining.
+    #[must_use]
+    pub fn drain_generation(&self, computer: Id) -> Option<u64> {
+        self.draining
+            .lock()
+            .ok()
+            .and_then(|draining| draining.get(&computer).map(|state| state.generation))
+    }
+
+    /// Clears one Computer's drain only if it still has `generation`.
+    ///
+    /// The comparison and removal happen under the same lock, so a refusal
+    /// that lands after admission awaited is never erased by a stale clear.
+    pub(crate) fn clear_draining_if_generation(&self, computer: Id, generation: u64) -> bool {
+        let cleared = self.draining.lock().is_ok_and(|mut draining| {
+            if draining
+                .get(&computer)
+                .is_some_and(|state| state.generation == generation)
+            {
+                draining.remove(&computer);
+                true
+            } else {
+                false
+            }
+        });
+        if cleared {
+            self.notify_drain_change();
+            self.notify_link_change(computer);
+        }
+        cleared
     }
 
     /// The refusal that placed the Computer in draining, when it is draining.
@@ -1669,13 +1969,16 @@ impl WorkerRuntime {
     /// Clears a Worker's Workspace and waits until the Supervisor reports it
     /// complete. The Docker Supervisor answers synchronously; Kubernetes
     /// accepts the request and completes a cleanup Job in the background.
+    ///
+    /// On success, returns a [`WorkerResetLease`] keeping the tracking entry
+    /// alive until the caller settles the command row in the record.
     pub async fn reset(
         &self,
         computer: Id,
         tracker_registered: Arc<std::sync::atomic::AtomicBool>,
         command: Id,
         result: serde_json::Value,
-    ) -> Result<(), ResetError> {
+    ) -> Result<WorkerResetLease<'_>, ResetError> {
         let before = match self.client.reset_status(computer).await {
             Ok(status) => status.generation,
             Err(_) => {
@@ -1697,6 +2000,7 @@ impl WorkerRuntime {
             none_since: None,
             saw_running: false,
             foreground: true,
+            confirmed_complete: false,
         };
         {
             let mut resets = self.resets.lock().map_err(|_| {
@@ -1719,6 +2023,7 @@ impl WorkerRuntime {
             fn drop(&mut self) {
                 if !self.settled {
                     self.runtime.handoff_reset(self.op_id);
+                    self.runtime.notify_demand();
                 }
             }
         }
@@ -1738,14 +2043,30 @@ impl WorkerRuntime {
                 "the Supervisor reset request was not confirmed".to_owned(),
             )),
         };
-        self.save_reset_tracking(&tracking);
-        handoff.settled = true;
-        if matches!(&result, Err(error) if error.is_unknown()) {
-            self.handoff_reset(op_id);
-        } else {
-            self.forget_reset(computer, op_id);
+        match result {
+            Ok(()) => {
+                tracking.confirmed_complete = true;
+                self.save_reset_tracking(&tracking);
+                handoff.settled = true;
+                Ok(WorkerResetLease {
+                    runtime: self,
+                    computer,
+                    op_id,
+                    completed: false,
+                })
+            }
+            Err(error) => {
+                self.save_reset_tracking(&tracking);
+                handoff.settled = true;
+                if error.is_unknown() {
+                    self.handoff_reset(op_id);
+                    self.notify_demand();
+                } else {
+                    self.forget_reset(computer, op_id);
+                }
+                Err(error)
+            }
         }
-        result
     }
 
     fn set_reset_target(&self, op_id: Id, target: u64) {
@@ -1804,18 +2125,25 @@ impl WorkerRuntime {
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
         }
-        let outcome = match self.client.poll_reset(computer, &mut tracking).await {
-            ResetPoll::Complete => Some(Ok(())),
-            ResetPoll::Released => Some(Err(
-                "a newer reset generation replaced this operation".to_owned()
-            )),
-            ResetPoll::Failed(error) if !error.is_unknown() => {
-                Some(Err(error.message().to_owned()))
+        let outcome = if tracking.confirmed_complete {
+            Some(Ok(()))
+        } else {
+            match self.client.poll_reset(computer, &mut tracking).await {
+                ResetPoll::Complete => {
+                    tracking.confirmed_complete = true;
+                    Some(Ok(()))
+                }
+                ResetPoll::Released => Some(Err(
+                    "a newer reset generation replaced this operation".to_owned(),
+                )),
+                ResetPoll::Failed(error) if !error.is_unknown() => {
+                    Some(Err(error.message().to_owned()))
+                }
+                ResetPoll::Failed(_)
+                | ResetPoll::Invalid(_)
+                | ResetPoll::Pending
+                | ResetPoll::Unavailable => None,
             }
-            ResetPoll::Failed(_)
-            | ResetPoll::Invalid(_)
-            | ResetPoll::Pending
-            | ResetPoll::Unavailable => None,
         };
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
@@ -1854,6 +2182,9 @@ impl WorkerRuntime {
             return;
         }
         if let Ok(mut runtime) = server.runtime.lock() {
+            if outcome.is_err() {
+                runtime.mark_reset_failed(tracking.command);
+            }
             runtime.end_reset(computer);
         }
         self.forget_reset(computer, tracking.op_id);
@@ -2044,10 +2375,6 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             let code = DrainCode::for_refusal(&refusal);
                             let reason = compute_drain_reason(&refusal);
                             runtime.mark_draining_with_code(computer, &reason, code);
-                            crate::bot::run::fail_queued_runs_on_computer(
-                                &server, computer, &reason,
-                            )
-                            .await;
                         }
                     }
                     pass = Some(PassTrigger::Event);
@@ -2073,10 +2400,6 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             let code = DrainCode::for_refusal(&refusal);
                             let reason = compute_drain_reason(&refusal);
                             runtime.mark_draining_with_code(computer, &reason, code);
-                            crate::bot::run::fail_queued_runs_on_computer(
-                                &server, computer, &reason,
-                            )
-                            .await;
                             just_refused.insert(computer);
                             runtime.notify_demand();
                         }
@@ -2098,7 +2421,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             // admission will use, so a Member-triggered Run is
                             // admitted by the same rule its first step asked.
                             let Some((owner, acting)) =
-                                compute_identities(&server, computer)
+                                compute_identities(&server, &runtime, computer)
                             else {
                                 runtime.clear_draining(computer);
                                 continue;
@@ -2550,33 +2873,20 @@ impl ComputerTickOutcome {
     }
 }
 
-/// The Computer owner and the User a refused start acts for.
+/// The Computer owner and the User a start acts for.
 ///
-/// The earliest Run that waits for this Computer, or its owner when no Run
-/// does. The manager only needs the identity to ask the single billing
-/// authority; its refusal is always made privacy-safe before it is relayed.
-fn compute_identities(server: &SpaceServer, computer: Id) -> Option<(Id, Id)> {
+/// The User is the Run whose demand asked for the Worker, or the owner when a
+/// manual Wake, Watch, or `always_on` asks for it. The manager only needs the
+/// identity to ask the single billing authority; its refusal is always made
+/// privacy-safe before it is relayed.
+fn compute_identities(
+    server: &SpaceServer,
+    runtime: &WorkerRuntime,
+    computer: Id,
+) -> Option<(Id, Id)> {
     let state = server.state.read().ok()?;
     let owner = state.computers.get(&computer)?.owner;
-    let acting = state
-        .runs
-        .values()
-        .filter(|run| {
-            matches!(
-                run.status,
-                crate::state::RunStatus::Queued
-                    | crate::state::RunStatus::Running
-                    | crate::state::RunStatus::Waiting
-            )
-        })
-        .filter(|run| {
-            run.computer
-                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
-                == Some(computer)
-        })
-        .min_by_key(|run| run.seq)
-        .map_or(owner, |run| run.acting);
-    Some((owner, acting))
+    Some((owner, runtime.demand_acting(computer).unwrap_or(owner)))
 }
 
 /// Admits one Supervisor create or start through the Hosted Compute authority.
@@ -2586,10 +2896,11 @@ fn compute_identities(server: &SpaceServer, computer: Id) -> Option<(Id, Id)> {
 /// costs no database work.
 async fn compute_admission(
     server: &SpaceServer,
+    runtime: &WorkerRuntime,
     computer: Id,
 ) -> Option<crate::billing::ComputeRefusal> {
     let meter = server.compute_meter()?;
-    let (owner, acting) = compute_identities(server, computer)?;
+    let (owner, acting) = compute_identities(server, runtime, computer)?;
     meter
         .check_allowed(owner, acting)
         .await
@@ -2599,20 +2910,19 @@ async fn compute_admission(
 
 /// The privacy-safe reason one manager-initiated drain records and relays.
 ///
-/// A drain reason is not answered to the acting User: it reaches queued Run
-/// failures and `ComputerView`s that any Member sharing the Bot can read, so
-/// an owner's exact monthly amounts must never travel with it.
+/// A drain reason is not answered to the acting User: it reaches Computer
+/// tool refusals and `ComputerView`s that any Member sharing the Bot can
+/// read, so an owner's exact monthly amounts must never travel with it.
 pub(crate) fn compute_drain_reason(refusal: &crate::billing::ComputeRefusal) -> String {
     refusal.clone().privacy_safe().message()
 }
 
 /// Places one Computer in draining after a refused create or start.
 ///
-/// The queued Runs on it end now: waiting for a Worker that a paused policy or
-/// an exhausted credit will never start would strand their Chats and Board
-/// Tasks until the next restart.
-async fn refuse_compute_start(
-    server: &SpaceServer,
+/// It does not end the Runs: a textual turn keeps working, and the next
+/// Computer tool answers the reason while a paused or exhausted policy
+/// refuses the Worker.
+fn refuse_compute_start(
     runtime: &WorkerRuntime,
     computer: Id,
     refusal: crate::billing::ComputeRefusal,
@@ -2620,7 +2930,6 @@ async fn refuse_compute_start(
     let code = DrainCode::for_refusal(&refusal);
     let reason = compute_drain_reason(&refusal);
     runtime.mark_draining_with_code(computer, &reason, code);
-    crate::bot::run::fail_queued_runs_on_computer(server, computer, &reason).await;
     runtime.notify_demand();
 }
 
@@ -2669,9 +2978,6 @@ async fn drain_computer_tick(
     always_on: bool,
     now: Instant,
 ) -> ComputerTickOutcome {
-    let reason = runtime
-        .draining_reason(computer)
-        .unwrap_or_else(|| "Hosted Compute is no longer available for this Computer".to_owned());
     let pending = server.links.pending_actions(computer);
     let expired = runtime
         .drain_deadline(computer)
@@ -2697,16 +3003,31 @@ async fn drain_computer_tick(
             skipped: false,
         };
     }
+    // The Supervisor accepted a stop but the channel is still winding down.
+    // Keep the drain and wait for the link change instead of issuing /stop
+    // once per tick.
+    if stopped && server.links.online(computer) {
+        return ComputerTickOutcome {
+            computer,
+            provisioned,
+            running,
+            stopped,
+            last_active,
+            phase: Some(WorkerPhase::Asleep),
+            start_attempted: None,
+            error: None,
+            gone: false,
+            skipped: false,
+        };
+    }
     if !running && !server.links.online(computer) {
         // Nothing runs: a refused create never asked for a container, and an
         // earlier stop already put the Worker down. Without always_on a later
         // start asks admission again; with always_on the demand never goes
         // away, so the drain stays until the periodic re-check allows it
-        // instead of retrying admission every second. New Runs queued behind
-        // the drained Computer end now: no create or start will ever pick them
-        // up while the policy refuses.
-        crate::bot::run::fail_queued_runs_on_computer(server, computer, &reason).await;
-        if !always_on {
+        // instead of retrying admission every second. A queued or textual Run
+        // is not failed here: the next Computer tool answers the refusal.
+        if !always_on && !runtime.has_run_demand(computer) {
             runtime.clear_draining(computer);
         }
         return ComputerTickOutcome {
@@ -2722,16 +3043,14 @@ async fn drain_computer_tick(
             skipped: false,
         };
     }
-    // The runs behind this Worker end with it: a Running one keeps its
-    // Workspace files, and a Waiting one gets a terminal answer now instead of
-    // after the next restart.
-    crate::bot::run::fail_runs_on_computer(server, computer, &reason).await;
     match supervised(computer, "stop", runtime.stop_worker(computer)).await {
         Ok(()) => {
-            // An `always_on` Computer keeps the drain after its Worker stops:
-            // clearing it here would let the next tick retry admission every
-            // second. The periodic recovery check owns that wake instead.
-            if !always_on {
+            // Keep the drain until the channel is actually gone. A Worker
+            // can acknowledge the stop while its connection is still sending
+            // an Action; clearing now would admit that Action during the
+            // shutdown window. An `always_on` Computer keeps the drain until
+            // the periodic recovery check allows it.
+            if !always_on && !runtime.has_run_demand(computer) && !server.links.online(computer) {
                 runtime.clear_draining(computer);
             }
             ComputerTickOutcome {
@@ -2847,8 +3166,8 @@ async fn run_computer_tick(
         }
         // A refused create must not ask the Supervisor at all: the Worker
         // would be paid for from a credit or a policy that already said no.
-        if demand && let Some(refusal) = compute_admission(&server, computer).await {
-            refuse_compute_start(&server, &runtime, computer, refusal).await;
+        if demand && let Some(refusal) = compute_admission(&server, &runtime, computer).await {
+            refuse_compute_start(&runtime, computer, refusal);
             return refused_outcome(
                 &server,
                 computer,
@@ -2930,8 +3249,9 @@ async fn run_computer_tick(
         // phase to starting, so the next start always compares the container
         // with the current image and resources.
         let ensure_needed = !created_now && (reconcile_pending || !running);
-        if ensure_needed && let Some(refusal) = compute_admission(&server, computer).await {
-            refuse_compute_start(&server, &runtime, computer, refusal).await;
+        if ensure_needed && let Some(refusal) = compute_admission(&server, &runtime, computer).await
+        {
+            refuse_compute_start(&runtime, computer, refusal);
             return refused_outcome(
                 &server,
                 computer,
@@ -2998,8 +3318,8 @@ async fn run_computer_tick(
                 || last_start
                     .is_none_or(|attempt| now.duration_since(attempt) >= START_RETRY_BACKOFF)
             {
-                if let Some(refusal) = compute_admission(&server, computer).await {
-                    refuse_compute_start(&server, &runtime, computer, refusal).await;
+                if let Some(refusal) = compute_admission(&server, &runtime, computer).await {
+                    refuse_compute_start(&runtime, computer, refusal);
                     return refused_outcome(
                         &server,
                         computer,
@@ -3125,42 +3445,19 @@ pub(crate) fn workspace_path(space_id: Option<&str>, computer: Id) -> String {
     }
 }
 
-/// Whether this Computer has work or a User's screen.
+/// Whether this Computer has live Run demand or a User's screen.
 ///
-/// A run that is queued, running, or waiting keeps its Computer awake. So does
-/// a screen a client watches, and a screen a User still holds inside the
-/// reconnect grace: stopping the container would take the desktop away from a
-/// User who is still using it, and the User's reconnect would find a fresh
-/// desktop.
-fn computer_active(
-    state: &crate::state::State,
-    screens: &crate::screens::Screens,
-    computer: Id,
-) -> bool {
-    if screens
-        .watched_bots()
-        .iter()
-        .any(|(known, _)| *known == computer)
+/// A queued, waiting, or purely textual Run holds no demand. So does a screen
+/// a client watches, and a screen a User still holds inside the reconnect
+/// grace: stopping the container would take the desktop away from a User who
+/// is still using it.
+fn computer_active(screens: &crate::screens::Screens, demand: bool, computer: Id) -> bool {
+    demand
+        || screens
+            .watched_bots()
+            .iter()
+            .any(|(known, _)| *known == computer)
         || screens.held().iter().any(|(known, _)| *known == computer)
-    {
-        return true;
-    }
-    state.runs.values().any(|run| {
-        run.status.is_active()
-            && run
-                .computer
-                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
-                == Some(computer)
-    })
-        // A granted Computer keeps its Worker awake while one of the Run's
-        // actions names it, even though the Run's Home Computer is elsewhere.
-        || state.runs.values().any(|run| {
-            run.status.is_active()
-                && run
-                    .actions
-                    .iter()
-                    .any(|action| action.computer == Some(computer))
-        })
 }
 
 /// Whether this Computer has work or a User's screen right now.
@@ -3170,11 +3467,11 @@ fn computer_active(
 /// immediately before it stops, and that check keeps the Worker when the
 /// state is unreadable.
 fn active_now(server: &SpaceServer, computer: Id) -> bool {
-    server
-        .state
-        .read()
-        .map(|state| computer_active(&state, &server.screens, computer))
-        .unwrap_or(false)
+    let demand = server
+        .worker_runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.has_run_demand(computer));
+    computer_active(&server.screens, demand, computer)
 }
 
 /// Whether the record still holds this Computer.
@@ -3208,13 +3505,9 @@ fn resetting_computers(server: &SpaceServer, runtime: &WorkerRuntime) -> Vec<Id>
 /// watcher, a held screen, or a Wake can appear after the pass's snapshot.
 /// An unreadable state is not evidence of idleness, so it keeps the Worker.
 fn demanded(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
-    if runtime.held(computer) {
-        return true;
-    }
-    let Ok(state) = server.state.read() else {
-        return true;
-    };
-    computer_active(&state, &server.screens, computer)
+    runtime.always_on()
+        || runtime.held(computer)
+        || computer_active(&server.screens, runtime.has_run_demand(computer), computer)
 }
 
 /// Reads or creates the one Computer token a worker keeps.
@@ -3373,10 +3666,12 @@ mod tests {
         );
         viewers.borrow_and_update();
 
-        // A repeated refusal changes nothing a client would re-read.
+        // A repeated refusal is a new generation: a bind that awaited Billing
+        // must observe it and must not clear the mark as stale.
         runtime.mark_draining(computer, "the Hosted Compute credit is exhausted");
-        assert!(clients.try_recv().is_err());
-        assert!(!viewers.has_changed().unwrap_or(true));
+        assert_eq!(clients.try_recv(), Ok(computer));
+        assert!(viewers.has_changed().unwrap_or(false));
+        viewers.borrow_and_update();
 
         runtime.clear_draining(computer);
         assert_eq!(clients.try_recv(), Ok(computer));
@@ -3632,20 +3927,27 @@ mod tests {
         );
     }
 
-    /// A Supervisor roll recreates the process, leaving no endpoint for a few
-    /// seconds. A refused connection must take the same bounded retry as the
-    /// transient statuses instead of failing the caller's operation outright.
+    /// A Supervisor `Recreate` roll leaves no listening socket for several
+    /// seconds. Both `send` and `post_reset` must retry connect refusals across
+    /// the configured retry budget, and the production budget must span a real
+    /// restart window without slowing down tests.
     #[tokio::test]
     async fn a_refused_supervisor_connection_takes_the_transient_retry() {
+        assert!(
+            super::ConnectRetryPolicy::production().budget >= Duration::from_secs(10),
+            "production connect-retry budget must survive a Supervisor Recreate restart"
+        );
         let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = reserved.local_addr().unwrap();
         drop(reserved);
+        let budget = Duration::from_millis(80);
         let config = WorkerConfig::for_test(
             format!("http://{address}"),
             "secret",
             false,
             Duration::from_secs(1),
-        );
+        )
+        .with_connect_retry(Duration::from_millis(10), Duration::from_millis(30), budget);
         let client = SupervisorClient::new(&config).unwrap();
 
         let started = Instant::now();
@@ -3654,12 +3956,107 @@ mod tests {
             Ok(_) => panic!("a refused connection must not answer the request"),
             Err(error) => error,
         };
-
         assert!(error.contains("could not connect"), "{error}");
         assert!(
-            started.elapsed() >= Duration::from_millis(175),
-            "a refused connection must take the 25/50/100 ms retry backoff"
+            started.elapsed() >= budget,
+            "send must retry refused connections across its connect-retry budget"
         );
+
+        let post_started = Instant::now();
+        let outcome = client.post_reset(Id::new(), 1).await;
+        assert!(
+            matches!(outcome, ResetPostOutcome::Unknown),
+            "post_reset must fail closed to Unknown once connect retries exhaust: {outcome:?}"
+        );
+        assert!(
+            post_started.elapsed() >= budget,
+            "post_reset must retry refused connections across its connect-retry budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_supervisor_connection_recovers_in_send_and_post_reset() {
+        let computer = Id::new();
+        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+
+        // Bring the Supervisor up mid-retry to simulate a Recreate restart.
+        let server_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            let app = Router::new()
+                .route("/v1/workers", get(|| async { axum::http::StatusCode::OK }))
+                .route(
+                    "/v1/workers/{computer}/reset",
+                    post(|| async {
+                        (
+                            axum::http::StatusCode::ACCEPTED,
+                            Json(json!({"generation": 7})),
+                        )
+                    }),
+                );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        )
+        .with_connect_retry(
+            Duration::from_millis(10),
+            Duration::from_millis(40),
+            Duration::from_secs(2),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        let request = client.client.get(format!("{}/v1/workers", client.base));
+        let reply = client
+            .send("health", request)
+            .await
+            .expect("send must succeed once the Supervisor binds")
+            .response("health")
+            .unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::OK);
+        server_task.abort();
+
+        // Now repeat the same restart-recovery check for `post_reset`.
+        let reserved_reset = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reset_address = reserved_reset.local_addr().unwrap();
+        drop(reserved_reset);
+        let reset_server = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let listener = tokio::net::TcpListener::bind(reset_address).await.unwrap();
+            let app = Router::new().route(
+                "/v1/workers/{computer}/reset",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({"generation": 9})),
+                    )
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+        let reset_config = WorkerConfig::for_test(
+            format!("http://{reset_address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        )
+        .with_connect_retry(
+            Duration::from_millis(10),
+            Duration::from_millis(40),
+            Duration::from_secs(2),
+        );
+        let reset_client = SupervisorClient::new(&reset_config).unwrap();
+        assert!(matches!(
+            reset_client.post_reset(computer, 1).await,
+            ResetPostOutcome::Accepted(9)
+        ));
+        reset_server.abort();
     }
 
     #[tokio::test]
@@ -4467,6 +4864,7 @@ mod tests {
                     none_since: None,
                     saw_running: false,
                     foreground: false,
+                    confirmed_complete: false,
                 },
             );
             resets.insert(
@@ -4483,6 +4881,7 @@ mod tests {
                     none_since: None,
                     saw_running: false,
                     foreground: false,
+                    confirmed_complete: false,
                 },
             );
         }
@@ -5024,6 +5423,7 @@ mod tests {
             none_since: None,
             saw_running: false,
             foreground: false,
+            confirmed_complete: false,
         };
 
         assert!(matches!(
@@ -5091,6 +5491,7 @@ mod tests {
             none_since: None,
             saw_running: false,
             foreground: false,
+            confirmed_complete: false,
         };
 
         assert!(matches!(
@@ -5149,6 +5550,7 @@ mod tests {
             none_since: None,
             saw_running: false,
             foreground: false,
+            confirmed_complete: false,
         };
 
         assert!(matches!(
@@ -5195,9 +5597,9 @@ mod tests {
             let runtime = Arc::clone(&runtime);
             let registered = Arc::clone(&registered);
             tokio::spawn(async move {
-                runtime
+                let _ = runtime
                     .reset(computer, registered, Id::new(), serde_json::json!({}))
-                    .await
+                    .await;
             })
         };
         entered.notified().await;
@@ -5254,6 +5656,7 @@ mod tests {
                 none_since: None,
                 saw_running: false,
                 foreground: false,
+                confirmed_complete: false,
             },
         );
         let process = SharedRuntime::default();
@@ -5294,6 +5697,7 @@ mod tests {
                 none_since: None,
                 saw_running: true,
                 foreground: false,
+                confirmed_complete: false,
             },
         );
         let process = SharedRuntime::default();
@@ -5636,7 +6040,7 @@ mod tests {
         assert!(screens.watched_bots().is_empty(), "no viewer remains");
         assert!(state.runs.is_empty(), "no run works on the Computer");
         assert!(
-            computer_active(&state, &screens, computer),
+            computer_active(&screens, false, computer),
             "a screen held inside the grace is demand: its desktop must stay up"
         );
 
@@ -5650,9 +6054,62 @@ mod tests {
             "the grace expires"
         );
         assert!(
-            !computer_active(&state, &screens, computer),
+            !computer_active(&screens, false, computer),
             "after the grace the Computer has no demand left"
         );
+    }
+
+    #[test]
+    fn a_drain_generation_changes_on_every_mark_and_clears_atomically() {
+        let worker = WorkerRuntime::new(WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            Duration::from_secs(60),
+        ))
+        .unwrap();
+        let computer = Id::new();
+        worker.mark_draining_with_code(computer, "paused", super::DrainCode::ComputePaused);
+        let first = worker.drain_generation(computer).unwrap();
+        // The same reason marks a new refusal: a stale clear must not erase it.
+        worker.mark_draining_with_code(computer, "paused", super::DrainCode::ComputePaused);
+        let second = worker.drain_generation(computer).unwrap();
+        assert!(second > first);
+        assert!(!worker.clear_draining_if_generation(computer, first));
+        assert!(worker.is_draining(computer));
+        assert!(worker.clear_draining_if_generation(computer, second));
+        assert!(!worker.is_draining(computer));
+        // A clear followed by a re-mark must not reuse a generation: a stale
+        // clear with the pre-clear value cannot erase the new refusal.
+        worker.mark_draining_with_code(computer, "paused", super::DrainCode::ComputePaused);
+        assert!(!worker.clear_draining_if_generation(computer, second));
+        assert!(worker.is_draining(computer));
+    }
+
+    #[tokio::test]
+    async fn a_run_demand_guard_keeps_and_releases_the_computer() {
+        let worker = WorkerRuntime::new(WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            Duration::from_secs(60),
+        ))
+        .unwrap();
+        let computer = Id::new();
+        let run = Id::new();
+        let acting = Id::new();
+        assert!(!worker.has_run_demand(computer));
+        let guard = worker.acquire_run_demand(computer, run, acting);
+        assert!(worker.has_run_demand(computer));
+        assert_eq!(worker.demand_acting(computer), Some(acting));
+        // A short-lived auxiliary runtime (a transfer target) holds a second
+        // guard for the same pair; the demand survives the first drop.
+        let auxiliary = worker.acquire_run_demand(computer, run, acting);
+        drop(guard);
+        assert!(worker.has_run_demand(computer));
+        drop(auxiliary);
+        assert!(!worker.has_run_demand(computer));
+        assert_eq!(worker.demand_acting(computer), None);
     }
 
     #[tokio::test]

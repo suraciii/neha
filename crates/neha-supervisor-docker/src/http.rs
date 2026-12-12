@@ -1,28 +1,45 @@
 //! The Supervisor's HTTP contract.
 //!
-//! `/healthz` is public. Every other route requires the shared Bearer token,
-//! compared in constant time. The body and status shapes match the container
-//! Supervisor so the Space's existing client needs no branch, with one
-//! addition: `POST /v1/workers` answers `503` with `Retry-After: 1` until the
-//! desktop launcher registers the local Space's origin.
+//! `GET /healthz` is public. Every other route requires the shared Bearer
+//! token, compared in constant time, and every Worker mutating route requires
+//! `X-Neha-Epoch`; a missing or malformed epoch is a `400`, while an epoch
+//! older than the Space's recorded high-water mark is a `409`. Read-only reset
+//! status and `PUT /v1/local-space` registration need no epoch. The body and
+//! status shapes match `neha-supervisor-k8s` so the Space's client needs no
+//! branch, with one Local addition: `POST /v1/workers` answers `503` with
+//! `Retry-After: 1` until the local Space registers its origin.
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use neha::cluster::valid_identifier;
-use serde_json::{Value, json};
+use neha::cluster::{
+    CreateWorkerRequest, CreateWorkerResponse, ResetAcceptedResponse, ResetStatusResponse,
+    SpaceWorkersQuery, WorkerQuery, valid_identifier,
+};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
 use subtle::ConstantTimeEq as _;
 
 use crate::config::RuntimeMode;
 use crate::error::Error;
 use crate::supervisor::Supervisor;
 use crate::worker::CreateWorker;
+
+/// The body of `PUT /v1/local-space`.
+#[derive(Deserialize)]
+struct RegisterSpaceRequest {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+}
 
 /// State shared by the Supervisor's handlers.
 pub struct AppState {
@@ -104,36 +121,41 @@ async fn create_worker(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Error> {
-    record_epoch(&state, &headers);
-    let value = json_object(&body)?;
-    let request: neha::cluster::CreateWorkerRequest = serde_json::from_value(value)
-        .map_err(|_| Error::BadRequest("the request body is not a valid JSON object".to_owned()))?;
+    let epoch = request_epoch(&headers)?;
+    let request: CreateWorkerRequest = request_body(&body)?;
     let container = state
         .supervisor
-        .ensure_worker(CreateWorker {
-            computer: &request.computer,
-            workspace: &request.workspace,
-            space_id: request.space_id.as_deref(),
-            public_host: request.public_host.as_deref(),
-            token: &request.token,
-            image: request.image.as_deref(),
-        })
+        .ensure_worker(
+            CreateWorker {
+                computer: &request.computer,
+                workspace: &request.workspace,
+                space_id: request.space_id.as_deref(),
+                public_host: request.public_host.as_deref(),
+                token: &request.token,
+                image: request.image.as_deref(),
+            },
+            epoch,
+        )
         .await?;
-    Ok((StatusCode::CREATED, Json(json!({"container": container}))).into_response())
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateWorkerResponse { container }),
+    )
+        .into_response())
 }
 
 async fn start_worker(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(computer): Path<String>,
-    request: Request,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<StatusCode, Error> {
-    record_epoch(&state, &headers);
-    let computer = computer_id(&computer)?;
-    let space_id = space_id_query(request.uri().query())?;
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
     state
         .supervisor
-        .start_worker(&computer, space_id.as_deref())
+        .start_worker(&computer, space_id.as_deref(), epoch)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -142,14 +164,14 @@ async fn stop_worker(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(computer): Path<String>,
-    request: Request,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<StatusCode, Error> {
-    record_epoch(&state, &headers);
-    let computer = computer_id(&computer)?;
-    let space_id = space_id_query(request.uri().query())?;
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
     state
         .supervisor
-        .stop_worker(&computer, space_id.as_deref())
+        .stop_worker(&computer, space_id.as_deref(), epoch)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -158,18 +180,18 @@ async fn reset_worker(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(computer): Path<String>,
-    request: Request,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Error> {
-    record_epoch(&state, &headers);
-    let computer = computer_id(&computer)?;
-    let space_id = space_id_query(request.uri().query())?;
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
     let generation = state
         .supervisor
-        .reset_worker(&computer, space_id.as_deref())
+        .reset_worker(&computer, space_id.as_deref(), epoch)
         .await?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"generation": generation})),
+        Json(ResetAcceptedResponse { generation }),
     )
         .into_response())
 }
@@ -177,32 +199,28 @@ async fn reset_worker(
 async fn reset_status(
     State(state): State<Arc<AppState>>,
     Path(computer): Path<String>,
-    request: Request,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Error> {
-    let computer = computer_id(&computer)?;
-    let space_id = space_id_query(request.uri().query())?;
-    let (reset, generation) = state
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
+    let (state, generation) = state
         .supervisor
         .reset_status(&computer, space_id.as_deref())?;
-    Ok(Json(json!({
-        "state": reset.as_str(),
-        "generation": generation,
-    }))
-    .into_response())
+    Ok(Json(ResetStatusResponse { state, generation }).into_response())
 }
 
 async fn delete_worker(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(computer): Path<String>,
-    request: Request,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<StatusCode, Error> {
-    record_epoch(&state, &headers);
-    let computer = computer_id(&computer)?;
-    let space_id = space_id_query(request.uri().query())?;
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
     if !state
         .supervisor
-        .delete_worker(&computer, space_id.as_deref())
+        .delete_worker(&computer, space_id.as_deref(), epoch)
         .await?
     {
         return Err(Error::NotFound);
@@ -214,156 +232,84 @@ async fn delete_space_workers(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(space_id): Path<String>,
-    request: Request,
+    query: Result<Query<SpaceWorkersQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<StatusCode, Error> {
-    record_epoch(&state, &headers);
-    if !valid_identifier(&space_id) {
-        return Err(Error::BadRequest("space is not an identifier".to_owned()));
-    }
-    let keep_data = keep_data_query(request.uri().query())?;
+    let epoch = request_epoch(&headers)?;
+    let space_id = identifier(&space_id, "space_id")?;
+    let Query(query) = query.map_err(query_error)?;
+    let keep_data = query.keep_data.unwrap_or(true);
     state
         .supervisor
-        .delete_space_workers(&space_id, keep_data)
+        .delete_space_workers(&space_id, keep_data, epoch)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn register_space(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, Error> {
-    record_epoch(&state, &headers);
-    let value = json_object(&body)?;
-    let url = value
-        .get("url")
-        .and_then(Value::as_str)
+    let request: RegisterSpaceRequest = request_body(&body)?;
+    let url = request
+        .url
+        .as_deref()
         .ok_or_else(|| Error::BadRequest("url is required".to_owned()))?;
-    let host = value
-        .get("host")
-        .and_then(Value::as_str)
+    let host = request
+        .host
+        .as_deref()
         .ok_or_else(|| Error::BadRequest("host is required".to_owned()))?;
     state.supervisor.register_space(url, host)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn json_object(body: &Bytes) -> Result<Value, Error> {
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|_| Error::BadRequest("the request body is not JSON".to_owned()))?;
-    if !value.is_object() {
-        return Err(Error::BadRequest(
-            "the request body is not an object".to_owned(),
-        ));
-    }
-    Ok(value)
+fn request_epoch(headers: &HeaderMap) -> Result<u64, Error> {
+    let value = headers
+        .get(neha::cluster::EPOCH_HEADER)
+        .ok_or_else(|| Error::BadRequest("X-Neha-Epoch is required".to_owned()))?;
+    let value = value
+        .to_str()
+        .map_err(|_| Error::BadRequest("X-Neha-Epoch is not valid".to_owned()))?;
+    value
+        .parse::<u64>()
+        .map_err(|_| Error::BadRequest("X-Neha-Epoch is not a u64".to_owned()))
 }
 
-fn computer_id(value: &str) -> Result<String, Error> {
+fn request_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
+    // The protocol body is an object. Serde would also accept a positional
+    // array for a derived struct, so refuse anything else explicitly.
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| Error::BadRequest("the request body is not a valid JSON object".to_owned()))?;
+    if !value.is_object() {
+        return Err(Error::BadRequest(
+            "the request body is not a valid JSON object".to_owned(),
+        ));
+    }
+    serde_json::from_value(value)
+        .map_err(|_| Error::BadRequest("the request body is not a valid JSON object".to_owned()))
+}
+
+fn identifier(value: &str, field: &str) -> Result<String, Error> {
     if valid_identifier(value) {
         Ok(value.to_owned())
     } else {
-        Err(Error::BadRequest(
-            "computer is not an identifier".to_owned(),
-        ))
+        Err(Error::BadRequest(format!("{field} is not an identifier")))
     }
 }
 
-fn record_epoch(state: &AppState, headers: &HeaderMap) {
-    let value = headers
-        .get(neha::cluster::EPOCH_HEADER)
-        .and_then(|value| value.to_str().ok());
-    state.supervisor.record_epoch(value);
+fn worker_space_id(
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Option<String>, Error> {
+    let Query(query) = query.map_err(query_error)?;
+    query
+        .space_id
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| identifier(value, "space_id"))
+        .transpose()
 }
 
-/// Reads the first `space_id` value, ignoring a blank one as the Supervisor
-/// contract does, and refusing invalid percent-encoding or non-UTF-8 bytes.
-fn space_id_query(query: Option<&str>) -> Result<Option<String>, Error> {
-    let values = query_values(query, "space_id")?;
-    let Some(value) = values.into_iter().next() else {
-        return Ok(None);
-    };
-    if value.is_empty() {
-        return Ok(None);
-    }
-    if !valid_identifier(&value) {
-        return Err(Error::BadRequest("space is not an identifier".to_owned()));
-    }
-    Ok(Some(value))
-}
-
-/// Reads `keep_data`, which defaults to `true` and accepts one boolean value.
-fn keep_data_query(query: Option<&str>) -> Result<bool, Error> {
-    let values = query_values(query, "keep_data")?;
-    if values.is_empty() {
-        return Ok(true);
-    }
-    if values.len() != 1 || !matches!(values[0].as_str(), "true" | "false") {
-        return Err(Error::BadRequest(
-            "keep_data must be true or false".to_owned(),
-        ));
-    }
-    Ok(values[0] == "true")
-}
-
-fn query_values(query: Option<&str>, name: &str) -> Result<Vec<String>, Error> {
-    let Some(query) = query else {
-        return Ok(Vec::new());
-    };
-    let mut values = Vec::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = form_decode(key)?;
-        let value = form_decode(value)?;
-        if key == name {
-            values.push(value);
-        }
-    }
-    Ok(values)
-}
-
-fn form_decode(value: &str) -> Result<String, Error> {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'+' => {
-                decoded.push(b' ');
-                index += 1;
-            }
-            b'%' => {
-                if index + 2 >= bytes.len() {
-                    return Err(Error::BadRequest(
-                        "the query string is not valid percent-encoding".to_owned(),
-                    ));
-                }
-                let (Some(high), Some(low)) =
-                    (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-                else {
-                    return Err(Error::BadRequest(
-                        "the query string is not valid percent-encoding".to_owned(),
-                    ));
-                };
-                decoded.push((high << 4) | low);
-                index += 3;
-            }
-            byte => {
-                decoded.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8(decoded)
-        .map_err(|_| Error::BadRequest("the query string is not valid UTF-8".to_owned()))
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+fn query_error(error: axum::extract::rejection::QueryRejection) -> Error {
+    Error::BadRequest(format!("the query string is invalid: {error}"))
 }
 
 #[cfg(test)]
@@ -376,9 +322,10 @@ mod tests {
     use crate::supervisor::Settings;
     use crate::worker::{WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE};
     use axum::body::Body;
-    use axum::http::{Method, Request as HttpRequest};
+    use axum::http::{HeaderValue, Method, Request as HttpRequest};
     use futures_util::future::BoxFuture;
     use http_body_util::BodyExt as _;
+    use serde_json::Value;
     use tower::ServiceExt as _;
 
     const COMPUTER: &str = "01a22339-d491-72c4-96c4-aa076e308e2e";
@@ -532,6 +479,7 @@ mod tests {
             .method(Method::POST)
             .uri("/v1/workers")
             .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(neha::cluster::EPOCH_HEADER, "0")
             .body(create_body())
             .unwrap();
         let response = app.oneshot(create).await.unwrap();
@@ -598,6 +546,7 @@ mod tests {
                 .method(Method::POST)
                 .uri("/v1/workers")
                 .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(neha::cluster::EPOCH_HEADER, "0")
                 .body(create_body())
                 .unwrap()
         };
@@ -649,6 +598,16 @@ mod tests {
             .unwrap()
     }
 
+    fn epoch_request(method: Method, path: &str, epoch: u64) -> HttpRequest<Body> {
+        HttpRequest::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
+            .body(Body::empty())
+            .unwrap()
+    }
+
     fn create_body() -> Body {
         Body::from(
             json!({
@@ -692,7 +651,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert!(body_text(response).await.is_empty());
+        assert_eq!(
+            serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+            json!({"error": "a Supervisor Bearer token is required"})
+        );
 
         let response = app
             .clone()
@@ -748,6 +710,7 @@ mod tests {
             .method(Method::POST)
             .uri("/v1/workers")
             .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(neha::cluster::EPOCH_HEADER, "0")
             .body(Body::from(
                 json!({"computer": "nope", "workspace": "workspaces/x", "token": "t"}).to_string(),
             ))
@@ -799,8 +762,14 @@ mod tests {
     async fn invalid_requests_answer_four_hundred_with_the_contract_message() {
         let (app, _, _) = app(true);
         let bodies = [
-            ("not json".to_owned(), "the request body is not JSON"),
-            ("[]".to_owned(), "the request body is not an object"),
+            (
+                "not json".to_owned(),
+                "the request body is not a valid JSON object",
+            ),
+            (
+                "[]".to_owned(),
+                "the request body is not a valid JSON object",
+            ),
             (
                 json!({"computer": "nope", "workspace": "workspaces/x", "token": "t"}).to_string(),
                 "computer is not an identifier",
@@ -820,12 +789,30 @@ mod tests {
                 .method(Method::POST)
                 .uri("/v1/workers")
                 .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(neha::cluster::EPOCH_HEADER, "0")
                 .body(Body::from(body.clone()))
                 .unwrap();
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
             assert!(body_text(response).await.contains(message), "{body}");
         }
+
+        // PUT /v1/local-space also refuses a positional JSON array.
+        let array_register = HttpRequest::builder()
+            .method(Method::PUT)
+            .uri("/v1/local-space")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::from(
+                json!(["http://host.docker.internal:8790", "localhost:7337"]).to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(array_register).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            body_text(response)
+                .await
+                .contains("the request body is not a valid JSON object")
+        );
 
         // Every create_worker case the shared fixture marks invalid is a 400.
         let fixture: Value = serde_json::from_str(neha::cluster::SUPERVISOR_CONTRACT_FIXTURE)
@@ -842,6 +829,7 @@ mod tests {
                 .method(Method::POST)
                 .uri("/v1/workers")
                 .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(neha::cluster::EPOCH_HEADER, "0")
                 .body(Body::from(body.clone()))
                 .unwrap();
             let response = app.clone().oneshot(request).await.unwrap();
@@ -862,6 +850,7 @@ mod tests {
             .method(Method::POST)
             .uri("/v1/workers")
             .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(neha::cluster::EPOCH_HEADER, "0")
             .body(Body::from(valid["request"].to_string()))
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
@@ -881,6 +870,7 @@ mod tests {
             .method(Method::POST)
             .uri("/v1/workers")
             .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(neha::cluster::EPOCH_HEADER, "0")
             .body(create_body())
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
@@ -919,6 +909,7 @@ mod tests {
                 .method(Method::POST)
                 .uri("/v1/workers")
                 .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(neha::cluster::EPOCH_HEADER, "0")
                 .body(create_body())
                 .unwrap();
             let response = app.clone().oneshot(request).await.unwrap();
@@ -979,25 +970,49 @@ mod tests {
 
         let response = app
             .clone()
-            .oneshot(request(Method::DELETE, &format!("/v1/workers/{COMPUTER}")))
+            .oneshot(request(
+                Method::GET,
+                &format!("/v1/workers/{COMPUTER}/reset?space_id="),
+            ))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+            json!({"state": "none", "generation": 0})
+        );
 
         let response = app
             .clone()
-            .oneshot(request(
+            .oneshot(epoch_request(
+                Method::DELETE,
+                &format!("/v1/workers/{COMPUTER}"),
+                0,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+            json!({"error": "not found"})
+        );
+
+        let response = app
+            .clone()
+            .oneshot(epoch_request(
                 Method::DELETE,
                 "/v1/spaces/01a22339-d491-72c4-96c4-aa076e308e2f/workers?keep_data=",
+                0,
             ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
         let response = app
-            .oneshot(request(
+            .oneshot(epoch_request(
                 Method::DELETE,
                 "/v1/spaces/01a22339-d491-72c4-96c4-aa076e308e2f/workers?keep_data=false",
+                0,
             ))
             .await
             .unwrap();
@@ -1022,35 +1037,210 @@ mod tests {
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    #[test]
-    fn query_parsing_matches_the_supervisor_contract() {
-        assert_eq!(space_id_query(None).unwrap(), None);
-        assert_eq!(space_id_query(Some("space_id=")).unwrap(), None);
-        assert_eq!(
-            space_id_query(Some("space_id=01a22339-d491-72c4-96c4-aa076e308e2f"))
+    #[tokio::test]
+    async fn query_parsing_matches_the_supervisor_contract() {
+        let (app, _, _) = app(true);
+        let space = "01a22339-d491-72c4-96c4-aa076e308e2f";
+        // Blank `space_id=` is treated as None; a valid UUID is accepted.
+        for query in ["", "?space_id=", &format!("?space_id={space}")] {
+            let response = app
+                .clone()
+                .oneshot(request(
+                    Method::GET,
+                    &format!("/v1/workers/{COMPUTER}/reset{query}"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{query}");
+        }
+        for query in [
+            "?space_id=nope",
+            "?space_id=%ff",
+            "?space_id=%2",
+            "?space_id=%zz",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request(
+                    Method::GET,
+                    &format!("/v1/workers/{COMPUTER}/reset{query}"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        }
+        for query in ["", "?keep_data=true", "?keep_data=false"] {
+            let response = app
+                .clone()
+                .oneshot(epoch_request(
+                    Method::DELETE,
+                    &format!("/v1/spaces/{space}/workers{query}"),
+                    0,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT, "{query}");
+        }
+        for query in [
+            "?keep_data=",
+            "?keep_data=true&keep_data=false",
+            "?keep_data=1",
+            "?keep_data=%ff",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(epoch_request(
+                    Method::DELETE,
+                    &format!("/v1/spaces/{space}/workers{query}"),
+                    0,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_mutations_require_valid_epoch_and_enforce_it_per_space() {
+        let (app, supervisor, docker) = app(true);
+        let space_a = "01a22339-d491-72c4-96c4-aa076e308e2f";
+        let space_b = "01a22339-d491-72c4-96c4-aa076e308e31";
+        let computer_b = "01a22339-d491-72c4-96c4-aa076e308e32";
+
+        // Every Worker mutation route requires X-Neha-Epoch.
+        for (method, path, body) in [
+            (Method::POST, "/v1/workers".to_owned(), create_body()),
+            (
+                Method::POST,
+                format!("/v1/workers/{COMPUTER}/start"),
+                Body::empty(),
+            ),
+            (
+                Method::POST,
+                format!("/v1/workers/{COMPUTER}/stop"),
+                Body::empty(),
+            ),
+            (
+                Method::POST,
+                format!("/v1/workers/{COMPUTER}/reset"),
+                Body::empty(),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/workers/{COMPUTER}"),
+                Body::empty(),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/spaces/{space_a}/workers"),
+                Body::empty(),
+            ),
+        ] {
+            let req = HttpRequest::builder()
+                .method(method.clone())
+                .uri(&path)
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(body)
+                .unwrap();
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{method} {path} without X-Neha-Epoch must return 400"
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+                json!({"error": "X-Neha-Epoch is required"})
+            );
+        }
+
+        // Malformed X-Neha-Epoch values return 400 with the matching messages.
+        for (raw, expected) in [
+            (
+                HeaderValue::from_bytes(b"\xff").unwrap(),
+                "X-Neha-Epoch is not valid",
+            ),
+            (HeaderValue::from_static("abc"), "X-Neha-Epoch is not a u64"),
+            (HeaderValue::from_static("-1"), "X-Neha-Epoch is not a u64"),
+        ] {
+            let req = HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/v1/workers")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(neha::cluster::EPOCH_HEADER, raw)
+                .body(create_body())
+                .unwrap();
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+                json!({"error": expected})
+            );
+        }
+
+        // Space A advances to epoch 5.
+        let create_for = |computer: &str, space_id: &str, epoch: u64| {
+            HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/v1/workers")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
+                .body(Body::from(
+                    json!({
+                        "computer": computer,
+                        "workspace": format!("spaces/{space_id}/workspaces/{computer}"),
+                        "space_id": space_id,
+                        "token": "computer-token",
+                    })
+                    .to_string(),
+                ))
                 .unwrap()
-                .as_deref(),
-            Some("01a22339-d491-72c4-96c4-aa076e308e2f")
-        );
-        assert!(space_id_query(Some("space_id=nope")).is_err());
-        assert!(keep_data_query(None).unwrap());
-        assert!(keep_data_query(Some("keep_data=true")).unwrap());
-        assert!(!keep_data_query(Some("keep_data=false")).unwrap());
-        assert!(keep_data_query(Some("keep_data=")).is_err());
-        assert!(keep_data_query(Some("keep_data=true&keep_data=false")).is_err());
-        assert!(keep_data_query(Some("keep_data=1")).is_err());
+        };
+        let response = app
+            .clone()
+            .oneshot(create_for(COMPUTER, space_a, 5))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(supervisor.last_epoch(), 5);
+
+        // Stale epoch 4 for Space A is rejected with 409 before hitting Docker.
+        let calls_before = docker.calls.lock().unwrap().len();
+        let stale = app
+            .clone()
+            .oneshot(epoch_request(
+                Method::DELETE,
+                &format!("/v1/spaces/{space_a}/workers"),
+                4,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
         assert_eq!(
-            query_values(Some("a=1&b=two+words&c=%41"), "b").unwrap(),
-            vec!["two words".to_owned()]
+            serde_json::from_str::<Value>(&body_text(stale).await).unwrap(),
+            json!({"error": "epoch 4 is older than the recorded epoch 5"})
         );
-        assert_eq!(
-            query_values(Some("a=1&b=two+words&c=%41"), "c").unwrap(),
-            vec!["A".to_owned()]
-        );
-        assert!(space_id_query(Some("space_id=%ff")).is_err());
-        assert!(space_id_query(Some("space_id=%2")).is_err());
-        assert!(space_id_query(Some("space_id=%zz")).is_err());
-        assert!(keep_data_query(Some("keep_data=%ff")).is_err());
+        assert_eq!(docker.calls.lock().unwrap().len(), calls_before);
+
+        // Independent Space B succeeds at epoch 1 despite Space A being at 5.
+        let response = app
+            .clone()
+            .oneshot(create_for(computer_b, space_b, 1))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(supervisor.last_epoch(), 5);
+
+        // Space B now rejects stale epoch 0 against its own high-water mark.
+        let stale_b = app
+            .oneshot(epoch_request(
+                Method::DELETE,
+                &format!("/v1/spaces/{space_b}/workers"),
+                0,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(stale_b.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -1086,7 +1276,10 @@ mod tests {
                 StatusCode::UNAUTHORIZED,
                 "{method} {path} must require auth before routing"
             );
-            assert!(body_text(response).await.is_empty());
+            assert_eq!(
+                serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+                json!({"error": "a Supervisor Bearer token is required"})
+            );
         }
     }
 
@@ -1130,11 +1323,12 @@ mod tests {
                 format!("/v1/spaces/{}/workers", space.to_uppercase()),
             ),
         ] {
-            let response = app
-                .clone()
-                .oneshot(request(method.clone(), &path))
-                .await
-                .unwrap();
+            let req = if method == Method::GET {
+                request(method.clone(), &path)
+            } else {
+                epoch_request(method.clone(), &path, 0)
+            };
+            let response = app.clone().oneshot(req).await.unwrap();
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_REQUEST,
@@ -1208,6 +1402,7 @@ mod tests {
             .method(Method::POST)
             .uri("/v1/workers")
             .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(neha::cluster::EPOCH_HEADER, "0")
             .body(create_body())
             .unwrap();
         let response = app.clone().oneshot(create).await.unwrap();
@@ -1220,6 +1415,7 @@ mod tests {
                 .method(Method::POST)
                 .uri(format!("/v1/workers/{COMPUTER}/reset"))
                 .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(neha::cluster::EPOCH_HEADER, "0")
                 .body(body)
                 .unwrap();
             let response = app.clone().oneshot(reset).await.unwrap();
@@ -1237,9 +1433,10 @@ mod tests {
         std::fs::write(space_ws.join("sentinel.txt"), "keep").unwrap();
         let response = app
             .clone()
-            .oneshot(request(
+            .oneshot(epoch_request(
                 Method::DELETE,
                 &format!("/v1/spaces/{space}/workers"),
+                0,
             ))
             .await
             .unwrap();

@@ -4,9 +4,13 @@
 //! This crate carries only zero-I/O data shapes shared between the Space
 //! server, clients, and the TypeScript wire generator (`neha-wire`).
 
+pub mod bootstrap;
 pub mod catalog;
+pub mod channel;
 pub mod directory;
 pub mod identity;
 pub mod plugins;
 pub mod responses;
 pub mod state;
+
+pub use bootstrap::SpaceBootstrap;

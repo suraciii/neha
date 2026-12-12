@@ -4,6 +4,8 @@ import {
   createSignal,
   createStore,
   Errored,
+  Loading,
+  lazy,
   onCleanup,
   onSettled,
   Show,
@@ -34,7 +36,6 @@ import {
   RunDetailsView,
   WorkspaceFailure,
 } from "@/pages/chat";
-import HostApp from "@/pages/hosting";
 import { LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
 import {
@@ -56,12 +57,13 @@ import {
   type Computer,
   computerOffersScreen,
   type DeploymentConfig,
+  deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
   type InFlightMode,
   type ProviderPreviewResult,
   type ProviderProtocol,
   type ProviderTestResult,
-  type SpaceSettings,
+  type SpaceBootstrap,
   type TaskView,
   type ThinkingLevel,
 } from "@/shared/api";
@@ -69,10 +71,12 @@ import {
   ConnectView,
   fragmentToken,
   LoginView,
+  normalizeDeviceCode,
   ResetView,
   returnToFromLocation,
   SetupView,
   SpaceInviteView,
+  safeReturnTo,
 } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -86,6 +90,8 @@ import {
 } from "@/shared/lib/pwa";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { TerminalApprovalPage } from "@/shared/terminal";
+
+const HostApp = lazy(() => import("@/pages/hosting"));
 
 // A failed surface must not take the shell with it: the roster and the rest of
 // the client stay mounted while the main area offers Retry and Close. Retry
@@ -312,6 +318,10 @@ export default function App() {
   // dialog; a signed-out page ignores the request.
   const [phoneConnectRequested, setPhoneConnectRequested] = createSignal(false);
   const [phoneConnectAutoOpen, setPhoneConnectAutoOpen] = createSignal(false);
+  // A Provider link finishes on the Account page. A SingleOrigin Space keeps
+  // Account security in Settings, so the entry holds the callback's values
+  // until the workspace knows who is signed in, then opens that pane.
+  const [accountCallbackRequested, setAccountCallbackRequested] = createSignal(false);
   const [pendingDeleteBot, setPendingDeleteBot] = createSignal<Bot | null>(null);
   // The Hosted Space this browser serves: the directory's name and the
   // deployment root it belongs to. The roster names it and the window title
@@ -323,8 +333,8 @@ export default function App() {
   // What the deployment says about itself: whether this origin is the root or
   // one Space's subdomain, and which entry the address bar asks for.
   const [deployment, setDeployment] = createSignal<DeploymentConfig | null>(null);
-  // The root entry renders the Host pages inside this client instead of
-  // loading a second bundle: one build serves both origins.
+  // The root fallback loads the Host pages lazily on demand, keeping them out
+  // of the Space entry bundle.
   const [hostFallback, setHostFallback] = createSignal(false);
 
   // The device route owns the address bar until a decision. Reading it from the
@@ -341,6 +351,17 @@ export default function App() {
   // The connect entry is one page the server owns: the phone opens it before it
   // has a session, so the client renders it without booting the workspace.
   const atConnectRoute = () => location.pathname.replace(/\/+$/, "") === "/connect";
+
+  // The callback values a Provider link can return with. A `/account` path that
+  // carries one of them asks for the Account pane, not for the workspace.
+  function accountCallbackQuery(): string {
+    if (location.pathname.replace(/\/+$/, "") !== "/account") return "";
+    const params = new URLSearchParams(location.search);
+    const answered = ["oauth_pending", "oauth_error", "oauth_linked"].some((name) =>
+      params.has(name),
+    );
+    return answered ? location.search : "";
+  }
 
   // The pair nonce is read once per visit; a missing nonce still starts a code
   // the phone can have approved by typing it on the computer.
@@ -664,90 +685,99 @@ export default function App() {
   );
 
   // The deployment decides which entry the page shows before the Space's own
-  // session: the root of a multi-Space deployment is the Host pages, an
-  // uninitialized Space is /setup, and only a Space subdomain (or a Local
-  // Space) boots the workspace directly.
+  // session: a Space origin answers `/api/space/bootstrap` without touching
+  // `/api/host/config`, a SingleOrigin Space then loads its Control Plane
+  // config, and a multi-Space root reached via `index.html` falls through to
+  // the lazy HostApp.
   async function boot(): Promise<void> {
     session.setOffline(false);
     setReady(false);
     try {
-      let config: DeploymentConfig;
-      try {
-        config = await api.deploymentConfig();
-      } catch {
-        // The configuration is unavailable. The connect page is the phone's
-        // entry: it renders from the view's own state without opening the
-        // workspace's command socket, which would fail the same way.
-        if (atConnectRoute()) {
+      // `/connect` only exists on SingleOrigin: read Control Plane config
+      // directly in one round trip and keep the offline-Local UX intact.
+      if (atConnectRoute()) {
+        try {
+          const config = await api.deploymentConfig();
+          setDeployment(config);
+          rememberDeploymentMode(config.deployment_mode);
+          if (config.account !== null) {
+            browserLocation.replace("/");
+            return;
+          }
+          setReady(true);
+          return;
+        } catch {
+          // The configuration is unavailable. The connect page is the phone's
+          // entry: it renders from the view's own state without opening the
+          // workspace's command socket, which would fail the same way.
           setReady(true);
           return;
         }
-        // Not the deployment root. A device link must not mount the approval
-        // form before the deployment is known: probe on a throwaway socket
-        // and send a signed-in Subdomain device link to the root first.
-        if (location.pathname === "/device") {
-          const probe = new Commands();
-          let discovered = false;
+      }
+
+      let bootstrap: SpaceBootstrap | null = null;
+      try {
+        bootstrap = await api.spaceBootstrap();
+      } catch (reason) {
+        if (!(reason instanceof ApiError) || (reason.status !== 404 && reason.status !== 503)) {
+          session.setOffline(true);
+          setReady(true);
+          return;
+        }
+      }
+
+      if (bootstrap !== null && bootstrap.address_mode === "subdomain") {
+        const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
+        setDeployment(derived);
+        rememberDeploymentMode(bootstrap.deployment_mode);
+        setHostFallback(false);
+        if (location.pathname === "/device" || location.pathname === "/space-invite") {
+          browserLocation.replace(
+            `${bootstrap.root_origin.replace(/\/$/, "")}${location.pathname}${location.search}${location.hash}`,
+          );
+          return;
+        }
+        await bootSpace();
+        return;
+      }
+
+      let config: DeploymentConfig;
+      try {
+        config = await api.deploymentConfig();
+      } catch (reason) {
+        if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
+          // N-1 Subdomain Space that predates `/api/space/bootstrap` and has no
+          // `/api/host/config`: fail closed on `/device` without opening a
+          // throwaway WebSocket probe, and boot the Space on normal routes.
+          if (location.pathname === "/device") {
+            session.setOffline(true);
+            setReady(true);
+            return;
+          }
+          await bootSpace();
           try {
-            const spaceSettings = await probe.command("space_settings");
+            const spaceSettings = await commands.command("space_settings");
             const derived = deploymentFromSpaceSettings(spaceSettings, location.origin);
-            discovered = true;
-            if (derived.address_mode === "subdomain") {
-              setDeployment(derived);
-              location.replace(
-                `${derived.root_origin.replace(/\/$/, "")}/device${location.search}${location.hash}`,
+            setDeployment(derived);
+            setHostFallback(false);
+            if (derived.address_mode === "subdomain" && location.pathname === "/space-invite") {
+              browserLocation.replace(
+                `${derived.root_origin.replace(/\/$/, "")}${location.pathname}${location.search}${location.hash}`,
               );
               return;
             }
           } catch {
-            // Discovery failed. Keep the approval form unmounted: a valid
-            // Space Session could otherwise preview a code on the wrong plane.
-          } finally {
-            await probe.close().catch(() => {});
+            // Settings stay unavailable; the Space still serves its own pages.
           }
-          if (!discovered) {
-            setReady(true);
-            session.setOffline(true);
-            return;
-          }
-        }
-        // A Space subdomain boots its workspace first, then reads its
-        // settings on the same Commands connection so the hello and outdated
-        // signals belong to that connection.
-        await bootSpace();
-        try {
-          const spaceSettings = await commands.command("space_settings");
-          const derived = deploymentFromSpaceSettings(spaceSettings, location.origin);
-          setDeployment(derived);
-          setHostFallback(false);
-          if (
-            derived.address_mode === "subdomain" &&
-            (location.pathname === "/device" || location.pathname === "/space-invite")
-          ) {
-            location.replace(
-              `${derived.root_origin.replace(/\/$/, "")}${location.pathname}${location.search}${location.hash}`,
-            );
-            return;
-          }
-          if (location.pathname === "/device") setPendingDeviceCode(readDeviceRoute());
-        } catch {
-          // Settings stay unavailable; the Space still serves its own pages.
-        }
-        return;
-      }
-      setDeployment(config);
-      rememberDeploymentMode(config.deployment_mode);
-      // The phone's connect entry is its own page: a signed-in browser leaves
-      // it for the workspace, and a signed-out one renders it without booting
-      // the workspace behind the deployment.
-      if (atConnectRoute()) {
-        if (config.account !== null) {
-          browserLocation.replace("/");
           return;
         }
+        session.setOffline(true);
         setReady(true);
         return;
       }
+
+      setDeployment(config);
+      rememberDeploymentMode(config.deployment_mode);
       const atDeploymentRoot = config.root_origin.replace(/\/$/, "") === location.origin;
       if (
         atDeploymentRoot &&
@@ -765,7 +795,12 @@ export default function App() {
           location.pathname === "/admin" ||
           location.pathname === "/account")
       ) {
-        history.replaceState(null, "", "/");
+        // A link's callback returns to the Account page with the value that
+        // finishes it. The SingleOrigin entry renders Account security in
+        // Settings, so the values come along and the pane reads them.
+        const callback = accountCallbackQuery();
+        if (callback !== "") setAccountCallbackRequested(true);
+        history.replaceState(null, "", `/${callback}`);
       }
       if (!config.initialized) {
         if (location.pathname !== "/setup") history.replaceState(null, "", "/setup");
@@ -849,7 +884,8 @@ export default function App() {
         : undefined,
     (code) => {
       if (code === undefined) return;
-      const target = `/device${code === null ? "" : `?code=${encodeURIComponent(code)}`}`;
+      const normalized = code === null ? "" : normalizeDeviceCode(code);
+      const target = `/device${normalized === "" ? "" : `?code=${encodeURIComponent(normalized)}`}`;
       history.replaceState(null, "", `/login?return_to=${encodeURIComponent(target)}`);
       setPendingDeviceCode(undefined);
       setAuthMode("login");
@@ -947,6 +983,23 @@ export default function App() {
     () => [settingsOpen(), settingsSection()] as const,
     ([open, section]) => {
       if (!open || section !== "account") setPhoneConnectAutoOpen(false);
+    },
+  );
+
+  // A Provider link that finished at the IdP returns to the Account page. The
+  // callback's one-time value waits there for a same-origin request, so the
+  // entry opens Settings at Account, where the pane finishes the link and
+  // clears the address bar.
+  createEffect(
+    () => [accountCallbackRequested(), ready(), offline(), shellState.account?.id ?? null] as const,
+    ([requested, isReady, isOffline, account]) => {
+      if (!requested || !isReady || isOffline) return;
+      setAccountCallbackRequested(false);
+      if (account === null) return;
+      untrack(() => {
+        openSettings();
+        chooseSettingsSection("account");
+      });
     },
   );
 
@@ -1300,6 +1353,16 @@ export default function App() {
   // and nothing on this route may run while the workspace is the one on screen.
   // The code is read once: the page keeps the one it was opened with, and a
   // later history change is a different visit.
+  // A device sign-in that leaves for an identity provider comes back through
+  // the provider's redirect, which carries `return_to` but not the code, so the
+  // approval page writes the code into that path whenever nothing else names it.
+  function deviceLoginReturnTo(): string {
+    const known = returnToFromLocation();
+    if (known !== "") return known;
+    const code = normalizeDeviceCode(pendingDeviceCode() ?? "");
+    return code === "" ? "" : safeReturnTo(`/device?code=${encodeURIComponent(code)}`);
+  }
+
   function DeviceRoute() {
     return (
       <Show
@@ -1308,7 +1371,7 @@ export default function App() {
           <LoginView
             config={deployment()}
             deviceCode={untrack(() => pendingDeviceCode() ?? null)}
-            returnTo={returnToFromLocation()}
+            returnTo={deviceLoginReturnTo()}
             onAuthed={afterAuthed}
           />
         }
@@ -1582,6 +1645,11 @@ export default function App() {
                                 onManageBots={(on) => setManageBots(on)}
                                 onResponseMode={(mode) => setResponseMode(mode)}
                                 onManagePlugins={() => openPluginsTab("added")}
+                                onOpenChannels={() => {
+                                  openSettings();
+                                  chooseSettingsSection("channels");
+                                }}
+                                settingsOpen={settingsOpen()}
                                 onRequestDelete={() => {
                                   const bot = chatState.pageBot;
                                   if (bot) requestDelete(bot);
@@ -1844,7 +1912,9 @@ export default function App() {
 
   return (
     <Show when={hostFallback()} fallback={<SpaceClient />}>
-      <HostApp />
+      <Loading fallback={<Boot />}>
+        <HostApp />
+      </Loading>
     </Show>
   );
 }

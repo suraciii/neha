@@ -15,6 +15,7 @@ import type {
   BotAccess,
   BotPicture,
   CatalogVendor,
+  ChannelSummary,
   ChatStatus,
   Commands,
   Computer,
@@ -32,6 +33,7 @@ import type {
   ThinkingLevel,
   User,
 } from "@/shared/api";
+import { api } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
 import BotAvatar, { botColour, botShape, botValue } from "@/shared/ui/BotAvatar";
@@ -84,6 +86,19 @@ const ACCESS_CHOICES: readonly { value: BotAccess["kind"]; label: MessageKey }[]
   { value: "named", label: "bot.access.named" },
 ];
 
+function channelStateLabel(status: ChannelSummary["status"]): string {
+  switch (status) {
+    case "reauth_required":
+      return t("settings.channels.state.reauth");
+    case "paused":
+      return t("settings.channels.state.paused");
+    case "disabled":
+      return t("settings.channels.state.disabled");
+    default:
+      return t("bot.info.channel.connected");
+  }
+}
+
 interface BotPanelProps {
   account: Account;
   // The command transport and the record counters the Library reads through.
@@ -132,6 +147,11 @@ interface BotPanelProps {
   onManagePlugins: () => void;
   onRequestDelete: () => void;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
+  // True while Settings covers the Chat; closing it re-reads the channel row.
+  settingsOpen?: boolean;
+  // Opens Settings → Personal → Channels when this Bot is the WeChat
+  // connection's target. Absent where the shell has no Settings route.
+  onOpenChannels?: () => void;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
   // Read-only grants: the folder is readable by the Bot's shell but never
@@ -188,6 +208,47 @@ export default function BotPanel(props: BotPanelProps) {
   const [pendingPrimary, setPendingPrimary] = createSignal(false);
   const [pendingManage, setPendingManage] = createSignal<boolean | null>(null);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
+  // Whether the WeChat channel posts to this Bot. A quiet read follows the Info
+  // tab, which is the only place the row shows.
+  const [channelState, setChannelState] = createSignal<ChannelSummary | null>(null);
+  let channelCheck = 0;
+  onCleanup(() => {
+    channelCheck += 1;
+  });
+  createEffect(
+    () => ({ tab: tab(), bot: props.bot?.id, settingsOpen: props.settingsOpen === true }),
+    ({ tab: shown, bot, settingsOpen }) => {
+      channelCheck += 1;
+      const check = channelCheck;
+      // The row needs the shell's route to Settings; a panel mounted without
+      // that route shows no dead link and asks the Space for nothing.
+      if (
+        shown !== "info" ||
+        settingsOpen ||
+        bot === undefined ||
+        !untrack(() => props.onOpenChannels)
+      ) {
+        setChannelState(null);
+        return;
+      }
+      void api
+        .channels()
+        .then((answer) => {
+          if (check !== channelCheck) return;
+          setChannelState(
+            answer.enabled
+              ? (answer.channels.find(
+                  (channel) =>
+                    channel.connected && channel.kind === "weixin" && channel.target_bot_id === bot,
+                ) ?? null)
+              : null,
+          );
+        })
+        .catch(() => {
+          if (check === channelCheck) setChannelState(null);
+        });
+    },
+  );
   const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
   const botNotifications = createNotificationMuteToggle({
     muted: () => props.bot !== null && props.notificationMuted({ kind: "bot", bot: props.bot.id }),
@@ -883,6 +944,20 @@ export default function BotPanel(props: BotPanelProps) {
                     <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
                       <span>{ownerName()}</span>
                     </Row>
+                    <Show when={channelState()}>
+                      {(channel) => (
+                        <Row label={t("bot.info.channel")}>
+                          <span>{channelStateLabel(channel().status)}</span>
+                          <button
+                            class="link-btn"
+                            type="button"
+                            onClick={() => props.onOpenChannels?.()}
+                          >
+                            {t("bot.info.channel.open")}
+                          </button>
+                        </Row>
+                      )}
+                    </Show>
                     <Show when={isOwner()}>
                       <Row label={t("bot.primary.label")} note={t("bot.primary.note")}>
                         <Show

@@ -118,9 +118,9 @@ A structured entry joins the name and the field: an entry named `prod-bastion` w
 
 A multiline secret value, such as a private key, is written to a private file in the action's sandbox. On Linux and macOS the file is readable only by its owner, with mode 0600. Its variable ends in `_FILE` and holds the file path: `prod-bastion` with a `private_key` field reaches the action as `PROD_BASTION_PRIVATE_KEY_FILE`. The file is removed when the action ends.
 
-The Space puts the values in the environment of every action of a run, when the User the Bot acts for owns the entry and the entry lists that Bot. Commands, file tools, and skill scripts all get them, on a Local Computer and a Hosted Computer.
+The Space puts the values in the environment of a run's shell and skill-script actions, when the User the Bot acts for owns the entry and the entry lists that Bot. Delivery covers those actions on a Local Computer and a Hosted Computer, and the file tools receive no Vault value.
 
-Saving an entry, or granting, changing, or replacing it, is your approval for delivery: the Space puts the values in the environment of every action that may use the entry, with no separate card for each use.
+Saving an entry, or granting, changing, or replacing it, is your approval for delivery: each later shell and skill-script action that may use the entry gets the values, with no separate card for each use.
 
 Neha refuses a name whose variable would replace the environment the Space sets, such as `PATH` or a name starting with `NEHA_`. [Vault design](../specs/vault/design.md#names-and-limits) lists the reserved names.
 
@@ -181,6 +181,8 @@ target/debug/neha vault set prod-bastion \
   --secret-file private_key="$HOME/.ssh/id_ed25519"
 ```
 
+The `ssh` schema defaults `port` to 22, so the entry records `22` without `--field port`.
+
 A database or login entry uses the same flags:
 
 ```bash
@@ -214,7 +216,7 @@ target/debug/neha vault set acme-custom \
   --field region=eu-west --secret-file token=/run/secrets/acme-token
 ```
 
-Without `--all-bots` or `--bot`, the entry is offered to every Bot that acts for you. `--all-bots` states that explicitly, and a repeated `--bot <id>` offers the entry to those Bots only:
+By default the entry is offered to every Bot that acts for you. `--all-bots` states that explicitly, and a repeated `--bot <id>` offers the entry to those Bots only:
 
 ```bash
 target/debug/neha vault set weather-api-key \
@@ -222,7 +224,15 @@ target/debug/neha vault set weather-api-key \
   --bot "$BOT_ID"
 ```
 
-A secret value never comes from an argument. A single-value entry reads `NEHA_VAULT_VALUE`, and every secret field reads a `--secret-file` or a hidden prompt. The command prints no secret value.
+`--no-bots` saves the entry with no Bot, so it stays paused until you grant it to one. It cannot be combined with `--all-bots` or `--bot`:
+
+```bash
+target/debug/neha vault set archive-key \
+  --label "Archive key" --hint "Use to read the archive" \
+  --no-bots
+```
+
+A secret value never comes from an argument. A single-value entry reads `NEHA_VAULT_VALUE`, and every secret field reads a `--secret-file` or a prompt. The CLI asks for a single-line secret at a prompt that hides it, and for a multiline secret it asks for a visible file path and reads the value from that file. `--secret-file` remains the scripted path. The command prints no secret value.
 
 The legacy form `neha vault set secret <name>` saves the same single-value entry.
 
@@ -262,7 +272,7 @@ A grant for one Run stays in the Chat's Credential request Card and ends with th
 target/debug/neha vault list
 ```
 
-The command prints one row per entry: its id, label, template, name, hint, the Bots that may use it, its readable values, the environment variables that carry its secret values, and when a Bot last used it. An entry the Space cannot read is marked `needs attention`.
+The command prints one row per entry: its id, label, template, name, hint, the Bots that may use it, its readable values, the environment variables that carry its secret values, and when a Bot last used it. It prints the Bots as `bots all`, `bots <ids>`, or `bots none`, so a paused entry reads `bots none`. An entry the Space cannot read is marked `needs attention`.
 
 A variable shown as `env` holds a secret value; a variable shown as `file_env` holds the path of a key file. The command prints no secret value.
 
@@ -291,11 +301,15 @@ The readable fields of a structured entry show under Fields; leave a field empty
 ENTRY_ID="<the entry's id>"
 target/debug/neha vault edit "$ENTRY_ID" --label "Weather API" --hint "Use to read the forecast."
 target/debug/neha vault edit "$ENTRY_ID" --field host=10.0.2.7
+target/debug/neha vault edit "$ENTRY_ID" --clear-field database
 target/debug/neha vault edit "$ENTRY_ID" --all-bots
 target/debug/neha vault edit "$ENTRY_ID" --bot "$BOT_ID"
+target/debug/neha vault edit "$ENTRY_ID" --no-bots
 ```
 
-`--all-bots` offers the entry to every Bot, and a repeated `--bot` offers it to those Bots only. Without either option, the Bots do not change. The next action of a Bot that may use the entry gets the values under the same variables. The Bot reads the new hint the next time it lists your entries.
+`--all-bots` offers the entry to every Bot, a repeated `--bot` offers it to those Bots only, and `--no-bots` pauses it with no Bot. Without any of them, the Bots do not change. The next action of a Bot that may use the entry gets the values under the same variables. The Bot reads the new hint the next time it lists your entries.
+
+`--clear-field <key>` clears an optional readable field, and the option repeats. A required, secret, or unknown field is refused, and the option combines with `--field` to change other fields.
 
 An entry with no Bot is paused rather than removed. Deleting a Bot removes it from every entry that named it.
 
@@ -318,11 +332,14 @@ ENTRY_ID="<the entry's id>"
 NEHA_VAULT_VALUE=… target/debug/neha vault replace "$ENTRY_ID"
 ```
 
-For a single-value entry, the value comes from `NEHA_VAULT_VALUE`, `--secret-file value=<path>`, or a prompt that hides it. For a structured entry, name each field you want to change with `--secret-file <field>=<path>`, or answer the hidden prompts:
+For a single-value entry, the value comes from `NEHA_VAULT_VALUE`, `--secret-file value=<path>`, or a prompt that hides it. For a structured entry, name each field you want to change with `--secret-file <field>=<path>`, or answer the prompts:
 
 ```bash
 target/debug/neha vault replace "$ENTRY_ID" --secret-file password=/run/secrets/new-password
+target/debug/neha vault replace "$ENTRY_ID" --clear-secret passphrase
 ```
+
+`--clear-secret <key>` clears an optional secret field, and the option repeats. A required, non-secret, or unknown field is refused, and the Space refuses clearing the entry's last secret. The option combines with `--secret-file` to change other fields.
 
 The command prints no secret value. Replacing a value repairs an entry marked `needs attention`.
 

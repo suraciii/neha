@@ -22,8 +22,8 @@ use super::responses::{
 use super::{
     CommandContext, CommandEnvelope, Outcome, append_with_secrets, recorded_outcome, replay_owned,
 };
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 
 /// The fixed text a sign-in's metadata read answers on failure.
 ///
@@ -417,6 +417,7 @@ mod tests {
             plugin: None,
             headers: Default::default(),
             oauth_client: None,
+            auth_required: false,
             seq: Seq::ZERO,
         }
     }

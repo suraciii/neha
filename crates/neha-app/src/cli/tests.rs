@@ -173,6 +173,7 @@ use super::{
 };
 
 use super::board::{BoardCommand, TaskCommand};
+use super::channel::{ChannelCommand, ChannelName};
 use super::chats::{
     ChatCommand, GroupCanvasCommand, GroupCommand, GroupGrantCommand, canvas_read_text,
     chat_list_row, chat_read_rows, group_read_rows, group_thread_row, space_file_name,
@@ -3617,4 +3618,81 @@ fn diagnostics_json_keeps_the_run_fields_the_text_view_does_not_print() {
     assert_eq!(value["recent_runs"][0]["started_seq"], json!("2"));
     assert_eq!(value["recent_runs"][0]["usage"]["uncached_input"], json!(3));
     assert_eq!(value["recent_runs"][0]["usage"]["reasoning"], json!(7));
+}
+
+#[test]
+fn channel_connect_parses_wechat_and_a_bot_identifier() {
+    let bot = Id::new();
+    let Top::Channel {
+        command:
+            ChannelCommand::Connect {
+                channel,
+                bot: Some(shown),
+            },
+    } = parse(&["channel", "connect", "wechat", "--bot", &bot.to_string()])
+    else {
+        panic!("expected channel connect");
+    };
+    assert_eq!(channel, ChannelName::Wechat);
+    assert_eq!(shown, bot.to_string());
+
+    // The channel's other spelling names the same channel.
+    assert!(matches!(
+        parse(&["channel", "connect", "weixin"]),
+        Top::Channel {
+            command: ChannelCommand::Connect { .. }
+        }
+    ));
+    assert!(
+        Cli::try_parse_from(["neha", "channel", "connect", "slack"]).is_err(),
+        "only wechat is available"
+    );
+}
+
+#[test]
+fn channel_set_parses_wechat_only_and_rejects_other_sync_modes() {
+    let Top::Channel {
+        command: ChannelCommand::Set { channel, sync },
+    } = parse(&["channel", "set", "wechat", "--sync", "wechat-only"])
+    else {
+        panic!("expected channel set");
+    };
+    assert_eq!(channel, "wechat");
+    assert_eq!(sync, "wechat-only");
+    assert!(
+        Cli::try_parse_from(["neha", "channel", "set", "wechat", "--sync", "queue"]).is_err(),
+        "the API accepts smart and wechat-only only"
+    );
+}
+
+#[test]
+fn channel_list_prints_json_on_request() {
+    assert!(matches!(
+        parse(&["channel", "list", "--json"]),
+        Top::Channel {
+            command: ChannelCommand::List { json: true }
+        }
+    ));
+    assert!(matches!(
+        parse(&["channel", "list"]),
+        Top::Channel {
+            command: ChannelCommand::List { json: false }
+        }
+    ));
+}
+
+#[test]
+fn channel_status_and_disconnect_default_to_wechat() {
+    assert!(matches!(
+        parse(&["channel", "status"]),
+        Top::Channel {
+            command: ChannelCommand::Status { channel }
+        } if channel == "wechat"
+    ));
+    assert!(matches!(
+        parse(&["channel", "disconnect"]),
+        Top::Channel {
+            command: ChannelCommand::Disconnect { channel }
+        } if channel == "wechat"
+    ));
 }

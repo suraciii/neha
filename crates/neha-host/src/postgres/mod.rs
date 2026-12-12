@@ -13,13 +13,13 @@ pub(crate) mod schema;
 use std::sync::Arc;
 
 use neha_space::config::{DeploymentMode, Storage};
-use neha_space::postgres::{Database, PostgresError, database_from_env_with_init};
+use neha_space::postgres::{Database, PostgresError, open_database_with_init};
 use sqlx::postgres::PgPool;
 
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 #[cfg(test)]
 pub(crate) use schema::{HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES};
-pub(crate) use schema::{host_v11_schema_present, host_v12_schema_present};
+pub(crate) use schema::{host_v12_schema_present, host_v13_schema_present};
 pub use schema::{initialize, initialize_connection};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -31,6 +31,26 @@ pub use neha_space::postgres::{control_pool_from, test_admin_pool, test_database
 pub fn host_build_schema_version() -> i64 {
     let space = neha_space::schema::build_schema_version();
     (crate::HOST_SCHEMA_VERSION - (neha_space::schema::SCHEMA_VERSION - space)).max(1)
+}
+
+/// Opens and schema-checks the Host and Space PostgreSQL database from a
+/// pre-parsed [`neha_space::DatabasePlan`], without re-reading environment
+/// variables or re-running startup validation.
+pub(crate) async fn startup_database_with_plan(
+    plan: &neha_space::DatabasePlan,
+) -> Result<Database, PostgresError> {
+    let database =
+        open_database_with_init(
+            plan,
+            |owner| async move { schema::initialize(&owner).await },
+        )
+        .await?;
+    verify_schema_versions(match &database {
+        Database::Postgres(pools) => &pools.business,
+        Database::Sqlite => return Ok(database),
+    })
+    .await?;
+    Ok(database)
 }
 
 /// Starts the PostgreSQL database after validating one Hosting request plane.
@@ -45,16 +65,9 @@ pub async fn startup_database_with_resources(
         space_resources,
     )
     .map_err(|error| PostgresError::Config(error.to_string()))?;
-    let database = database_from_env_with_init(deployment, |owner| async move {
-        schema::initialize(&owner).await
-    })
-    .await?;
-    verify_schema_versions(match &database {
-        Database::Postgres(pools) => &pools.business,
-        Database::Sqlite => return Ok(database),
-    })
-    .await?;
-    Ok(database)
+    let plan = neha_space::DatabasePlan::from_env(deployment)
+        .map_err(|error| PostgresError::Config(error.to_string()))?;
+    startup_database_with_plan(&plan).await
 }
 
 /// Reads both the Space and Host baseline versions without performing owner DDL.
@@ -72,11 +85,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     )
     .await?;
     if supported == current {
-        let v11_ready =
-            found != current - 2 || schema::host_v11_schema_present(&mut connection).await?;
-        if !v11_ready || !schema::host_v12_schema_present(&mut connection).await? {
+        let previous_ready =
+            found != current - 2 || schema::host_v12_schema_present(&mut connection).await?;
+        if !previous_ready || !schema::host_v13_schema_present(&mut connection).await? {
             return Err(PostgresError::Config(format!(
-                "host_schema schema version {found} has no Host schema 11/12 objects; run migrate-schema --expand before startup"
+                "host_schema schema version {found} has no Host schema 12/13 objects; run migrate-schema --expand before startup"
             )));
         }
     }
@@ -174,8 +187,8 @@ mod tests {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
-        neha_space::postgres::pg_query("UPDATE host_schema SET version = ?")
-            .bind(99_999)
+        sqlx::query("UPDATE host_schema SET version = $1")
+            .bind(99_999_i64)
             .execute(&*pool)
             .await
             .unwrap();
@@ -185,7 +198,7 @@ mod tests {
                 neha_space::schema::SchemaError::TooNew { found: 99_999, .. }
             ))
         ));
-        neha_space::postgres::pg_query("UPDATE host_schema SET version = ?")
+        sqlx::query("UPDATE host_schema SET version = $1")
             .bind(crate::HOST_SCHEMA_VERSION)
             .execute(&*pool)
             .await

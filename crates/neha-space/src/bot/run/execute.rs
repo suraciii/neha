@@ -26,11 +26,11 @@ use crate::commit::{append, store_error};
 use crate::computer_link::ComputerLinks;
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::resolve_message_mentions;
+use crate::error::ApiError;
 use crate::local::LocalPluginRoot;
 use crate::model::{ModelClient, SpaceModel};
 use crate::remote::RemoteRuntime;
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 use crate::server::FanoutRouter;
 use crate::ssh::{SshPool, SshRuntime, SshTarget};
 use crate::state::{
@@ -275,15 +275,10 @@ pub(crate) async fn compact_history(
     // that wrote notes leaves the notes in the record and the run with its
     // original history: the loop does not flush the same cut again.
     log.attempted.store(true, Ordering::SeqCst);
-    let externally_tainted = state.read().map_or(true, |state| {
-        state
-            .runs
-            .get(&pending.run)
-            .is_none_or(|run| super::auto_review::run_externally_tainted(&state, run))
-    });
+    let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
     // The silent turn writes notes first when the Run has not read untrusted
     // external tool output, so the summary can count on them.
-    if !externally_tainted {
+    if !tainted {
         log.write_notes(
             compactor,
             &history,
@@ -347,6 +342,9 @@ pub(crate) async fn finish_recovered_final(
     reply_usage: neha::usage::Usage,
     runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
+    // The recovered answer ends a Run whose recorder never ran in this
+    // process, so the record rebuilds the taint the end persists.
+    let tainted = super::auto_review::run_tainted(store, state, run.id).await;
     let _gate = runs.gate(run.bot).await;
     // The plan was built before the gate: a stop or a steer may have landed
     // since. The record under the gate decides which of the three it is.
@@ -418,6 +416,7 @@ pub(crate) async fn finish_recovered_final(
         message,
         usage,
         (!succeeded).then(|| "the Model returned an empty reply".to_owned()),
+        Some(tainted),
     ));
     let confirmation = serde_json::json!({
         "run": run.id,
@@ -502,6 +501,7 @@ pub(crate) async fn finish_completion(
     pending: &PendingRun,
     outcome: RunOutcome,
     runs: &RunQueue,
+    tainted: Option<bool>,
 ) -> Result<Finished, ApiError> {
     let (text, usage, succeeded) = match outcome {
         RunOutcome::Reply {
@@ -554,7 +554,8 @@ pub(crate) async fn finish_completion(
     let (text, silent) =
         settle_completion(state, pending.run, pending.allow_silent, text, succeeded)?;
     let silent = silent || pending.subagent.is_some();
-    let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
+    let (drafts, result) =
+        completion_drafts(state, pending, text, usage, succeeded, silent, tainted)?;
     let completion = append(
         store,
         Id::new(),
@@ -624,6 +625,7 @@ fn completion_drafts(
     usage: neha::usage::Usage,
     succeeded: bool,
     silent: bool,
+    tainted: Option<bool>,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = state
         .read()
@@ -659,6 +661,7 @@ fn completion_drafts(
         reply_id,
         usage,
         (!succeeded).then(|| text.clone()),
+        tainted,
     ));
     let result = json!({
         "run": pending.run,
@@ -1329,6 +1332,18 @@ pub(crate) async fn discover_server_tools(
                 .await
                 .map_err(credential_discovery_failure)?;
             let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
+            // A lazy-auth server answers the handshake and tool list
+            // anonymously but refuses every call. Read the one declaration
+            // that separates it from an optional-auth public server before
+            // exposing its tools to the model.
+            if credential.token().is_none()
+                && crate::mcp::anonymous_requires_sign_in(
+                    server,
+                    capabilities.deployment_oauth_clients(),
+                )
+            {
+                return Err(McpDiscoveryFailure::AuthRequired);
+            }
             let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
             let classify = |error: crate::mcp::McpError| match error {
                 crate::mcp::McpError::NotConnected { .. } => McpDiscoveryFailure::AuthRequired,
@@ -1891,6 +1906,9 @@ async fn finish_failed_completion(
     usage: neha::usage::Usage,
     runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
+    // The Run ends before its recorder rebuilt the live flag; the record is the
+    // one source that cannot launder a tainted Run.
+    let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
     match Box::pin(finish_completion(
         store,
         state,
@@ -1901,6 +1919,7 @@ async fn finish_failed_completion(
             succeeded: false,
         },
         runs,
+        Some(tainted),
     ))
     .await?
     {
@@ -2117,16 +2136,12 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         if log.pod_draining() {
             return Err("the Pod is draining".to_owned());
         }
-        match log.draining_refusal() {
-            // Hosted Compute may have drained this Run's Computer since the
-            // last step. The next Provider attempt would be paid for on a
-            // Worker that is going away, so the Run ends before the request.
-            Some(reason) => Err(reason),
-            None => match log.budget_exceeded() {
-                Some(budget) => Err(budget.message()),
-                None if log.is_closed() => Err("the Space is closed".to_owned()),
-                None => Ok(()),
-            },
+        // Hosted Compute draining refuses Computer tools, not the Model. A
+        // textual step keeps its run alive; the next tool answers the refusal.
+        match log.budget_exceeded() {
+            Some(budget) => Err(budget.message()),
+            None if log.is_closed() => Err("the Space is closed".to_owned()),
+            None => Ok(()),
         }
     };
     let mut space_model = SpaceModel::new(
@@ -2138,6 +2153,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         protocol,
         pending.model.thinking.clone(),
     )
+    .with_provider_scope(pending.provider.scope)
     .with_reads_images(pending.model.reads_images)
     .with_budget_guard(&budget)
     .with_cache_key(cache_key.clone());
@@ -2153,13 +2169,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     }
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
-    let tainted = super::auto_review::starting_taint(store, state, pending.run).await;
-    let externally_tainted = state.read().map_or(true, |state| {
-        state
-            .runs
-            .get(&pending.run)
-            .is_none_or(|run| super::auto_review::run_externally_tainted(&state, run))
-    });
+    let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
     let trusted_mcp_servers = std::collections::HashSet::new();
     let mut recorder = RunRecorder {
         log: log.clone(),
@@ -2176,7 +2186,6 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         trusted_mcp_servers_loaded: false,
         meter: review_meter,
         tainted,
-        externally_tainted,
         frozen_instruction: None,
         instruction_refresh: false,
     };
@@ -2303,7 +2312,16 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 succeeded: false,
             },
         };
-        match Box::pin(finish_completion(store, state, &pending, outcome, runs)).await? {
+        match Box::pin(finish_completion(
+            store,
+            state,
+            &pending,
+            outcome,
+            runs,
+            Some(recorder.tainted),
+        ))
+        .await?
+        {
             Finished::SteersPending => {
                 // The reply is a completed step now; rebuild the next request
                 // from the record, which replays the answer and leaves the
@@ -2335,14 +2353,11 @@ mod tests {
     use std::time::Duration;
 
     use neha::id::Id;
-    use neha::surface::ProviderProtocol;
     use serde_json::json;
 
     use super::PendingRun;
     use super::settle_completion;
-    use crate::config::SecurityPolicy;
-    use crate::model::{ModelClient, SpaceModel};
-    use crate::state::{HotControlState, RunStatus, RunView, SharedRuntime, SharedState, State};
+    use crate::state::{RunView, SharedRuntime, SharedState, State};
 
     fn run_view(run: Id) -> RunView {
         let mut view: RunView = serde_json::from_value(json!({
@@ -2592,71 +2607,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["mcp__docs__child"],
             "a child Run rebuilds its loader answer and not a Memory answer"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_draining_computer_stops_the_next_model_step_before_the_provider() {
-        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
-            "http://127.0.0.1:1",
-            "secret",
-            false,
-            Duration::from_secs(60),
-        ))
-        .unwrap();
-        let computer = Id::new();
-        let mut run = crate::commands::fixtures::run_view(None);
-        run.computer = Some(computer);
-        run.status = RunStatus::Running;
-        let state = SharedState::from_state(HotControlState::default());
-        state.write().unwrap().runs.insert(run.id, run.clone());
-        worker.mark_draining(
-            computer,
-            "this Hosted Computer reached your monthly Space spending limit",
-        );
-
-        let guard = || match crate::bot::run::journal::draining_refusal(
-            Some(worker.as_ref()),
-            &state,
-            run.id,
-        ) {
-            Some(reason) => Err(reason),
-            None => Ok(()),
-        };
-        let client = ModelClient::new(SecurityPolicy::default()).unwrap();
-        // The address has no listener: a request that reached the Provider
-        // would fail as a transport error instead of the drain refusal.
-        let model = SpaceModel::new(
-            &client,
-            "http://127.0.0.1:9",
-            "",
-            "test-model",
-            "test-provider",
-            ProviderProtocol::ChatCompletions,
-            None,
-        )
-        .with_budget_guard(&guard);
-        let request = neha_loop::ModelRequest {
-            messages: vec![neha_loop::Message::user("go")],
-            tools: Vec::new(),
-            max_output: 64,
-            thinking: None,
-            continuation: None,
-            allow_empty: false,
-            disable_tools: false,
-        };
-
-        let failure = neha_loop::Model::complete(&model, request)
-            .await
-            .expect_err("the drained Computer refuses the next step");
-
-        assert!(
-            failure.budget_exceeded,
-            "the step ends before any Provider attempt: {failure:?}"
-        );
-        assert_eq!(
-            failure.detail,
-            "this Hosted Computer reached your monthly Space spending limit"
         );
     }
 

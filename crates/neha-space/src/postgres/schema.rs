@@ -12,7 +12,7 @@ use sqlx::{Connection, PgConnection};
 
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES,
+    V40_TABLES, V42_TABLES,
 };
 
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
@@ -64,6 +64,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V38_TABLES.len()
     + V38_PROJECTION_TABLES.len()
     + V40_TABLES.len()
+    + V42_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -91,6 +92,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = version_base;
     while index < version_base + V40_TABLES.len() {
         tables[index] = V40_TABLES[index - version_base];
+        index += 1;
+    }
+    let channel_base = version_base + V40_TABLES.len();
+    let mut index = channel_base;
+    while index < channel_base + V42_TABLES.len() {
+        tables[index] = V42_TABLES[index - channel_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -153,7 +160,7 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_files_chat_seq ON proj_files(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_files_author_seq ON proj_files(space_id, author, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(space_id, sha256)",
-    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(space_id, run_id))",
+    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, tainted INTEGER, PRIMARY KEY(space_id, run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(space_id, bot_id, started_at)",
     "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq ON proj_runs(space_id, standing_work_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(space_id, chat_id, seq DESC)",
@@ -221,6 +228,24 @@ const V40_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS compute_usage_unsynced_deployment ON compute_usage_records(space_id, created_at ASC) WHERE billing_scope = 'deployment' AND deployment_synced = 0",
 ];
 
+/// The additive schema 42 external channel tables, also used by `--expand`.
+///
+/// `channel_connections` keeps one connection per `(space, user, channel kind)`
+/// and the poll index serves the reconciliation scan. `channel_run_origins`
+/// maps a Run back to the connection that started it, so deleting a connection
+/// deletes its origin rows explicitly rather than through a foreign key.
+const V42_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS channel_connections (space_id UUID NOT NULL, id TEXT NOT NULL, user_id TEXT NOT NULL, channel_kind TEXT NOT NULL, target_bot_id TEXT, external_bot_id TEXT NOT NULL, external_user_id TEXT NOT NULL, base_url TEXT NOT NULL, sync_cursor TEXT NOT NULL DEFAULT '', last_context_token TEXT NOT NULL DEFAULT '', last_inbound_at BIGINT, sync_mode TEXT NOT NULL DEFAULT 'smart', status TEXT NOT NULL DEFAULT 'active', token_generation BIGINT NOT NULL DEFAULT 1, paused_until BIGINT, last_error TEXT, poller_pod_id TEXT, poller_lease_until BIGINT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_connections_user_kind ON channel_connections(space_id, user_id, channel_kind)",
+    "CREATE INDEX IF NOT EXISTS idx_channel_connections_poll ON channel_connections(space_id, status, poller_lease_until)",
+    "CREATE TABLE IF NOT EXISTS channel_run_origins (space_id UUID NOT NULL, run_id TEXT NOT NULL, connection_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, run_id))",
+    "CREATE INDEX IF NOT EXISTS idx_channel_run_origins_connection ON channel_run_origins(space_id, connection_id)",
+    "CREATE TABLE IF NOT EXISTS channel_inbound_messages (space_id UUID NOT NULL, connection_id TEXT NOT NULL, message_id TEXT NOT NULL, action TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, connection_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS idx_channel_inbound_messages_created ON channel_inbound_messages(space_id, created_at)",
+    "CREATE TABLE IF NOT EXISTS channel_approval_tags (space_id UUID NOT NULL, connection_id TEXT NOT NULL, approval_id TEXT NOT NULL, tag TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, connection_id, approval_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_approval_tags_tag ON channel_approval_tags(space_id, connection_id, tag)",
+];
+
 const V38_RUN_SEQ_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(space_id, seq DESC)";
 
@@ -250,13 +275,16 @@ const V37_EVENT_INDEX: &str =
 const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(space_id, chat_id, file_id, seq) WHERE file_id IS NOT NULL";
 
 /// Additive columns applied to an already expanded schema 37 database.
-const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 6] = [
+const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 7] = [
     ("subagent", "TEXT"),
     ("subagent_title", "TEXT"),
     ("subagent_parent", "TEXT"),
     ("input", "TEXT"),
     ("result", "TEXT"),
     ("delivered", "INTEGER NOT NULL DEFAULT 0"),
+    // The durable taint flag a finished Run carries. A Run that ended before
+    // the column existed keeps NULL, and a reader treats that end as tainted.
+    ("tainted", "INTEGER"),
 ];
 
 /// Additive Watcher identity columns kept in the expanded v38 contract.
@@ -280,6 +308,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(V37_SCHEMA)
         .chain(V38_SCHEMA)
         .chain(V40_SCHEMA)
+        .chain(V42_SCHEMA)
     {
         push(statement);
     }
@@ -543,9 +572,10 @@ pub async fn verify_existing_space_objects_in_tx(
     if !v37_tables_present(connection).await?
         || !v38_tables_present(connection).await?
         || !v40_tables_present(connection).await?
+        || !v42_tables_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, or 40 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, or 42 objects; run migrate-schema --expand before startup"
                 .into(),
         )));
     }
@@ -562,6 +592,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
+    ensure_v42_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -574,6 +605,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
+    ensure_v42_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -592,6 +624,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v37_entity_index(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
+    ensure_v42_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -839,6 +872,23 @@ pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), Sche
     Ok(())
 }
 
+/// Creates the additive schema 42 external channel tables without changing
+/// either baseline.
+///
+/// The channel tables extend a database that already reached the schema 40
+/// Hosted Compute ledger, so a database that has not reached schema 40 is left
+/// for the normal expand path instead of being given a half-installed channel
+/// schema.
+pub(super) async fn ensure_v42_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "compute_usage_records").await? {
+        return Ok(());
+    }
+    for statement in V42_SCHEMA {
+        sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    Ok(())
+}
+
 /// Drops the projection marker of each Space that signed a manifest which
 /// promised an additive projection table before that table existed.
 ///
@@ -871,7 +921,7 @@ async fn reset_stale_manifest_markers(
     let mut stale = Vec::new();
     if !file_scopes_present {
         // Manifest 3 promised the File-scope table; manifests 4 through the
-        // current 16 promise every additive projection, so none can certify a
+        // current 18 promise every additive projection, so none can certify a
         // missing one.
         stale.push("'3'");
         stale.push("'4'");
@@ -887,11 +937,13 @@ async fn reset_stale_manifest_markers(
         stale.push("'14'");
         stale.push("'15'");
         stale.push("'16'");
+        stale.push("'17'");
+        stale.push("'18'");
     }
     if !message_cursors_present {
         for version in [
             "'4'", "'5'", "'6'", "'7'", "'8'", "'9'", "'10'", "'11'", "'12'", "'13'", "'14'",
-            "'15'", "'16'",
+            "'15'", "'16'", "'17'", "'18'",
         ] {
             if !stale.contains(&version) {
                 stale.push(version);
@@ -1424,7 +1476,10 @@ pub async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, S
     if existing_column_count(connection, "proj_runs", &columns).await? != columns.len() {
         return Ok(false);
     }
-    column_exists(connection, "proj_standing_firings", "seq").await
+    if !column_exists(connection, "proj_standing_firings", "seq").await? {
+        return Ok(false);
+    }
+    column_exists(connection, "proj_messages", "automation_json").await
 }
 
 pub async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
@@ -1440,6 +1495,25 @@ pub async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, S
             "idempotency_key",
             "billing_scope",
             "deployment_synced",
+        ],
+    )
+    .await?
+        == 5)
+}
+
+pub async fn v42_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V42_TABLES).await? != V42_TABLES.len() {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "channel_connections",
+        &[
+            "space_id",
+            "id",
+            "user_id",
+            "channel_kind",
+            "poller_lease_until",
         ],
     )
     .await?
@@ -1843,10 +1917,10 @@ mod tests {
         V38_ACTIVE_SUBAGENT_INDEX, V38_PENDING_DELIVERY_INDEX, V38_RUN_HISTORY_INDEX,
         V38_RUN_SEQ_INDEX, V38_SCHEMA, V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX,
         V38_STANDING_QUIET_INDEX, V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX,
-        V38_TASK_READY_INDEX, V40_SCHEMA,
+        V38_TASK_READY_INDEX, V40_SCHEMA, V42_SCHEMA,
     };
     use crate::schema::{
-        SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+        SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
     };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -1901,7 +1975,12 @@ mod tests {
             &SPACE_TABLES[v38_proj_start..v40_start],
             V38_PROJECTION_TABLES
         );
-        assert_eq!(&SPACE_TABLES[v40_start..SPACE_TABLES.len() - 1], V40_TABLES);
+        assert_eq!(
+            &SPACE_TABLES[v40_start..v40_start + V40_TABLES.len()],
+            V40_TABLES
+        );
+        let v42_start = v40_start + V40_TABLES.len();
+        assert_eq!(&SPACE_TABLES[v42_start..SPACE_TABLES.len() - 1], V42_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -1913,6 +1992,7 @@ mod tests {
                 .chain(V37_SCHEMA)
                 .chain(V38_SCHEMA)
                 .chain(V40_SCHEMA)
+                .chain(V42_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -2054,6 +2134,7 @@ mod tests {
             .chain(V37_SCHEMA)
             .chain(V38_SCHEMA)
             .chain(V40_SCHEMA)
+            .chain(V42_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);
@@ -2572,6 +2653,12 @@ mod tests {
                 .await
                 .unwrap();
         }
+        for table in V42_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
         drop(connection);
         let error = crate::postgres::verify_schema_versions(&_pool)
             .await
@@ -2642,6 +2729,7 @@ mod tests {
             .into_iter()
             .chain(V38_PROJECTION_TABLES)
             .chain(V40_TABLES)
+            .chain(V42_TABLES)
         {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
@@ -2675,6 +2763,7 @@ mod tests {
             "subagent_parent",
             "subagent_title",
             "subagent",
+            "tainted",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE proj_runs DROP COLUMN IF EXISTS {column}"
@@ -2724,6 +2813,7 @@ mod tests {
             ("standing_interval", "bigint", "YES", None),
             ("standing_generation", "bigint", "YES", None),
             ("standing_manual", "integer", "NO", Some("0")),
+            ("tainted", "integer", "YES", None),
         ] {
             let shape: (String, String, Option<String>) = sqlx::query_as(
                 "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
@@ -2759,6 +2849,97 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         transaction.commit().await.unwrap();
         drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_upgrade_keeps_a_legacy_run_end_without_a_taint() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        use sqlx::Connection as _;
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        // Simulate the previous baseline: no taint column yet.
+        sqlx::query("ALTER TABLE proj_runs DROP COLUMN tainted")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        // A Run ended before the column existed.
+        let space = neha::id::Id::new();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_runs (\
+                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+                 quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+                 usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                 steps_json, actions_json, plan_json\
+                 ) VALUES ($1, 'run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
+                 'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let mut transaction = connection.begin().await.unwrap();
+        super::upgrade_space_tables_in_tx(&mut transaction)
+            .await
+            .unwrap();
+        // A second expand is idempotent.
+        super::upgrade_space_tables_in_tx(&mut transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let shape: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+               AND column_name = 'tainted'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(shape, ("integer".to_owned(), "YES".to_owned(), None));
+        let tainted: Option<i32> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let value = sqlx::query_scalar(
+                "SELECT tainted FROM proj_runs WHERE space_id = $1 AND run_id = 'run'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            value
+        };
+        assert_eq!(
+            tainted, None,
+            "an end written before the column existed fails closed to tainted"
+        );
+        let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(
+            version, 42,
+            "an existing baseline keeps its physical version"
+        );
         pool.close().await;
     }
 
@@ -2814,6 +2995,15 @@ mod tests {
 
         super::ensure_v38_schema(&mut transaction).await.unwrap();
         super::ensure_v38_schema(&mut transaction).await.unwrap();
+        assert!(super::v38_tables_present(&mut transaction).await.unwrap());
+
+        sqlx::query("ALTER TABLE proj_messages DROP COLUMN automation_json")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        assert!(!super::v38_tables_present(&mut transaction).await.unwrap());
+        super::ensure_v38_schema(&mut transaction).await.unwrap();
+        assert!(super::v38_tables_present(&mut transaction).await.unwrap());
 
         assert_eq!(
             shape(&mut transaction).await,
@@ -2968,28 +3158,37 @@ mod tests {
         // A marker written before this table existed must be dropped when the
         // expansion creates it, so the next Space open rebuilds from seq0.
         let space = neha::id::Id::new();
-        crate::postgres::space_raw_query(
-            space,
-            "INSERT INTO meta (space_id, key, value) VALUES \
-             ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', '3')",
-        )
-        .bind(*space.as_uuid())
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES \
+                 ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', '3')",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         sqlx::query("DROP TABLE proj_file_scopes")
             .execute(&admin)
             .await
             .unwrap();
         crate::postgres::initialize(&admin).await.unwrap();
-        let cursor: Option<String> = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_optional(&*pool)
-        .await
-        .unwrap();
+        let cursor: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+        };
         assert_eq!(cursor, None, "the missing table must invalidate trust");
         let present: bool =
             sqlx::query_scalar("SELECT to_regclass('proj_file_scopes') IS NOT NULL")
@@ -3067,29 +3266,38 @@ mod tests {
         // The expansion creates the table and clears the marker so the next
         // Space open rebuilds from seq0.
         let space = neha::id::Id::new();
-        crate::postgres::space_raw_query(
-            space,
-            "INSERT INTO meta (space_id, key, value) VALUES \
-             ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', $2)",
-        )
-        .bind(*space.as_uuid())
-        .bind(crate::projection::HOT_STATE_MANIFEST_VERSION)
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES \
+                 ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', $2)",
+            )
+            .bind(*space.as_uuid())
+            .bind(crate::projection::HOT_STATE_MANIFEST_VERSION)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         sqlx::query("DROP TABLE proj_message_cursors")
             .execute(&admin)
             .await
             .unwrap();
         crate::postgres::initialize(&admin).await.unwrap();
-        let cursor: Option<String> = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_optional(&*pool)
-        .await
-        .unwrap();
+        let cursor: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+        };
         assert_eq!(cursor, None, "the missing table must invalidate trust");
         let present: bool =
             sqlx::query_scalar("SELECT to_regclass('proj_message_cursors') IS NOT NULL")
@@ -3198,25 +3406,25 @@ mod tests {
         for (space, manifest) in [(v2, "2"), (v3, "3")] {
             // The old writer gates an append on projection_seq matching its
             // last_seq, so the fixture models a serving Space.
-            crate::postgres::space_raw_query(
-                space,
-                "INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 1)",
-            )
-            .bind(*space.as_uuid())
-            .execute(&owner)
-            .await
-            .unwrap();
-            crate::postgres::space_raw_query(
-                space,
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 1)")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query(
                 "INSERT INTO meta (space_id, key, value) VALUES \
                  ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', $2), \
                  ($1, 'max_authority_kind_version', '36')",
             )
             .bind(*space.as_uuid())
             .bind(manifest)
-            .execute(&owner)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
+            tx.commit().await.unwrap();
         }
         sqlx::query("DROP TABLE proj_file_scopes")
             .execute(&owner)
@@ -3243,64 +3451,70 @@ mod tests {
                 .unwrap();
         assert!(!present, "the rolled-back expansion left no table");
         for space in [v2, v3] {
-            let markers: i64 = crate::postgres::space_raw_query_scalar(
-                space,
-                "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(&owner)
-            .await
-            .unwrap();
+            let markers: i64 = {
+                let mut tx = crate::db::ScopedPgTx::begin_read(&owner, space)
+                    .await
+                    .unwrap();
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+                )
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+            };
             assert_eq!(markers, 1, "the rollback kept every marker");
         }
 
         // A committed expansion keeps version 2 for a live old writer and
         // clears the version 3 marker that cannot certify the missing table.
         crate::postgres::initialize(&owner).await.unwrap();
-        let v2_markers: i64 = crate::postgres::space_raw_query_scalar(
-            v2,
-            "SELECT COUNT(*) FROM meta WHERE space_id = $1",
-        )
-        .bind(*v2.as_uuid())
-        .fetch_one(&owner)
-        .await
-        .unwrap();
-        assert_eq!(v2_markers, 3, "the version 2 triple must survive");
-        let manifest: String = crate::postgres::space_raw_query_scalar(
-            v2,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*v2.as_uuid())
-        .fetch_one(&owner)
-        .await
-        .unwrap();
-        assert_eq!(manifest, "2");
-        // That is exactly the old writer's append gate: the cursor marker is
-        // still present and matches its last cursor.
-        let (cursor, last): (String, i64) = crate::postgres::space_raw_query_as::<(String, i64)>(
-            v2,
-            "SELECT m.value AS cursor, c.last_seq AS last FROM meta m \
-             JOIN space_cursors c ON c.space_id = m.space_id \
-             WHERE m.space_id = $1 AND m.key = 'projection_seq'",
-        )
-        .bind(*v2.as_uuid())
-        .fetch_one(&owner)
-        .await
-        .unwrap();
-        assert_eq!(cursor, last.to_string(), "the old writer gate would pass");
-        let expected = neha::seq::Seq::from_i64(last).unwrap();
-        assert!(crate::projection::validate_legacy_append_marker(Some(&cursor), expected).is_ok());
-        assert!(
-            crate::projection::validate_append_marker(Some(&cursor), Some("2"), expected).is_err()
-        );
-        let v3_markers: i64 = crate::postgres::space_raw_query_scalar(
-            v3,
-            "SELECT COUNT(*) FROM meta WHERE space_id = $1",
-        )
-        .bind(*v3.as_uuid())
-        .fetch_one(&owner)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&owner, v2).await.unwrap();
+            let v2_markers: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
+                    .bind(*v2.as_uuid())
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(v2_markers, 3, "the version 2 triple must survive");
+            let manifest: String = sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*v2.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(manifest, "2");
+            // That is exactly the old writer's append gate: the cursor marker is
+            // still present and matches its last cursor.
+            let (cursor, last): (String, i64) = sqlx::query_as(
+                "SELECT m.value AS cursor, c.last_seq AS last FROM meta m \
+                 JOIN space_cursors c ON c.space_id = m.space_id \
+                 WHERE m.space_id = $1 AND m.key = 'projection_seq'",
+            )
+            .bind(*v2.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(cursor, last.to_string(), "the old writer gate would pass");
+            let expected = neha::seq::Seq::from_i64(last).unwrap();
+            assert!(
+                crate::projection::validate_legacy_append_marker(Some(&cursor), expected).is_ok()
+            );
+            assert!(
+                crate::projection::validate_append_marker(Some(&cursor), Some("2"), expected)
+                    .is_err()
+            );
+        }
+        let v3_markers: i64 = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&owner, v3).await.unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
+                .bind(*v3.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
         assert_eq!(v3_markers, 0, "the stale version 3 marker must be cleared");
         let residual_policy: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_policies \

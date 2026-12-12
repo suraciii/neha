@@ -24,14 +24,14 @@ const SPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
 const CONFIG_SECRET: &str = "config-secret-that-must-not-be-printed";
 const WORKER_SECRET: &str = "worker-secret-that-must-not-be-printed";
 const HOST_TABLES: [&str; 8] = [
-    "sessions",
+    "host_sessions",
     "space_sessions",
     "handoffs",
     "operator_tokens",
     "email_codes",
     "account_invitations",
     "space_invitations",
-    "device_logins",
+    "host_device_logins",
 ];
 const SPACE_TABLES: [&str; 3] = ["computer_tokens", "computer_codes", "computer_tickets"];
 
@@ -73,7 +73,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     assert_eq!(manifest["neha_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         manifest["host_schema_version"],
-        neha_host::hosting::HOST_SCHEMA_VERSION
+        neha_host::HOST_SCHEMA_VERSION
     );
     assert_eq!(manifest["space_schema_version"], neha_space::SCHEMA_VERSION);
     assert_eq!(manifest["space_count"], 1);
@@ -183,14 +183,16 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
         assert_eq!(count(&mut host, table).await, 0, "Host {table}");
     }
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT email FROM accounts WHERE id = 'host-account'")
-            .fetch_one(&mut host)
-            .await
-            .expect("the Host account"),
+        sqlx::query_scalar::<_, String>(
+            "SELECT email FROM host_accounts WHERE id = 'host-account'"
+        )
+        .fetch_one(&mut host)
+        .await
+        .expect("the Host account"),
         "owner@example.com"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT address FROM spaces WHERE id = 'host-space'")
+        sqlx::query_scalar::<_, String>("SELECT address FROM host_spaces WHERE id = 'host-space'")
             .fetch_one(&mut host)
             .await
             .expect("the Host Space"),
@@ -270,10 +272,10 @@ async fn restore_handles_sqlite_wal_sidecars_without_restoring_stale_credentials
         .await
         .expect("WAL mode");
     for statement in [
-        "CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)",
-        "CREATE TABLE sessions (id TEXT PRIMARY KEY)",
-        "INSERT INTO accounts VALUES ('account', 'owner@example.com')",
-        "INSERT INTO sessions VALUES ('stale-session')",
+        "CREATE TABLE host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)",
+        "CREATE TABLE host_sessions (id TEXT PRIMARY KEY)",
+        "INSERT INTO host_accounts VALUES ('account', 'owner@example.com')",
+        "INSERT INTO host_sessions VALUES ('stale-session')",
     ] {
         sqlx::query(statement)
             .execute(&mut host)
@@ -288,8 +290,8 @@ async fn restore_handles_sqlite_wal_sidecars_without_restoring_stale_credentials
     let restored = fixture._root.path().join("restored");
     assert_success(&restore(&fixture.snapshot, &restored, false));
     let mut host = connect(&restored.join("host/host.db")).await;
-    assert_eq!(count(&mut host, "sessions").await, 0);
-    assert_eq!(count(&mut host, "accounts").await, 1);
+    assert_eq!(count(&mut host, "host_sessions").await, 0);
+    assert_eq!(count(&mut host, "host_accounts").await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -297,7 +299,7 @@ async fn restore_migrates_a_legacy_space_database_and_rejects_its_old_token() {
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.data.join("host")).expect("the Host directory");
     let mut host = connect_new(&fixture.data.join("host/host.db")).await;
-    sqlx::query("CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
+    sqlx::query("CREATE TABLE host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
         .execute(&mut host)
         .await
         .expect("Host accounts");
@@ -658,11 +660,11 @@ async fn restore_ignores_credential_tables_that_do_not_exist() {
     fs::create_dir_all(fixture.data.join("spaces").join(SPACE_ID).join("db"))
         .expect("the Space database directory");
     let mut host = connect_new(&fixture.data.join("host/host.db")).await;
-    sqlx::query("CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
+    sqlx::query("CREATE TABLE host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
         .execute(&mut host)
         .await
         .expect("Host accounts");
-    sqlx::query("INSERT INTO accounts VALUES ('account', 'owner@example.com')")
+    sqlx::query("INSERT INTO host_accounts VALUES ('account', 'owner@example.com')")
         .execute(&mut host)
         .await
         .expect("a Host account");
@@ -704,7 +706,7 @@ async fn restore_ignores_credential_tables_that_do_not_exist() {
     let restored = fixture._root.path().join("restored");
     assert_success(&restore(&fixture.snapshot, &restored, false));
     let mut host = connect(&restored.join("host/host.db")).await;
-    assert_eq!(count(&mut host, "accounts").await, 1);
+    assert_eq!(count(&mut host, "host_accounts").await, 1);
     host.close()
         .await
         .expect("close the restored Host database");
@@ -774,10 +776,10 @@ async fn seeded_fixture() -> Fixture {
 
     let mut host = connect_new(&fixture.data.join("host/host.db")).await;
     for statement in [
-        "CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)",
-        "CREATE TABLE spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL)",
-        "INSERT INTO accounts VALUES ('host-account', 'owner@example.com')",
-        "INSERT INTO spaces VALUES ('host-space', 'home')",
+        "CREATE TABLE host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)",
+        "CREATE TABLE host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL)",
+        "INSERT INTO host_accounts VALUES ('host-account', 'owner@example.com')",
+        "INSERT INTO host_spaces VALUES ('host-space', 'home')",
     ] {
         sqlx::query(statement)
             .execute(&mut host)
@@ -1413,11 +1415,12 @@ async fn scalar(home: &Path, query: &'static str) -> i64 {
 
 async fn authenticator_count(home: &Path, account: &str) -> i64 {
     let mut database = connect(&home.join("host/host.db")).await;
-    let value: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM authenticators WHERE account_id = ?")
-        .bind(account)
-        .fetch_one(&mut database)
-        .await
-        .expect("the Authenticator count");
+    let value: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM host_authenticators WHERE account_id = ?")
+            .bind(account)
+            .fetch_one(&mut database)
+            .await
+            .expect("the Authenticator count");
     database.close().await.expect("close the Host database");
     value
 }
@@ -1452,7 +1455,7 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
         "correct horse battery",
         &["login", "--url", &url, "--name", "Ada"],
     ));
-    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 2);
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM host_sessions").await, 2);
 
     // A running deployment is never recovered in place: its Space holds the
     // home lock until it stops.
@@ -1471,21 +1474,21 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
     let account_id: String = {
         let mut database = connect(&home.join("host/host.db")).await;
         let id: String = sqlx::query_scalar(
-            "SELECT id FROM accounts WHERE username = 'ada' AND status = 'active'",
+            "SELECT id FROM host_accounts WHERE username = 'ada' AND status = 'active'",
         )
         .fetch_one(&mut database)
         .await
         .expect("the Local Account");
-        let session_id: String = sqlx::query_scalar("SELECT id FROM sessions LIMIT 1")
+        let session_id: String = sqlx::query_scalar("SELECT id FROM host_sessions LIMIT 1")
             .fetch_one(&mut database)
             .await
             .expect("a Host Session");
-        let space_id: String = sqlx::query_scalar("SELECT id FROM spaces LIMIT 1")
+        let space_id: String = sqlx::query_scalar("SELECT id FROM host_spaces LIMIT 1")
             .fetch_one(&mut database)
             .await
             .expect("the default Space");
         sqlx::query(
-            "INSERT INTO authenticators (account_id, sealed_seed, confirmed, last_step, updated_at) \
+            "INSERT INTO host_authenticators (account_id, sealed_seed, confirmed, last_step, updated_at) \
              VALUES (?, ?, 1, NULL, 0)",
         )
         .bind(&id)
@@ -1535,7 +1538,7 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
         "a short password is refused: {}",
         String::from_utf8_lossy(&short.stderr)
     );
-    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 2);
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM host_sessions").await, 2);
     assert_eq!(scalar(&home, "SELECT COUNT(*) FROM handoffs").await, 1);
 
     let recovered = reset_password(&home, "Ada", "a replacement password");
@@ -1546,7 +1549,7 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
     assert!(stdout.contains("1 Space credential(s)"), "{stdout}");
     assert!(stdout.contains("1 pending handoff"), "{stdout}");
     assert!(stdout.contains("Start the deployment again"), "{stdout}");
-    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 0);
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM host_sessions").await, 0);
     assert_eq!(
         scalar(&home, "SELECT COUNT(*) FROM space_sessions").await,
         0
@@ -1590,7 +1593,7 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
         "{stdout}"
     );
     assert_eq!(authenticator_count(&home, &account_id).await, 0);
-    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 0);
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM host_sessions").await, 0);
 
     // With both credentials recovered, the password alone signs in.
     let (server, _) = DeploymentServer::start(&home, port).await;

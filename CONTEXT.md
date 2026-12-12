@@ -8,13 +8,13 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
-| Bot | Core | Handing work to a teammate that remembers how you work and keeps working while you are away | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
-| Computer | Core | Letting a Bot act on a machine its owner controls, under the owner's permission | Computer: Computer (Workspace, credential, folder grants), Screen |
+| Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
+| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, folder grants), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
-| Board | Core | Several Bots taking work in parallel, claiming it, and handing it off in the open | Board: Task (state, active run, dependencies), Handoff; Board owns scheduling and tag filters |
-| Space | Supporting | The product is the User's, runs where they choose, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
+| Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Outputs, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
+| Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
 | Identity | Supporting | Who may enter a Deployment and what they may do in each Space | Identity: Account (Authenticator), Account invitation, Space invitation, Session, Membership, Local ticket, Pairing code |
-| Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
+| Library | Supporting | Reading again what a Bot or Board produced | Library: Page (versions); a Bot's Library and a Board's Outputs view list Pages and delivered Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
 | Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing them | Plugin: Plugin, the Space's Skills, MCP server |
 | Model access | Generic | Choosing what a Bot thinks with | Model access: Provider (Personal, Space, Deployment), Model |
@@ -37,11 +37,11 @@ Each row reads from the downstream context to the one it depends on. Every cross
 | Bot | Billing | Depends: a Run's Model usage and its Computer's Hosted Compute settle there |
 | Bot | Vault | Depends: asks for and uses Vault entries, and reuses one the User grants for a Run |
 | Bot | Plugin | Depends: enabled Plugins provide MCP servers and Skills |
-| Library | Bot, Space / Record, Messaging | Depends: the author, the bytes, the Page Card in a Message |
+| Library | Bot, Space / Record, Messaging, Board | Depends: the author, the bytes, the Page Card in a Message, and Board access for Board Outputs |
 | Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
 | Computer | Billing | Depends: a worker-backed Hosted Computer opens a Compute session, and Billing stops one that may not run |
 | Messaging | Space / Record | Depends: Record and File bytes |
-| Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and Board schedules ready Tasks and derives Task lifecycle transitions from Run Events at commit time; neither Bot nor Computer depends on Board |
+| Board | Messaging, Bot | Depends: Board reuses Group's Thread, Grant, and Canvas primitives for standalone Boards and promoted Group Roots, schedules ready Tasks, and derives Task lifecycle transitions from Run Events at commit time; neither Bot nor Computer depends on Board (Space management reaches Boards through the application layer) |
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
 | Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers; the Control Plane holds Deployment Providers and published Model prices |
 | Model access | Billing | Depends: a Model call records its Usage and settles its charge there |
@@ -57,7 +57,7 @@ A Computer never depends on Model access: the Model a Bot uses belongs to the Bo
 
 ### Shared kernel
 
-Each domain type in the `neha` crate has one owning context and is used by the others: event, record, and surface belong to Space / Record; file to Messaging, which owns a File in a Chat or Group, while Space / Record stores its bytes and Library shows the delivered ones; folder to Computer for the Workspace write paths; memory to Bot; vault to Vault; role to Identity; usage to Billing. A term in the Language section is shared when several contexts use it; a term one context uses alone lives in that context's specification.
+Each domain type in the `neha` crate has one owning context and is used by the others: event, record, and surface belong to Space / Record; file to Messaging, which owns a File in a Chat, Group, or Board, while Space / Record stores its bytes and Library shows the delivered ones; folder to Computer for the Workspace write paths; memory to Bot; vault to Vault; role to Identity; usage to Billing. A term in the Language section is shared when several contexts use it; a term one context uses alone lives in that context's specification.
 
 ## Language
 
@@ -83,6 +83,10 @@ _Avoid_: host server, identity service, deployment root
 A User's sign-in identity in a Deployment's Control Plane. One Account signs in to every Space the User belongs to, and Hosted Deployments identify it by email while Local Deployments identify it by username.
 _Avoid_: login, profile, credential
 
+**External identity provider**:
+An identity service a Deployment's Operator configures so a User signs in with an account it already holds. It belongs to the Deployment's Control Plane and never to a Space, and [Identity](specs/identity/product.md#signing-in) states how it signs a User in.
+_Avoid_: social login, SSO provider, sign-in Plugin
+
 **Username**:
 The case-insensitive sign-in identifier of a Local Account. Its ASCII letters are folded for uniqueness, and it supplies the Account's initial display name by default.
 _Avoid_: login, nickname, handle
@@ -96,7 +100,7 @@ A signed-in client's hold on an Account, issued by the Control Plane as a Host S
 _Avoid_: login (as the term), connection (as the term)
 
 **Space**:
-What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. Every Space keeps its own Record, Files, keys, Bots, and address inside a Deployment.
+What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. A Space is a private circle of trust among its Members. Every Space keeps its own Record, Files, keys, Bots, and address inside a Deployment.
 _Avoid_: instance, workspace, server, community, tenant, organization, delegated Space
 
 **Space address**:
@@ -180,11 +184,11 @@ Neha's own agent: a persistent identity with memory and a Computer that takes wo
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant
 
 **Space management**:
-An owner-controlled Bot capability to inspect metadata and manage the owner's Bots and Groups. It applies only while the Bot acts for its owner, and a Skill adds none of this authority.
+An owner-controlled Bot capability to inspect metadata and manage the owner's Bots, Groups, and Boards, including cross-Board overviews and routing notes or Tasks to a readable Board. It applies only while the Bot acts for its owner, and a Skill adds none of this authority.
 _Avoid_: admin Bot, chief Bot, autonomous Bot
 
 **Primary Bot**:
-The Bot a User opens first: the Bot the User chose among the Bots they own, or their first Bot when they chose none, which no one else reads. A User who owns a Bot always has one. It pins that Bot first in the roster, opens its Chat, and stands in for `--bot` when a CLI command names none.
+The Bot a User opens first: the owned Bot they chose, or their first Bot when they chose none, readable only by its owner. Every User with a Bot has one. It pins first in the roster, opens its Chat, supplies `--bot` when omitted, and spans the owner's Boards under Space management.
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
 **Computer**:
@@ -244,11 +248,11 @@ A Run that no User's Message started, including a Run started by a Bot's Message
 _Avoid_: background Run, headless Run
 
 **Subagent**:
-An ephemeral child session a Bot spawns inside a Chat or Group Thread to carry out delegated work concurrently in an isolated context and return its result to the parent Bot. A Subagent has no identity of its own, no separate Chat or Memory, and does not appear in the roster.
+An ephemeral child session a Bot spawns inside a Chat, Group Thread, or Board Task Thread to carry out delegated work concurrently in an isolated context and return its result to the parent Bot. A Subagent has no identity of its own, no separate Chat or Memory, and does not appear in the roster.
 _Avoid_: background task, helper bot, child bot, sub-run
 
 **Acting User**:
-The User a Run acts for and whose authority it holds. In a Chat, that User answers its Approvals and Questions; in a Group, any User with Post or Manage can answer. A Page the Bot authors in the Run belongs to them.
+The User a Run acts for and whose authority it holds. In a Chat, that User answers its Approvals and Questions; in a Group or Board, any User with Post or Manage can answer. A Page the Bot authors in the Run belongs to them.
 _Avoid_: requester, initiator
 
 **Step**:
@@ -264,11 +268,11 @@ One thing a Bot does outside its own loop: a command, file, or screen operation 
 _Avoid_: call, command, tool call
 
 **Record operation**:
-A call on the built-in loop's memory, history (`search_history`, `read_history`), Group-context, `plan`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
+A call on the built-in loop's memory, history (`search_history`, `read_history`), Group- or Board-context, `plan`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
 _Avoid_: internal action, loop action
 
 **Approval**:
-A request from a Bot's loop asking whether one Action may run. The User answers Allow, Always allow, or Deny; a Group offers Allow once and Deny.
+A request from a Bot's loop asking whether one Action may run. The User answers Allow, Always allow, or Deny; a Group or Board offers Allow once and Deny.
 _Avoid_: permission, consent, confirmation (as the term)
 
 **Question**:
@@ -280,11 +284,11 @@ A lasting choice by a User that a kind of Action always asks (Ask rule) or allow
 _Avoid_: rule (unqualified), policy, permission, setting, mode
 
 **Memory entry**:
-What a Bot keeps from a Chat or Group: a Guideline or a Note.
+What a Bot keeps from a Chat, Group, or Board: a Guideline or a Note.
 _Avoid_: memory item, fact, memory
 
 **Guideline**:
-A lasting instruction a User gave a Bot in a Chat or Group, kept in its memory and read as behavior to follow.
+A lasting instruction a User gave a Bot in a Chat, Group, or Board, kept in its memory and read as behavior to follow.
 _Avoid_: memory rule, rule, preference, instruction (unqualified)
 
 **Note**:
@@ -364,11 +368,15 @@ The conversation between one User and one Bot. Each User allowed to use a Bot ha
 _Avoid_: home, DM, 1:1, main chat, private chat
 
 **Conversation**:
-A Chat or a Group, named together when a rule applies to either: a Run belongs to one, a Message is written into one, and a client follows one at a time. The two remain distinct kinds; a Conversation reference names one and owns only the stream and access boundary they share.
+A Chat, a Group, or a Board Thread context, named together when a rule applies to any of them: a Run belongs to one, a Message is written into one, and a client follows one at a time. Each kind remains distinct; a Conversation reference names one and owns only the stream and access boundary they share.
 _Avoid_: thread, channel, room, chat (as the term for both), context window
 
+**Chat channel**:
+A delivery layer that carries one User's Chat to an external messaging account, beside the browser Client, the CLI, and Web Push. It holds no conversation or Record of its own; a Computer channel is a different thing.
+_Avoid_: IM integration, WeChat bridge, connector
+
 **Group**:
-A conversation among Users and Bots in one Space. Group Grants decide who reads and posts; a public Group is visible to every Space User. Tasks, Handoffs, and Approvals happen in it.
+A conversation among Users and Bots in one Space. Group Grants decide who reads and posts; a public Group is visible to every Space User. A Group works without a Board by default, and Handoffs and Approvals happen in the open there.
 _Avoid_: channel, room, chat (unqualified), thread (as a container)
 
 **Group Owner**:
@@ -384,35 +392,35 @@ A lasting Group authority for one User, one Bot, or Everyone. Group Grants are t
 _Avoid_: membership (as authority), Group access
 
 **Canvas**:
-The one Markdown document a Group keeps for shared goals, specifications, links, and live notes. Users with `Post` or `Manage` and the Group's Bots edit it, every Group reader reads it, and a revision guard stops a stale edit from overwriting a newer one.
-_Avoid_: Group Page, shared document, wiki
+The shared Markdown document (or set of named Markdown documents on a Board) that a Group or Board keeps for goals, specifications, links, and live notes. Users with `Post` or `Manage` and its Bots edit it, every reader reads it, and a revision guard stops a stale edit from overwriting a newer one.
+_Avoid_: Group Page, shared document, wiki, Board Note
 
 **Group Role**:
-One of Read, Post, or Manage. Manage includes Post, and Post includes Read.
+One of Read, Post, or Manage, used by both Group Grants and Board Grants. Manage includes Post, and Post includes Read.
 _Avoid_: bitmask, permission level
 
 **Message**:
-A unit of a Chat's or a Group's stream, written by a User or a Bot. Its content is text, and it can carry a File or a Card. A Group top-level Message starts a Thread; a Reply belongs to that Thread.
+A unit of a Chat's, Group's, or Board Thread's stream, written by a User or a Bot. Its content is text, and it can carry a File or a Card. A Group or Board top-level Message starts a Thread; a Reply belongs to that Thread.
 _Avoid_: post, event, reply (as the unit)
 
 **Thread**:
-The context and concurrency boundary inside a Group: one top-level Root Message and its single-level Replies. Under a Task, it is the work log. A Chat has no Threads.
+The context and concurrency boundary inside a Group or Board: one top-level Root Message and its single-level Replies. Under a Task, it is the work log. A Chat has no Threads.
 _Avoid_: nested thread, thread (as a Chat or Group)
 
 **Mute**:
-A User's setting that silences Notifications for one Bot, one Group, or the whole Space across all that User's devices. It changes no unread or waiting state.
+A User's setting that silences Notifications for one Bot, one Group, one Board, or the whole Space across all that User's devices. It changes no unread or waiting state.
 _Avoid_: global mute, Space mute, notification level
 
 **Notification**:
-A notice the Space sends a User about a Chat or Group; opening it opens that Chat or Group at the source Message or request Card. A Notification carries nothing the User cannot read.
+A notice the Space sends a User about a Chat, Group, or Board; opening it opens that destination at the source Message or request Card. A Notification carries nothing the User cannot read.
 _Avoid_: push (as the term), alert, toast, banner
 
 **File**:
-An image, document, or other artifact the Space holds for a Chat or Group. A File lives in the Space, whatever Computer produced it. A Message can carry a File, and a File belongs to the Chat or Group it was sent in.
+An image, document, or other artifact the Space holds for a Chat, Group, or Board. A File lives in the Space, whatever Computer produced it. A Message can carry a File, and a File belongs to the Chat, Group, or Board it was sent in.
 _Avoid_: attachment, artifact, upload, block
 
 **Page**:
-A durable item a Bot authors for one User in a Chat or Group: a report, memo, dashboard, or tracker with an id and title. The User owns it and controls its sharing; only the Bot changes its content, and each change appends a Page version. A Page is not a File.
+A durable item a Bot authors for one User in a Chat, Group, or Board: a report, memo, dashboard, or tracker with an id and title. The User owns it and controls its sharing; only the Bot changes its content, and each change appends a Page version. A Page is not a File.
 _Avoid_: document, canvas, library item, client page (use view)
 
 **Page version**:
@@ -424,7 +432,7 @@ A Card that names a Page and the version its Message showed. The Card opens the 
 _Avoid_: page link, document card, preview
 
 **Library**:
-The Library groups the Pages a reader can open and the Files they can download from one Bot. A Library holds no record of its own; a pin belongs to the viewer's Library.
+A Bot's Library groups the Pages a reader can open and the Files they can download from that Bot; a Board's Outputs view groups the Pages authored and Files delivered in that Board. Neither holds a record of its own; a pin belongs to the viewer's Library.
 _Avoid_: library item, file manager, knowledge base, Space library
 
 **Card**:
@@ -432,16 +440,24 @@ Structured content in a Message that is more than text, such as an Approval, a Q
 _Avoid_: block, widget, embed, canvas
 
 **Task**:
-A Card on a Group Thread's Root Message, with a state, an owner, an optional assignee, and optional tags and dependencies. Its Thread is the work log. A Task is made when work needs to be run, handed off, or waited on.
+A Card on a Board Thread Root with a state, an owner, an optional assignee, and optional tags and dependencies. Its Thread is the work log, and promoting a Group Thread Root creates a Task seeded from that Root. A Task tracks work that runs in parallel, hands off, or waits.
 _Avoid_: ticket, issue, work item, job
 
 **Handoff**:
-A Bot giving work to another Bot in the open: a Message in the Group that addresses the next Bot. The next Bot acts under the first Bot's Acting User's authority, and never more. [Board](specs/board/product.md#handoffs) states the bounds on its chain.
+A Bot giving work to another Bot in the open: a Message in a Group or Board Thread that addresses the next Bot. The next Bot acts under the first Bot's Acting User's authority, and never more. [Board](specs/board/product.md#handoffs) states the bounds on its chain.
 _Avoid_: pass, relay, delegation (as the term)
 
 **Board**:
-A named scope for Tasks in Groups, with at most one Board attached to each Group. It holds the claimant Bots and persistent tag filters. A Board owns Task scheduling and holds no Task of its own.
-_Avoid_: kanban, project, workspace (as a board)
+An on-demand solo or shared workboard for a multi-track or long-horizon undertaking, opened when conversation alone is not enough. A Board owns its Grants, Canvas, Tasks, Outputs view, claimant Bots, and active or archived lifecycle, and owns Task scheduling.
+_Avoid_: project, kanban, workspace (as a board)
+
+**Board Owner**:
+The User who owns a Board and holds implicit Manage authority that cannot be revoked. A Board has one Board Owner, who alone may delete it.
+_Avoid_: owner (of a Board), Board creator
+
+**Board Grant**:
+A lasting Board authority for one User, one Bot, or Everyone using a Group Role (`Read`, `Post`, or `Manage`). Board Grants are the Board's only permission authority.
+_Avoid_: Board access, Board membership (as authority)
 
 **Automation**:
 Work a User gives a Bot once, to run when a Schedule comes due or a Watcher's command output or exit code changes. Each started Firing is the creator's Unattended Run in the source Chat or Group.

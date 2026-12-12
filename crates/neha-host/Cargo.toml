@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
-test-support = ["neha-space/test-support"]
+test-support = ["neha-channel/test-support", "neha-space/test-support"]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
 postgres = ["neha-space/postgres", "sqlx/postgres", "sqlx/uuid", "dep:uuid"]
 
@@ -21,8 +21,10 @@ bytes.workspace = true
 data-encoding.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
+jsonwebtoken.workspace = true
 lettre.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
+neha-channel = { path = "../neha-channel" }
 neha-host-api = { path = "../neha-host-api" }
 neha-space = { path = "../neha-space" }
 rand.workspace = true
@@ -44,6 +46,8 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 neha-computer = { path = "../neha-computer" }
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
+p256 = "0.14"
+rsa = "0.10"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tokio-tungstenite.workspace = true

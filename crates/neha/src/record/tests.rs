@@ -1447,10 +1447,23 @@ fn a_card_keeps_the_bounds_a_space_accepts() {
     edge.csp = Some("a".repeat(MAX_CARD_CSP_BYTES));
     assert!(edge.validate().is_ok());
 
-    // An unknown field on the card itself is refused.
+    // CardData is embedded in server-to-client MessageView payloads, so it
+    // ignores additive fields from a newer release; the enclosing MessageAdded
+    // event still rejects unknown top-level fields.
     let mut extra = app_card(file);
     extra["text"] = serde_json::json!("no");
-    assert!(decoded(extra).is_err());
+    assert!(decoded(extra).is_ok());
+    assert!(
+        EventKind::MessageAdded
+            .decode(&serde_json::json!({
+                "message": Id::new(),
+                "chat": Id::new(),
+                "text": "",
+                "card": app_card(file),
+                "unexpected": true,
+            }))
+            .is_err()
+    );
 }
 
 #[test]
@@ -2617,7 +2630,9 @@ fn a_plan_write_rejects_what_its_schema_forbids() {
             "entries": entries,
         })
     };
-    // An unknown state, an unknown field, or no title is refused.
+    // An unknown state or missing title is refused; PlanEntry is embedded in
+    // server-to-client RunView/RunShowResult payloads so additive entry fields
+    // are ignored, while unknown top-level RunPlanned fields stay refused.
     assert!(
         EventKind::RunPlanned
             .decode(&value(
@@ -2628,10 +2643,13 @@ fn a_plan_write_rejects_what_its_schema_forbids() {
     assert!(
         EventKind::RunPlanned
             .decode(&value(
-                serde_json::json!([{"title": "x", "state": "done", "id": "y"}])
+                serde_json::json!([{"title": "x", "state": "done", "future": "y"}])
             ))
-            .is_err()
+            .is_ok()
     );
+    let mut extra_top = value(serde_json::json!([{"title": "x", "state": "done"}]));
+    extra_top["unexpected"] = serde_json::json!(true);
+    assert!(EventKind::RunPlanned.decode(&extra_top).is_err());
     assert!(
         EventKind::RunPlanned
             .decode(&value(serde_json::json!([{"state": "done"}])))
@@ -3488,6 +3506,60 @@ fn a_schema_shaped_vault_entry_needs_version_two() {
     };
     assert_eq!(decoded.schema.as_deref(), Some(&schema));
     assert_eq!(decoded.template, Some(VaultTemplate::Custom));
+}
+
+#[test]
+fn a_saved_vault_entry_with_an_empty_required_string_still_replays() {
+    let schema = VaultSchema::new(
+        vec![
+            VaultFieldSpec::text("host", "Host"),
+            VaultFieldSpec::secret_text("password", "Password"),
+        ],
+        vec!["host".to_owned(), "password".to_owned()],
+    );
+    let values = std::collections::BTreeMap::from([("host".to_owned(), serde_json::json!(""))]);
+    assert!(
+        schema.check_public_save(&values).is_err(),
+        "a command write refuses an empty required string"
+    );
+    assert_eq!(
+        schema.check_public_save_legacy(&values),
+        Ok(()),
+        "a record written before that rule decodes"
+    );
+
+    let saved = serde_json::to_value(VaultSaved {
+        entry: Id::new(),
+        owner: Id::new(),
+        kind: VaultKind::Secret,
+        name: "prod-db".to_owned(),
+        label: "Production database".to_owned(),
+        hint: "Read the replica".to_owned(),
+        bots: VaultBots::All,
+        request: None,
+        replaced: None,
+        sealed: Some(Id::new()),
+        template: Some(VaultTemplate::Custom),
+        schema: Some(Box::new(schema)),
+        values: Some(values),
+        ephemeral_run: None,
+    })
+    .unwrap();
+
+    assert!(EventKind::VaultSaved.check_version(2, &saved).is_ok());
+    let EventData::VaultSaved(decoded) = EventKind::VaultSaved
+        .decode(&saved)
+        .expect("a version two save with an empty required string decodes")
+    else {
+        panic!("a saved entry decodes to its data");
+    };
+    assert_eq!(
+        decoded
+            .values
+            .as_ref()
+            .and_then(|values| values.get("host")),
+        Some(&serde_json::json!(""))
+    );
 }
 
 #[test]

@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 41;
+pub const SCHEMA_VERSION: i64 = 43;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -69,6 +69,23 @@ pub const V38_TABLES: [&str; 5] = [
 /// keeps its rows.
 #[doc(hidden)]
 pub const V40_TABLES: [&str; 1] = ["compute_usage_records"];
+
+/// The auxiliary tables added by the additive schema 42 expansion.
+///
+/// `channel_connections` holds one external chat connection per
+/// `(user_id, channel_kind)`; `channel_run_origins` maps a Run back to the
+/// connection that started it so a reply can reach the external account;
+/// `channel_inbound_messages` records the external message ids this Space
+/// already routed; `channel_approval_tags` keeps the final Approval tag
+/// assignment across a restart. They are not projections: replay rebuilds none, and
+/// deleting a connection deletes its origin and inbound rows explicitly.
+#[doc(hidden)]
+pub const V42_TABLES: [&str; 4] = [
+    "channel_approval_tags",
+    "channel_connections",
+    "channel_inbound_messages",
+    "channel_run_origins",
+];
 
 /// The projection tables added by the additive schema 38 expansion.
 ///
@@ -395,7 +412,7 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, \
          waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, \
          input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, \
-         PRIMARY KEY (run_id))",
+         tainted INTEGER, PRIMARY KEY (run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(bot_id, started_at)",
     "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
       ON proj_runs(standing_work_id, seq DESC)",
@@ -692,6 +709,56 @@ const VERSION_FORTY_STATEMENTS: [&str; 6] = [
 /// database and an upgraded one pass through, so the migration list is empty.
 const VERSION_FORTY_ONE_STATEMENTS: [&str; 0] = [];
 
+/// Version 42 adds the external channel connections and Run origins.
+///
+/// Every business column uses a portable TEXT, BIGINT, or INTEGER type so the
+/// offline logical migration can copy both tables to PostgreSQL unchanged. The
+/// poll index serves the reconciliation scan that only looks at active
+/// connections and their Pod leases.
+const VERSION_FORTY_TWO_STATEMENTS: [&str; 9] = [
+    "CREATE TABLE IF NOT EXISTS channel_connections (\
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, channel_kind TEXT NOT NULL, \
+         target_bot_id TEXT, external_bot_id TEXT NOT NULL, \
+         external_user_id TEXT NOT NULL, base_url TEXT NOT NULL, \
+         sync_cursor TEXT NOT NULL DEFAULT '', \
+         last_context_token TEXT NOT NULL DEFAULT '', last_inbound_at INTEGER, \
+         sync_mode TEXT NOT NULL DEFAULT 'smart', \
+         status TEXT NOT NULL DEFAULT 'active', \
+         token_generation INTEGER NOT NULL DEFAULT 1, paused_until INTEGER, \
+         last_error TEXT, poller_pod_id TEXT, poller_lease_until INTEGER, \
+         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_connections_user_kind \
+      ON channel_connections(user_id, channel_kind)",
+    "CREATE INDEX IF NOT EXISTS idx_channel_connections_poll \
+      ON channel_connections(status, poller_lease_until)",
+    "CREATE TABLE IF NOT EXISTS channel_run_origins (\
+         run_id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, \
+         created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_channel_run_origins_connection \
+      ON channel_run_origins(connection_id)",
+    // One external message is routed at most once, even when a cursor write
+    // fails and the next long poll returns the same page again.
+    "CREATE TABLE IF NOT EXISTS channel_inbound_messages (\
+         connection_id TEXT NOT NULL, message_id TEXT NOT NULL, \
+         action TEXT NOT NULL, created_at INTEGER NOT NULL, \
+         PRIMARY KEY(connection_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS idx_channel_inbound_messages_created \
+      ON channel_inbound_messages(created_at)",
+    // The final tag assignment persists so a restart keeps an old card bound
+    // to its own Approval instead of handing its number to a newer one.
+    "CREATE TABLE IF NOT EXISTS channel_approval_tags (\
+         connection_id TEXT NOT NULL, approval_id TEXT NOT NULL, \
+         tag TEXT NOT NULL, created_at INTEGER NOT NULL, \
+         PRIMARY KEY(connection_id, approval_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_approval_tags_tag \
+      ON channel_approval_tags(connection_id, tag)",
+];
+
+/// Version 43 records whether each finished Run read external untrusted text.
+///
+/// The column is added by [`ensure_v43_tainted_column`], which both a fresh
+/// database and an upgraded one pass through, so the migration list is empty.
+const VERSION_FORTY_THREE_STATEMENTS: [&str; 0] = [];
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -741,6 +808,8 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_THIRTY_NINE_STATEMENTS,
     &VERSION_FORTY_STATEMENTS,
     &VERSION_FORTY_ONE_STATEMENTS,
+    &VERSION_FORTY_TWO_STATEMENTS,
+    &VERSION_FORTY_THREE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -868,6 +937,10 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     // A database created before version 41 keeps NULL for an action that ran
     // before the column existed; a replay names the Run's Computer.
     ensure_v41_action_column(connection).await?;
+    ensure_v42_tables(connection).await?;
+    // A database created before version 43 keeps NULL for a Run that ended
+    // before the column existed; a reader treats that end as tainted.
+    ensure_v43_tainted_column(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1022,6 +1095,28 @@ async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(
     Ok(())
 }
 
+/// Adds the durable taint flag to a Run table created before version 43.
+async fn ensure_v43_tainted_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "tainted") {
+        sqlx::query("ALTER TABLE proj_runs ADD COLUMN tainted INTEGER")
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Creates the schema 38 File-scope projection on an already expanded database.
 ///
 /// A database created before this table existed keeps a projection marker that
@@ -1047,12 +1142,12 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     }
     // A brand-new or legacy-restored database has no marker to drop; an
     // expanded schema 38 database whose marker already claims a manifest that
-    // promised this table (3 through the current 16) must rebuild.
+    // promised this table (3 through the current 18) must rebuild.
     sqlx::query(
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
          AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16'))",
+                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18'))",
     )
     .execute(&mut *connection)
     .await?;
@@ -1086,7 +1181,7 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
             "DELETE FROM meta WHERE key IN \
              ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
              AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16'))",
+                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18'))",
         )
         .execute(&mut *connection)
         .await?;
@@ -1136,6 +1231,30 @@ async fn ensure_v40_billing_tables(connection: &mut SqliteConnection) -> Result<
         return Ok(());
     }
     for statement in VERSION_FORTY_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the schema 42 external channel tables idempotently.
+///
+/// The channel tables extend a database that already reached the schema 40
+/// Hosted Compute ledger; a restored pre-40 backup is left for the normal
+/// migration path. Re-running the statements repairs a database whose table or
+/// index was dropped after it reached 42.
+async fn ensure_v42_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_v40: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'compute_usage_records'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_v40 == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FORTY_TWO_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
             .await?;

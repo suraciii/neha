@@ -4,7 +4,7 @@
 
 A user installs the desktop app and it works on the spot. Later they want their Bots to keep working while the laptop is closed, so they run the same product on a server and connect the app to it; the product is the same from the phone as well.
 
-A Space is the Neha that holds everything: Users, Bots, their memory, every Chat and Group. It has to be usable with no setup and ownable end to end, and it has to serve one User or several with the same model.
+A Space is the Neha that holds everything: Users, Bots, their memory, every Chat, Group, and Board. It has to be usable with no setup and ownable end to end, and it has to serve one User or several with the same model.
 
 ## What
 
@@ -16,7 +16,7 @@ A phone connects to a Space; it reaches a Hosted Space over the network and a Lo
 
 An Admin of a Space invites Users and configures the model providers everyone on it uses.
 
-Each User signs in to a Space and sees their own Bots, Chats, and Groups from any client.
+Each User signs in to a Space and sees their own Bots, Chats, Groups, and Boards from any client.
 
 A Space sends notifications when a Bot finishes or waits for a User.
 
@@ -28,13 +28,14 @@ One model for both keeps a Local Space's Users and a Hosted Space's Users on the
 
 An Admin configures providers because someone has to, and a model is a choice about the whole Space; a Bot can still pick its own.
 
-Notifications belong to the Space because they cross every Chat and Group and reach the user outside the app.
+Notifications belong to the Space because they cross every Chat, Group, and Board and reach the user outside the app.
 
 ## Principles
 
 - **Local or Hosted, the same product.** The desktop app starts its own Local Space or connects to a Hosted Space; a phone connects to either when it can reach the origin.
 - **An Admin invites Users.** An Admin of a Space decides who uses it and configures the model providers it offers.
-- **One model for one user or many.** A Space serves its Users with the same record, Bots, and Groups, whether there is one User or several.
+- **One model for one user or many.** A Space serves its Users with the same record, Bots, Groups, and Boards, whether there is one User or several.
+- **A private circle of trust.** Members of one Space trust one another, so shared Groups, Boards, and cross-Board routing stay low-friction while private Chats stay private.
 - **Notifications reach the User outside the app.** A Space notifies a User when a Bot finishes or waits for them.
 
 ## What this enables

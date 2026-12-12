@@ -27,8 +27,8 @@ const config: DeploymentConfig = {
   default_space_id: "s1",
   root_origin: "https://space.test",
   domain: "space.test",
-  origin: "https://space.test",
-  email_verification: false,
+  password_login: true,
+  external_providers: [],
   deployment_mode: "local",
   connect_enabled: true,
   external_origin: "https://phone.space.test",
@@ -56,6 +56,12 @@ function signedIn(): void {
 
 beforeEach(() => {
   history.replaceState({}, "", "/");
+  vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+    ux_mode: "single",
+    address_mode: "single_origin",
+    deployment_mode: "local",
+    root_origin: config.root_origin,
+  });
   vi.spyOn(api, "deploymentConfig").mockResolvedValue(config);
   vi.spyOn(api, "connectPair").mockResolvedValue(paired);
   quietSettingsReads();

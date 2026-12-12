@@ -60,8 +60,8 @@ const config: DeploymentConfig = {
   default_space_id: "s1",
   root_origin: window.location.origin,
   domain: "neha.test",
-  origin: window.location.origin,
-  email_verification: false,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 
@@ -74,6 +74,12 @@ function answer(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   history.replaceState({}, "", "/");
+  vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+    ux_mode: "single",
+    address_mode: "single_origin",
+    deployment_mode: "standalone",
+    root_origin: window.location.origin,
+  });
   vi.spyOn(api, "deploymentConfig").mockResolvedValue(config);
 });
 
@@ -113,6 +119,33 @@ describe("App startup", () => {
     expect(space.asked).not.toContain("preference_list");
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("?code=ABCD-2345");
+  });
+
+  it("carries the device approval page through an external sign-in", async () => {
+    history.replaceState({}, "", "/device?code=ABCD-2345");
+    vi.mocked(api.deploymentConfig).mockResolvedValue({
+      ...config,
+      external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
+    });
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(location.pathname).toBe("/login"));
+    expect(new URLSearchParams(location.search).get("return_to")).toBe("/device?code=ABCD-2345");
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    // The provider round trip lands on the approval page, not the workspace.
+    expect(assign).toHaveBeenCalledWith(
+      `${window.location.origin}/api/host/oauth/google/start?return_to=%2Fdevice%3Fcode%3DABCD-2345`,
+    );
   });
 
   it("keeps a signed-out device entry on /device without a code", async () => {
@@ -197,8 +230,11 @@ describe("App startup", () => {
     }
   });
 
-  it("redirects an uninitialized SingleOrigin root to one-step setup", async () => {
-    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+  it("redirects an uninitialized SingleOrigin root to one-step setup when bootstrap returns 503", async () => {
+    vi.spyOn(api, "spaceBootstrap").mockRejectedValue(
+      new ApiError(503, "unavailable", "not initialized"),
+    );
+    const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue({
       ...config,
       initialized: false,
       default_space_id: null,
@@ -208,6 +244,7 @@ describe("App startup", () => {
 
     await waitFor(() => expect(view.getByLabelText("Username")).toBeTruthy());
     expect(location.pathname).toBe("/setup");
+    expect(hostConfig).toHaveBeenCalledOnce();
     expect(me).not.toHaveBeenCalled();
   });
 
@@ -218,14 +255,12 @@ describe("App startup", () => {
     expect(location.pathname).toBe("/");
   });
 
-  it("boots a Subdomain Space when the root config is unavailable", async () => {
+  it("boots a Subdomain Space via /api/space/bootstrap with zero /api/host/config calls", async () => {
     space.hosted = true;
     space.yourSpacesUrl = "https://neha.test";
     space.spaceName = "Work";
-    const hostConfig = vi
-      .spyOn(api, "deploymentConfig")
-      .mockRejectedValue(new Error("not the deployment root"));
     const view = renderApp();
+    const hostConfig = vi.mocked(api.deploymentConfig);
 
     await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
     expect(view.container.querySelector(".offline")).toBeNull();
@@ -235,18 +270,51 @@ describe("App startup", () => {
     flush(() => fireEvent.click(settingsSection(view, "Account")));
     expect(view.getByRole("link", { name: "Manage Account" })).toBeTruthy();
     expect(view.container.querySelector('[name="current_password"]')).toBeNull();
-    expect(hostConfig).toHaveBeenCalledTimes(1);
+    expect(hostConfig).not.toHaveBeenCalled();
+  });
+
+  it("redirects a Subdomain /device route via /api/space/bootstrap without opening a WebSocket", async () => {
+    history.replaceState({}, "", "/device?code=ABCD-2345");
+    vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+      ux_mode: "multi",
+      address_mode: "subdomain",
+      deployment_mode: "standalone",
+      root_origin: "https://neha.test",
+    });
+    const hostConfig = vi.spyOn(api, "deploymentConfig");
+    const me = vi.spyOn(api, "me");
+    const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
+
+    render(() => <App />);
+
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith("https://neha.test/device?code=ABCD-2345"),
+    );
+    expect(hostConfig).not.toHaveBeenCalled();
+    expect(me).not.toHaveBeenCalled();
+    expect(space.asked).toEqual([]);
+  });
+
+  it("fails closed on /device for an N-1 Subdomain Space without opening a WebSocket", async () => {
+    history.replaceState({}, "", "/device?code=ABCD-2345");
+    vi.spyOn(api, "spaceBootstrap").mockRejectedValue(new ApiError(404, "not_found", "not found"));
+    vi.spyOn(api, "deploymentConfig").mockRejectedValue(
+      new ApiError(404, "not_found", "not found"),
+    );
+    const me = vi.spyOn(api, "me");
+
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(view.container.querySelector(".offline")).toBeTruthy());
+    expect(me).not.toHaveBeenCalled();
+    expect(space.asked).toEqual([]);
   });
 
   it("keeps a delegated SingleOrigin Space on inline Account security", async () => {
     space.hosted = true;
     space.yourSpacesUrl = location.origin;
-    const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue({
-      ...config,
-      root_origin: location.origin,
-      account: hostAccount,
-    });
     const view = renderApp();
+    const hostConfig = vi.mocked(api.deploymentConfig);
 
     await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
     await openSettingsSection(view, "Account");
@@ -255,7 +323,7 @@ describe("App startup", () => {
     expect(hostConfig).toHaveBeenCalled();
   });
 
-  it("sends a multi-Space root to Your Spaces", async () => {
+  it("sends a multi-Space root to Your Spaces via lazy HostApp when bootstrap returns 404", async () => {
     const multi: DeploymentConfig = {
       ...config,
       ux_mode: "multi",
@@ -263,6 +331,7 @@ describe("App startup", () => {
       default_space_id: null,
       account: hostAccount,
     };
+    vi.spyOn(api, "spaceBootstrap").mockRejectedValue(new ApiError(404, "not_found", "not found"));
     vi.spyOn(api, "deploymentConfig").mockResolvedValue(multi);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);

@@ -1378,42 +1378,39 @@ async fn sqlite_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
 
 #[cfg(feature = "postgres")]
 async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id, ids: &ParityIds) {
-    use crate::postgres::space_raw_query_scalar;
-
+    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+        .await
+        .unwrap();
     for run in [ids.cascade_run, ids.member_run, ids.foreign_run] {
-        let runs: i64 = space_raw_query_scalar(
-            space,
+        let runs: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM proj_runs WHERE space_id = $1 AND run_id = $2",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
-        .fetch_one(pool)
+        .fetch_one(tx.conn_mut())
         .await
         .unwrap();
         assert_eq!(runs, 0, "a scoped cascade leaves no run row");
-        let actions: i64 = space_raw_query_scalar(
-            space,
+        let actions: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM proj_run_actions WHERE space_id = $1 AND run_id = $2",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
-        .fetch_one(pool)
+        .fetch_one(tx.conn_mut())
         .await
         .unwrap();
         assert_eq!(actions, 0, "a scoped cascade leaves no action row");
-        let entities: i64 = space_raw_query_scalar(
-            space,
+        let entities: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM space_entities \
              WHERE space_id = $1 AND kind = 'active_run' AND entity_id = $2",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
-        .fetch_one(pool)
+        .fetch_one(tx.conn_mut())
         .await
         .unwrap();
         assert_eq!(entities, 0, "a scoped cascade leaves no run entity");
-        let children: i64 = space_raw_query_scalar(
-            space,
+        let children: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM space_entities \
              WHERE space_id = $1 AND kind = ANY($2) AND entity_id LIKE $3",
         )
@@ -1430,30 +1427,28 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
             .to_vec(),
         )
         .bind(format!("[\"{run}\",%"))
-        .fetch_one(pool)
+        .fetch_one(tx.conn_mut())
         .await
         .unwrap();
         assert_eq!(children, 0, "a scoped cascade leaves no run child entity");
     }
-    let orphan_actions: i64 = space_raw_query_scalar(
-        space,
+    let orphan_actions: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM proj_run_actions a \
          WHERE a.space_id = $1 \
            AND NOT EXISTS (SELECT 1 FROM proj_runs r \
                            WHERE r.space_id = $1 AND r.run_id = a.run_id)",
     )
     .bind(*space.as_uuid())
-    .fetch_one(pool)
+    .fetch_one(tx.conn_mut())
     .await
     .unwrap();
     assert_eq!(orphan_actions, 0, "an action outlived its run");
-    let status: String = space_raw_query_scalar(
-        space,
+    let status: String = sqlx::query_scalar(
         "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
     )
     .bind(*space.as_uuid())
     .bind(ids.root.to_string())
-    .fetch_one(pool)
+    .fetch_one(tx.conn_mut())
     .await
     .unwrap();
     assert_eq!(
@@ -1660,77 +1655,79 @@ async fn postgres_manifest_one_upgrade_rebuilds_subagent_projection_and_answers(
         .close()
         .await
         .unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "UPDATE meta SET value = '1' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "UPDATE proj_runs SET subagent = NULL, subagent_title = NULL, \
-         subagent_parent = NULL, input = NULL, result = NULL, delivered = 0 \
-         WHERE space_id = $1 AND run_id = $2",
-    )
-    .bind(*space.as_uuid())
-    .bind(ids.child_run.to_string())
-    .execute(&*pool)
-    .await
-    .unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'run_answer'",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = '1' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE proj_runs SET subagent = NULL, subagent_title = NULL, \
+             subagent_parent = NULL, input = NULL, result = NULL, delivered = 0 \
+             WHERE space_id = $1 AND run_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(ids.child_run.to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM space_entities WHERE space_id = $1 AND kind = 'run_answer'")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-    let manifest: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
-    let child: PostgresSubagentRunRow =
-        crate::postgres::space_raw_query_as::<PostgresSubagentRunRow>(
-            space,
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let manifest: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
+        let child: PostgresSubagentRunRow = sqlx::query_as(
             "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
              FROM proj_runs WHERE space_id = $1 AND run_id = $2",
         )
         .bind(*space.as_uuid())
         .bind(ids.child_run.to_string())
-        .fetch_one(&*pool)
+        .fetch_one(tx.conn_mut())
         .await
         .unwrap();
-    assert_eq!(child.0.as_deref(), Some(ids.subagent.to_string().as_str()));
-    assert_eq!(child.1.as_deref(), Some("Research"));
-    assert_eq!(
-        child.2.as_deref(),
-        Some(ids.parent_run.to_string().as_str())
-    );
-    assert_eq!(child.3.as_deref(), Some("delegated input"));
-    assert_eq!(child.4.as_deref(), Some("child result"));
-    assert_eq!(child.5, 1, "the parent consumed the delivered child");
-    let answer_id = json!([ids.parent_run, 1, "call-subagent"]).to_string();
-    let answer: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT data_json FROM space_entities \
-         WHERE space_id = $1 AND kind = 'run_answer' AND entity_id = $2",
-    )
-    .bind(*space.as_uuid())
-    .bind(answer_id)
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert!(answer.contains("\"kind\":\"subagent\""));
-    assert!(answer.contains("child result"));
+        assert_eq!(child.0.as_deref(), Some(ids.subagent.to_string().as_str()));
+        assert_eq!(child.1.as_deref(), Some("Research"));
+        assert_eq!(
+            child.2.as_deref(),
+            Some(ids.parent_run.to_string().as_str())
+        );
+        assert_eq!(child.3.as_deref(), Some("delegated input"));
+        assert_eq!(child.4.as_deref(), Some("child result"));
+        assert_eq!(child.5, 1, "the parent consumed the delivered child");
+        let answer_id = json!([ids.parent_run, 1, "call-subagent"]).to_string();
+        let answer: String = sqlx::query_scalar(
+            "SELECT data_json FROM space_entities \
+             WHERE space_id = $1 AND kind = 'run_answer' AND entity_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(answer_id)
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert!(answer.contains("\"kind\":\"subagent\""));
+        assert!(answer.contains("child result"));
+    }
     drop(projected);
     Arc::try_unwrap(record)
         .ok()
@@ -1766,25 +1763,29 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
         .close()
         .await
         .unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "UPDATE meta SET value = '2' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
-    // Corrupt both File projections so only a real seq0 replay can restore
-    // them; a marker-only repair would leave the corrupt rows in place.
-    for table in ["proj_files", "proj_file_scopes"] {
-        crate::postgres::space_raw_query(
-            space,
-            &format!("UPDATE {table} SET name = 'corrupt', sha256 = 'corrupt' WHERE space_id = $1"),
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = '2' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
         )
         .bind(*space.as_uuid())
-        .execute(&*pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        // Corrupt both File projections so only a real seq0 replay can restore
+        // them; a marker-only repair would leave the corrupt rows in place.
+        for table in ["proj_files", "proj_file_scopes"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET name = 'corrupt', sha256 = 'corrupt' WHERE space_id = $1"
+            )))
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
     }
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
@@ -1798,25 +1799,28 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
             .unwrap()
             .contains_key(&file)
     );
-    let manifest: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
-    for table in ["proj_files", "proj_file_scopes"] {
-        let restored: String = crate::postgres::space_raw_query_scalar(
-            space,
-            &format!("SELECT name FROM {table} WHERE space_id = $1"),
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let manifest: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
         )
         .bind(*space.as_uuid())
-        .fetch_one(&*pool)
+        .fetch_one(tx.conn_mut())
         .await
         .unwrap();
-        assert_eq!(restored, "report.csv", "{table} was not replayed");
+        assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
+        for table in ["proj_files", "proj_file_scopes"] {
+            let restored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT name FROM {table} WHERE space_id = $1"
+            )))
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(restored, "report.csv", "{table} was not replayed");
+        }
     }
     drop(projected);
     Arc::try_unwrap(record)
@@ -1883,15 +1887,19 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
         ))
         .await
         .unwrap();
-    let expected: Vec<(String, String, i64)> = crate::postgres::space_raw_query_as(
-        space,
-        "SELECT message_id, text, seq FROM proj_message_cursors \
-         WHERE space_id = $1 ORDER BY seq",
-    )
-    .bind(*space.as_uuid())
-    .fetch_all(&*pool)
-    .await
-    .unwrap();
+    let expected: Vec<(String, String, i64)> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query_as(
+            "SELECT message_id, text, seq FROM proj_message_cursors \
+             WHERE space_id = $1 ORDER BY seq",
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(tx.conn_mut())
+        .await
+        .unwrap()
+    };
     assert_eq!(expected.len(), 2);
     drop(projected);
     Arc::try_unwrap(record)
@@ -1907,34 +1915,29 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
     let rollback = |pool: &sqlx::PgPool, second_seq: i64| {
         let pool = pool.clone();
         async move {
-            crate::postgres::space_raw_query(
-                space,
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
                 "UPDATE meta SET value = '3' \
                  WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
             )
             .bind(*space.as_uuid())
-            .execute(&pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
-            crate::postgres::space_raw_query(
-                space,
-                "UPDATE proj_message_cursors SET text = 'corrupt' WHERE space_id = $1",
-            )
-            .bind(*space.as_uuid())
-            .execute(&pool)
-            .await
-            .unwrap();
-            crate::postgres::space_raw_query(
-                space,
-                "DELETE FROM proj_message_cursors WHERE space_id = $1 AND seq = $2",
-            )
-            .bind(*space.as_uuid())
-            .bind(second_seq)
-            .execute(&pool)
-            .await
-            .unwrap();
-            crate::postgres::space_raw_query(
-                space,
+            sqlx::query("UPDATE proj_message_cursors SET text = 'corrupt' WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM proj_message_cursors WHERE space_id = $1 AND seq = $2")
+                .bind(*space.as_uuid())
+                .bind(second_seq)
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query(
                 "INSERT INTO proj_message_cursors \
                  (space_id, chat_id, message_id, seq, at, thread_id, bot_id, author, \
                   reply_to_id, handoff_json, text, file_id, card_json) \
@@ -1942,9 +1945,10 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
                          NULL, NULL, 'stale', NULL, NULL)",
             )
             .bind(*space.as_uuid())
-            .execute(&pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
+            tx.commit().await.unwrap();
         }
     };
     let reopen = |pool: &sqlx::PgPool, expected: Vec<(String, String, i64)>| {
@@ -1952,29 +1956,32 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
         async move {
             let record = Arc::new(Store::open_postgres(pool.clone(), space).await.unwrap());
             let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-            let manifest: String = crate::postgres::space_raw_query_scalar(
-                space,
-                "SELECT value FROM meta \
-                 WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
-            let rebuilt: Vec<(String, String, i64)> = crate::postgres::space_raw_query_as(
-                space,
-                "SELECT message_id, text, seq FROM proj_message_cursors \
-                 WHERE space_id = $1 ORDER BY seq",
-            )
-            .bind(*space.as_uuid())
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-            assert_eq!(
-                rebuilt, expected,
-                "the replay restores the concrete cursors"
-            );
+            {
+                let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                    .await
+                    .unwrap();
+                let manifest: String = sqlx::query_scalar(
+                    "SELECT value FROM meta \
+                     WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+                )
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
+                let rebuilt: Vec<(String, String, i64)> = sqlx::query_as(
+                    "SELECT message_id, text, seq FROM proj_message_cursors \
+                     WHERE space_id = $1 ORDER BY seq",
+                )
+                .bind(*space.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .unwrap();
+                assert_eq!(
+                    rebuilt, expected,
+                    "the replay restores the concrete cursors"
+                );
+            }
             drop(projected);
             Arc::try_unwrap(record)
                 .ok()
@@ -1989,14 +1996,17 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
     reopen(&pool, expected.clone()).await;
     // The second takeover repeats the cycle: 3 -> 4 again.
     rollback(&pool, expected[1].2).await;
-    crate::postgres::space_raw_query(
-        space,
-        "DELETE FROM proj_message_cursors WHERE space_id = $1",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM proj_message_cursors WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
     reopen(&pool, expected).await;
     pool.close().await;
 }
@@ -2072,14 +2082,19 @@ async fn postgres_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
         .close()
         .await
         .unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "UPDATE meta SET value = '2' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = '2' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     record.enforce_projection_marker_guard_for_test();
@@ -2097,24 +2112,27 @@ async fn postgres_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
         matches!(refused, Err(StoreError::Closed)),
         "the append was not refused"
     );
-    let manifest: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(manifest, "2", "a refused append must not re-sign");
-    let cursor: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(cursor, last.as_i64().to_string());
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let manifest: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(manifest, "2", "a refused append must not re-sign");
+        let cursor: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(cursor, last.as_i64().to_string());
+    }
     Arc::try_unwrap(record)
         .ok()
         .expect("the record is no longer shared")
@@ -2180,6 +2198,9 @@ async fn sqlite_dump(pool: &sqlx::SqlitePool) -> BTreeMap<String, Vec<String>> {
 #[cfg(feature = "postgres")]
 async fn postgres_dump(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, Vec<String>> {
     let mut dump = BTreeMap::new();
+    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+        .await
+        .unwrap();
     for table in ["space_entities"].into_iter().chain(PROJECTION_TABLES) {
         let columns = sqlx::query_scalar::<_, String>(
             "SELECT column_name FROM information_schema.columns \
@@ -2187,7 +2208,7 @@ async fn postgres_dump(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, Vec<S
              AND column_name <> 'space_id' ORDER BY ordinal_position",
         )
         .bind(table)
-        .fetch_all(pool)
+        .fetch_all(tx.conn_mut())
         .await
         .unwrap();
         let selection = columns
@@ -2195,11 +2216,12 @@ async fn postgres_dump(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, Vec<S
             .map(|column| format!("{column}::text AS {column}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let rows =
-            crate::postgres::space_raw_query(space, &format!("SELECT {selection} FROM {table}"))
-                .fetch_all(pool)
-                .await
-                .unwrap();
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {selection} FROM {table}"
+        )))
+        .fetch_all(tx.conn_mut())
+        .await
+        .unwrap();
         let mut values = rows
             .iter()
             .map(|row| {
@@ -2897,83 +2919,92 @@ async fn postgres_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor
             .unwrap();
         if gap_after(index + 1) {
             let seq = record.last_seq().await.unwrap().next().unwrap();
-            crate::postgres::space_raw_query(
-                space,
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
                 "INSERT INTO events \
                  (space_id, seq, kind, class, version, at, author, acting, command, data) \
                  VALUES ($1, $2, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
             )
             .bind(*space.as_uuid())
             .bind(seq.as_i64())
-            .execute(&*pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
-            crate::postgres::space_raw_query(
-                space,
-                "UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1",
-            )
-            .bind(*space.as_uuid())
-            .bind(seq.as_i64())
-            .execute(&*pool)
-            .await
-            .unwrap();
+            sqlx::query("UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .bind(seq.as_i64())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
         }
     }
     let last = record.last_seq().await.unwrap().next().unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "INSERT INTO events \
-         (space_id, seq, kind, class, version, at, author, acting, command, data) \
-         VALUES ($1, $2, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-    )
-    .bind(*space.as_uuid())
-    .bind(last.as_i64())
-    .execute(&*pool)
-    .await
-    .unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1",
-    )
-    .bind(*space.as_uuid())
-    .bind(last.as_i64())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             VALUES ($1, $2, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .bind(last.as_i64())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .bind(last.as_i64())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
     record.close().await.unwrap();
 
-    let last_authority: i64 = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT MAX(seq) FROM events WHERE space_id = $1 AND kind <> 'future_presentation'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
+    let last_authority: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT MAX(seq) FROM events WHERE space_id = $1 AND kind <> 'future_presentation'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap()
+    };
     assert!(last_authority < last.as_i64());
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     assert_eq!(projected.seq(), last);
     assert!(projected.shared_state().read().unwrap().users.is_empty());
-    let marker: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(marker, last.as_i64().to_string());
-    let settings: i64 = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT COUNT(*) FROM space_entities \
-         WHERE space_id = $1 AND kind = 'space_settings' AND entity_id = 'singleton'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(settings, 1);
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let marker: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(marker, last.as_i64().to_string());
+        let settings: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE space_id = $1 AND kind = 'space_settings' AND entity_id = 'singleton'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(settings, 1);
+    }
     drop(projected);
     Arc::try_unwrap(record)
         .ok()
@@ -2996,24 +3027,26 @@ async fn postgres_all_unknown_presentation_rebuild_writes_settings_once() {
     let space = Id::new();
     let record = Store::open_postgres((*pool).clone(), space).await.unwrap();
     record.close().await.unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "INSERT INTO events \
-         (space_id, seq, kind, class, version, at, author, acting, command, data) \
-         VALUES ($1, 1, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "UPDATE space_cursors SET last_seq = 1 WHERE space_id = $1",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             VALUES ($1, 1, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE space_cursors SET last_seq = 1 WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
@@ -3026,15 +3059,19 @@ async fn postgres_all_unknown_presentation_rebuild_writes_settings_once() {
         .await
         .unwrap();
 
-    let settings: i64 = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT COUNT(*) FROM space_entities \
-         WHERE space_id = $1 AND kind = 'space_settings' AND entity_id = 'singleton'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
+    let settings: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE space_id = $1 AND kind = 'space_settings' AND entity_id = 'singleton'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap()
+    };
     assert_eq!(
         settings, 1,
         "unknown Presentation events still need settings"
@@ -3091,11 +3128,17 @@ async fn postgres_rebuild_rejects_a_missing_physical_authority_row() {
             .unwrap();
     }
     record.close().await.unwrap();
-    crate::postgres::space_raw_query(space, "DELETE FROM events WHERE space_id = $1 AND seq = 2")
-        .bind(*space.as_uuid())
-        .execute(&admin)
-        .await
-        .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM events WHERE space_id = $1 AND seq = 2")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
@@ -3105,14 +3148,16 @@ async fn postgres_rebuild_rejects_a_missing_physical_authority_row() {
         .close()
         .await
         .unwrap();
-    let marker: Option<String> = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_optional(&*pool)
-    .await
-    .unwrap();
+    let marker: Option<String> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+    };
     assert_eq!(marker, None);
     admin.close().await;
 }
@@ -3136,26 +3181,33 @@ async fn postgres_rebuild_rejects_extra_tail_before_appending_future_state() {
             .await
             .unwrap();
     }
-    crate::postgres::space_raw_query(
-        space,
-        "INSERT INTO events \
-         (space_id, seq, kind, class, version, at, author, acting, command, data) \
-         VALUES ($1, 3, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             VALUES ($1, 3, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     assert!(record.rebuild_projections().await.is_err());
-    let marker: Option<String> = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_optional(&*pool)
-    .await
-    .unwrap();
+    let marker: Option<String> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+    };
     assert_eq!(marker, None);
     assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
     record.close().await.unwrap();
@@ -3195,11 +3247,17 @@ async fn postgres_trusted_startup_rejects_a_missing_middle_event() {
     projected.checkpoint().await.unwrap();
     drop(projected);
     drop(record);
-    crate::postgres::space_raw_query(space, "DELETE FROM events WHERE space_id = $1 AND seq = 2")
-        .bind(*space.as_uuid())
-        .execute(&admin)
-        .await
-        .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM events WHERE space_id = $1 AND seq = 2")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
@@ -3229,16 +3287,21 @@ async fn postgres_seq0_fresh_rejects_events_without_cursor() {
         .close()
         .await
         .unwrap();
-    crate::postgres::space_raw_query(
-        space,
-        "INSERT INTO events \
-         (space_id, seq, kind, class, version, at, author, acting, command, data) \
-         VALUES ($1, 1, 'invitation_changed', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             VALUES ($1, 1, 'invitation_changed', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
@@ -3349,14 +3412,17 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .await
         .unwrap();
 
-    crate::postgres::space_raw_query(
-        space,
-        "DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
     sqlx::query(sqlx::AssertSqlSafe(
         "CREATE FUNCTION reject_rebuild_marker() RETURNS trigger LANGUAGE plpgsql \
          AS $$ BEGIN \
@@ -3387,27 +3453,29 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .close()
         .await
         .unwrap();
-    let marker: Option<String> = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_optional(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(marker, None);
-    let entities: i64 = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT COUNT(*) FROM space_entities WHERE space_id = $1",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert!(
-        entities > 0,
-        "the failed rebuild had no replayed entity rows"
-    );
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let marker: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_optional(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(marker, None);
+        let entities: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        assert!(
+            entities > 0,
+            "the failed rebuild had no replayed entity rows"
+        );
+    }
 
     sqlx::query(sqlx::AssertSqlSafe(
         "DROP TRIGGER reject_rebuild_marker ON meta".to_owned(),
@@ -3427,14 +3495,16 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
         expected_state
     );
-    let marker: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
+    let marker: String = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap()
+    };
     assert_eq!(marker, "4");
     drop(projected);
     Arc::try_unwrap(record)

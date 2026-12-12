@@ -36,7 +36,7 @@ pub(super) async fn anthropic_messages(
             anthropic_body(request, reasoning, include_cache, include_disabled_tools);
         match send(
             client
-                .post(&url)?
+                .post_for_scope(&url, request.provider_scope)?
                 .header("x-api-key", request.api_key)
                 .header("anthropic-version", ANTHROPIC_VERSION)
                 .json(&body),

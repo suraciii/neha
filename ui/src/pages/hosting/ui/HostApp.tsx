@@ -596,7 +596,7 @@ export default function HostApp() {
       return renameTo();
     },
     get emailVerification() {
-      return config()?.email_verification === true;
+      return config()?.email_delivery === true;
     },
     get initialCreditEnabled() {
       return config()?.initial_credit_enabled === true;
@@ -865,7 +865,7 @@ export default function HostApp() {
                     },
                   }}
                   domain={known().domain ?? ""}
-                  origin={known().origin ?? known().root_origin}
+                  origin={known().root_origin}
                 />
               </Show>
 
@@ -916,7 +916,7 @@ export default function HostApp() {
                     registrationMode={known().registration_mode ?? "invite_only"}
                     defaultSpaceQuota={known().default_space_quota ?? 1}
                     onSaveAdmission={saveAdmission}
-                    emailVerification={known()?.email_verification === true}
+                    emailVerification={known()?.email_delivery === true}
                     accountEmailVerified={account()?.email_verified === true}
                   />
                 </Show>

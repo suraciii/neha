@@ -3841,3 +3841,490 @@ async fn a_granted_entry_answers_the_card_and_admits_the_bot_to_the_run() {
     provider_task.abort();
     running.shutdown().await;
 }
+
+/// A Bot asks for a name another Bot owns and cannot use: the card names no
+/// replacement, so the User may decline, grant, or save a one-off entry beside
+/// it, and only an explicit replace changes the held entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_without_access_can_decline_and_save_one_off_beside_a_held_name() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let deploy = json!({
+        "label": "Deploy key",
+        "purpose": "Push the release",
+        "kind": "secret",
+        "name": "deploy-key",
+    });
+    let (base, provider_task) = scripted_provider(vec![
+        tool("request_credential", deploy.clone()),
+        text("I continued without the key."),
+        tool("request_credential", deploy.clone()),
+        text("I used the one-off key."),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "kind": "secret",
+                "name": "deploy-key",
+                "replace": true,
+            }),
+        ),
+        text("I replaced the key."),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot_a, _chat_a, _computer_a) = hosted_bot(&mut socket).await;
+    let (_bot_b, chat_b, _computer_b) = hosted_bot(&mut socket).await;
+
+    // The owner's entry names only Bot A, so Bot B may not use it.
+    let saved = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: "deploy-key".to_owned(),
+            label: "Deploy key".to_owned(),
+            hint: "Push the release".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Secret),
+            schema: None,
+            values: None,
+            secrets: Some(std::collections::BTreeMap::from([(
+                "value".to_owned(),
+                "sk-owned-by-a".to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(vec![bot_a])),
+        }),
+    )
+    .await;
+    let entry = id_of(&saved["entry"]);
+
+    // The first request names no replacement: the card can be declined, and
+    // the Run continues.
+    let run = run_of(&submit(&mut socket, chat_b, "deploy without a key", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let card = pending_credential(&mut socket).await;
+    assert!(
+        card["replace"].is_null(),
+        "an entry the Bot cannot use names no replacement: {card}"
+    );
+    let request = id_of(&card["request"]);
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultDecline { request },
+    )
+    .await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat_b).await["text"],
+        "I continued without the key."
+    );
+
+    // A persistent save under the held name is refused and leaves the card
+    // waiting; the one-off save answers it without touching Bot A's entry.
+    let run = run_of(&submit(&mut socket, chat_b, "deploy with a one-off key", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "sk-persistent-b".to_owned().into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Conflict, ref message)) if message.contains("this name")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        id_of(&pending_credential(&mut socket).await["request"]),
+        request,
+        "the refused save leaves the card pending"
+    );
+    let one_off = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request,
+            value: Some("sk-one-off-b".to_owned().into()),
+            secrets: None,
+            values: None,
+            grant: None,
+            ephemeral: true,
+        }),
+    )
+    .await;
+    let one_off_entry = id_of(&one_off["entry"]);
+    assert_eq!(one_off["ephemeral"], json!(true));
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat_b).await["text"],
+        "I used the one-off key."
+    );
+
+    // The one-off entry died with its Run, and the held entry kept its value.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(
+        entries.len(),
+        1,
+        "the one-off entry does not join the Vault: {listed}"
+    );
+    assert_eq!(entries[0]["entry"], json!(entry));
+    assert_eq!(entries[0]["name"], "deploy-key");
+    assert!(
+        entries
+            .iter()
+            .all(|shown| shown["entry"] != json!(one_off_entry)),
+        "the one-off entry is gone"
+    );
+    assert_eq!(
+        projected_vault_value(&running, entry).await.as_deref(),
+        Some("{\"value\":\"sk-owned-by-a\"}"),
+        "the one-off save never overwrote the held entry"
+    );
+
+    // Sharing the entry with Bot B authorizes an explicit replacement, which
+    // upgrades the held entry in place.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::All),
+            values: None,
+            expected_bots: None,
+        }),
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat_b, "replace the key", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let card = pending_credential(&mut socket).await;
+    assert_eq!(
+        card["replace"],
+        json!(entry),
+        "an authorized replace names the entry: {card}"
+    );
+    let request = id_of(&card["request"]);
+    let replaced = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "sk-replaced-by-b".to_owned().into(),
+        },
+    )
+    .await;
+    assert_eq!(replaced["entry"], json!(entry));
+    assert_eq!(replaced["granted"], json!(false));
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat_b).await["text"],
+        "I replaced the key."
+    );
+    assert_eq!(
+        projected_vault_value(&running, entry).await.as_deref(),
+        Some("{\"value\":\"sk-replaced-by-b\"}"),
+        "the replacement rotates the entry's one value"
+    );
+
+    // No Vault event carries a value, whichever path saved one.
+    let events = live_record(&running).await;
+    let shown: Vec<Value> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    for value in ["sk-owned-by-a", "sk-one-off-b", "sk-replaced-by-b"] {
+        assert_no_plaintext("the record", value, &shown);
+    }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+/// A structured replacement patch must name the entry's own secret fields: a
+/// patch that names nothing, an unknown field, or a public one changes no
+/// secret and must not rotate the sealed generation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_structured_replacement_refuses_a_patch_that_names_no_secret_field() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let saved = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: "prod-bastion".to_owned(),
+            label: "Bastion".to_owned(),
+            hint: "Reach the bastion.".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Ssh),
+            schema: None,
+            values: Some(std::collections::BTreeMap::from([
+                ("host".to_owned(), json!("10.0.1.5")),
+                ("username".to_owned(), json!("ubuntu")),
+            ])),
+            secrets: Some(std::collections::BTreeMap::from([
+                (
+                    "private_key".to_owned(),
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\nbody\n-----END OPENSSH PRIVATE KEY-----\n"
+                        .to_owned()
+                        .into(),
+                ),
+                ("passphrase".to_owned(), "key-pass".to_owned().into()),
+            ])),
+            bots: None,
+        }),
+    )
+    .await;
+    let entry = id_of(&saved["entry"]);
+    let sealed = projected_generation(&running, entry).expect("the saved generation");
+    let before = projected_vault_value(&running, entry)
+        .await
+        .expect("the saved value");
+
+    for patch in [
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::from([("bogus".to_owned(), "".to_owned().into())]),
+        std::collections::BTreeMap::from([("host".to_owned(), "10.0.1.6".to_owned().into())]),
+    ] {
+        let refused = try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::VaultReplace {
+                entry,
+                value: None,
+                secrets: Some(patch),
+            },
+        )
+        .await;
+        let (code, _message) = refused.expect_err("a patch that names no secret field");
+        assert_eq!(code, ErrorCode::InvalidArgument);
+    }
+    assert_eq!(
+        projected_generation(&running, entry),
+        Some(sealed),
+        "a refused patch rotates no generation"
+    );
+    assert_eq!(
+        projected_vault_value(&running, entry).await,
+        Some(before),
+        "a refused patch changes no value"
+    );
+
+    // An empty string clears an optional secret; the required fields and the
+    // fields the patch does not name stay.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultReplace {
+            entry,
+            value: None,
+            secrets: Some(std::collections::BTreeMap::from([(
+                "passphrase".to_owned(),
+                "".to_owned().into(),
+            )])),
+        },
+    )
+    .await;
+    let after = projected_vault_value(&running, entry)
+        .await
+        .expect("the replacement");
+    let decoded: std::collections::BTreeMap<String, String> = serde_json::from_str(&after).unwrap();
+    assert!(!decoded.contains_key("passphrase"));
+    assert!(decoded.contains_key("private_key"));
+    assert_ne!(
+        projected_generation(&running, entry),
+        Some(sealed),
+        "a real change rotates the generation"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A Vault at its entry limit still shows the User a choice: the card is
+/// created, a reuse grant and a one-off save answer it, and only a persistent
+/// save crossing the limit is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_vault_still_creates_the_card_and_answers_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let users = command(&mut socket, Id::new(), CommandCall::UserList).await;
+    let acting: Id = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["role"] == json!("owner"))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // The owner's Vault holds the most entries, recorded the way the command
+    // records them.
+    let entries: Vec<Id> = (0..neha::vault::MAX_ENTRIES).map(|_| Id::new()).collect();
+    let drafts: Vec<EventDraft> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            EventDraft::new(
+                EventKind::VaultSaved,
+                Author::User(acting),
+                json!({
+                    "entry": entry,
+                    "owner": acting,
+                    "kind": "secret",
+                    "name": format!("seed-{index}"),
+                    "label": "Seeded entry",
+                    "hint": "A seeded entry",
+                    "bots": "all",
+                    "request": null,
+                    "replaced": null,
+                }),
+            )
+            .acting(acting)
+        })
+        .collect();
+    running
+        .append_for_test(AppendRequest::new(Id::new(), "seed-vault-limit", drafts))
+        .await
+        .unwrap();
+
+    let ask = json!({
+        "label": "Fresh key",
+        "purpose": "Use a new key",
+        "kind": "secret",
+        "name": "fresh-key",
+    });
+    let (base, provider_task) = scripted_provider(vec![
+        tool("request_credential", ask.clone()),
+        text("used the grant"),
+        tool("request_credential", ask.clone()),
+        text("used the one-off"),
+        tool("request_credential", ask.clone()),
+        text("declined"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    // The full Vault is no refusal: the card is created and the User chooses to
+    // reuse an entry they already hold.
+    let run = run_of(&submit(&mut socket, chat, "use a credential", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let card = pending_credential(&mut socket).await;
+    let request = id_of(&card["request"]);
+    assert_eq!(card["name"], "fresh-key");
+    let granted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request,
+            value: None,
+            secrets: None,
+            values: None,
+            grant: Some(neha::surface::VaultGrant {
+                entry: entries[0],
+                persistent: false,
+            }),
+            ephemeral: false,
+        }),
+    )
+    .await;
+    assert_eq!(granted["granted"], json!(true));
+    assert_eq!(granted["entry"], json!(entries[0]));
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "used the grant"
+    );
+
+    // A one-off save answers the next card without crossing the limit.
+    let run = run_of(&submit(&mut socket, chat, "save a one-off", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+    let one_off = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request,
+            value: Some("sk-one-off-value".to_owned().into()),
+            secrets: None,
+            values: None,
+            grant: None,
+            ephemeral: true,
+        }),
+    )
+    .await;
+    assert_eq!(one_off["ephemeral"], json!(true));
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "used the one-off"
+    );
+
+    // Saving a new entry for good still crosses the limit: the answer is
+    // refused and the card stays for another choice.
+    let run = run_of(&submit(&mut socket, chat, "save one for good", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "sk-persistent-value".to_owned().into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Conflict, ref message)) if message.contains("most entries")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        id_of(&pending_credential(&mut socket).await["request"]),
+        request,
+        "the refused save leaves the card pending"
+    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultDecline { request },
+    )
+    .await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "declined");
+
+    // The one-off entry died with its run, and no persistent entry was added.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let listed_entries = listed["entries"].as_array().unwrap();
+    assert_eq!(listed_entries.len(), neha::vault::MAX_ENTRIES);
+    assert!(
+        listed_entries
+            .iter()
+            .all(|entry| entry["name"] != json!("fresh-key")),
+        "the persistent save saved nothing"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

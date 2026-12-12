@@ -1,11 +1,13 @@
 //! Unified Control Plane sign-in, invitations, Sessions, and Space selection.
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use neha::id::Id;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
 use super::*;
 
@@ -42,6 +44,143 @@ fn login_with_input(
         .write_all(input.as_bytes())
         .expect("the prompt answer");
     child.wait_with_output().expect("neha login finishes")
+}
+
+/// A deployment whose first Account has joined and whose listener is stopped,
+/// so a test can arrange linked identities in the Host store before restarting
+/// it on the same port.
+struct SeededDeployment {
+    home: PathBuf,
+    credential: PathBuf,
+    url: String,
+    port: u16,
+    account: Id,
+}
+
+impl SeededDeployment {
+    /// Joins the first Account as Owner, then stops the listener.
+    fn new(directory: &Path) -> Self {
+        let home = directory.join("home");
+        let credential = directory.join("session").join("credential.json");
+        let (server, url, invite) = serve(&home);
+        let invite = invite.expect("a fresh deployment prints its setup link");
+        run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(&credential).expect("the saved credential"))
+                .expect("the credential is JSON");
+        let saved_url = saved["url"]
+            .as_str()
+            .expect("the saved deployment origin")
+            .to_owned();
+        let account = saved["account"]["id"]
+            .as_str()
+            .expect("the Account id")
+            .parse()
+            .expect("an Account identifier");
+        let port = space_port(&url);
+        drop(server);
+
+        Self {
+            home,
+            credential,
+            url: saved_url,
+            port,
+            account,
+        }
+    }
+
+    /// Starts the listener again on the port the saved credential names.
+    fn start(&mut self) -> SpaceProcess {
+        let (server, _, _) = serve_on(&self.home, self.port);
+        server
+    }
+}
+
+/// Links one identity to an Account through the Host store the deployment kept.
+fn seed_identity(
+    home: &Path,
+    account: Id,
+    provider: &str,
+    subject: &str,
+    email: Option<&str>,
+) -> Id {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime")
+        .block_on(async {
+            let store = neha_host::HostStore::open(home)
+                .await
+                .expect("the stopped deployment's Host store");
+            store
+                .link_identity(account, provider, subject, email)
+                .await
+                .expect("the linked identity")
+                .id
+        })
+}
+
+/// Creates a verified passwordless Account with one identity and a working
+/// session, then saves the credential that session signs in with.
+fn seed_external_account(
+    deployment: &SeededDeployment,
+    token: &str,
+    provider: &str,
+    subject: &str,
+    email: &str,
+) -> Id {
+    let token_hash: [u8; 32] = sha2::Sha256::digest(token.as_bytes()).into();
+    let (account, identity) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime")
+        .block_on(async {
+            let store = neha_host::HostStore::open(&deployment.home)
+                .await
+                .expect("the stopped deployment's Host store");
+            let (account, _session) = store
+                .create_identity_account(
+                    provider,
+                    subject,
+                    email,
+                    "External",
+                    0,
+                    "cli",
+                    "test",
+                    &token_hash,
+                )
+                .await
+                .expect("the external Account");
+            let identity = store
+                .identities(account.id)
+                .await
+                .expect("the Account's identities")
+                .into_iter()
+                .next()
+                .expect("the identity that created the Account")
+                .id;
+
+            (account, identity)
+        });
+    if let Some(parent) = deployment.credential.parent() {
+        std::fs::create_dir_all(parent).expect("the credential directory");
+    }
+    std::fs::write(
+        &deployment.credential,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "kind": "host",
+            "url": deployment.url,
+            "token": token,
+            "account": account,
+            "space_id": Value::Null,
+            "spaces": [],
+        }))
+        .expect("the saved credential"),
+    )
+    .expect("the saved credential file");
+
+    identity
 }
 
 #[test]
@@ -460,4 +599,171 @@ async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session(
     assert!(String::from_utf8_lossy(&who.stdout).contains("Membership: member"));
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+fn account_identities_list_names_the_links_of_the_signed_in_account() {
+    let directory = tempfile::tempdir().expect("directory");
+    let mut deployment = SeededDeployment::new(directory.path());
+
+    let server = deployment.start();
+    let empty = run(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "list"],
+    );
+    assert_eq!(
+        empty.trim(),
+        "This Account has no linked external identities."
+    );
+    drop(server);
+
+    let identity = seed_identity(
+        &deployment.home,
+        deployment.account,
+        "corp",
+        "ada-subject",
+        Some("ada@example.com"),
+    );
+    let _server = deployment.start();
+    let listed = run(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "list"],
+    );
+    assert!(listed.contains(&identity.to_string()), "{listed}");
+    assert!(listed.contains("corp"), "{listed}");
+    assert!(listed.contains("ada@example.com"), "{listed}");
+    assert!(listed.contains("linked "), "{listed}");
+
+    let answer: Value = serde_json::from_str(&run(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "list", "--json"],
+    ))
+    .expect("the JSON answer");
+    let identities = answer["identities"].as_array().expect("one identity list");
+    assert_eq!(identities.len(), 1, "{answer}");
+    assert_eq!(identities[0]["id"], json!(identity.to_string()));
+    assert_eq!(identities[0]["provider_id"], json!("corp"));
+    assert_eq!(identities[0]["kind"], json!("oidc"));
+    assert_eq!(identities[0]["display_name"], json!("corp"));
+    assert_eq!(identities[0]["email"], json!("ada@example.com"));
+    assert!(identities[0]["created_at"].as_i64().is_some(), "{answer}");
+}
+
+#[test]
+fn account_identities_unlink_removes_one_link_after_confirmation() {
+    let directory = tempfile::tempdir().expect("directory");
+    let mut deployment = SeededDeployment::new(directory.path());
+    let identity = seed_identity(
+        &deployment.home,
+        deployment.account,
+        "corp",
+        "ada-subject",
+        Some("ada@example.com"),
+    );
+    let _server = deployment.start();
+    let identity_text = identity.to_string();
+
+    let refused = cli(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "unlink", &identity_text],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("pass --yes"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        run(
+            &deployment.home,
+            &deployment.credential,
+            &["account", "identities", "list"],
+        )
+        .contains(&identity_text),
+        "the unconfirmed unlink removed the identity"
+    );
+
+    let removed = run(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "unlink", &identity_text, "--yes"],
+    );
+    assert_eq!(
+        removed.trim(),
+        format!("Unlinked the external identity {identity_text}.")
+    );
+    assert_eq!(
+        run(
+            &deployment.home,
+            &deployment.credential,
+            &["account", "identities", "list"],
+        )
+        .trim(),
+        "This Account has no linked external identities."
+    );
+
+    let unknown = Id::new();
+    let unknown_text = unknown.to_string();
+    let missing = cli(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "unlink", &unknown_text, "--yes"],
+    );
+    assert!(!missing.status.success());
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "identity {unknown_text} is not linked to this Account"
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn unlinking_the_last_sign_in_method_is_refused_with_a_way_forward() {
+    let directory = tempfile::tempdir().expect("directory");
+    let mut deployment = SeededDeployment::new(directory.path());
+    let identity = seed_external_account(
+        &deployment,
+        "external-account-token",
+        "corp",
+        "external-subject",
+        "external@example.com",
+    );
+    let _server = deployment.start();
+    let identity_text = identity.to_string();
+
+    let listed = run(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "list"],
+    );
+    assert!(listed.contains(&identity_text), "{listed}");
+
+    let refused = cli(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "unlink", &identity_text, "--yes"],
+    );
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("is the only way this Account can sign in"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("neha password"), "{stderr}");
+    assert!(stderr.contains("passkey"), "{stderr}");
+    assert!(
+        run(
+            &deployment.home,
+            &deployment.credential,
+            &["account", "identities", "list"],
+        )
+        .contains(&identity_text),
+        "the refused unlink removed the Account's only way in"
+    );
 }

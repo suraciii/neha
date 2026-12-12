@@ -11,7 +11,6 @@
 //! parent module owns the protocol types, pagination, and answer decoding
 //! shared with stdio.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -19,7 +18,7 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValu
 use serde_json::{Value, json};
 use tracing::Instrument as _;
 
-use crate::net::{EgressResolver, destination_is_allowed};
+use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 
 use super::{
     APP_MIME_TYPE, MAX_ANSWER_BYTES, McpAnswer, McpError, McpResource, McpTool, PROTOCOL_VERSION,
@@ -53,6 +52,8 @@ pub struct McpClient {
     session_id: Option<String>,
     /// Whether the handshake settled the protocol revision.
     negotiated: bool,
+    /// Whether the server declared the tools capability.
+    tools_supported: bool,
     /// Whether the handshake completed.
     opened: bool,
     /// How long one request may wait for its answer.
@@ -89,8 +90,7 @@ impl McpClient {
         };
         // reqwest connects IP literals without calling the DNS resolver.
         if !allowed
-            || (!security.allow_private_endpoints
-                && !destination_is_allowed(url.host_str().unwrap_or_default(), false))
+            || !endpoint_is_allowed(&security, url.host_str().unwrap_or_default(), false)
             || !url.username().is_empty()
             || url.password().is_some()
             || url.fragment().is_some()
@@ -99,19 +99,13 @@ impl McpClient {
                 "the MCP server URL must be https://, or http:// on a loopback address, and carry no credentials or fragment",
             ));
         }
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             // A redirect could leave the address rule behind; a server answers
             // where it was connected.
             .redirect(reqwest::redirect::Policy::none());
-        if !security.allow_private_endpoints {
-            // A proxy would resolve the destination outside the policy.
-            builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
-                allow_loopback: false,
-            }));
-        }
-        let http = builder
-            .build()
+        let http = apply_outbound_policy(builder, &security, false)
+            .and_then(reqwest::ClientBuilder::build)
             .map_err(|_| unreachable_error("the HTTP client could not be built"))?;
 
         let credential = credential
@@ -125,6 +119,7 @@ impl McpClient {
             next_id: 1,
             session_id: None,
             negotiated: false,
+            tools_supported: false,
             opened: false,
             timeout: REQUEST_TIMEOUT,
             headers: reqwest::header::HeaderMap::new(),
@@ -252,9 +247,23 @@ impl McpClient {
         }
         self.session_id = answer.session_id;
         self.negotiated = true;
+        self.tools_supported = answer
+            .result
+            .get("capabilities")
+            .and_then(Value::as_object)
+            .is_some_and(|capabilities| capabilities.get("tools").is_some());
         self.notify("notifications/initialized").await?;
         self.opened = true;
         Ok(())
+    }
+
+    /// Whether the server declared the tools capability.
+    ///
+    /// A resources-only or prompts-only server is legal; a caller checking
+    /// reachability must not send it a `tools/list` it never offered.
+    #[must_use]
+    pub const fn supports_tools(&self) -> bool {
+        self.tools_supported
     }
 
     /// Lists every tool the server offers, following `nextCursor` pagination.
@@ -365,10 +374,15 @@ impl McpClient {
 
     /// Sends one JSON-RPC message.
     async fn send(&self, message: &Value) -> Result<reqwest::Response, McpError> {
-        self.start(message)
-            .send()
-            .await
-            .map_err(|_| unreachable_error("the MCP server could not be reached"))
+        self.start(message).send().await.map_err(|error| {
+            if find_policy_error(&error).is_some() {
+                unreachable_error(
+                    "the MCP server address is not allowed by the deployment's outbound policy",
+                )
+            } else {
+                unreachable_error("the MCP server could not be reached")
+            }
+        })
     }
 
     /// Builds the POST for one JSON-RPC message.

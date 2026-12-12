@@ -9,7 +9,7 @@ use reqwest::header::{ORIGIN, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use neha_host::hosting::{
+pub use neha_host::{
     AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse,
     AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelUpdatedResponse,
     AdminModelsResponse, AdminProviderCreatedResponse, AdminProvidersResponse,
@@ -349,14 +349,13 @@ pub async fn config(url: &str) -> Result<DeploymentConfig> {
 pub fn space_url(config: &DeploymentConfig, address: &str) -> Result<String> {
     let root = reqwest::Url::parse(&config.root_origin)
         .context("the deployment root origin is not a URL")?;
-    match config.address_mode.as_str() {
-        "single_origin" => Ok(root.origin().ascii_serialization()),
-        "subdomain" => {
+    match config.address_mode {
+        neha::deployment::AddressMode::SingleOrigin => Ok(root.origin().ascii_serialization()),
+        neha::deployment::AddressMode::Subdomain => {
             let mut url = root.clone();
             url.set_host(Some(&format!("{address}.{}", config.domain)))?;
             Ok(url.origin().ascii_serialization())
         }
-        other => bail!("the deployment reported an unknown Address mode {other}"),
     }
 }
 
@@ -474,6 +473,30 @@ pub struct EmailChangeAnswer {
     /// The Account, when the address changed without a code.
     #[serde(default)]
     pub account: Option<HostAccount>,
+}
+
+/// One external identity the Control Plane reports for the signed-in Account.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LinkedIdentity {
+    /// The link's identifier.
+    pub id: Id,
+    /// The configured provider this identity belongs to.
+    pub provider_id: String,
+    /// `google`, `github`, `microsoft`, or `oidc`.
+    pub kind: String,
+    /// The name the provider is shown by.
+    pub display_name: String,
+    /// The address the provider reported when the link was last used.
+    pub email: Option<String>,
+    /// When the link was made.
+    pub created_at: i64,
+}
+
+/// Every external identity linked to the signed-in Account.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LinkedIdentities {
+    /// Every link, oldest first.
+    pub identities: Vec<LinkedIdentity>,
 }
 
 /// An error answer whose fields a caller reads.
@@ -796,6 +819,41 @@ pub async fn revoke_session(credential: &HostCredential, id: &str) -> Result<()>
         .await
         .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Lists the external identities linked to the signed-in Account.
+pub async fn identities(credential: &HostCredential) -> Result<LinkedIdentities> {
+    let response = client()
+        .get(format!("{}/api/host/identities", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!(client::SESSION_ENDED);
+    }
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Unlinks one external identity from the signed-in Account.
+pub async fn unlink_identity(credential: &HostCredential, identity: &Id) -> Result<()> {
+    let response = client()
+        .delete(format!("{}/api/host/identities/{identity}", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!(client::SESSION_ENDED);
+    }
     accepted(response).await?;
     Ok(())
 }
@@ -2523,6 +2581,16 @@ impl HostRefusal {
     pub(crate) fn is_username_taken(&self) -> bool {
         self.status == reqwest::StatusCode::FORBIDDEN
             && self.message.contains("username is already registered")
+    }
+
+    /// Whether removing this identity would leave the Account no way to sign in.
+    pub(crate) fn is_last_sign_in_method(&self) -> bool {
+        self.status == reqwest::StatusCode::BAD_REQUEST && self.code == "last_sign_in_method"
+    }
+
+    /// Whether the deployment knows no such identity for this Account.
+    pub(crate) fn is_identity_missing(&self) -> bool {
+        self.status == reqwest::StatusCode::NOT_FOUND && self.code == "not_found"
     }
 }
 

@@ -141,8 +141,9 @@ identifiers that connect it to the record, and no content.
 | `computer.disconnected` | debug | `computer_id` | a Computer channel closed |
 | `computer.screen.opened`, `computer.screen.closed` | info | `viewers`, `controlled` | a Local viewer bridge opens or ends |
 | `computer.control.changed` | info | `viewers`, `controlled` | the Local daemon updates a remote input route |
-| `computer.action` | debug | `bot_id`, `status` | a Computer process finished one Action |
+| `computer.action` | debug | `bot_id`, `phase`, and `status` when it finished | a Computer Action starts, finishes, or is cancelled |
 | `worker.operation` | debug or warn | `computer_id`, `operation`, `outcome` | one Supervisor request ends |
+| `worker.demand.wake` | debug | `computer_id`, `run_id`, `reason`, `outcome`, `wait_ms` | the first lazy Computer bind of a Run settles |
 | `push.delivery` | debug | `endpoint_host`, `status`, `outcome`, and `retry_ms` during backoff | one push delivery ends or is skipped during its in-memory cooldown |
 | `security.reject` | warn | `reason` | the Host/Origin guard refused a request |
 | `security.rate_limited` | warn | `operation`, `ip` | sign-in attempts were limited |

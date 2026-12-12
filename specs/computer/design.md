@@ -19,7 +19,7 @@ An SSH Computer depends on [Space](../space/design.md#secrets) for the sealed ro
 5. One actor controls a screen at a time.
 6. A Computer's control and its data share one outbound connection, and its screen never shares it.
 7. The end of the control stream to the Space triggers process cleanup for every command except a process a Bot started in background mode.
-8. A Bot's command runs on pipes with its output and error kept apart. Ending it ends its process tree subject to the [platform cleanup boundary](#isolation).
+8. A Bot's `shell` command runs on separate stdout and stderr pipes, while a managed PTY session combines terminal output on one pseudo-terminal stream. Ending either ends its process tree subject to the [platform cleanup boundary](#isolation).
 9. A workspace holds no record, memory, or credential of the Space. A Bot's browser profile is the Bot's own working state, and it stays with the Bot's directory.
 10. The Space holds every File, and a lost Workspace loses no File.
 11. A Worker starts only while [Billing](../billing/design.md#admission) admits its Hosted Compute.
@@ -112,9 +112,9 @@ A record written before these fields existed replays onto the Run's one Computer
 
 An Approval rule names the Computer it covers. A rule without one covers the Home Computer only. The matcher compares `(user, Bot, Computer, effect, tool, prefix, script, server)`; an Allow written on the Home Computer can never run on a granted one.
 
-The run engine resolves one target per call and binds lazily. It binds the Home Computer at start, a granted Local Computer only while its channel is up, and a granted SSH Computer when an action names it. A Hosted Grant is refused in this version, so no Worker wakes for a granted target.
+The run engine resolves one target per call and binds lazily: the Home Computer on the first Computer tool, a granted Local Computer only while its channel is up, and a granted SSH Computer when an action names it. A Hosted Grant is refused in this version, so no Worker wakes for a granted target.
 
-A Run that never names a granted Computer pays no wake and no bind. An offline Local Computer is refused before a card is written.
+A Run that never names a granted Computer pays no wake and no bind. An offline Local Computer is refused before a card is written; a sleeping Hosted Computer wakes only when the first Computer tool needs it.
 
 The same predicate gates the prompt, the tool offer, approval, and dispatch: the Acting User owns the Bot and the Computer and holds the Grant, and the Run is attended and private. Dispatch re-checks it after an approval answers, so a Grant revoked while a card waited cannot run.
 
@@ -347,11 +347,11 @@ A reset runs only when no Bot on the Computer has a queued, running, or waiting 
 
 A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its Worker's channel is up.
 
-A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
+A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when a live Run demand, a Hosted Watcher check, a Watch, a Wake, an active managed process session, or an always-on setting needs it. It stops after an idle period with no such work, and Billing drain, channel disconnect, or Worker stop ends active process sessions.
 
 ### Billing gates
 
-A Worker start checks [Billing admission](../billing/design.md#admission) first. A refusal starts no Worker and fails the queued and waiting Runs on that Computer with the reason. A Worker that reconnects is checked again before it serves.
+A Worker start checks [Billing admission](../billing/design.md#admission) first. A refusal starts no Worker and answers the Computer tool with the reason; Runs that only chat keep working. A Worker that reconnects is checked again before it serves.
 
 `WorkerPhase` keeps `Asleep`, `Starting`, and `Awake`; [Billing](../billing/design.md#worker-draining) owns the drain mark, the entrances it refuses, the stop timing, and the Workspace a stop keeps.
 

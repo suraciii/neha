@@ -8,7 +8,7 @@ use neha::time::Timestamp;
 use neha::usage::{
     ModelPricing, format_micro_usd, format_signed_micro_usd, parse_usd_to_micro_usd,
 };
-use neha_host::hosting::{AdminCreditsOverview, AdminUsageSummary};
+use neha_host::{AdminCreditsOverview, AdminUsageSummary};
 use serde_json::{Value, json};
 
 use crate::cli::providers::{parse_protocol, provider_key};
@@ -1054,7 +1054,7 @@ async fn operator_compute(command: OperatorComputeCommand) -> Result<()> {
 /// The Space records the signed amount of each grant or revoke; reading the
 /// ledger's old `delta_micro_usd` spelling always found nothing and printed
 /// $0.00 for every row.
-fn credit_grant_row(grant: &neha_host::hosting::HostSpaceCreditGrant) -> String {
+fn credit_grant_row(grant: &neha_host::HostSpaceCreditGrant) -> String {
     format!(
         "  {}  {:<12}  {}",
         instant(grant.created_at),
@@ -1368,8 +1368,8 @@ mod tests {
     use crate::cli::{Cli, Top};
     use crate::host::HostInvitation;
     use neha::id::Id;
-    use neha_host::hosting::HostSpaceCreditGrant;
-    use neha_host::hosting::{AdminCreditsOverview, AdminUsageSummary};
+    use neha_host::HostSpaceCreditGrant;
+    use neha_host::{AdminCreditsOverview, AdminUsageSummary};
 
     #[test]
     fn operator_commands_parse() {

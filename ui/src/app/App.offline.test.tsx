@@ -16,6 +16,12 @@ describe("an unreachable Space", () => {
 
   it("keeps the shell and offers a retry instead of the sign-in form", async () => {
     localStorage.clear();
+    vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "standalone",
+      root_origin: location.origin,
+    });
     vi.spyOn(api, "deploymentConfig").mockResolvedValue({
       initialized: true,
       ux_mode: "single",
@@ -29,8 +35,8 @@ describe("an unreachable Space", () => {
       default_space_id: "s1",
       root_origin: location.origin,
       domain: "neha.test",
-      origin: location.origin,
-      email_verification: false,
+      password_login: true,
+      external_providers: [],
       account: null,
     });
     vi.spyOn(api, "me")
@@ -49,6 +55,12 @@ describe("an unreachable Space", () => {
   it("names the computer a Local Space runs on", async () => {
     history.replaceState({}, "", "/");
     localStorage.clear();
+    vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "local",
+      root_origin: location.origin,
+    });
     vi.spyOn(api, "deploymentConfig").mockResolvedValue({
       initialized: true,
       ux_mode: "single",
@@ -62,8 +74,8 @@ describe("an unreachable Space", () => {
       default_space_id: "s1",
       root_origin: location.origin,
       domain: "neha.test",
-      origin: location.origin,
-      email_verification: false,
+      password_login: true,
+      external_providers: [],
       deployment_mode: "local",
       account: null,
     });
@@ -83,6 +95,7 @@ describe("an unreachable Space", () => {
     localStorage.clear();
     sessionStorage.clear();
     localStorage.setItem("neha.deploymentMode", "local");
+    vi.spyOn(api, "spaceBootstrap").mockRejectedValue(new TypeError("Failed to fetch"));
     vi.spyOn(api, "deploymentConfig").mockRejectedValue(new TypeError("Failed to fetch"));
     vi.spyOn(api, "me").mockRejectedValue(new TypeError("Failed to fetch"));
     const view = render(() => <App />);

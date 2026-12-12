@@ -134,6 +134,33 @@ Notifications are available in an installed browser client on the public HTTPS o
 - **Cloudflare Tunnel.** Run `cloudflared tunnel --url http://127.0.0.1:7337`, and pass `--domain <public host>`.
 - **Another proxy.** Forward the public `Host` and the WebSocket upgrade to `127.0.0.1:7337`. Keep that port off the public network.
 
+## Sign in with an external provider
+
+A Hosted Deployment can sign Users in with an external identity provider
+instead of, or beside, a password. Add an `[auth]` table to
+`$NEHA_HOME/host/config.toml`:
+
+```toml
+[auth]
+password_login = true
+
+[[auth.providers]]
+id = "google"
+kind = "google"
+client_id = "1234567890-abc.apps.googleusercontent.com"
+client_secret_env = "NEHA_AUTH_GOOGLE_SECRET"
+```
+
+Set `NEHA_AUTH_GOOGLE_SECRET` in the environment of the `neha serve` process;
+the file names the variable and never holds the secret. Register
+`https://neha.example.com/api/host/oauth/google/callback` as the redirect URI at
+the provider, using the same public origin. Restart the Space after changing the
+file.
+
+A Local Space refuses `[auth]` provider configuration. [Host many Spaces on one deployment](multi-space.md#external-sign-in)
+covers every preset, the self-hosted OIDC issuers, email-domain limits, and
+turning password sign-in off.
+
 ## Operate
 
 - **Address.** `NEHA_DEPLOYMENT_MODE=standalone` runs one unified single-Space Deployment on one public origin. `--domain` takes the host only, such as `neha.example.com` or `neha.example.com:8443`; `NEHA_PUBLIC_URL` takes the full `https://` origin. A scheme or path passed to `--domain` is refused. Use `--multi-space` only when the Deployment needs Space subdomains.

@@ -70,7 +70,7 @@ A subscription the push service reports as gone is removed. The Space sends Web 
 
 The service worker shows the Notification, localizing only the body. The payload names what happened and who caused it: Bot work names the Bot, and `@` addressing names the sender. It carries no token or work content.
 
-The payload carries a same-origin URL with the Chat or Group, the reply Message or request Card, and the Thread for a Group. A Question Notification names its Question Card.
+The payload carries a same-origin URL with the Chat, Group, or Board, the reply Message or request Card, and the Thread for a Group or Board. A Question Notification names its Question Card.
 
 A Notification click focuses an existing client and navigates it to that URL; with no client it opens one.
 
@@ -78,13 +78,13 @@ Turning notifications off removes this device's subscription.
 
 The Electron desktop shell uses native notifications instead of Web Push. Its page reports the completion, failure, and waiting events it receives, while the window is not focused, and the shell's main process draws one native notification.
 
-The payload carries the Bot name and what happened, never work content; the page applies the User's Bot, Group, and Space mutes first. Choosing the notification focuses the shell and opens the named Chat. This path sends no `@` address notice and keeps no lease, and the shell asks for no browser push permission.
+The payload carries the Bot name and what happened, never work content; the page applies the User's Bot, Group, Board, and Space mutes first. Choosing the notification focuses the shell and opens the named Chat. This path sends no `@` address notice and keeps no lease, and the shell asks for no browser push permission.
 
 ### Active lease
 
 The desktop client renews an Active lease at a bounded interval while its window is visible and focused and the User has interacted recently. The renewal interval MUST be shorter than the lease lifetime.
 
-The client reports only the open Chat or Group, never Message, Card, or work content.
+The client reports only the open Chat, Group, or Board, never Message, Card, or work content.
 
 The Space keeps accepted leases until their deadlines. A lease expires after a bounded period without renewal. The client stops renewal when the User stops interacting, the window is hidden or loses focus, or the client disconnects.
 
@@ -355,7 +355,7 @@ The Android app MUST NOT depend on Google Play Services.
 
 ## Settings discovery
 
-Every client reads `GET /api/host/config` for Deployment capabilities. The client MUST NOT infer them from the hostname, Space count, or a `hosted` field in `space_settings`.
+Every client reads `GET /api/host/config` for Control Plane capabilities and unauthenticated `GET /api/space/bootstrap` on a Space origin for Space bootstrap facts. The client MUST NOT infer them from the hostname, Space count, or a `hosted` field in `space_settings`.
 
 | Field | Contract |
 | --- | --- |
@@ -366,6 +366,8 @@ Every client reads `GET /api/host/config` for Deployment capabilities. The clien
 | `email_delivery` | Whether the Deployment can send verification and reset codes |
 | `initial_credit_enabled` | Whether the Deployment's configured one-time initial credit is nonzero; verification unlocks it when email delivery is configured |
 | `passkey_enabled` | Whether the authentication origin supports passkey ceremonies |
+| `external_providers` | The configured external identity providers, each with `id`, `kind`, and `display_name`; empty on a Local Deployment |
+| `password_login` | Whether the Deployment offers password sign-in |
 | `default_space_id` | The default Space identifier, or `null` when none exists |
 | `space_name` | The default Space's readable name, when one exists |
 | `root_origin` | The Control Plane's authentication origin |
@@ -373,7 +375,18 @@ Every client reads `GET /api/host/config` for Deployment capabilities. The clien
 | `deployment_mode` | `local`, `standalone`, or `cluster`; absent means a Hosted Deployment |
 | `connect_enabled` | Whether the Deployment can name a stable `/connect` origin; absent means no |
 
-`root_origin` and `origin` name the origin the request reached, so a remote client never receives the loopback listener's address. A link meant to be shared, including an invitation or a Space listing, names the external origin when the Deployment serves one.
+The sign-in view MUST render one provider button for each `external_providers` entry, in the answer's order. An empty list MUST render no external control, and `password_login` false MUST hide the password form, the registration form, and the forgot-password link.
+
+`root_origin` names the origin the request reached, so a remote client never receives the loopback listener's address. A link meant to be shared, including an invitation or a Space listing, names the external origin when the Deployment serves one. `GET /api/host/config` omits retired duplicate fields (`email_verification`, `origin`, and `mode`).
+
+`GET /api/space/bootstrap` answers unauthenticated on every Space origin with `Cache-Control: no-store` and carries only Deployment topology fields. It MUST NOT carry `space_id`, `space_name`, or Account or Member data.
+
+| Field | Contract |
+| --- | --- |
+| `ux_mode` | `single` or `multi` |
+| `address_mode` | `single_origin` or `subdomain` |
+| `deployment_mode` | `local`, `standalone`, or `cluster` |
+| `root_origin` | The Control Plane's authentication origin for this request |
 
 The client selects navigation and Account security placement from `ux_mode` and `address_mode`. A Subdomain Space renders Account security forms only at `root_origin`.
 
@@ -383,7 +396,7 @@ Every signed-in User reads `space_settings` for Space settings and the Space's d
 
 ## Navigating between a Space and its Deployment
 
-A Space page learns its root from `/api/host/config`; it reads no other Space's name or list. A Subdomain Space page MAY leave its origin for that root in exactly three cases: **Your Spaces**, the root's `/login` view that names this Space, and a checked invitation route.
+A Space page learns its root from `GET /api/space/bootstrap` (and `/api/host/config` in `SingleOrigin`); it reads no other Space's name or list. A Subdomain Space page MAY leave its origin for that root in exactly three cases: **Your Spaces**, the root's `/login` view that names this Space, and a checked invitation route.
 
 One rule checks pasted invitation links, and the Space menu and Your Spaces both
 call it. It accepts only an `http(s)` URL on the deployment root, with the path
@@ -433,7 +446,7 @@ The client does not insert Page HTML with `innerHTML` or `srcdoc`. A failed or u
 
 ## Library
 
-The Library tab reads one Bot's Pages and delivered Files through `page_library`. The Space applies Page access and source Chat or Group access before it answers, so the client never filters an unreadable item out of a response.
+The Library tab reads one Bot's Pages and delivered Files through `page_library`, and a Board's Outputs view reads that Board's Pages and delivered Files. The Space applies Page access and source Chat, Group, or Board access before it answers, so the client never filters an unreadable item out of a response.
 
 A Page row opens the Page viewer at the current version. A File row links to the File's authorized download route and keeps no bytes in the client's state.
 
@@ -441,7 +454,7 @@ The Library holds no new record. Its pins are a client preference keyed by accou
 
 ## Group view preference
 
-The client stores each Group's selected `Stream`, `Threads`, `Board`, or `Canvas` view in localStorage, keyed by Space and Group. The default is `Stream`. The preference sends no command and creates no Record.
+The client stores each Group's selected `Stream`, `Threads`, or `Canvas` view in localStorage, keyed by Space and Group. The default is `Stream`. The preference sends no command and creates no Record.
 
 ## Stylesheets and icon assets
 

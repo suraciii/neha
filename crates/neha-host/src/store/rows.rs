@@ -1,0 +1,349 @@
+//! Unified Host row decoding and billing/security validation helpers.
+//!
+//! SQLite and PostgreSQL execute the same Host queries and return the same
+//! column names through [`neha_space::db::DbRow`]; every Host row type is
+//! decoded once here with zero dialect duplication.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use neha::id::Id;
+use neha::seq::Seq;
+use neha::usage::Usage;
+use neha_space::db::DbRow;
+
+use crate::store::{
+    HostAccount, HostAuthenticator, HostComputeUsageRow, HostDeploymentConfig,
+    HostDeploymentUsageRow, HostError, HostIdentity, HostInvitation, HostModelRecord, HostPasskey,
+    HostProviderRecord, HostSession, HostSpace, HostSpaceCreditGrant, HostSpaceCreditRecord,
+    HostSpaceInvitation, HostSpaceMember,
+};
+
+pub(crate) fn account_from_row(row: &DbRow) -> Result<HostAccount, sqlx::Error> {
+    Ok(HostAccount {
+        id: row.get_id("id")?,
+        email: row.get_opt_str("email")?,
+        username: row.get_opt_str("username")?,
+        email_verified: row.get_flag("email_verified")?,
+        display_name: row.get_str("display_name")?,
+        is_operator: row.get_flag("is_operator")?,
+        space_quota: u32::try_from(row.get_i64("space_quota")?).unwrap_or(0),
+        status: row.get_str("status")?,
+        created_at: row.get_i64("created_at")?,
+    })
+}
+
+pub(crate) fn identity_from_row(row: &DbRow) -> Result<HostIdentity, sqlx::Error> {
+    Ok(HostIdentity {
+        id: row.get_id("id")?,
+        account_id: row.get_id("account_id")?,
+        provider_id: row.get_str("provider_id")?,
+        subject: row.get_str("subject")?,
+        email: row.get_opt_str("email")?,
+        created_at: row.get_i64("created_at")?,
+    })
+}
+
+pub(crate) fn invitation_from_row(row: &DbRow, now: i64) -> Result<HostInvitation, sqlx::Error> {
+    let expires_at = row.get_i64("expires_at")?;
+    Ok(HostInvitation {
+        id: row.get_id("id")?,
+        quota: u32::try_from(row.get_i64("quota")?).map_err(|_| sqlx::Error::RowNotFound)?,
+        created_by: row.get_id("created_by")?,
+        created_at: row.get_i64("created_at")?,
+        expires_at,
+        used_at: row.get_opt_i64("used_at")?,
+        used_by: row.get_opt_id("used_by")?,
+        expires: expires_at <= now,
+    })
+}
+
+pub(crate) fn space_member_from_row(row: &DbRow) -> Result<HostSpaceMember, sqlx::Error> {
+    Ok(HostSpaceMember {
+        account_id: row.get_id("account_id")?,
+        email: row.get_opt_str("email")?,
+        username: row.get_opt_str("username")?,
+        display_name: row.get_str("display_name")?,
+        role: row.get_str("role")?,
+        joined_at: row.get_i64("joined_at")?,
+        is_operator: row.get_flag("is_operator")?,
+        has_authenticator: row.get_bool("has_authenticator")?,
+        subject: row.get_opt_str("subject")?,
+    })
+}
+
+pub(crate) fn space_invitation_from_row(row: &DbRow) -> Result<HostSpaceInvitation, sqlx::Error> {
+    Ok(HostSpaceInvitation {
+        id: row.get_id("id")?,
+        space_id: row.get_id("space_id")?,
+        created_by: row.get_id("created_by")?,
+        created_at: row.get_i64("created_at")?,
+        expires_at: row.get_i64("expires_at")?,
+        used_at: row.get_opt_i64("used_at")?,
+        used_by: row.get_opt_id("used_by")?,
+        revoked_at: row.get_opt_i64("revoked_at")?,
+        label: row.get_opt_str("label")?,
+        max_uses: u32::try_from(row.get_i64("max_uses")?).unwrap_or(1),
+        use_count: u32::try_from(row.get_i64("use_count")?).unwrap_or(0),
+    })
+}
+
+pub(crate) fn space_from_row(row: &DbRow) -> Result<HostSpace, sqlx::Error> {
+    Ok(HostSpace {
+        id: row.get_id("id")?,
+        address: row.get_str("address")?,
+        name: row.get_str("name")?,
+        owner_account_id: row.get_id("owner_account_id")?,
+        status: row.get_str("status")?,
+        created_at: row.get_i64("created_at")?,
+        deleted_at: row.get_opt_i64("deleted_at")?,
+        directory_synced_seq: row
+            .get_opt_i64("directory_synced_seq")?
+            .and_then(Seq::from_i64)
+            .filter(|seq| *seq > Seq::ZERO),
+    })
+}
+
+pub(crate) fn provider_from_row(row: &DbRow) -> Result<HostProviderRecord, sqlx::Error> {
+    Ok(HostProviderRecord {
+        id: row.get_id("id")?,
+        name: row.get_str("name")?,
+        protocol: row.get_str("protocol")?,
+        base_url: row.get_str("base_url")?,
+        vendor: row.get_opt_str("vendor")?,
+        sealed_api_key: row.get_bytes("sealed_api_key")?,
+        enabled: row.get_flag("enabled")?,
+        created_at: row.get_i64("created_at")?,
+        updated_at: row.get_i64("updated_at")?,
+    })
+}
+
+pub(crate) fn model_from_row(row: &DbRow) -> Result<HostModelRecord, sqlx::Error> {
+    let thinking_json = row.get_opt_str("thinking_json")?;
+    let pricing_json = row.get_opt_str("pricing_json")?;
+    Ok(HostModelRecord {
+        id: row.get_id("id")?,
+        provider_id: row.get_id("provider_id")?,
+        name: row.get_str("name")?,
+        display_name: row.get_opt_str("display_name")?,
+        context_limit: u32::try_from(row.get_i64("context_limit")?).unwrap_or(0),
+        max_output: u32::try_from(row.get_i64("max_output")?).unwrap_or(0),
+        reads_images: row.get_flag("reads_images")?,
+        tools: row.get_flag("tools")?,
+        thinking: thinking_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        pricing: pricing_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        published: row.get_flag("published")?,
+        created_at: row.get_i64("created_at")?,
+        updated_at: row.get_i64("updated_at")?,
+    })
+}
+
+pub(crate) fn credit_from_row(row: &DbRow) -> Result<HostSpaceCreditRecord, sqlx::Error> {
+    Ok(HostSpaceCreditRecord {
+        space_id: row.get_id("space_id")?,
+        granted_micro_usd: u64::try_from(row.get_i64("granted_micro_usd")?).unwrap_or(0),
+        spent_micro_usd: u64::try_from(row.get_i64("spent_micro_usd")?).unwrap_or(0),
+        compute_spent_micro_usd: u64::try_from(row.get_i64("compute_spent_micro_usd")?)
+            .unwrap_or(0),
+        suspended: row.get_flag("suspended")?,
+        updated_at: row.get_i64("updated_at")?,
+    })
+}
+
+pub(crate) fn grant_from_row(row: &DbRow) -> Result<HostSpaceCreditGrant, sqlx::Error> {
+    Ok(HostSpaceCreditGrant {
+        id: row.get_id("id")?,
+        space_id: row.get_id("space_id")?,
+        kind: row.get_str("kind")?,
+        amount_micro_usd: row.get_i64("amount_micro_usd")?,
+        note: row.get_opt_str("note")?,
+        created_by: row.get_opt_id("created_by")?,
+        created_at: row.get_i64("created_at")?,
+    })
+}
+
+pub(crate) fn usage_from_row(row: &DbRow) -> Result<HostDeploymentUsageRow, sqlx::Error> {
+    Ok(HostDeploymentUsageRow {
+        id: row.get_id("id")?,
+        idempotency_key: row.get_str("idempotency_key")?,
+        space_id: row.get_id("space_id")?,
+        provider_id: row.get_id("provider_id")?,
+        model_id: row.get_opt_id("model_id")?,
+        model_name: row.get_str("model_name")?,
+        usage: Usage {
+            uncached_input: u64::try_from(row.get_i64("uncached_input")?).unwrap_or(0),
+            cache_read: u64::try_from(row.get_i64("cache_read")?).unwrap_or(0),
+            cache_write: u64::try_from(row.get_i64("cache_write")?).unwrap_or(0),
+            output: u64::try_from(row.get_i64("output")?).unwrap_or(0),
+            reasoning: u64::try_from(row.get_i64("reasoning")?).unwrap_or(0),
+        },
+        cost_micro_usd: u64::try_from(row.get_i64("cost_micro_usd")?).unwrap_or(0),
+        cache_savings_micro_usd: u64::try_from(row.get_i64("cache_savings_micro_usd")?)
+            .unwrap_or(0),
+        created_at: row.get_i64("created_at")?,
+        month_key: row.get_str("month_key")?,
+        day_key: row.get_str("day_key")?,
+    })
+}
+
+pub(crate) fn compute_usage_from_row(row: &DbRow) -> Result<HostComputeUsageRow, sqlx::Error> {
+    Ok(HostComputeUsageRow {
+        id: row.get_id("id")?,
+        idempotency_key: row.get_str("idempotency_key")?,
+        space_id: row.get_id("space_id")?,
+        computer_id: row.get_id("computer_id")?,
+        session_id: row.get_str("session_id")?,
+        slice_index: u64::try_from(row.get_i64("slice_index")?).unwrap_or(0),
+        duration_seconds: u64::try_from(row.get_i64("duration_seconds")?).unwrap_or(0),
+        rate_micro_usd_per_hour: u64::try_from(row.get_i64("rate_micro_usd_per_hour")?)
+            .unwrap_or(0),
+        cost_micro_usd: u64::try_from(row.get_i64("cost_micro_usd")?).unwrap_or(0),
+        created_at: row.get_i64("created_at")?,
+        month_key: row.get_str("month_key")?,
+        day_key: row.get_str("day_key")?,
+    })
+}
+
+pub(crate) fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentConfig, HostError> {
+    let registration_mode = row
+        .get_opt_str("registration_mode")?
+        .as_deref()
+        .map(crate::RegistrationMode::parse)
+        .transpose()
+        .map_err(|error| HostError::Invalid(error.to_string()))?;
+    let default_space_quota = row
+        .get_opt_i64("default_space_quota")?
+        .and_then(|value| u32::try_from(value).ok());
+    Ok(HostDeploymentConfig {
+        managed_models_paused: row.get_flag("managed_models_paused")?,
+        hosted_compute_rate_micro_usd_per_hour: u64::try_from(
+            row.get_i64("hosted_compute_rate_micro_usd_per_hour")?,
+        )
+        .unwrap_or(0),
+        hosted_compute_rate_configured: row.get_flag("hosted_compute_rate_configured")?,
+        hosted_compute_paused: row.get_flag("hosted_compute_paused")?,
+        default_initial_credit_micro_usd: u64::try_from(
+            row.get_i64("default_initial_credit_micro_usd")?,
+        )
+        .unwrap_or(0),
+        default_model_id: row.get_opt_id("default_model_id")?,
+        registration_mode,
+        default_space_quota,
+        updated_at: row.get_i64("updated_at")?,
+    })
+}
+
+pub(crate) fn passkey_from_row(row: &DbRow) -> Result<HostPasskey, sqlx::Error> {
+    Ok(HostPasskey {
+        credential_id: row.get_bytes("credential_id")?,
+        account_id: row.get_id("account_id")?,
+        passkey_json: row.get_str("passkey_json")?,
+        name: row.get_opt_str("name")?,
+        created_at: row.get_i64("created_at")?,
+    })
+}
+
+pub(crate) fn passkey_view_from_row(
+    row: &DbRow,
+) -> Result<crate::passkey::PasskeyView, sqlx::Error> {
+    let credential_id = row.get_bytes("credential_id")?;
+    let count = row.get_i64("session_count")?;
+    Ok(crate::passkey::PasskeyView {
+        id: URL_SAFE_NO_PAD.encode(credential_id),
+        created_at: row.get_i64("created_at")?,
+        name: row.get_opt_str("name")?,
+        current_session: row.get_bool("current_session")?,
+        session_count: u32::try_from(count).unwrap_or_default(),
+    })
+}
+
+pub(crate) fn authenticator_from_row(row: &DbRow) -> Result<HostAuthenticator, sqlx::Error> {
+    Ok(HostAuthenticator {
+        account_id: row.get_id("account_id")?,
+        sealed_seed: row.get_bytes("sealed_seed")?,
+        confirmed: row.get_flag("confirmed")?,
+        last_step: row.get_opt_i64("last_step")?,
+        updated_at: row.get_i64("updated_at")?,
+    })
+}
+
+/// Validates one credit grant/revoke amount and returns it in database range.
+pub(crate) fn positive_micro_usd(amount: u64, noun: &str) -> Result<i64, HostError> {
+    if amount == 0 {
+        return Err(HostError::Invalid(format!(
+            "{noun} amount must be positive"
+        )));
+    }
+    i64::try_from(amount).map_err(|_| HostError::Invalid(format!("{noun} amount is out of range")))
+}
+
+/// Refuses a grant that would overflow the stored `i64` credit balance.
+pub(crate) fn ensure_grant_capacity(
+    current_granted: Option<i64>,
+    amount: i64,
+) -> Result<(), HostError> {
+    if let Some(existing) = current_granted
+        && existing.checked_add(amount).is_none()
+    {
+        return Err(HostError::Invalid(
+            "grant amount exceeds maximum credit balance".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The passkey limit in the database's integer range.
+pub(crate) fn passkey_limit() -> i64 {
+    i64::try_from(crate::passkey::MAX_PASSKEYS).unwrap_or(i64::MAX)
+}
+
+/// Maps the insert-and-count observation onto the caller's error contract.
+pub(crate) fn passkey_insert_error(live: i64, count: i64) -> HostError {
+    if live == 0 {
+        HostError::SessionEnded
+    } else if count >= passkey_limit() {
+        HostError::PasskeyLimit
+    } else {
+        HostError::PasskeyMissing
+    }
+}
+
+/// Builds the ordinary Session a verified passkey or Authenticator issues.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inserted_session(
+    inserted: u64,
+    id: Id,
+    account: Id,
+    credential_id: Option<&[u8]>,
+    kind: &str,
+    name: &str,
+    now: i64,
+) -> Result<HostSession, HostError> {
+    if inserted != 1 {
+        return Err(HostError::AccountDisabled);
+    }
+    Ok(HostSession {
+        id,
+        account_id: account,
+        kind: kind.to_owned(),
+        name: name.to_owned(),
+        passkey_id: credential_id.map(<[u8]>::to_vec),
+        created_at: now,
+        last_seen: now,
+    })
+}
+
+pub(crate) fn parse_revocation_credentials(rows: Vec<DbRow>) -> Result<Vec<(Id, Id)>, HostError> {
+    rows.into_iter()
+        .map(|row| {
+            let space = row
+                .col_str(0)?
+                .parse()
+                .map_err(|_| HostError::Invalid("bad Space id".to_owned()))?;
+            let session = row
+                .col_str(1)?
+                .parse()
+                .map_err(|_| HostError::Invalid("bad session id".to_owned()))?;
+            Ok((space, session))
+        })
+        .collect()
+}

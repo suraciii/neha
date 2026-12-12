@@ -15,9 +15,9 @@ use neha::surface::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::error::ApiError;
 use crate::identity::Account;
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 
 use super::CommandContext;
 

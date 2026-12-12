@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installPreloadReload, reloadToCurrentShell, restoreShellRoute } from "./shellReload";
+import {
+  holdSpeculativePreload,
+  installPreloadReload,
+  reloadToCurrentShell,
+  restoreShellRoute,
+} from "./shellReload";
 
 // The entry point the recovery route serves, as far as the page checks it.
 function shell(): Response {
@@ -13,20 +18,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   sessionStorage.clear();
+  document.documentElement.className = "";
   history.replaceState({}, "", "/");
 });
 
-// The cache purge and the recovery it gates are async; let their promises
-// settle without waiting on real timers.
+// The reachability probe, cache purge, and recovery it gates are async; let
+// their promises settle without waiting on real timers.
 async function settle(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
 }
 
 // A window that records the preload handler, its reloads, and the latch it
 // writes, so the guard can be exercised without navigating jsdom.
-function preloadTarget(storage: Pick<Storage, "getItem" | "setItem"> = sessionStorage) {
+function preloadTarget(
+  options: {
+    storage?: Pick<Storage, "getItem" | "setItem">;
+    onLine?: boolean;
+    hostPage?: boolean;
+  } = {},
+) {
   let handler: ((event: Event) => void) | null = null;
   const reload = vi.fn();
   const target = {
@@ -34,7 +44,15 @@ function preloadTarget(storage: Pick<Storage, "getItem" | "setItem"> = sessionSt
       if (type === "vite:preloadError") handler = listener as (event: Event) => void;
     },
     location: { reload },
-    sessionStorage: storage,
+    sessionStorage: options.storage ?? sessionStorage,
+    navigator: { onLine: options.onLine ?? true },
+    document: {
+      documentElement: {
+        classList: {
+          contains: (name: string) => options.hostPage === true && name === "host-page",
+        },
+      },
+    },
   };
   return {
     target: target as unknown as Window,
@@ -124,14 +142,15 @@ describe("reloading to the shell the Space serves", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("drops the worker's cached shell before navigating", async () => {
+  it("drops the worker's cached shell across matching cache prefixes before navigating", async () => {
     const order: string[] = [];
     const remove = vi.fn(async () => {
       order.push("delete");
       return true;
     });
+    const keys = vi.fn(async () => ["neha-shell-v9", "other-cache"]);
     const open = vi.fn(async () => ({ delete: remove }));
-    vi.stubGlobal("caches", { open });
+    vi.stubGlobal("caches", { keys, open });
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => shell()),
@@ -142,15 +161,32 @@ describe("reloading to the shell the Space serves", () => {
 
     await expect(reloadToCurrentShell(navigate)).resolves.toBe(true);
 
-    expect(open).toHaveBeenCalledWith("neha-shell-v8");
+    expect(keys).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith("neha-shell-v9");
     expect(remove).toHaveBeenCalledWith("/");
     expect(navigate).toHaveBeenCalledWith(`/api/shell?to=${encodeURIComponent("/")}`);
     expect(order).toEqual(["delete", "navigate"]);
   });
 
+  it("never creates an empty shell cache when none exists", async () => {
+    const keys = vi.fn(async () => []);
+    const open = vi.fn();
+    vi.stubGlobal("caches", { keys, open });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => shell()),
+    );
+    const navigate = vi.fn();
+
+    await expect(reloadToCurrentShell(navigate)).resolves.toBe(true);
+    expect(open).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledTimes(1);
+  });
+
   it("still navigates when the shell cache cannot be read", async () => {
     vi.stubGlobal("caches", {
-      open: vi.fn(async () => {
+      keys: vi.fn(async () => {
         throw new Error("cache denied");
       }),
     });
@@ -166,9 +202,13 @@ describe("reloading to the shell the Space serves", () => {
 });
 
 describe("the dynamic-import fallback", () => {
-  it("reloads once and refuses a second reload inside the latch window", async () => {
+  it("reloads once when reachable and refuses a second reload inside the latch window", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => shell()),
+    );
     const { target, reload, fire } = preloadTarget();
     installPreloadReload(target);
 
@@ -200,8 +240,13 @@ describe("the dynamic-import fallback", () => {
         };
       });
     });
+    const keys = vi.fn(async () => ["neha-shell-v9"]);
     const open = vi.fn(async () => ({ delete: remove }));
-    vi.stubGlobal("caches", { open });
+    vi.stubGlobal("caches", { keys, open });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => shell()),
+    );
     const { target, reload, fire } = preloadTarget();
     reload.mockImplementation(() => {
       order.push("reload");
@@ -210,7 +255,7 @@ describe("the dynamic-import fallback", () => {
 
     fire();
     await settle();
-    expect(open).toHaveBeenCalledWith("neha-shell-v8");
+    expect(open).toHaveBeenCalledWith("neha-shell-v9");
     expect(remove).toHaveBeenCalledWith("/");
     // The reload waits for the purge: a stale navigation fallback would reopen
     // the build that asked for the missing chunk.
@@ -224,10 +269,14 @@ describe("the dynamic-import fallback", () => {
 
   it("still reloads once when the shell cache cannot be read", async () => {
     vi.stubGlobal("caches", {
-      open: vi.fn(async () => {
+      keys: vi.fn(async () => {
         throw new Error("cache denied");
       }),
     });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => shell()),
+    );
     const { target, reload, fire } = preloadTarget();
     installPreloadReload(target);
 
@@ -236,7 +285,103 @@ describe("the dynamic-import fallback", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the page when the latch cannot be recorded", () => {
+  it("keeps the page and cached shell intact when offline", async () => {
+    const fetchMock = vi.fn(async () => shell());
+    const keys = vi.fn(async () => ["neha-shell-v8"]);
+    const open = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("caches", { keys, open });
+    const { target, reload, fire } = preloadTarget({ onLine: false });
+    installPreloadReload(target);
+
+    const event = fire();
+    await settle();
+
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(keys).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("keeps the page, cached shell, and latch intact when the Space cannot be reached", async () => {
+    const fetchMock = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(new Response("maintenance", { status: 503 }))
+      .mockResolvedValueOnce(shell());
+    const remove = vi.fn(async () => true);
+    const keys = vi.fn(async () => ["neha-shell-v8"]);
+    const open = vi.fn(async () => ({ delete: remove }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("caches", { keys, open });
+    const { target, reload, fire } = preloadTarget();
+    installPreloadReload(target);
+
+    // First failure while Space is unreachable: never purge cache, never reload.
+    fire();
+    await settle();
+    expect(keys).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+
+    // Once the Space is reachable again, the unconsumed latch still allows one reload.
+    fire();
+    await settle();
+    expect(remove).toHaveBeenCalledWith("/");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores speculative chunk warm-up failures and recovers once a user-triggered load fails", async () => {
+    const fetchMock = vi.fn(async () => shell());
+    const keys = vi.fn(async () => ["neha-shell-v8"]);
+    const open = vi.fn(async () => ({ delete: vi.fn(async () => true) }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("caches", { keys, open });
+    const { target, reload, fire } = preloadTarget();
+    installPreloadReload(target);
+
+    const release = holdSpeculativePreload();
+    try {
+      const speculative = fire();
+      await settle();
+      expect(speculative.preventDefault).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+
+    // After the speculative warm-up ends, a real user-triggered failure reloads once.
+    const real = fire();
+    await settle();
+    expect(real.preventDefault).toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("probes the Host config on host pages and creates no shell cache", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    const keys = vi.fn(async () => []);
+    const open = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("caches", { keys, open });
+    const { target, reload, fire } = preloadTarget({ hostPage: true });
+    installPreloadReload(target);
+
+    fire();
+    await settle();
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/host/config", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the page when the latch cannot be recorded", async () => {
+    const fetchMock = vi.fn(async () => shell());
+    vi.stubGlobal("fetch", fetchMock);
     const denied = {
       getItem: () => {
         throw new Error("storage denied");
@@ -245,10 +390,12 @@ describe("the dynamic-import fallback", () => {
         throw new Error("storage denied");
       },
     } as unknown as Pick<Storage, "getItem" | "setItem">;
-    const { target, reload, fire } = preloadTarget(denied);
+    const { target, reload, fire } = preloadTarget({ storage: denied });
     installPreloadReload(target);
 
     fire();
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
   });
 });

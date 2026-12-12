@@ -317,6 +317,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faac5829c2b74c28f830747e7818ccfb684261b5f48a1118b1e2a13d36dfab13"
 dependencies = [
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -2361,6 +2362,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonwebtoken"
+version = "12.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
 name = "k8s-openapi"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2730,6 +2747,7 @@ dependencies = [
  "neha-gateway",
  "neha-host",
  "neha-space",
+ "neha-space-api",
  "neha-supervisor-docker",
  "qrcodegen",
  "rand 0.10.4",
@@ -2747,6 +2765,26 @@ dependencies = [
  "tracing",
  "uuid",
  "x11rb",
+]
+
+[[package]]
+name = "neha-channel"
+version = "2026.12.1"
+dependencies = [
+ "aes",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "cipher",
+ "data-encoding",
+ "md-5",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2819,14 +2857,18 @@ dependencies = [
  "data-encoding",
  "futures-util",
  "hmac",
+ "jsonwebtoken",
  "lettre",
  "neha",
+ "neha-channel",
  "neha-computer",
  "neha-gateway",
  "neha-host-api",
  "neha-space",
+ "p256",
  "rand 0.10.4",
  "reqwest",
+ "rsa",
  "serde",
  "serde_json",
  "sha1 0.11.0",
@@ -2908,6 +2950,7 @@ dependencies = [
  "hkdf",
  "libc",
  "neha",
+ "neha-channel",
  "neha-computer",
  "neha-loop",
  "neha-mcp",
@@ -2940,7 +2983,6 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4099,7 +4141,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -4380,7 +4422,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -5797,6 +5839,12 @@ name = "unsafe-libyaml-norway"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39abd59bf32521c7f2301b52d05a6a2c975b6003521cbd0c6dc1582f0a22104"
+
+[[package]]
+name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
 
 [[package]]
 name = "untrusted"

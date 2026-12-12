@@ -51,6 +51,7 @@ import type {
   SettingsReadStatus,
 } from "../model/store";
 import ModelWorkbench from "./ModelWorkbench";
+import ChannelsSection from "./settings/ChannelsSection";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
 import GeneralSection from "./settings/GeneralSection";
@@ -78,6 +79,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   members: "users",
   invitations: "message",
   notifications: "bell",
+  channels: "qr",
   account: "shield",
 };
 
@@ -88,7 +90,15 @@ type SettingsGroup = "personal" | "space";
 const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
   {
     group: "personal",
-    sections: ["preferences", "usage", "notifications", "vault", "computers", "account"],
+    sections: [
+      "preferences",
+      "usage",
+      "notifications",
+      "channels",
+      "vault",
+      "computers",
+      "account",
+    ],
   },
   {
     group: "space",
@@ -388,7 +398,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Compute surfaces stay hidden there. Newer Hosts name the mode; an older
   // answer leaves the surfaces in their default state.
   const localDeployment = () => {
-    return props.state.deployment?.mode === "local";
+    return props.state.deployment?.deployment_mode === "local";
   };
   // The switch shows the value the Admin just chose while the write is on its
   // way: a switch that snapped back would say the press did nothing. When the
@@ -859,6 +869,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   devicePush={props.devicePush}
                 />
 
+                <ChannelsSection shown={shown() === "channels"} bots={props.state.bots} />
+
                 <VaultSection
                   shown={shown() === "vault"}
                   vault={props.state.vault}
@@ -897,6 +909,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 />
 
                 <AccountSection
+                  surface="space"
                   state={sections.account}
                   shown={shown() === "account"}
                   account={props.state.account}

@@ -6,6 +6,7 @@
 //! a `409`, never a wait: the Space retries its own requests and a queued
 //! operation would outlive the caller's deadline.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -248,6 +249,8 @@ pub struct Supervisor {
     /// Tells in-flight pulls to stop before the process exits.
     image_pull_shutdown: watch::Sender<bool>,
     registration: Arc<RwLock<Option<LocalSpace>>>,
+    /// Per-Space monotonic epoch high-water marks (`None` is the unscoped Local / single-Space key).
+    epochs: Mutex<HashMap<Option<String>, u64>>,
     last_epoch: AtomicU64,
     #[cfg(all(test, unix))]
     reset_gate: Mutex<Option<Arc<TestResetGate>>>,
@@ -281,6 +284,7 @@ impl Supervisor {
             image_pull_tasks: Mutex::new(Vec::new()),
             image_pull_shutdown: watch::channel(false).0,
             registration,
+            epochs: Mutex::new(HashMap::new()),
             last_epoch: AtomicU64::new(0),
             #[cfg(all(test, unix))]
             reset_gate: Mutex::new(None),
@@ -330,27 +334,47 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Records the fencing epoch the Space sent, which a Local Space ignores.
-    pub fn record_epoch(&self, value: Option<&str>) {
-        let Some(value) = value else {
-            return;
-        };
-        let Ok(epoch) = value.trim().parse::<u64>() else {
-            return;
-        };
-        self.last_epoch.fetch_max(epoch, Ordering::Relaxed);
+    /// Enforces a per-Space monotonic fencing epoch and records its high-water mark.
+    ///
+    /// Each hosted Space — and the unscoped `None` key for Local / single-Space
+    /// deployments — tracks its own high-water mark so an established Space at
+    /// a higher epoch never blocks a newly created Space starting at a lower
+    /// epoch.
+    fn enforce_epoch(&self, space_id: Option<&str>, epoch: u64) -> Result<(), Error> {
+        let mut epochs = self
+            .epochs
+            .lock()
+            .map_err(|_| Error::Internal("the epoch table is poisoned".to_owned()))?;
+        match epochs.entry(space_id.map(str::to_owned)) {
+            Entry::Occupied(mut entry) => {
+                let current = *entry.get();
+                if epoch < current {
+                    return Err(Error::Conflict(format!(
+                        "epoch {epoch} is older than the recorded epoch {current}"
+                    )));
+                }
+                *entry.get_mut() = epoch;
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(epoch);
+            }
+        }
+        drop(epochs);
+        self.last_epoch.fetch_max(epoch, Ordering::SeqCst);
         tracing::debug!(
             target: "neha::supervisor",
             event = "supervisor.epoch",
+            space_id = space_id.unwrap_or(""),
             epoch,
             "the Space sent an epoch"
         );
+        Ok(())
     }
 
     /// Returns the highest epoch this process has seen.
     #[must_use]
     pub fn last_epoch(&self) -> u64 {
-        self.last_epoch.load(Ordering::Relaxed)
+        self.last_epoch.load(Ordering::SeqCst)
     }
 
     /// Cancels every in-flight Worker image pull.
@@ -379,7 +403,11 @@ impl Supervisor {
     }
 
     /// Ensures the Computer's Worker exists and returns its container id.
-    pub async fn ensure_worker(&self, request: CreateWorker<'_>) -> Result<String, Error> {
+    pub async fn ensure_worker(
+        &self,
+        request: CreateWorker<'_>,
+        epoch: u64,
+    ) -> Result<String, Error> {
         let _operation = self.locks.computer(request.space_id, request.computer)?;
         let mut plan = match self.settings.mode {
             RuntimeMode::Local => {
@@ -406,6 +434,7 @@ impl Supervisor {
                 plan_worker(&request, &target)?
             }
         };
+        self.enforce_epoch(request.space_id, epoch)?;
         let mut existing = self
             .find_worker_info(request.computer, request.space_id)
             .await?;
@@ -578,8 +607,14 @@ impl Supervisor {
     /// before its daemon. A Worker that exits during the guard's grace failed
     /// closed: the Supervisor removes it and reports the failure, so the Space
     /// retries a fresh create instead of an unguarded Worker.
-    pub async fn start_worker(&self, computer: &str, space_id: Option<&str>) -> Result<(), Error> {
+    pub async fn start_worker(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+    ) -> Result<(), Error> {
         let _operation = self.locks.computer(space_id, computer)?;
+        self.enforce_epoch(space_id, epoch)?;
         let (state, _) = self.reset_snapshot(computer, space_id)?;
         if matches!(state, ResetState::Running | ResetState::Failed) {
             return Err(Error::Conflict(
@@ -750,15 +785,27 @@ impl Supervisor {
     }
 
     /// Stops a Computer's Worker.
-    pub async fn stop_worker(&self, computer: &str, space_id: Option<&str>) -> Result<(), Error> {
+    pub async fn stop_worker(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+    ) -> Result<(), Error> {
         let _operation = self.locks.computer(space_id, computer)?;
+        self.enforce_epoch(space_id, epoch)?;
         let id = self.worker_id(computer, space_id).await?;
         self.stop_container(&id).await.map_err(Error::from)
     }
 
     /// Clears a stopped Computer's Workspace and returns the generation.
-    pub async fn reset_worker(&self, computer: &str, space_id: Option<&str>) -> Result<u64, Error> {
+    pub async fn reset_worker(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+    ) -> Result<u64, Error> {
         let _operation = self.locks.computer(space_id, computer)?;
+        self.enforce_epoch(space_id, epoch)?;
         let existing = self.find_worker_info(computer, space_id).await?;
         if let Some(info) = &existing
             && info.pointer("/State/Running").and_then(Value::as_bool) == Some(true)
@@ -848,8 +895,10 @@ impl Supervisor {
         &self,
         computer: &str,
         space_id: Option<&str>,
+        epoch: u64,
     ) -> Result<bool, Error> {
         let _operation = self.locks.computer(space_id, computer)?;
+        self.enforce_epoch(space_id, epoch)?;
         let existing = self.find_worker_info(computer, space_id).await?;
         if let Some(info) = &existing {
             let id = container_id(info)?;
@@ -888,11 +937,17 @@ impl Supervisor {
     }
 
     /// Removes every Worker of one Space, keeping or clearing their Workspaces.
-    pub async fn delete_space_workers(&self, space_id: &str, keep_data: bool) -> Result<(), Error> {
+    pub async fn delete_space_workers(
+        &self,
+        space_id: &str,
+        keep_data: bool,
+        epoch: u64,
+    ) -> Result<(), Error> {
         if !valid_identifier(space_id) {
             return Err(Error::BadRequest("space is not an identifier".to_owned()));
         }
         let _space = self.locks.space_exclusive(space_id)?;
+        self.enforce_epoch(Some(space_id), epoch)?;
         let filters = space_worker_filters(self.settings.mode, space_id);
         let query = serde_json::to_string(&filters)
             .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
@@ -2929,14 +2984,17 @@ mod tests {
     ) -> Result<String, Error> {
         let workspace = workspace(computer);
         supervisor
-            .ensure_worker(CreateWorker {
-                computer,
-                workspace: &workspace,
-                space_id: None,
-                public_host: None,
-                token: TOKEN,
-                image,
-            })
+            .ensure_worker(
+                CreateWorker {
+                    computer,
+                    workspace: &workspace,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image,
+                },
+                0,
+            )
             .await
     }
 
@@ -3577,7 +3635,7 @@ mod tests {
         fake.seed_owned_volume(COMPUTER);
         fake.seed_worker(COMPUTER, false, "image-sha");
         let supervisor = supervisor(Arc::clone(&fake), true);
-        assert!(supervisor.delete_worker(COMPUTER, None).await.unwrap());
+        assert!(supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
         assert!(
             fake.calls_matching("/containers/")
                 .iter()
@@ -3596,7 +3654,7 @@ mod tests {
                 .volumes
                 .contains_key(&format!("neha-local-ws-{COMPUTER}"))
         );
-        assert!(!supervisor.delete_worker(COMPUTER, None).await.unwrap());
+        assert!(!supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
     }
 
     #[tokio::test]
@@ -3605,7 +3663,7 @@ mod tests {
         let volume = format!("neha-local-ws-{COMPUTER}");
         fake.seed_volume(&volume);
         let supervisor = supervisor(Arc::clone(&fake), true);
-        assert!(!supervisor.delete_worker(COMPUTER, None).await.unwrap());
+        assert!(!supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
         assert!(
             fake.state.lock().unwrap().volumes.contains_key(&volume),
             "another deployment's or a hand-made volume survives the delete"
@@ -3623,7 +3681,10 @@ mod tests {
         let fake = Fake::new();
         fake.seed_worker(COMPUTER, true, "image-sha");
         let supervisor = supervisor(Arc::clone(&fake), true);
-        let error = supervisor.reset_worker(COMPUTER, None).await.unwrap_err();
+        let error = supervisor
+            .reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap_err();
         assert!(matches!(error, Error::Conflict(message) if message.contains("stop the Worker")));
     }
 
@@ -3633,7 +3694,7 @@ mod tests {
         fake.seed_owned_volume(COMPUTER);
         fake.seed_worker(COMPUTER, false, "image-sha");
         let supervisor = supervisor(Arc::clone(&fake), true);
-        let generation = supervisor.reset_worker(COMPUTER, None).await.unwrap();
+        let generation = supervisor.reset_worker(COMPUTER, None, 0).await.unwrap();
         assert_eq!(generation, 1);
         assert_eq!(
             supervisor.reset_status(COMPUTER, None).unwrap(),
@@ -3668,7 +3729,7 @@ mod tests {
             "the exit status is read before the helper is removed"
         );
 
-        let generation = supervisor.reset_worker(COMPUTER, None).await.unwrap();
+        let generation = supervisor.reset_worker(COMPUTER, None, 0).await.unwrap();
         assert_eq!(generation, 2);
         assert_eq!(
             supervisor.reset_status(COMPUTER, None).unwrap(),
@@ -3681,7 +3742,7 @@ mod tests {
         let fake = Fake::new();
         fake.seed_worker(COMPUTER, false, "image-sha");
         let supervisor = supervisor(Arc::clone(&fake), true);
-        supervisor.reset_worker(COMPUTER, None).await.unwrap();
+        supervisor.reset_worker(COMPUTER, None, 0).await.unwrap();
         let labels = {
             let state = fake.state.lock().unwrap();
             state
@@ -3704,7 +3765,7 @@ mod tests {
         let fake = Fake::new();
         fake.seed_owned_volume(COMPUTER);
         let supervisor = supervisor(Arc::clone(&fake), true);
-        let generation = supervisor.reset_worker(COMPUTER, None).await.unwrap();
+        let generation = supervisor.reset_worker(COMPUTER, None, 0).await.unwrap();
         assert_eq!(generation, 1);
         assert!(fake.calls_matching("/containers/create").is_empty());
         assert!(
@@ -3727,7 +3788,10 @@ mod tests {
         let volume = format!("neha-local-ws-{COMPUTER}");
         fake.seed_volume(&volume);
         let supervisor = supervisor(Arc::clone(&fake), true);
-        let error = supervisor.reset_worker(COMPUTER, None).await.unwrap_err();
+        let error = supervisor
+            .reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&error, Error::Conflict(message) if message.contains("was not created by this Supervisor")),
             "{error:?}"
@@ -3757,7 +3821,10 @@ mod tests {
         fake.seed_worker(COMPUTER, false, "image-sha");
         fake.seed_volume(&volume);
         let supervisor = supervisor(Arc::clone(&fake), true);
-        let error = supervisor.reset_worker(COMPUTER, None).await.unwrap_err();
+        let error = supervisor
+            .reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&error, Error::Conflict(message) if message.contains("was not created by this Supervisor")),
             "{error:?}"
@@ -3777,15 +3844,21 @@ mod tests {
         fake.seed_worker(COMPUTER, false, "image-sha");
         fake.state.lock().unwrap().helper_status = 1;
         let supervisor = supervisor(Arc::clone(&fake), true);
-        let error = supervisor.reset_worker(COMPUTER, None).await.unwrap_err();
+        let error = supervisor
+            .reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap_err();
         assert!(matches!(error, Error::Docker(message) if message.contains("status 1")));
         assert_eq!(
             supervisor.reset_status(COMPUTER, None).unwrap(),
             (ResetState::Failed, 1)
         );
-        let error = supervisor.start_worker(COMPUTER, None).await.unwrap_err();
+        let error = supervisor
+            .start_worker(COMPUTER, None, 0)
+            .await
+            .unwrap_err();
         assert!(matches!(error, Error::Conflict(message) if message.contains("reset")));
-        supervisor.stop_worker(COMPUTER, None).await.unwrap();
+        supervisor.stop_worker(COMPUTER, None, 0).await.unwrap();
     }
 
     #[tokio::test]
@@ -3793,8 +3866,8 @@ mod tests {
         let fake = Fake::new();
         fake.seed_worker(COMPUTER, false, "image-sha");
         let supervisor = supervisor(Arc::clone(&fake), true);
-        supervisor.start_worker(COMPUTER, None).await.unwrap();
-        supervisor.stop_worker(COMPUTER, None).await.unwrap();
+        supervisor.start_worker(COMPUTER, None, 0).await.unwrap();
+        supervisor.stop_worker(COMPUTER, None, 0).await.unwrap();
         let starts = fake.calls_matching("/start");
         let stops = fake.calls_matching("/stop");
         assert_eq!(starts.len(), 1);
@@ -3806,7 +3879,7 @@ mod tests {
         assert_eq!(starts[0].path, format!("/containers/seeded-{name}/start"));
         assert_eq!(stops[0].path, format!("/containers/seeded-{name}/stop?t=3"));
         assert!(matches!(
-            supervisor.start_worker(OTHER, None).await,
+            supervisor.start_worker(OTHER, None, 0).await,
             Err(Error::Docker(message)) if message.contains("no such worker")
         ));
     }
@@ -3850,7 +3923,10 @@ mod tests {
         fake.seed_foreign_space_volume(SPACE, FOREIGN);
         fake.seed_compose_worker(FOREIGN, true);
         let supervisor = supervisor(Arc::clone(&fake), true);
-        supervisor.delete_space_workers(SPACE, false).await.unwrap();
+        supervisor
+            .delete_space_workers(SPACE, false, 0)
+            .await
+            .unwrap();
         {
             let state = fake.state.lock().unwrap();
             assert_eq!(state.containers.len(), 2, "the foreign Workers remain");
@@ -3898,7 +3974,10 @@ mod tests {
         fake.seed_space_volume(SPACE, COMPUTER);
         fake.seed_space_worker(SPACE, COMPUTER, false, "image-sha");
         let supervisor = supervisor(Arc::clone(&fake), true);
-        supervisor.delete_space_workers(SPACE, true).await.unwrap();
+        supervisor
+            .delete_space_workers(SPACE, true, 0)
+            .await
+            .unwrap();
         assert!(fake.calls_matching("/volumes/").is_empty());
         assert!(
             fake.state
@@ -3915,10 +3994,16 @@ mod tests {
         fake.seed_space_volume(SPACE, COMPUTER);
         fake.seed_space_worker(SPACE, COMPUTER, false, "image-sha");
         let supervisor = supervisor(Arc::clone(&fake), true);
-        supervisor.delete_space_workers(SPACE, true).await.unwrap();
+        supervisor
+            .delete_space_workers(SPACE, true, 0)
+            .await
+            .unwrap();
         assert!(fake.state.lock().unwrap().containers.is_empty());
         assert_eq!(fake.state.lock().unwrap().volumes.len(), 1);
-        supervisor.delete_space_workers(SPACE, false).await.unwrap();
+        supervisor
+            .delete_space_workers(SPACE, false, 0)
+            .await
+            .unwrap();
         assert!(fake.state.lock().unwrap().volumes.is_empty());
     }
 
@@ -3928,7 +4013,10 @@ mod tests {
         fake.seed_space_volume(SPACE, COMPUTER);
         fake.seed_space_volume(OTHER, COMPUTER);
         let supervisor = supervisor(Arc::clone(&fake), true);
-        supervisor.delete_space_workers(SPACE, false).await.unwrap();
+        supervisor
+            .delete_space_workers(SPACE, false, 0)
+            .await
+            .unwrap();
         let volumes = &fake.state.lock().unwrap().volumes;
         assert!(!volumes.contains_key(&format!("neha-local-ws-{SPACE}-{COMPUTER}")));
         assert!(
@@ -3965,19 +4053,22 @@ mod tests {
             tokio::spawn(async move {
                 let workspace = format!("spaces/{SPACE}/workspaces/{COMPUTER}");
                 supervisor
-                    .ensure_worker(CreateWorker {
-                        computer: COMPUTER,
-                        workspace: &workspace,
-                        space_id: Some(SPACE),
-                        public_host: None,
-                        token: TOKEN,
-                        image: None,
-                    })
+                    .ensure_worker(
+                        CreateWorker {
+                            computer: COMPUTER,
+                            workspace: &workspace,
+                            space_id: Some(SPACE),
+                            public_host: None,
+                            token: TOKEN,
+                            image: None,
+                        },
+                        0,
+                    )
                     .await
             })
         };
         gate.reached.notified().await;
-        let cleanup = supervisor.delete_space_workers(SPACE, true).await;
+        let cleanup = supervisor.delete_space_workers(SPACE, true, 0).await;
         assert!(matches!(cleanup, Err(Error::Conflict(_))));
         gate.release.notify_one();
         assert!(first.await.unwrap().is_ok());
@@ -3997,6 +4088,116 @@ mod tests {
         ));
         supervisor.register_space(SPACE_URL, HOST).unwrap();
         assert!(supervisor.registration().read().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn epochs_are_enforced_monotonically_per_space_without_blocking_other_spaces() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, PULLED_IMAGE_ID);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let space_b = "01a22339-d491-72c4-96c4-aa076e308e31";
+        let ws_a = format!("spaces/{SPACE}/workspaces/{COMPUTER}");
+        let ws_b = format!("spaces/{space_b}/workspaces/{OTHER}");
+        let ws_unscoped = workspace(FOREIGN);
+
+        supervisor
+            .ensure_worker(
+                CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws_a,
+                    space_id: Some(SPACE),
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                },
+                5,
+            )
+            .await
+            .unwrap();
+        assert_eq!(supervisor.last_epoch(), 5);
+
+        let calls_before_stale = fake.calls().len();
+        for result in [
+            supervisor
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws_a,
+                        space_id: Some(SPACE),
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    4,
+                )
+                .await
+                .map(|_| ()),
+            supervisor.start_worker(COMPUTER, Some(SPACE), 4).await,
+            supervisor.stop_worker(COMPUTER, Some(SPACE), 4).await,
+            supervisor
+                .reset_worker(COMPUTER, Some(SPACE), 4)
+                .await
+                .map(|_| ()),
+            supervisor
+                .delete_worker(COMPUTER, Some(SPACE), 4)
+                .await
+                .map(|_| ()),
+            supervisor.delete_space_workers(SPACE, true, 4).await,
+        ] {
+            assert!(
+                matches!(result, Err(Error::Conflict(_))),
+                "a stale epoch for Space A must conflict: {result:?}"
+            );
+        }
+        assert_eq!(
+            fake.calls().len(),
+            calls_before_stale,
+            "stale epochs must be rejected before calling Docker"
+        );
+
+        // The same epoch continues to succeed on Space A.
+        supervisor
+            .start_worker(COMPUTER, Some(SPACE), 5)
+            .await
+            .unwrap();
+
+        // Independent Space B at epoch 1 and unscoped None at epoch 0 both
+        // succeed even though Space A is already at epoch 5.
+        supervisor
+            .ensure_worker(
+                CreateWorker {
+                    computer: OTHER,
+                    workspace: &ws_b,
+                    space_id: Some(space_b),
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        supervisor
+            .ensure_worker(
+                CreateWorker {
+                    computer: FOREIGN,
+                    workspace: &ws_unscoped,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                },
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(supervisor.last_epoch(), 5);
+
+        // Space B now rejects epoch 0 against its own high-water mark of 1.
+        assert!(matches!(
+            supervisor.stop_worker(OTHER, Some(space_b), 0).await,
+            Err(Error::Conflict(_))
+        ));
     }
 
     #[test]
@@ -4217,14 +4418,17 @@ mod tests {
             let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
             let ws = workspace(COMPUTER);
             let id = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: Some("worker:v2"),
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: Some("worker:v2"),
+                    },
+                    0,
+                )
                 .await
                 .unwrap();
             assert_eq!(id, "container-1");
@@ -4267,14 +4471,17 @@ mod tests {
             // pulls in the background and answers `503 image_pulling` without
             // creating a container or Workspace directory.
             let first = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap_err();
             assert!(matches!(first, Error::ImagePulling), "{first:?}");
@@ -4288,14 +4495,17 @@ mod tests {
             // A second create while the pull runs reuses the same background
             // pull instead of starting a second one.
             let second = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap_err();
             assert!(matches!(second, Error::ImagePulling), "{second:?}");
@@ -4305,14 +4515,17 @@ mod tests {
             wait_for_pull(&sup, IMAGE, |state| matches!(state, ImagePull::Ready)).await;
 
             let id = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap();
             assert_eq!(id, "container-1");
@@ -4328,14 +4541,17 @@ mod tests {
             let sup = fx.bind_supervisor("neha-workers", None);
             let wrong_ws = workspace(OTHER);
             let error = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &wrong_ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &wrong_ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap_err();
             assert!(matches!(error, Error::BadRequest(_)));
@@ -4351,14 +4567,17 @@ mod tests {
             let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
             let ws = workspace(COMPUTER);
             let id = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap();
             assert_eq!(id, format!("seeded-{}", container_name(COMPUTER)));
@@ -4369,14 +4588,17 @@ mod tests {
             reordered["HostConfig"]["Tmpfs"] = json!({"/tmp": "size=256m,nodev,nosuid,noexec,rw"});
             fx.fake.state.lock().unwrap().containers = vec![reordered];
             let id = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap();
             assert_eq!(id, format!("seeded-{}", container_name(COMPUTER)));
@@ -4446,14 +4668,17 @@ mod tests {
 
                 let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
                 let id = sup
-                    .ensure_worker(CreateWorker {
-                        computer: COMPUTER,
-                        workspace: &ws,
-                        space_id: None,
-                        public_host: None,
-                        token: TOKEN,
-                        image: None,
-                    })
+                    .ensure_worker(
+                        CreateWorker {
+                            computer: COMPUTER,
+                            workspace: &ws,
+                            space_id: None,
+                            public_host: None,
+                            token: TOKEN,
+                            image: None,
+                        },
+                        0,
+                    )
                     .await
                     .unwrap();
                 assert_eq!(id, "container-1", "drift axis {label} must recreate");
@@ -4471,14 +4696,17 @@ mod tests {
                 .push_container(fx.subpath_worker_info(COMPUTER, OTHER, "sha256:current"));
             let sup = fx.volume_supervisor();
             let id = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap();
             assert_eq!(id, "container-1", "Subpath drift must recreate");
@@ -4495,14 +4723,17 @@ mod tests {
                 .push_container(fx.bind_worker_info(COMPUTER, None, true, "sha256:old"));
             let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
             assert_eq!(
-                sup.ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                sup.ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap(),
                 format!("seeded-{}", container_name(COMPUTER))
@@ -4517,14 +4748,17 @@ mod tests {
             fx.fake.push_container(unknown_state);
             let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
             assert_eq!(
-                sup.ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                sup.ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap(),
                 format!("seeded-{}", container_name(COMPUTER))
@@ -4539,14 +4773,17 @@ mod tests {
             fx.fake.push_container(drifted);
             let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
             assert_eq!(
-                sup.ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                sup.ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap(),
                 format!("seeded-{}", container_name(COMPUTER))
@@ -4562,20 +4799,23 @@ mod tests {
             let ws = workspace(COMPUTER);
 
             for result in [
-                sup.ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                sup.ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .map(|_| ()),
-                sup.start_worker(COMPUTER, None).await,
-                sup.stop_worker(COMPUTER, None).await,
-                sup.reset_worker(COMPUTER, None).await.map(|_| ()),
-                sup.delete_worker(COMPUTER, None).await.map(|_| ()),
+                sup.start_worker(COMPUTER, None, 0).await,
+                sup.stop_worker(COMPUTER, None, 0).await,
+                sup.reset_worker(COMPUTER, None, 0).await.map(|_| ()),
+                sup.delete_worker(COMPUTER, None, 0).await.map(|_| ()),
             ] {
                 let error = result.unwrap_err();
                 assert!(
@@ -4604,7 +4844,7 @@ mod tests {
             // Running worker is refused with 409 before bumping generation.
             fx.fake
                 .push_container(fx.bind_worker_info(COMPUTER, None, true, "sha256:current"));
-            let error = sup.reset_worker(COMPUTER, None).await.unwrap_err();
+            let error = sup.reset_worker(COMPUTER, None, 0).await.unwrap_err();
             assert!(matches!(error, Error::Conflict(msg) if msg.contains("stop the Worker")));
             assert_eq!(
                 sup.reset_status(COMPUTER, None).unwrap(),
@@ -4620,7 +4860,7 @@ mod tests {
             let gate = sup.arm_reset_gate();
             let reset_task = {
                 let sup = Arc::clone(&sup);
-                tokio::spawn(async move { sup.reset_worker(COMPUTER, None).await })
+                tokio::spawn(async move { sup.reset_worker(COMPUTER, None, 0).await })
             };
             gate.reached.notified().await;
             assert_eq!(
@@ -4628,11 +4868,11 @@ mod tests {
                 (ResetState::Running, 1)
             );
             assert!(matches!(
-                sup.start_worker(COMPUTER, None).await,
+                sup.start_worker(COMPUTER, None, 0).await,
                 Err(Error::Conflict(_))
             ));
             assert!(matches!(
-                sup.delete_worker(COMPUTER, None).await,
+                sup.delete_worker(COMPUTER, None, 0).await,
                 Err(Error::Conflict(_))
             ));
             gate.release.notify_one();
@@ -4645,7 +4885,7 @@ mod tests {
             assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
 
             // Second reset advances generation to 2.
-            assert_eq!(sup.reset_worker(COMPUTER, None).await.unwrap(), 2);
+            assert_eq!(sup.reset_worker(COMPUTER, None, 0).await.unwrap(), 2);
             assert_eq!(
                 sup.reset_status(COMPUTER, None).unwrap(),
                 (ResetState::Complete, 2)
@@ -4659,7 +4899,7 @@ mod tests {
             std::fs::remove_dir(&root).unwrap();
             symlink(outside.path(), &root).unwrap();
 
-            let error = sup.reset_worker(COMPUTER, None).await.unwrap_err();
+            let error = sup.reset_worker(COMPUTER, None, 0).await.unwrap_err();
             assert!(matches!(error, Error::BadRequest(_)));
             assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside");
             assert_eq!(
@@ -4667,10 +4907,10 @@ mod tests {
                 (ResetState::Failed, 3)
             );
             assert!(matches!(
-                sup.start_worker(COMPUTER, None).await,
+                sup.start_worker(COMPUTER, None, 0).await,
                 Err(Error::Conflict(_))
             ));
-            sup.stop_worker(COMPUTER, None).await.unwrap();
+            sup.stop_worker(COMPUTER, None, 0).await.unwrap();
         }
 
         /// An `auto` Worker whose startup guard exits the container never
@@ -4685,7 +4925,7 @@ mod tests {
             let sup = fx.bind_supervisor("neha-workers", None);
             fx.fake.fail_next_start();
 
-            let error = sup.start_worker(COMPUTER, None).await.unwrap_err();
+            let error = sup.start_worker(COMPUTER, None, 0).await.unwrap_err();
             assert!(
                 matches!(&error, Error::Docker(message) if message.contains("egress guard")),
                 "{error:?}"
@@ -4713,7 +4953,7 @@ mod tests {
                 .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:current"));
             let sup = fx.bind_supervisor("neha-workers", None);
 
-            sup.start_worker(COMPUTER, None).await.unwrap();
+            sup.start_worker(COMPUTER, None, 0).await.unwrap();
             assert_eq!(
                 fx.fake.state.lock().unwrap().containers[0]["State"]["Running"],
                 json!(true)
@@ -4735,7 +4975,7 @@ mod tests {
             let sup = fx.supervisor_with_egress("neha-workers", None, false, EgressMode::Open);
             fx.fake.fail_next_start();
 
-            sup.start_worker(COMPUTER, None).await.unwrap();
+            sup.start_worker(COMPUTER, None, 0).await.unwrap();
             assert!(
                 fx.fake.calls_matching("force=1").is_empty(),
                 "open mode does not treat an exiting container as a guard failure"
@@ -4755,14 +4995,17 @@ mod tests {
             let ws = workspace(COMPUTER);
 
             let error = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap_err();
             assert!(
@@ -4785,7 +5028,7 @@ mod tests {
                 .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:old"));
             let sup = fx.bind_supervisor("neha-workers", None);
 
-            let error = sup.start_worker(COMPUTER, None).await.unwrap_err();
+            let error = sup.start_worker(COMPUTER, None, 0).await.unwrap_err();
             assert!(
                 matches!(&error, Error::Docker(message) if message.contains("same version")),
                 "{error:?}"
@@ -4810,14 +5053,17 @@ mod tests {
             let ws = workspace(COMPUTER);
 
             let error = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap_err();
             assert!(
@@ -4841,7 +5087,7 @@ mod tests {
             fx.fake.push_container(unguarded);
             let sup = fx.bind_supervisor("neha-workers", None);
 
-            let error = sup.start_worker(COMPUTER, None).await.unwrap_err();
+            let error = sup.start_worker(COMPUTER, None, 0).await.unwrap_err();
             assert!(
                 matches!(&error, Error::Docker(message) if message.contains("without the egress guard")),
                 "{error:?}"
@@ -4879,14 +5125,17 @@ mod tests {
             let ws = workspace(COMPUTER);
 
             let id = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap();
 
@@ -4922,14 +5171,17 @@ mod tests {
             let ws = workspace(COMPUTER);
 
             let id = sup
-                .ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: None,
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await
                 .unwrap();
 
@@ -4950,14 +5202,17 @@ mod tests {
             let sup = fx.supervisor_with_egress("neha-workers", None, false, EgressMode::Open);
             let ws = workspace(COMPUTER);
 
-            sup.ensure_worker(CreateWorker {
-                computer: COMPUTER,
-                workspace: &ws,
-                space_id: None,
-                public_host: None,
-                token: TOKEN,
-                image: None,
-            })
+            sup.ensure_worker(
+                CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                },
+                0,
+            )
             .await
             .expect("open mode does not require the guard label");
         }
@@ -4971,9 +5226,9 @@ mod tests {
                 .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:current"));
             let sup = fx.bind_supervisor("neha-workers", None);
 
-            assert!(sup.delete_worker(COMPUTER, None).await.unwrap());
+            assert!(sup.delete_worker(COMPUTER, None, 0).await.unwrap());
             assert!(!single_ws.exists());
-            assert!(!sup.delete_worker(COMPUTER, None).await.unwrap());
+            assert!(!sup.delete_worker(COMPUTER, None, 0).await.unwrap());
 
             // Batch delete: Standalone Space containers + one Local container
             // sharing the same Space label.
@@ -4997,7 +5252,7 @@ mod tests {
 
             // keep_data = true removes Standalone worker, skips Local worker,
             // preserves workspace files AND preserves failed reset state.
-            sup.delete_space_workers(SPACE, true).await.unwrap();
+            sup.delete_space_workers(SPACE, true, 0).await.unwrap();
             assert_eq!(
                 std::fs::read_to_string(space_ws.join("sentinel.txt")).unwrap(),
                 "keep me"
@@ -5007,7 +5262,7 @@ mod tests {
                 (ResetState::Failed, 1)
             );
             assert!(matches!(
-                sup.start_worker(COMPUTER, Some(SPACE)).await,
+                sup.start_worker(COMPUTER, Some(SPACE), 0).await,
                 Err(Error::Conflict(_))
             ));
             {
@@ -5023,7 +5278,7 @@ mod tests {
             assert!(!list_call.path.contains(LOCAL_OWNER_LABEL));
 
             // keep_data = false purges workspace and clears ONLY SPACE's reset state.
-            sup.delete_space_workers(SPACE, false).await.unwrap();
+            sup.delete_space_workers(SPACE, false, 0).await.unwrap();
             assert!(!space_ws.exists());
             assert_eq!(
                 sup.reset_status(COMPUTER, Some(SPACE)).unwrap(),
@@ -5045,7 +5300,7 @@ mod tests {
             let second_lock = sup.locks.computer(Some(SPACE), OTHER).unwrap();
             // Exclusive Space cleanup conflicts while Computers hold shared locks.
             assert!(matches!(
-                sup.delete_space_workers(SPACE, true).await,
+                sup.delete_space_workers(SPACE, true, 0).await,
                 Err(Error::Conflict(_))
             ));
             drop(first_lock);
@@ -5055,14 +5310,17 @@ mod tests {
             let exclusive = sup.locks.space_exclusive(SPACE).unwrap();
             let ws = format!("spaces/{SPACE}/workspaces/{COMPUTER}");
             assert!(matches!(
-                sup.ensure_worker(CreateWorker {
-                    computer: COMPUTER,
-                    workspace: &ws,
-                    space_id: Some(SPACE),
-                    public_host: None,
-                    token: TOKEN,
-                    image: None,
-                })
+                sup.ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: Some(SPACE),
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
                 .await,
                 Err(Error::Conflict(_))
             ));
@@ -5151,8 +5409,8 @@ mod tests {
             };
 
             let (sup, docker) = make_sup("disappear");
-            sup.delete_space_workers(SPACE, true).await.unwrap();
-            sup.delete_space_workers(SPACE, true).await.unwrap();
+            sup.delete_space_workers(SPACE, true, 0).await.unwrap();
+            sup.delete_space_workers(SPACE, true, 0).await.unwrap();
             {
                 let calls = docker.calls.lock().unwrap();
                 assert_eq!(
@@ -5169,7 +5427,7 @@ mod tests {
             }
 
             let (sup, docker) = make_sup("partial_failure");
-            let error = sup.delete_space_workers(SPACE, true).await.unwrap_err();
+            let error = sup.delete_space_workers(SPACE, true, 0).await.unwrap_err();
             assert_eq!(error.status(), axum::http::StatusCode::BAD_GATEWAY);
             let calls = docker.calls.lock().unwrap();
             assert_eq!(

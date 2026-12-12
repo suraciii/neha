@@ -3,7 +3,7 @@
 //! A per-Space cursor row serializes sequence allocation. The same transaction
 //! writes commands, events, Vault values, and the durable wakeup index.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(feature = "test-support")]
 use std::sync::atomic::AtomicU32;
@@ -12,66 +12,48 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures_util::future::BoxFuture;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
-use neha::record::{Author, Event, EventDraft, PageAccess};
+#[cfg(test)]
+use neha::record::PageAccess;
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use sqlx::postgres::{PgConnection, PgPool, PgRow};
-use sqlx::{Acquire as _, FromRow as _, Row};
+use sqlx::Row;
+use sqlx::postgres::{PgConnection, PgPool};
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::commit::CommitPlan;
+use crate::db::{DbExec, ScopedPgTx, set_space_config};
 use crate::ownership::OwnershipGuard;
 use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
-use crate::postgres::{
-    SPACE_TABLES, space_query, space_query_scalar, space_raw_query, space_raw_query_as,
-    space_raw_query_scalar, space_semaphore, verify_runtime_role, verify_schema_versions,
-};
-use crate::projection::{
-    CompactionRow, FileRow, HotProjectionRows, MARKER_KEYS, MessageRow, PageRow,
-    ProjectionMetadata, RunRow, RunScope, StoredActiveRunChildrenRow, StoredApprovalRow,
-    StoredEntityRow, StoredPageAclRow, StoredTaskRow, TaskRow, ThreadRow,
-};
+use crate::postgres::{SPACE_TABLES, space_semaphore, verify_runtime_role, verify_schema_versions};
+use crate::projection::ProjectionMetadata;
+#[cfg(test)]
+use crate::projection::RunRow;
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
-use crate::state::{MessageView, State, WakeupState};
+use crate::state::{State, WakeupState};
 
-use super::decode_postgres_compute_usage_row;
-use super::preload::{
-    PRELOAD_CHUNK, PRELOAD_PAIR_CHUNK, PreloadBatch, PreloadError, PreloadRequest,
-    projection_snapshot, requested_pairs,
+use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
+#[cfg(test)]
+use super::read::{HistoryRequest, MessageSearch, StandingBaselineRequest};
+use super::read::{ReadRequest, ReadResponse};
+use super::rows::{
+    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
 };
-use super::read::{
-    ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery, CompletionTaskIds,
-    DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch, FileSearchMatch,
-    HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_CURSOR_COLUMNS, MessageCursorReadRow,
-    MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS,
-    PG_PAGE_VERSION_COLUMNS, PG_QUESTION_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
-    PageVersionReadRow, PendingDeliveryQuery, QuestionReadRow, QueuePlaceQuery, ReadRequest,
-    ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow,
-    RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
-    StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentQuery,
-    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest,
-    bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
-    standing_baseline_from_rows, total,
-};
-use super::rows::postgres::{decode_event, decode_usage_row};
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
-    MemberQuotaWrite, PageRouting, PlannedAppend, Projection, QuotaPolicyWrite, RawEvent,
-    RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, RecordBackend, Routing, RoutingIds,
-    RunRouting, SecretWrite, StoreError, StoredPushSubscription, StoredReasoning,
-    StoredRunMetadata, StoredSecret, StoredVaultValue, TaskRouting, VaultValueWrite,
-    thinking_level_from_text, thinking_level_to_text,
+    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
+    PlannedAppend, Projection, QuotaPolicyWrite, RawEventPage, ReadBackend, ReasoningSummary,
+    RecordBackend, Routing, RoutingIds, StoreError, StoredChannelConnection,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
+    append, aux, billing, channel, projection_metadata, reads,
 };
 
-const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
-                         FROM events";
 const PAGE_SIZE: usize = 256;
+#[cfg(test)]
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
-/// Space, pattern, since, until, and limit remain outside every chat chunk.
+#[cfg(test)]
 const PG_SEARCH_FIXED_PARAMETERS: usize = 5;
+#[cfg(test)]
 const PG_SEARCH_CHAT_CHUNK: usize = PG_MAX_BIND_PARAMETERS - PG_SEARCH_FIXED_PARAMETERS;
 
 /// The PostgreSQL Record backend.
@@ -156,7 +138,7 @@ impl ReadBackend for PostgresStore {
         cursor: Seq,
         limit: usize,
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
-        Box::pin(self.events_from(cursor, limit))
+        Box::pin(read_events(&self.pool, self.space_id, cursor, limit))
     }
 
     fn routing_for<'a>(
@@ -211,11 +193,6 @@ impl PostgresStore {
         verify_schema_versions(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        // The current projection manifest is this build's writer contract and
-        // needs only the expanded schema 38 tables that admission verified
-        // above. The v38 contract phase is separate and does not gate startup.
-        // An N-1 writer that meets a newer manifest refuses its own append and
-        // rebuilds from seq0 rather than writing over newer projection tables.
         let node = if let Some(node) = node {
             node
         } else {
@@ -280,431 +257,165 @@ impl PostgresStore {
         self.wakeup_write_count.load(Ordering::Relaxed)
     }
 
-    async fn begin_write(
-        &self,
-    ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, i64), StoreError> {
-        self.lease.assert_live()?;
-        let mut transaction = self.pool.begin().await?;
-        self.lease.assert_owner(&mut transaction).await?;
-        let last: i64 = space_query_scalar(
-            self.space_id,
-            "SELECT last_seq FROM space_cursors FOR UPDATE",
-        )
-        .fetch_one(&mut *transaction)
-        .await?;
-        Ok((transaction, last))
-    }
-
     /// Stores one sealed auxiliary secret, replacing its previous value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn put_secret(
-        &self,
-        name: String,
-        ciphertext: Vec<u8>,
-    ) -> Result<(), StoreError> {
+    #[doc(hidden)]
+    pub async fn put_secret(&self, name: String, ciphertext: Vec<u8>) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        space_query(
-            self.space_id,
-            "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
-             ON CONFLICT(space_id, name) DO UPDATE SET ciphertext = excluded.ciphertext, \
-             updated_at = excluded.updated_at",
+        let (mut tx, _) = self.begin_fenced_write().await?;
+        aux::put_secret_at(
+            &mut tx.exec(),
+            &name,
+            &ciphertext,
+            Timestamp::now().as_microseconds(),
         )
-        .bind(name)
-        .bind(ciphertext)
-        .bind(Timestamp::now().as_microseconds())
-        .execute(&mut *transaction)
         .await?;
-        transaction.commit().await?;
+        tx.commit().await?;
         Ok(())
     }
 
-    /// Replaces one sealed secret only while it still holds `expected`.
-    pub(crate) async fn replace_secret(
-        &self,
-        name: &str,
-        expected: &[u8],
-        ciphertext: Vec<u8>,
-    ) -> Result<bool, StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        let updated = space_query(
-            self.space_id,
-            "UPDATE space_secrets SET ciphertext = ?, updated_at = ? \
-             WHERE name = ? AND ciphertext = ?",
-        )
-        .bind(ciphertext)
-        .bind(Timestamp::now().as_microseconds())
-        .bind(name)
-        .bind(expected)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(updated.rows_affected() == 1)
-    }
-
-    /// Returns the stored ciphertext for one auxiliary secret.
-    pub(crate) async fn secret(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        Ok(space_query_scalar(
-            self.space_id,
-            "SELECT ciphertext FROM space_secrets WHERE name = ?",
-        )
-        .bind(name)
-        .fetch_optional(&self.pool)
-        .await?)
-    }
-
-    /// Returns the stored ciphertexts for a batch of auxiliary secret names.
-    pub(crate) async fn secrets_for(
-        &self,
-        names: &[String],
-    ) -> Result<HashMap<String, Vec<u8>>, StoreError> {
-        let mut secrets = HashMap::new();
-        for batch in names.chunks(500) {
-            let placeholders = std::iter::repeat_n("?", batch.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut query = space_query(
-                self.space_id,
-                &format!(
-                    "SELECT name, ciphertext FROM space_secrets WHERE name IN ({placeholders})"
-                ),
-            );
-            for name in batch {
-                query = query.bind(name);
-            }
-            let rows = query.fetch_all(&self.pool).await?;
-            for row in rows {
-                let name: String = row.try_get("name")?;
-                let ciphertext: Vec<u8> = row.try_get("ciphertext")?;
-                secrets.insert(name, ciphertext);
-            }
-        }
-        Ok(secrets)
-    }
-
-    /// Returns the stored master-key ciphertext for this Space.
-    pub(crate) async fn master_key(
-        &self,
-        space_scope: &str,
-    ) -> Result<Option<Vec<u8>>, StoreError> {
-        if space_scope != self.space_scope() {
-            return Err(corrupt(
-                "the master-key scope does not belong to this Space",
-            ));
-        }
-        Ok(
-            space_query_scalar(self.space_id, "SELECT ciphertext FROM space_master_keys")
-                .fetch_optional(&self.pool)
-                .await?,
-        )
-    }
-
-    /// Inserts a sealed master key only when this Space has none.
-    pub(crate) async fn get_or_create_master_key(
-        &self,
-        space_scope: String,
-        ciphertext: Vec<u8>,
-    ) -> Result<Vec<u8>, StoreError> {
-        if space_scope != self.space_scope() {
-            return Err(corrupt(
-                "the master-key scope does not belong to this Space",
-            ));
+    /// Stops this writer and releases its Space lease.
+    pub async fn close(&self) -> Result<(), StoreError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
         }
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        space_query(
-            self.space_id,
-            "INSERT INTO space_master_keys (ciphertext, created_at, kek_version) \
-             VALUES (?, ?, 1) ON CONFLICT(space_id) DO NOTHING",
-        )
-        .bind(ciphertext)
-        .bind(Timestamp::now().as_microseconds())
-        .execute(&mut *transaction)
-        .await?;
-        let stored: Vec<u8> =
-            space_query_scalar(self.space_id, "SELECT ciphertext FROM space_master_keys")
-                .fetch_one(&mut *transaction)
-                .await?;
-        transaction.commit().await?;
-        Ok(stored)
-    }
-
-    /// Returns whether any master-key-encrypted table holds a row.
-    pub(crate) async fn has_encrypted_rows(&self) -> Result<bool, StoreError> {
-        for table in ["space_secrets", "vault_values"] {
-            let exists: bool = space_query_scalar(
-                self.space_id,
-                &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
-            )
-            .fetch_one(&self.pool)
-            .await?;
-            if exists {
-                return Ok(true);
-            }
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
         }
-        Ok(false)
+        self.close_without_checkpoint_locked().await
     }
 
-    /// Returns whether the one-time legacy auxiliary import committed.
-    pub(crate) async fn legacy_import_done(&self) -> Result<bool, StoreError> {
-        Ok(space_query_scalar(
-            self.space_id,
-            "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'legacy_import_done')",
-        )
-        .fetch_one(&self.pool)
-        .await?)
+    #[cfg(test)]
+    pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
+        Ok(self.append_inner(request, None).await?.result)
     }
 
-    /// Inserts a sealed secret only when its name is absent.
-    pub(crate) async fn get_or_create_secret(
-        &self,
-        name: String,
-        ciphertext: Vec<u8>,
-    ) -> Result<Vec<u8>, StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        space_query(
-            self.space_id,
-            "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
-             ON CONFLICT(space_id, name) DO NOTHING",
-        )
-        .bind(&name)
-        .bind(ciphertext)
-        .bind(Timestamp::now().as_microseconds())
-        .execute(&mut *transaction)
-        .await?;
-        let stored: Vec<u8> = space_query_scalar(
-            self.space_id,
-            "SELECT ciphertext FROM space_secrets WHERE name = ?",
-        )
-        .bind(name)
-        .fetch_one(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(stored)
+    #[cfg(test)]
+    pub async fn events_from(&self, cursor: Seq, limit: usize) -> Result<EventPage, StoreError> {
+        read_events(&self.pool, self.space_id, cursor, limit).await
     }
 
-    /// Removes one auxiliary secret.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn delete_secret(&self, name: String) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        space_query(self.space_id, "DELETE FROM space_secrets WHERE name = ?")
-            .bind(name)
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
-        Ok(())
+    #[cfg(test)]
+    pub async fn last_seq(&self) -> Result<Seq, StoreError> {
+        let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+        let seq = aux::read_last_seq(&mut tx.exec()).await?;
+        tx.commit().await?;
+        Ok(seq)
     }
 
-    /// Removes every auxiliary secret whose name starts with `prefix`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn delete_secrets(&self, prefix: String) -> Result<(), StoreError> {
-        let prefix_chars = i32::try_from(prefix.chars().count())
-            .map_err(|_| corrupt("secret prefix exceeds database range"))?;
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        space_query(
-            self.space_id,
-            "DELETE FROM space_secrets WHERE substr(name, 1, ?) = ?",
-        )
-        .bind(prefix_chars)
-        .bind(prefix)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// Returns every stored Web Push subscription.
-    pub(crate) async fn push_subscriptions(
-        &self,
-    ) -> Result<Vec<StoredPushSubscription>, StoreError> {
-        let rows = space_query(
-            self.space_id,
-            "SELECT endpoint, account_id, session_id, p256dh, auth, created_at \
-             FROM push_subscriptions ORDER BY created_at, endpoint",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(StoredPushSubscription {
-                    endpoint: row.try_get("endpoint")?,
-                    account_id: row.try_get("account_id")?,
-                    session_id: row.try_get("session_id")?,
-                    p256dh: row.try_get("p256dh")?,
-                    auth: row.try_get("auth")?,
-                    created_at: row.try_get("created_at")?,
-                })
-            })
-            .collect()
-    }
-
-    /// Replaces the complete Web Push subscription set in one transaction.
-    pub(crate) async fn save_push_subscriptions(
-        &self,
-        subscriptions: Vec<StoredPushSubscription>,
-    ) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        #[cfg(feature = "test-support")]
-        let refuse_before_commit = self.refused_push_saves.swap(0, Ordering::SeqCst) != 0;
-        #[cfg(not(feature = "test-support"))]
-        let refuse_before_commit = false;
-        let (mut transaction, _) = self.begin_write().await?;
-        let rows = space_query(
-            self.space_id,
-            "SELECT endpoint, created_at FROM push_subscriptions",
-        )
-        .fetch_all(&mut *transaction)
-        .await?;
-        let existing = rows
-            .into_iter()
-            .map(|row| {
-                Ok((
-                    row.try_get::<String, _>("endpoint")?,
-                    row.try_get::<i64, _>("created_at")?,
-                ))
-            })
-            .collect::<Result<HashMap<_, _>, sqlx::Error>>()?;
-        let endpoints: std::collections::HashSet<String> = subscriptions
-            .iter()
-            .map(|row| row.endpoint.clone())
-            .collect();
-        for endpoint in existing.keys() {
-            if !endpoints.contains(endpoint) {
-                space_query(
-                    self.space_id,
-                    "DELETE FROM push_subscriptions WHERE endpoint = ?",
-                )
-                .bind(endpoint)
-                .execute(&mut *transaction)
-                .await?;
-            }
-        }
-        for subscription in &subscriptions {
-            space_query(
-                self.space_id,
-                "INSERT INTO push_subscriptions \
-                 (endpoint, account_id, session_id, p256dh, auth, created_at) \
-                 VALUES (?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT(space_id, endpoint) DO UPDATE SET account_id = excluded.account_id, \
-                 session_id = excluded.session_id, p256dh = excluded.p256dh, \
-                 auth = excluded.auth",
-            )
-            .bind(&subscription.endpoint)
-            .bind(&subscription.account_id)
-            .bind(&subscription.session_id)
-            .bind(&subscription.p256dh)
-            .bind(&subscription.auth)
-            .bind(
-                existing
-                    .get(&subscription.endpoint)
-                    .copied()
-                    .unwrap_or(subscription.created_at),
-            )
-            .execute(&mut *transaction)
-            .await?;
-        }
-        if refuse_before_commit {
-            return Err(StoreError::Corrupt(
-                "a test refused this Push subscription save before commit".to_owned(),
-            ));
-        }
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// Makes the next Push subscription save fail before commit, once.
-    #[cfg(all(test, feature = "test-support"))]
-    pub(crate) fn fail_next_push_subscription_save_for_test(&self) {
-        self.refused_push_saves.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// Imports legacy files without replacing rows the database already owns.
-    pub(crate) async fn import_legacy_state(
-        &self,
-        secrets: Vec<StoredSecret>,
-        subscriptions: Vec<StoredPushSubscription>,
-    ) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        for secret in secrets {
-            space_query(
-                self.space_id,
-                "INSERT OR IGNORE INTO space_secrets (name, ciphertext, updated_at) \
-                 VALUES (?, ?, ?)",
-            )
-            .bind(secret.name)
-            .bind(secret.ciphertext)
-            .bind(secret.updated_at)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        for subscription in subscriptions {
-            space_query(
-                self.space_id,
-                "INSERT OR IGNORE INTO push_subscriptions \
-                 (endpoint, account_id, session_id, p256dh, auth, created_at) \
-                 VALUES (?, ?, ?, ?, ?, ?)",
-            )
-            .bind(subscription.endpoint)
-            .bind(subscription.account_id)
-            .bind(subscription.session_id)
-            .bind(subscription.p256dh)
-            .bind(subscription.auth)
-            .bind(subscription.created_at)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        space_query(
-            self.space_id,
-            "INSERT INTO meta (key, value) VALUES ('legacy_import_done', ?) \
-             ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(Timestamp::now().as_microseconds().to_string())
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// Makes the next append whose fingerprint starts with `prefix` fail.
+    /// Makes the next append fail just before commit.
     #[cfg(feature = "test-support")]
-    pub fn refuse_next_append_matching_for_test(&self, prefix: impl Into<String>) {
-        self.refused_appends
+    pub fn refuse_next_append_before_commit_for_test(&self, prefix: impl Into<String>) {
+        self.refused_appends_before_commit
             .lock()
             .expect("refused append list")
             .push(prefix.into());
     }
 
+    /// Clears every credential that belongs to a deleted Space generation.
+    ///
+    /// Test-support entry point over [`aux::invalidate_restored_credentials_in`];
+    /// the caller owns the transaction and its fencing assertion.
     #[cfg(feature = "test-support")]
-    #[allow(dead_code)]
-    pub fn enforce_projection_marker_guard_for_test(&self) {
-        self.marker_guard_bypass.store(false, Ordering::SeqCst);
+    pub(crate) async fn invalidate_restored_credentials_in(
+        transaction: &mut PgConnection,
+        space_id: Id,
+    ) -> Result<(), StoreError> {
+        let uuid = *space_id.as_uuid();
+        set_space_config(transaction, uuid).await?;
+        let mut exec = DbExec::Postgres {
+            conn: transaction,
+            space_id: Some(uuid),
+        };
+        aux::invalidate_restored_credentials_in(&mut exec).await
     }
 
-    /// Appends one command atomically.
-    pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
-        Ok(self.append_inner(request, None).await?.result)
+    /// Writes a due-now wakeup and releases the writer lease in one transaction.
+    ///
+    /// Used when the projection-verifying checkpoint failed: the old owner is
+    /// still going away, so the next owner must not wait for the lease expiry
+    /// or miss the wake. The projection continuity check is skipped because it
+    /// is exactly what failed; a new owner rebuilds the projection.
+    pub(crate) async fn settle_handoff(&self, now: Timestamp) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        if self.lease.node().is_fenced() {
+            return Err(StoreError::AlreadyOwned);
+        }
+        let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+        // Release the lease first (locking `space_leases`) before touching
+        // `space_next_wakeups`. A checkpoint that failed after already
+        // releasing THIS lease is allowed to commit the due-now wakeup only if
+        // the lease row is still unclaimed at this exact fencing token; if
+        // another Pod or a fencing bump advanced the row, roll back and refuse
+        // so a stale owner can never overwrite the new owner's wakeup index.
+        match self.lease.release_in_transaction(tx.conn_mut()).await {
+            Ok(()) => {}
+            Err(StoreError::AlreadyOwned) => {
+                let still_ours_released: Option<i32> = sqlx::query_scalar(
+                    "SELECT 1 FROM space_leases \
+                     WHERE space_id = $1 AND fencing_token = $2 \
+                       AND owner_pod_id IS NULL AND owner_id IS NULL \
+                     FOR UPDATE",
+                )
+                .bind(*self.space_id.as_uuid())
+                .bind(i64::try_from(self.lease.fencing_token()).unwrap_or(i64::MAX))
+                .fetch_optional(tx.conn_mut())
+                .await?;
+                if still_ours_released.is_none() {
+                    return Err(StoreError::AlreadyOwned);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, Some(now)).await?;
+        if let Err(error) = tx.commit().await {
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = None;
+            return Err(error.into());
+        }
+        *self
+            .last_persisted_wakeup
+            .lock()
+            .expect("wakeup cache lock") = Some(Some(now));
+        // Both paths (`Ok(())` and `still_ours_released`) guarantee our lease
+        // row is released in PostgreSQL; mark it released locally so Drop does
+        // not spawn a redundant best-effort release that logs AlreadyOwned.
+        self.lease.mark_released();
+        self.closed.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
-    /// Appends one command after its caller validates a commit plan in this transaction.
-    pub(crate) async fn append_planned(
-        &self,
-        request: AppendRequest,
-        planner: AppendPlanner,
-    ) -> Result<PlannedAppend, StoreError> {
-        self.append_inner(request, Some(planner)).await
+    async fn begin_fenced_write(&self) -> Result<(ScopedPgTx, Seq), StoreError> {
+        let mut tx = ScopedPgTx::begin_fenced(&self.pool, self.space_id, &self.lease).await?;
+        let last = aux::read_last_seq_for_update(&mut tx.exec()).await?;
+        Ok((tx, last))
+    }
+
+    fn marker_enforced(&self) -> bool {
+        #[cfg(not(feature = "test-support"))]
+        {
+            true
+        }
+        #[cfg(feature = "test-support")]
+        {
+            !self.marker_guard_bypass.load(Ordering::SeqCst)
+        }
+    }
+
+    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+    fn take_refuse_before_commit(&self, fingerprint: &str) -> bool {
+        #[cfg(feature = "test-support")]
+        if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
+            return refused
+                .iter()
+                .position(|prefix| fingerprint.starts_with(prefix.as_str()))
+                .map(|index| refused.remove(index))
+                .is_some();
+        }
+        false
     }
 
     async fn append_inner(
@@ -722,316 +433,19 @@ impl PostgresStore {
             refused.remove(index);
             return Err(StoreError::Corrupt("a test refused this append".to_owned()));
         }
-        #[cfg(feature = "test-support")]
-        let refuse_before_commit =
-            if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
-                refused
-                    .iter()
-                    .position(|prefix| request.fingerprint.starts_with(prefix.as_str()))
-                    .map(|index| refused.remove(index))
-                    .is_some()
-            } else {
-                false
-            };
-        #[cfg(not(feature = "test-support"))]
-        let refuse_before_commit = false;
+        let refuse_before_commit = self.take_refuse_before_commit(&request.fingerprint);
 
         let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, last) = self.begin_write().await?;
-        let existing = space_query(
-            self.space_id,
-            "SELECT fingerprint, first_seq, last_seq, result FROM commands \
-             WHERE command_id = ?",
-        )
-        .bind(request.command.to_string())
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if let Some(row) = existing {
-            let fingerprint: String = row.try_get("fingerprint")?;
-            let first: i64 = row.try_get("first_seq")?;
-            let last: i64 = row.try_get("last_seq")?;
-            let stored: Option<String> = row.try_get("result")?;
-            let result =
-                super::append_rules::replay_result(&request, &fingerprint, stored.as_deref())?;
-            let events = load_range(&mut transaction, self.space_id, first, last).await?;
-            transaction.commit().await?;
-            return Ok(PlannedAppend {
-                result: AppendResult {
-                    events,
-                    existing: true,
-                    result,
-                },
-                plan: None,
-            });
-        }
-
-        let expected_seq =
-            Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
-        let enforce_marker = {
-            #[cfg(not(feature = "test-support"))]
-            {
-                true
-            }
-            #[cfg(feature = "test-support")]
-            {
-                !self.marker_guard_bypass.load(Ordering::SeqCst)
-            }
-        };
-        if planner.is_some() && enforce_marker {
-            let rows = space_raw_query(
-                self.space_id,
-                "SELECT key, value FROM meta WHERE space_id = $1 AND key IN \
-                 ('projection_seq', 'hot_state_manifest_version')",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            let mut projection_seq = None;
-            let mut manifest = None;
-            for row in rows {
-                let key: String = row.try_get("key")?;
-                let value: String = row.try_get("value")?;
-                match key.as_str() {
-                    "projection_seq" => projection_seq = Some(value),
-                    "hot_state_manifest_version" => manifest = Some(value),
-                    _ => unreachable!("marker query returned an unknown key"),
-                }
-            }
-            crate::projection::validate_append_marker(
-                projection_seq.as_deref(),
-                manifest.as_deref(),
-                expected_seq,
-            )
-            .map_err(|_| StoreError::Closed)?;
-        }
-        let at = request.at.unwrap_or_else(Timestamp::now);
-        let finished_runs = super::append_rules::finished_runs(&request.events);
-        let events = super::append_rules::event_batch(&request, last, at)?;
-        let drafts = request.events;
-        let plan = if let Some(planner) = planner {
-            Some(planner(expected_seq, &events, at)?)
-        } else {
-            None
-        };
-        for (draft, event) in drafts.into_iter().zip(&events) {
-            insert_event(
-                &mut transaction,
-                self.space_id,
-                event.seq,
-                &draft,
-                event.at,
-                request.command,
-            )
-            .await?;
-        }
-        let last = events.last().map_or(last, |event| event.seq.as_i64());
-        space_query(self.space_id, "UPDATE space_cursors SET last_seq = ?")
-            .bind(last)
-            .execute(&mut *transaction)
-            .await?;
-        let stored_result = super::append_rules::stored_result(request.result.as_ref())?;
-        space_query(
-            self.space_id,
-            "INSERT INTO commands \
-             (command_id, fingerprint, first_seq, last_seq, result) VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(request.command.to_string())
-        .bind(request.fingerprint)
-        .bind(events.first().map(|event| event.seq.as_i64()))
-        .bind(events.last().map(|event| event.seq.as_i64()))
-        .bind(stored_result)
-        .execute(&mut *transaction)
-        .await?;
-        for confirmation in request.confirmations {
-            let stored = super::append_rules::confirmation_result(&confirmation.result)?;
-            let updated = space_query(
-                self.space_id,
-                "UPDATE commands SET result = ? WHERE command_id = ?",
-            )
-            .bind(stored)
-            .bind(confirmation.command.to_string())
-            .execute(&mut *transaction)
-            .await?;
-            if updated.rows_affected() != 1 {
-                return Err(corrupt("the command to confirm is not recorded"));
-            }
-        }
-        for run in finished_runs {
-            space_query(self.space_id, "DELETE FROM run_continuations WHERE run = ?")
-                .bind(run)
-                .execute(&mut *transaction)
-                .await?;
-        }
-        if let Some(continuation) = request.continuation {
-            let run = continuation.run.to_string();
-            let step = i64::from(continuation.step);
-            match continuation.continuation {
-                Some(state) => {
-                    let stored =
-                        serde_json::to_string(&state.state).map_err(|_| corrupt("continuation"))?;
-                    space_query(
-                        self.space_id,
-                        "INSERT INTO run_continuations \
-                         (run, step, protocol, provider, model, state) VALUES (?, ?, ?, ?, ?, ?) \
-                         ON CONFLICT(space_id, run, step) DO UPDATE SET protocol = excluded.protocol, \
-                         provider = excluded.provider, model = excluded.model, state = excluded.state",
-                    )
-                    .bind(run)
-                    .bind(step)
-                    .bind(state.protocol)
-                    .bind(state.provider)
-                    .bind(state.model)
-                    .bind(stored)
-                    .execute(&mut *transaction)
-                    .await?;
-                }
-                None => {
-                    space_query(
-                        self.space_id,
-                        "DELETE FROM run_continuations WHERE run = ? AND step = ?",
-                    )
-                    .bind(run)
-                    .bind(step)
-                    .execute(&mut *transaction)
-                    .await?;
-                }
-            }
-        }
-        if let Some(reasoning) = request.reasoning {
-            let run = reasoning.run.to_string();
-            let step = i64::from(reasoning.step);
-            match reasoning.row {
-                Some(row) => {
-                    let (text_bytes, omitted_bytes) = row.database_counts()?;
-                    space_query(
-                        self.space_id,
-                        "INSERT INTO run_reasoning \
-                         (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?) \
-                         ON CONFLICT(space_id, run, step) DO UPDATE SET text = excluded.text, \
-                         preview = excluded.preview, text_bytes = excluded.text_bytes, \
-                         omitted_bytes = excluded.omitted_bytes, redacted = excluded.redacted",
-                    )
-                    .bind(run)
-                    .bind(step)
-                    .bind(row.text)
-                    .bind(row.preview)
-                    .bind(text_bytes)
-                    .bind(omitted_bytes)
-                    .bind(i64::from(row.redacted))
-                    .execute(&mut *transaction)
-                    .await?;
-                }
-                None => {
-                    space_query(
-                        self.space_id,
-                        "DELETE FROM run_reasoning WHERE run = ? AND step = ?",
-                    )
-                    .bind(run)
-                    .bind(step)
-                    .execute(&mut *transaction)
-                    .await?;
-                }
-            }
-        }
-        if let Some(metadata) = request.run_metadata {
-            space_query(
-                self.space_id,
-                "INSERT INTO run_metadata (run, model_name, thinking_level) VALUES (?, ?, ?) \
-                 ON CONFLICT(space_id, run) DO UPDATE SET model_name = excluded.model_name, \
-                 thinking_level = excluded.thinking_level",
-            )
-            .bind(metadata.run.to_string())
-            .bind(metadata.model_name)
-            .bind(thinking_level_to_text(metadata.thinking_level)?)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        for write in request.vault_writes {
-            match write {
-                VaultValueWrite::Upsert {
-                    entry,
-                    owner,
-                    sealed,
-                    ciphertext,
-                } => {
-                    space_query(
-                        self.space_id,
-                        "INSERT INTO vault_values (entry, owner, sealed, ciphertext) \
-                         VALUES (?, ?, ?, ?) \
-                         ON CONFLICT(space_id, entry) DO UPDATE SET owner = excluded.owner, \
-                         sealed = excluded.sealed, ciphertext = excluded.ciphertext",
-                    )
-                    .bind(entry.to_string())
-                    .bind(owner.to_string())
-                    .bind(sealed.to_string())
-                    .bind(ciphertext)
-                    .execute(&mut *transaction)
-                    .await?;
-                }
-                VaultValueWrite::Delete { entry } => {
-                    space_query(self.space_id, "DELETE FROM vault_values WHERE entry = ?")
-                        .bind(entry.to_string())
-                        .execute(&mut *transaction)
-                        .await?;
-                }
-            }
-        }
-        let secret_updated_at = at.as_microseconds();
-        for write in request.secret_writes {
-            match write {
-                SecretWrite::Upsert { name, ciphertext } => {
-                    space_query(
-                        self.space_id,
-                        "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
-                         ON CONFLICT(space_id, name) DO UPDATE SET ciphertext = excluded.ciphertext, \
-                         updated_at = excluded.updated_at",
-                    )
-                    .bind(name)
-                    .bind(ciphertext)
-                    .bind(secret_updated_at)
-                    .execute(&mut *transaction)
-                    .await?;
-                }
-                SecretWrite::Delete { name } => {
-                    space_query(self.space_id, "DELETE FROM space_secrets WHERE name = ?")
-                        .bind(name)
-                        .execute(&mut *transaction)
-                        .await?;
-                }
-                SecretWrite::DeletePrefix { prefix } => {
-                    let prefix_chars = i32::try_from(prefix.chars().count())
-                        .map_err(|_| corrupt("secret prefix exceeds database range"))?;
-                    space_query(
-                        self.space_id,
-                        "DELETE FROM space_secrets WHERE substr(name, 1, ?) = ?",
-                    )
-                    .bind(prefix_chars)
-                    .bind(prefix)
-                    .execute(&mut *transaction)
-                    .await?;
-                }
-            }
-        }
-        if let Some(write) = request.quota_policy_write {
-            apply_postgres_quota_policy_write(&mut transaction, self.space_id, write).await?;
+        let mut tx = ScopedPgTx::begin_fenced(&self.pool, self.space_id, &self.lease).await?;
+        let planned =
+            append::append_in_tx(&mut tx.exec(), request, planner, self.marker_enforced()).await?;
+        if planned.result.existing {
+            tx.commit().await?;
+            return Ok(planned);
         }
 
         let mut wrote_wakeup: Option<Option<Timestamp>> = None;
-        if let Some(plan) = &plan {
-            crate::entities::write_postgres_entities(
-                &mut transaction,
-                self.space_id,
-                plan.entity_mutations(),
-            )
-            .await?;
-            crate::projection::write_postgres_projections(
-                &mut transaction,
-                self.space_id,
-                plan.projection_mutations(),
-            )
-            .await?;
+        if let Some(plan) = &planned.plan {
             let desired_wakeup = plan.next_wakeup_at();
             let should_write_wakeup = plan.wakeup_affected()
                 || *self
@@ -1040,25 +454,17 @@ impl PostgresStore {
                     .expect("wakeup cache lock")
                     != Some(desired_wakeup);
             if should_write_wakeup {
-                cluster::write_next_wakeup(&mut transaction, self.space_id, desired_wakeup).await?;
+                cluster::write_next_wakeup(tx.conn_mut(), self.space_id, desired_wakeup).await?;
                 wrote_wakeup = Some(desired_wakeup);
             }
-            crate::projection::write_postgres_marker(
-                &mut transaction,
-                self.space_id,
-                events.last().expect("nonempty append").seq,
-            )
-            .await?;
-        } else {
-            crate::projection::invalidate_postgres_marker(&mut transaction, self.space_id).await?;
         }
         if refuse_before_commit {
             return Err(StoreError::Corrupt(
                 "a test refused this append before commit".to_owned(),
             ));
         }
-        if plan.is_some() {
-            if let Err(error) = transaction.commit().await {
+        if planned.plan.is_some() {
+            if let Err(error) = tx.commit().await {
                 *self
                     .last_persisted_wakeup
                     .lock()
@@ -1076,311 +482,50 @@ impl PostgresStore {
                 self.wakeup_write_count.fetch_add(1, Ordering::Relaxed);
             }
         } else {
-            transaction.commit().await?;
+            tx.commit().await?;
             *self
                 .last_persisted_wakeup
                 .lock()
                 .expect("wakeup cache lock") = None;
         }
-        crate::metrics::observe_recorded_events(&events);
-        Ok(PlannedAppend {
-            result: AppendResult {
-                events,
-                existing: false,
-                result: request.result,
-            },
-            plan,
-        })
+        crate::metrics::observe_recorded_events(&planned.result.events);
+        Ok(planned)
     }
 
-    /// Reads up to `limit` events after a cursor.
-    pub async fn events_from(&self, cursor: Seq, limit: usize) -> Result<EventPage, StoreError> {
-        read_events(&self.pool, self.space_id, cursor, limit).await
-    }
-
-    /// Returns the cursor of the last recorded event.
-    pub async fn last_seq(&self) -> Result<Seq, StoreError> {
-        let last: i64 = space_query_scalar(self.space_id, "SELECT last_seq FROM space_cursors")
-            .fetch_one(&self.pool)
-            .await?;
-        Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))
-    }
-
-    /// Reads markers and required DTO rows from one repeatable-read snapshot.
-    pub(crate) async fn projection_metadata(&self) -> Result<ProjectionMetadata, StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
-            .await?;
-        let last: i64 = space_raw_query_scalar(
-            self.space_id,
-            "SELECT last_seq FROM space_cursors WHERE space_id = $1",
-        )
-        .bind(*self.space_id.as_uuid())
-        .fetch_one(&mut *transaction)
-        .await?;
-        let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
-        let shape = space_raw_query(
-            self.space_id,
-            "SELECT COUNT(*) AS event_count, COALESCE(MIN(seq), 0) AS min_seq, \
-             COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE space_id = $1",
-        )
-        .bind(*self.space_id.as_uuid())
-        .fetch_one(&mut *transaction)
-        .await?;
-        let event_count: i64 = shape.try_get("event_count")?;
-        let min_seq: i64 = shape.try_get("min_seq")?;
-        let max_seq: i64 = shape.try_get("max_seq")?;
-        if event_count != last_seq.as_i64()
-            || max_seq != last_seq.as_i64()
-            || (last_seq.as_i64() > 0 && min_seq != 1)
-            || (last_seq == Seq::ZERO && event_count != 0)
-        {
-            return Err(corrupt(format!(
-                "events shape (count {event_count}, min {min_seq}, max {max_seq}) \
-                 does not match last_seq {}",
-                last_seq.as_i64()
-            )));
-        }
-        let rows = space_raw_query(
-            self.space_id,
-            "SELECT key, value FROM meta WHERE space_id = $1 AND key = ANY($2)",
-        )
-        .bind(*self.space_id.as_uuid())
-        .bind(MARKER_KEYS.to_vec())
-        .fetch_all(&mut *transaction)
-        .await?;
-        let mut projection_seq = None;
-        let mut manifest_version = None;
-        let mut max_authority_kind_version = None;
-        for row in rows {
-            let key: String = row.try_get("key")?;
-            let value: String = row.try_get("value")?;
-            match key.as_str() {
-                "projection_seq" => projection_seq = Some(value),
-                "hot_state_manifest_version" => manifest_version = Some(value),
-                "max_authority_kind_version" => max_authority_kind_version = Some(value),
-                _ => unreachable!("marker query returned an unknown key"),
-            }
-        }
-        // Probe the catalog before reading a projection table so a database
-        // that predates the schema 38 File-scope table reports untrusted
-        // metadata rather than a SQL error.
-        let tables: Vec<String> = sqlx::query_scalar(
-            "SELECT table_name FROM information_schema.tables \
-             WHERE table_schema = current_schema()",
-        )
-        .fetch_all(&mut *transaction)
-        .await?;
-        if let Some(missing) = crate::projection::ProjectionTable::missing_core(|name| {
-            tables.iter().any(|known| known == name)
-        }) {
-            return Err(corrupt(format!(
-                "the projection table {missing} is missing; this Space must be restored or rebuilt"
-            )));
-        }
-        let additive_projections_present = tables.iter().any(|table| table == "proj_file_scopes")
-            && tables.iter().any(|table| table == "proj_message_cursors");
-        let mut metadata = ProjectionMetadata {
-            last_seq,
-            projection_seq,
-            manifest_version,
-            max_authority_kind_version,
-            additive_projections_present,
-            entities: None,
-            hot_projections: None,
-            has_projection_rows: None,
-        };
-        if metadata.needs_cache_validation() {
-            let entity_rows = space_raw_query(
-                self.space_id,
-                "SELECT kind, entity_id, dto_version, data_json, updated_seq FROM space_entities \
-                 WHERE space_id = $1 ORDER BY kind, entity_id",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            metadata.entities = Some(
-                entity_rows
-                    .into_iter()
-                    .map(|row| {
-                        Ok(StoredEntityRow {
-                            kind: row.try_get("kind")?,
-                            entity_id: row.try_get("entity_id")?,
-                            dto_version: i64::from(row.try_get::<i32, _>("dto_version")?),
-                            data_json: row.try_get("data_json")?,
-                            updated_seq: row.try_get("updated_seq")?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, sqlx::Error>>()?,
-            );
-        }
-        if metadata.needs_hot_projections() {
-            let task_rows = space_raw_query(
-                self.space_id,
-                "SELECT task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, \
-                        state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json \
-                 FROM proj_tasks WHERE space_id = $1 ORDER BY task_id",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            let tasks = task_rows
-                .into_iter()
-                .map(|row| {
-                    Ok(StoredTaskRow {
-                        task_id: row.try_get("task_id")?,
-                        group_id: row.try_get("group_id")?,
-                        root_message_id: row.try_get("root_message_id")?,
-                        thread_id: row.try_get("thread_id")?,
-                        owner_id: row.try_get("owner_id")?,
-                        assignee_id: row.try_get("assignee_id")?,
-                        state: row.try_get("state")?,
-                        active_run_id: row.try_get("active_run_id")?,
-                        claimed_by_id: row.try_get("claimed_by_id")?,
-                        created: row.try_get("created")?,
-                        changed_seq: row.try_get("changed_seq")?,
-                        tags_json: row.try_get("tags_json")?,
-                        needs_json: row.try_get("needs_json")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
-            let page_rows = space_raw_query(
-                self.space_id,
-                "SELECT page_id, owner_id, access, chat_id, bot_id, read_only, seq \
-                 FROM proj_pages WHERE space_id = $1 ORDER BY page_id",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            let pages = page_rows
-                .into_iter()
-                .map(|row| {
-                    Ok(StoredPageAclRow {
-                        page_id: row.try_get("page_id")?,
-                        owner_id: row.try_get("owner_id")?,
-                        access: row.try_get("access")?,
-                        chat_id: row.try_get("chat_id")?,
-                        bot_id: row.try_get("bot_id")?,
-                        read_only: i64::from(row.try_get::<i32, _>("read_only")?),
-                        seq: row.try_get("seq")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
-            let approval_rows = space_raw_query(
-                self.space_id,
-                "SELECT approval_id, run_id, decided, expired, seq, card_json \
-                 FROM proj_approvals \
-                 WHERE space_id = $1 \
-                   AND ((decided IS NULL AND expired = 0) \
-                        OR run_id IN ( \
-                            SELECT run_id FROM proj_runs \
-                            WHERE space_id = $1 AND status IN ('queued', 'running', 'waiting') \
-                        )) \
-                 ORDER BY seq ASC, approval_id ASC",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            let approvals = approval_rows
-                .into_iter()
-                .map(|row| {
-                    Ok(StoredApprovalRow {
-                        approval_id: row.try_get("approval_id")?,
-                        run_id: row.try_get("run_id")?,
-                        decided: row.try_get::<Option<i32>, _>("decided")?.map(i64::from),
-                        expired: i64::from(row.try_get::<i32, _>("expired")?),
-                        seq: row.try_get("seq")?,
-                        card_json: row.try_get("card_json")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
-            let active_run_rows = space_raw_query(
-                self.space_id,
-                "SELECT run_id, status, seq, steps_json, actions_json \
-                 FROM proj_runs \
-                 WHERE space_id = $1 AND status IN ('queued', 'running', 'waiting') \
-                 ORDER BY run_id",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            let active_runs = active_run_rows
-                .into_iter()
-                .map(|row| {
-                    Ok(StoredActiveRunChildrenRow {
-                        run_id: row.try_get("run_id")?,
-                        status: row.try_get("status")?,
-                        seq: row.try_get("seq")?,
-                        steps_json: row.try_get("steps_json")?,
-                        actions_json: row.try_get("actions_json")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
-            metadata.hot_projections = Some(HotProjectionRows {
-                tasks,
-                pages,
-                approvals,
-                active_runs,
-            });
-        }
-        if metadata.needs_projection_presence() {
-            let mut has_projection_rows = false;
-            for table in crate::projection::ProjectionTable::ALL {
-                if !tables.iter().any(|known| known == table.name()) {
-                    continue;
-                }
-                let exists: bool = space_raw_query_scalar(
-                    self.space_id,
-                    &format!(
-                        "SELECT EXISTS(SELECT 1 FROM {} WHERE space_id = $1)",
-                        table.name()
-                    ),
-                )
-                .bind(*self.space_id.as_uuid())
-                .fetch_one(&mut *transaction)
-                .await?;
-                has_projection_rows |= exists;
-            }
-            metadata.has_projection_rows = Some(has_projection_rows);
-        }
-        transaction.commit().await?;
-        Ok(metadata)
-    }
-
-    /// Rebuilds every read model from seq0 while holding the normal writer
-    /// lock, semaphore, cursor fence, and Space lease.
-    pub async fn rebuild_projections(&self) -> Result<(State, Seq), StoreError> {
+    async fn rebuild_projections_inner(&self) -> Result<(State, Seq), StoreError> {
         let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, last) = self.begin_write().await?;
-        crate::projection::reset_postgres_projections(&mut transaction, self.space_id).await?;
-        transaction.commit().await.map_err(|error| {
+        let (mut tx, last) = self.begin_fenced_write().await?;
+        crate::projection::writer::reset_projections(&mut tx.exec()).await?;
+        tx.commit().await.map_err(|error| {
             StoreError::CommitUnknown(format!("PostgreSQL rebuild reset failed: {error}"))
         })?;
-        let last = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
+        *self
+            .last_persisted_wakeup
+            .lock()
+            .expect("wakeup cache lock") = None;
+
         let mut state = State::default();
         let mut wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
         let mut cursor = Seq::ZERO;
         let mut applied_seq = Seq::ZERO;
         while cursor < last {
             let page = {
-                let mut connection = self.pool.acquire().await?;
-                let mut transaction = connection.begin().await?;
-                let page = read_raw_events_from(&mut transaction, self.space_id, cursor, PAGE_SIZE)
-                    .await?;
-                transaction.commit().await?;
+                let mut read_tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+                let page = reads::read_raw_events_from(
+                    &mut read_tx.exec(),
+                    cursor,
+                    projection_metadata::REBUILD_PAGE_SIZE,
+                )
+                .await?;
+                read_tx.commit().await?;
                 page
             };
             if page.next <= cursor {
                 return Err(corrupt("projection replay made no progress"));
             }
-            let events = page.clone().into_events_until(cursor, last)?;
-            cursor = page.next;
+            let next_cursor = page.next;
+            let events = page.into_events_until(cursor, last)?;
+            cursor = next_cursor;
             if events.is_empty() {
                 continue;
             }
@@ -1390,20 +535,9 @@ impl PostgresStore {
                     .map_err(|error| {
                         StoreError::Corrupt(format!("projection replay failed: {error}"))
                     })?;
-            let (mut transaction, _) = self.begin_write().await?;
-            crate::entities::write_postgres_entities(
-                &mut transaction,
-                self.space_id,
-                plan.entity_mutations(),
-            )
-            .await?;
-            crate::projection::write_postgres_projections(
-                &mut transaction,
-                self.space_id,
-                plan.projection_mutations(),
-            )
-            .await?;
-            transaction.commit().await.map_err(|error| {
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
+            tx.commit().await.map_err(|error| {
                 StoreError::CommitUnknown(format!("PostgreSQL rebuild batch failed: {error}"))
             })?;
             plan.apply(applied_seq, &mut state, &mut wakeup)
@@ -1415,17 +549,13 @@ impl PostgresStore {
                 "projection replay ended at {cursor:?}, expected last_seq {last:?}"
             )));
         }
-        let (mut transaction, _) = self.begin_write().await?;
-        if applied_seq == Seq::ZERO {
-            let settings = crate::entities::EntityMaterializer::initial_settings(&state)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            crate::entities::write_postgres_entities(&mut transaction, self.space_id, &[settings])
-                .await?;
-        }
-        crate::projection::write_postgres_marker(&mut transaction, self.space_id, last).await?;
+
+        let (mut tx, _) = self.begin_fenced_write().await?;
+        projection_metadata::finalize_rebuild_in_tx(&mut tx.exec(), &state, applied_seq, last)
+            .await?;
         let next_wakeup = wakeup.next_wakeup_at(&state, Timestamp::now());
-        cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup).await?;
-        if let Err(error) = transaction.commit().await {
+        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, next_wakeup).await?;
+        if let Err(error) = tx.commit().await {
             *self
                 .last_persisted_wakeup
                 .lock()
@@ -1442,483 +572,6 @@ impl PostgresStore {
         Ok((state, last))
     }
 
-    /// Replays every committed event in sequence order into `projection`.
-    pub async fn replay(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
-        let mut cursor = Seq::ZERO;
-        loop {
-            let page = self.events_from(cursor, PAGE_SIZE).await?;
-            for event in &page.events {
-                projection.apply(event).map_err(StoreError::Corrupt)?;
-            }
-            if page.next <= cursor {
-                return Ok(cursor);
-            }
-            cursor = page.next;
-        }
-    }
-
-    /// Returns a recorded command.
-    pub async fn command(&self, command: Id) -> Result<Option<CommandRecord>, StoreError> {
-        let row = space_query(
-            self.space_id,
-            "SELECT fingerprint, last_seq, result FROM commands WHERE command_id = ?",
-        )
-        .bind(command.to_string())
-        .fetch_optional(&self.pool)
-        .await?;
-        row.map(command_from_row).transpose()
-    }
-
-    /// Reads current Vault values.
-    pub async fn vault_values_for(
-        &self,
-        entries: &[Id],
-    ) -> Result<HashMap<Id, StoredVaultValue>, StoreError> {
-        let mut values = HashMap::new();
-        for batch in entries.chunks(500) {
-            let placeholders = std::iter::repeat_n("?", batch.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut query = space_query(
-                self.space_id,
-                &format!(
-                    "SELECT entry, owner, sealed, ciphertext FROM vault_values \
-                     WHERE entry IN ({placeholders})"
-                ),
-            );
-            for entry in batch {
-                query = query.bind(entry.to_string());
-            }
-            let rows = query.fetch_all(&self.pool).await?;
-            for row in rows {
-                let parsed = (|| {
-                    let entry = row.try_get::<String, _>("entry").ok()?;
-                    let entry = entry.parse::<Id>().ok()?;
-                    let owner = row.try_get::<String, _>("owner").ok()?;
-                    let owner = owner.parse::<Id>().ok()?;
-                    let sealed = row.try_get::<String, _>("sealed").ok()?;
-                    let sealed = sealed.parse::<Id>().ok()?;
-                    let ciphertext = row.try_get::<Vec<u8>, _>("ciphertext").ok()?;
-                    Some((
-                        entry,
-                        StoredVaultValue {
-                            owner,
-                            sealed,
-                            ciphertext,
-                        },
-                    ))
-                })();
-                match parsed {
-                    Some((entry, value)) => {
-                        values.insert(entry, value);
-                    }
-                    None => tracing::warn!(target: "neha::vault", "skipping a malformed Vault row"),
-                }
-            }
-        }
-        Ok(values)
-    }
-
-    /// Records a command result without appending events.
-    pub async fn record_command_result(
-        &self,
-        command: Id,
-        fingerprint: String,
-        result: serde_json::Value,
-    ) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        if let Some(record) = read_command(&mut transaction, self.space_id, command).await? {
-            if record.fingerprint != fingerprint {
-                return Err(StoreError::IdempotencyConflict(command));
-            }
-            transaction.commit().await?;
-            return Ok(());
-        }
-        let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
-        space_query(
-            self.space_id,
-            "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
-             VALUES (?, ?, 0, 0, ?)",
-        )
-        .bind(command.to_string())
-        .bind(fingerprint)
-        .bind(stored)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// Returns provider-native continuation state.
-    pub async fn continuation(
-        &self,
-        run: Id,
-        step: u32,
-    ) -> Result<Option<neha_loop::Continuation>, StoreError> {
-        let row = space_query(
-            self.space_id,
-            "SELECT protocol, provider, model, state FROM run_continuations \
-             WHERE run = ? AND step = ?",
-        )
-        .bind(run.to_string())
-        .bind(i64::from(step))
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let protocol: String = row.try_get("protocol")?;
-        let provider: String = row.try_get("provider")?;
-        let model: String = row.try_get("model")?;
-        let stored: String = row.try_get("state")?;
-        let state = serde_json::from_str(&stored).map_err(|_| corrupt("continuation state"))?;
-        Ok(Some(neha_loop::Continuation {
-            protocol,
-            provider,
-            model,
-            state,
-        }))
-    }
-
-    /// Returns one Run step's stored reasoning text.
-    pub async fn reasoning(
-        &self,
-        run: Id,
-        step: u32,
-    ) -> Result<Option<StoredReasoning>, StoreError> {
-        let row = space_query(
-            self.space_id,
-            "SELECT CASE WHEN octet_length(text) <= 65536 THEN text END AS text, \
-             CASE WHEN char_length(preview) <= 160 THEN preview ELSE '' END AS preview, \
-             CASE WHEN text_bytes <= 65536 THEN text_bytes::BIGINT ELSE 0::BIGINT END AS text_bytes, \
-             omitted_bytes, redacted::BIGINT AS redacted FROM run_reasoning \
-             WHERE run = ? AND step = ?",
-        )
-        .bind(run.to_string())
-        .bind(i64::from(step))
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(Some(StoredReasoning {
-            run,
-            step,
-            row: ReasoningRow::from_stored(
-                row.try_get("text")?,
-                row.try_get("preview")?,
-                row.try_get("text_bytes")?,
-                row.try_get("omitted_bytes")?,
-                row.try_get("redacted")?,
-            )?,
-        }))
-    }
-
-    /// Returns reasoning display metadata without selecting the text column.
-    pub async fn reasoning_summaries(
-        &self,
-        run: Id,
-        steps: &[u32],
-    ) -> Result<HashMap<u32, ReasoningSummary>, StoreError> {
-        let mut summaries = HashMap::new();
-        for batch in steps.chunks(500) {
-            let placeholders = std::iter::repeat_n("?", batch.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut query = space_query(
-                self.space_id,
-                &format!(
-                    "SELECT step::BIGINT AS step, \
-                     (text IS NOT NULL AND octet_length(text) <= 65536) AS provided, \
-                     redacted::BIGINT AS redacted, \
-                     CASE WHEN char_length(preview) <= 160 THEN preview ELSE '' END AS preview, \
-                     CASE WHEN text_bytes <= 65536 THEN text_bytes::BIGINT ELSE 0::BIGINT END AS text_bytes, \
-                     omitted_bytes FROM run_reasoning \
-                     WHERE run = ? AND step IN ({placeholders})"
-                ),
-            )
-            .bind(run.to_string());
-            for step in batch {
-                query = query.bind(i64::from(*step));
-            }
-            for row in query.fetch_all(&self.pool).await? {
-                let summary = ReasoningSummary::from_stored(
-                    row.try_get("step")?,
-                    row.try_get("provided")?,
-                    row.try_get("redacted")?,
-                    row.try_get("preview")?,
-                    row.try_get("text_bytes")?,
-                    row.try_get("omitted_bytes")?,
-                )?;
-                summaries.insert(summary.step, summary);
-            }
-        }
-        Ok(summaries)
-    }
-
-    /// Returns bounded reasoning text for the requested Steps in one batch.
-    pub async fn reasoning_texts(
-        &self,
-        run: Id,
-        steps: &[u32],
-    ) -> Result<HashMap<u32, String>, StoreError> {
-        let mut texts = HashMap::new();
-        for batch in steps.chunks(500) {
-            let placeholders = std::iter::repeat_n("?", batch.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut query = space_query(
-                self.space_id,
-                &format!(
-                    "SELECT step::BIGINT AS step, \
-                     CASE WHEN octet_length(text) <= 65536 THEN text END AS text \
-                     FROM run_reasoning WHERE run = ? AND step IN ({placeholders})"
-                ),
-            )
-            .bind(run.to_string());
-            for step in batch {
-                query = query.bind(i64::from(*step));
-            }
-            for row in query.fetch_all(&self.pool).await? {
-                let step = u32::try_from(row.try_get::<i64, _>("step")?)
-                    .map_err(|_| corrupt("reasoning step is out of range"))?;
-                if let Some(text) = row.try_get::<Option<String>, _>("text")? {
-                    texts.insert(step, text);
-                }
-            }
-        }
-        Ok(texts)
-    }
-
-    /// Returns Model metadata and reasoning presence for the requested Runs.
-    pub async fn run_metadata(
-        &self,
-        runs: &[Id],
-    ) -> Result<HashMap<Id, StoredRunMetadata>, StoreError> {
-        let mut metadata = HashMap::new();
-        for batch in runs.chunks(500) {
-            let placeholders = std::iter::repeat_n("?", batch.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut query = space_query(
-                self.space_id,
-                &format!(
-                    "SELECT run, model_name, thinking_level, \
-                     EXISTS(SELECT 1 FROM run_reasoning \
-                           WHERE run_reasoning.run = run_metadata.run) AS has_reasoning \
-                     FROM run_metadata WHERE run IN ({placeholders})"
-                ),
-            );
-            for run in batch {
-                query = query.bind(run.to_string());
-            }
-            for row in query.fetch_all(&self.pool).await? {
-                let run: String = row.try_get("run")?;
-                let run = run
-                    .parse::<Id>()
-                    .map_err(|_| corrupt("run metadata Run id"))?;
-                metadata.insert(
-                    run,
-                    StoredRunMetadata {
-                        run,
-                        model_name: row.try_get("model_name")?,
-                        thinking_level: thinking_level_from_text(row.try_get("thinking_level")?)?,
-                        has_reasoning: row.try_get("has_reasoning")?,
-                    },
-                );
-            }
-        }
-        Ok(metadata)
-    }
-
-    /// Claims a command before an idempotent effect.
-    pub async fn claim_command(
-        &self,
-        command: Id,
-        fingerprint: String,
-    ) -> Result<Option<CommandRecord>, StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        if let Some(record) = read_command(&mut transaction, self.space_id, command).await? {
-            if record.fingerprint != fingerprint {
-                return Err(StoreError::IdempotencyConflict(command));
-            }
-            transaction.commit().await?;
-            return Ok(Some(record));
-        }
-        space_query(
-            self.space_id,
-            "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
-             VALUES (?, ?, 0, 0, NULL)",
-        )
-        .bind(command.to_string())
-        .bind(fingerprint)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(None)
-    }
-
-    /// Settles a claimed command once.
-    pub async fn settle_command(
-        &self,
-        command: Id,
-        result: serde_json::Value,
-    ) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
-        let updated = space_query(
-            self.space_id,
-            "UPDATE commands SET result = ? WHERE command_id = ? AND result IS NULL",
-        )
-        .bind(stored)
-        .bind(command.to_string())
-        .execute(&mut *transaction)
-        .await?;
-        if updated.rows_affected() == 0
-            && read_command(&mut transaction, self.space_id, command)
-                .await?
-                .is_none()
-        {
-            return Err(StoreError::UnclaimedCommand(command));
-        }
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// Clears credentials that must not survive an offline restore.
-    pub(crate) async fn invalidate_restored_credentials(&self) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        Self::invalidate_restored_credentials_in(&mut transaction, self.space_id).await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// Clears every credential that belongs to a deleted Space generation.
-    ///
-    /// The caller owns the transaction and its fencing assertion. Keeping the
-    /// table list here lets runtime restore and stateless Host restore use the
-    /// same authoritative cleanup.
-    pub(crate) async fn invalidate_restored_credentials_in(
-        transaction: &mut sqlx::PgConnection,
-        space_id: Id,
-    ) -> Result<(), StoreError> {
-        const RETIRED_CREDENTIAL_TABLES: [&str; 5] = [
-            "sessions",
-            "device_logins",
-            "invitations",
-            "invitation_notices",
-            "tokens",
-        ];
-
-        for table in ["computer_tokens", "computer_codes", "computer_tickets"] {
-            space_query(space_id, &format!("DELETE FROM {table}"))
-                .execute(&mut *transaction)
-                .await?;
-        }
-        let existing_retired =
-            crate::postgres::existing_tables(&mut *transaction, &RETIRED_CREDENTIAL_TABLES)
-                .await
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        for table in RETIRED_CREDENTIAL_TABLES {
-            if existing_retired.iter().any(|name| name == table) {
-                space_raw_query(
-                    space_id,
-                    &format!("DELETE FROM {table} WHERE space_id = $1"),
-                )
-                .bind(*space_id.as_uuid())
-                .execute(&mut *transaction)
-                .await?;
-            }
-        }
-        space_query(
-            space_id,
-            "DELETE FROM space_secrets WHERE substr(name, 1, 7) = 'worker:'",
-        )
-        .execute(&mut *transaction)
-        .await?;
-        Ok(())
-    }
-
-    /// Records the oldest reader version.
-    #[allow(dead_code)]
-    pub(crate) async fn set_min_reader_version(&self, version: i64) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut transaction, _) = self.begin_write().await?;
-        space_query(
-            self.space_id,
-            "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
-             ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(version.to_string())
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// Makes the next append fail just before commit.
-    #[cfg(feature = "test-support")]
-    pub fn refuse_next_append_before_commit_for_test(&self, prefix: impl Into<String>) {
-        self.refused_appends_before_commit
-            .lock()
-            .expect("refused append list")
-            .push(prefix.into());
-    }
-
-    /// Returns the database size metrics gauge.
-    pub async fn record_bytes(&self) -> Result<Option<u64>, StoreError> {
-        let bytes: i64 =
-            space_query_scalar(self.space_id, "SELECT pg_database_size(current_database())")
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(u64::try_from(bytes).ok())
-    }
-
-    /// Checkpoints and releases only this Space's resources.
-    pub async fn close(&self) -> Result<(), StoreError> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        if self.closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        self.close_without_checkpoint_locked().await
-    }
-
-    /// Verifies projection continuity and updates the wakeup index under the
-    /// writer lease in O(1), without serializing CBOR snapshots, then closes.
-    pub(crate) async fn close_projected(
-        &self,
-        seq: Seq,
-        next_wakeup_at: Option<Timestamp>,
-    ) -> Result<(), StoreError> {
-        self.close_projected_with(seq, next_wakeup_at, false).await
-    }
-
-    /// Checkpoints and releases the writer lease in one transaction.
-    ///
-    /// A drain handoff commits the due-now wakeup and the lease release
-    /// together: a crash leaves both or neither, so a new owner never waits
-    /// out the lease expiry with the wakeup already published.
-    pub(crate) async fn close_projected_releasing_lease(
-        &self,
-        seq: Seq,
-        next_wakeup_at: Option<Timestamp>,
-    ) -> Result<(), StoreError> {
-        self.close_projected_with(seq, next_wakeup_at, true).await
-    }
-
     async fn close_projected_with(
         &self,
         seq: Seq,
@@ -1929,39 +582,36 @@ impl PostgresStore {
             return Ok(());
         }
         let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let (mut transaction, _) = self.begin_write().await?;
-        let last_seq: i64 = space_query_scalar(self.space_id, "SELECT last_seq FROM space_cursors")
-            .fetch_optional(&mut *transaction)
-            .await?
-            .unwrap_or(0);
-        if seq > Seq::ZERO || last_seq > 0 {
-            if last_seq != seq.as_i64() {
+        let (mut tx, last_seq) = self.begin_fenced_write().await?;
+        if seq > Seq::ZERO || last_seq > Seq::ZERO {
+            if last_seq != seq {
                 return Err(StoreError::FatalProjection(format!(
-                    "passivation cursor {seq} does not match last_seq {last_seq}"
+                    "passivation cursor {seq} does not match last_seq {}",
+                    last_seq.as_i64()
                 )));
             }
-            let projection_seq: Option<i64> = space_query_scalar::<String>(
-                self.space_id,
-                "SELECT value FROM meta WHERE key = 'projection_seq'",
+            let projection_seq: Option<i64> = sqlx::query_scalar::<_, String>(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
             )
-            .fetch_optional(&mut *transaction)
+            .bind(*self.space_id.as_uuid())
+            .fetch_optional(tx.conn_mut())
             .await?
             .and_then(|value| value.parse::<i64>().ok());
-            if projection_seq != Some(last_seq) {
+            if projection_seq != Some(last_seq.as_i64()) {
                 return Err(StoreError::FatalProjection(format!(
-                    "passivation projection_seq {projection_seq:?} does not match last_seq {last_seq}"
+                    "passivation projection_seq {projection_seq:?} does not match last_seq {}",
+                    last_seq.as_i64()
                 )));
             }
         }
-        cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup_at).await?;
+        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, next_wakeup_at).await?;
         if release_lease {
-            self.lease.release_in_transaction(&mut transaction).await?;
+            self.lease.release_in_transaction(tx.conn_mut()).await?;
         }
-        if let Err(error) = transaction.commit().await {
+        if let Err(error) = tx.commit().await {
             *self
                 .last_persisted_wakeup
                 .lock()
@@ -1981,43 +631,6 @@ impl PostgresStore {
         }
     }
 
-    /// Writes a due-now wakeup and releases the writer lease in one transaction.
-    ///
-    /// Used when the projection-verifying checkpoint failed: the old owner is
-    /// still going away, so the next owner must not wait for the lease expiry
-    /// or miss the wake. The projection continuity check is skipped because it
-    /// is exactly what failed; a new owner rebuilds the projection.
-    pub(crate) async fn settle_handoff(&self, now: Timestamp) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let mut transaction = self.pool.begin().await?;
-        cluster::write_next_wakeup(&mut transaction, self.space_id, Some(now)).await?;
-        // A checkpoint that failed after closing the store already released the
-        // lease. There is nothing left to release, but the due-now wakeup must
-        // still commit, so an absent lease is not an error here.
-        let released = match self.lease.release_in_transaction(&mut transaction).await {
-            Ok(()) => true,
-            Err(StoreError::AlreadyOwned) => false,
-            Err(error) => return Err(error),
-        };
-        if let Err(error) = transaction.commit().await {
-            *self
-                .last_persisted_wakeup
-                .lock()
-                .expect("wakeup cache lock") = None;
-            return Err(error.into());
-        }
-        *self
-            .last_persisted_wakeup
-            .lock()
-            .expect("wakeup cache lock") = Some(Some(now));
-        if released {
-            self.lease.mark_released();
-        }
-        self.closed.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
     async fn close_without_checkpoint_locked(&self) -> Result<(), StoreError> {
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
@@ -2026,4513 +639,6 @@ impl PostgresStore {
         self.closed.store(true, Ordering::SeqCst);
         Ok(())
     }
-}
-
-async fn initialize_metadata(
-    pool: &PgPool,
-    space_id: Id,
-    lease: &SpaceLease,
-) -> Result<String, StoreError> {
-    let _permit = space_semaphore(space_id)
-        .clone()
-        .acquire_owned()
-        .await
-        .unwrap();
-    let mut transaction = pool.begin().await?;
-    lease.assert_owner(&mut transaction).await?;
-    space_query(
-        space_id,
-        "INSERT INTO space_cursors (last_seq) VALUES (0) ON CONFLICT DO NOTHING",
-    )
-    .execute(&mut *transaction)
-    .await?;
-    space_query(
-        space_id,
-        "INSERT INTO meta (key, value) VALUES ('space_scope', ?) ON CONFLICT DO NOTHING",
-    )
-    .bind(space_id.to_string())
-    .execute(&mut *transaction)
-    .await?;
-    let scope: String =
-        space_query_scalar(space_id, "SELECT value FROM meta WHERE key = 'space_scope'")
-            .fetch_one(&mut *transaction)
-            .await?;
-    if scope != space_id.to_string() {
-        return Err(corrupt(
-            "the database belongs to a different Space identity",
-        ));
-    }
-    let global_minimum: i64 = sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-        .fetch_one(&mut *transaction)
-        .await?;
-    let supported = crate::schema::build_schema_version();
-    let minimum: Option<String> = space_query_scalar(
-        space_id,
-        "SELECT value FROM meta WHERE key = 'min_reader_version'",
-    )
-    .fetch_optional(&mut *transaction)
-    .await?;
-    match minimum {
-        Some(value) => {
-            let found: i64 = value
-                .parse()
-                .map_err(|_| crate::schema::SchemaError::InvalidMinReaderVersion)?;
-            if found > supported {
-                return Err(crate::schema::SchemaError::ReaderTooNew { found, supported }.into());
-            }
-        }
-        None => {
-            space_query(
-                space_id,
-                "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?)",
-            )
-            .bind(global_minimum.to_string())
-            .execute(&mut *transaction)
-            .await?;
-        }
-    }
-    transaction.commit().await?;
-    Ok(scope)
-}
-
-/// Loads a leased Space projection with startup's strict physical-continuity
-/// proof by replaying committed events from sequence zero.
-#[cfg(test)]
-pub(crate) async fn load_projection(
-    pool: &PgPool,
-    space_id: Id,
-) -> Result<(State, Seq), StoreError> {
-    let last: i64 = space_query_scalar(space_id, "SELECT last_seq FROM space_cursors")
-        .fetch_one(pool)
-        .await?;
-    let last = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
-    let shape = space_query(
-        space_id,
-        "SELECT COUNT(*) AS event_count, COALESCE(MIN(seq), 0) AS min_seq, \
-         COALESCE(MAX(seq), 0) AS max_seq FROM events",
-    )
-    .fetch_one(pool)
-    .await?;
-    let event_count: i64 = shape.try_get("event_count")?;
-    let min_seq: i64 = shape.try_get("min_seq")?;
-    let max_seq: i64 = shape.try_get("max_seq")?;
-    if event_count != last.as_i64()
-        || max_seq != last.as_i64()
-        || (last.as_i64() > 0 && min_seq != 1)
-        || (last == Seq::ZERO && event_count != 0)
-    {
-        return Err(corrupt(format!(
-            "events shape (count {event_count}, min {min_seq}, max {max_seq}) \
-             does not match last_seq {}",
-            last.as_i64()
-        )));
-    }
-    let mut state = State::default();
-    let mut cursor = Seq::ZERO;
-    while cursor < last {
-        let page = read_raw_events(pool, space_id, cursor, PAGE_SIZE).await?;
-        if page.next <= cursor {
-            return Err(corrupt("record replay made no progress"));
-        }
-        let events = page.clone().into_events_until(cursor, last)?;
-        for event in &events {
-            state.apply(event).map_err(StoreError::Corrupt)?;
-        }
-        cursor = page.next;
-    }
-    if cursor != last {
-        return Err(corrupt(format!(
-            "record replay ended at {cursor:?}, expected last_seq {last:?}"
-        )));
-    }
-    state.prune_finished_replay_state();
-    Ok((state, last))
-}
-
-/// Reads a cold Space projection from one consistent PostgreSQL snapshot.
-/// Concurrent appends may commit after this snapshot; they are observed on the
-/// next cold read rather than being misclassified as record corruption.
-pub(crate) async fn read_projection_with_cursor(
-    pool: &PgPool,
-    space_id: Id,
-) -> Result<(State, Seq), StoreError> {
-    let mut connection = pool.acquire().await?;
-    let mut transaction = connection.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *transaction)
-        .await?;
-    let mut state = State::default();
-    let mut cursor = Seq::ZERO;
-    loop {
-        let page = read_events_from(&mut transaction, space_id, cursor, PAGE_SIZE).await?;
-        for event in &page.events {
-            state.apply(event).map_err(StoreError::Corrupt)?;
-        }
-        if page.next <= cursor {
-            break;
-        }
-        cursor = page.next;
-    }
-    transaction.commit().await?;
-    state.prune_finished_replay_state();
-    Ok((state, cursor))
-}
-
-/// Reads a cold Space projection without taking its writer lease.
-pub(crate) async fn read_projection(pool: &PgPool, space_id: Id) -> Result<State, StoreError> {
-    read_projection_with_cursor(pool, space_id)
-        .await
-        .map(|(state, _)| state)
-}
-
-/// Removes every persistent row for one cold Space.
-pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError> {
-    let _permit = space_semaphore(space_id)
-        .clone()
-        .acquire_owned()
-        .await
-        .unwrap();
-    let mut transaction = pool.begin().await?;
-    let lease = space_query(space_id, "SELECT owner_pod_id FROM space_leases FOR UPDATE")
-        .fetch_optional(&mut *transaction)
-        .await?;
-    if let Some(row) = lease {
-        let owner: Option<uuid::Uuid> = row.try_get("owner_pod_id")?;
-        if let Some(owner) = owner {
-            let live: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
-                 FROM cluster_nodes WHERE pod_id = $1",
-            )))
-            .bind(owner)
-            .fetch_optional(&mut *transaction)
-            .await?;
-            if live.unwrap_or(false) {
-                return Err(StoreError::AlreadyOwned);
-            }
-        }
-    }
-    space_query(
-        space_id,
-        "INSERT INTO space_leases (fencing_token, draining) VALUES (1, true) \
-         ON CONFLICT(space_id) DO UPDATE SET owner_id = NULL, owner_pod_id = NULL, \
-         draining = true, heartbeat_at = NULL, \
-         fencing_token = space_leases.fencing_token + 1",
-    )
-    .execute(&mut *transaction)
-    .await?;
-    for table in purge_tables() {
-        // The event log is cleared through the owner-owned guard so the runtime
-        // role never holds DELETE on `events`; that function also re-checks the
-        // Space scope and the draining lease set just above.
-        if table == "events" {
-            continue;
-        }
-        space_query(space_id, &format!("DELETE FROM {table}"))
-            .execute(&mut *transaction)
-            .await?;
-    }
-    space_raw_query(space_id, "SELECT neha_purge_space_events($1)")
-        .bind(*space_id.as_uuid())
-        .execute(&mut *transaction)
-        .await?;
-    // Clear any retired Space tables in `current_schema()` if purging during an
-    // expanded rollout before `--contract` drops them.
-    let existing_retired =
-        crate::postgres::existing_tables(&mut transaction, &crate::postgres::RETIRED_SPACE_TABLES)
-            .await
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    for table in crate::postgres::RETIRED_SPACE_TABLES {
-        if existing_retired.iter().any(|name| name == table) {
-            space_raw_query(
-                space_id,
-                &format!("DELETE FROM {table} WHERE space_id = $1"),
-            )
-            .bind(*space_id.as_uuid())
-            .execute(&mut *transaction)
-            .await?;
-        }
-    }
-    transaction.commit().await?;
-    Ok(())
-}
-
-pub(crate) fn purge_tables() -> impl Iterator<Item = &'static str> {
-    // The fencing tombstone is written before the purge and must survive it.
-    SPACE_TABLES
-        .iter()
-        .copied()
-        .filter(|table| *table != "space_leases")
-}
-
-async fn insert_event(
-    transaction: &mut PgConnection,
-    space_id: Id,
-    seq: Seq,
-    draft: &EventDraft,
-    at: Timestamp,
-    command: Id,
-) -> Result<(), StoreError> {
-    space_query(
-        space_id,
-        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(seq.as_i64())
-    .bind(draft.kind.as_str())
-    .bind(draft.kind.class().as_str())
-    .bind(i64::from(draft.version))
-    .bind(at.as_microseconds())
-    .bind(serde_json::to_string(&draft.author).map_err(|_| corrupt("author"))?)
-    .bind(draft.acting.map(|id| id.to_string()))
-    .bind(command.to_string())
-    .bind(serde_json::to_string(&draft.data).map_err(|_| corrupt("event data"))?)
-    .execute(transaction)
-    .await?;
-    Ok(())
-}
-
-async fn load_range(
-    transaction: &mut PgConnection,
-    space_id: Id,
-    first: i64,
-    last: i64,
-) -> Result<Vec<Event>, StoreError> {
-    let rows = space_query(
-        space_id,
-        &format!("{EVENTS} WHERE seq BETWEEN ? AND ? ORDER BY seq"),
-    )
-    .bind(first)
-    .bind(last)
-    .fetch_all(transaction)
-    .await?;
-    rows.iter()
-        .filter_map(|row| decode_event(row).transpose())
-        .collect()
-}
-
-async fn read_standing_prompt_source(
-    pool: &PgPool,
-    space_id: Id,
-    work: Id,
-) -> Result<Option<(String, Id)>, StoreError> {
-    let mut connection = pool.acquire().await?;
-    let row: Option<(String, Option<String>)> = space_raw_query_as(
-        space_id,
-        "SELECT data, acting FROM events WHERE space_id = $1 AND kind IN ($2, $3) \
-         AND (data::jsonb ->> 'work') = $4 \
-         AND (data::jsonb ->> 'prompt') IS NOT NULL \
-         ORDER BY seq DESC LIMIT 1",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(neha::record::EventKind::StandingWorkAdded.as_str())
-    .bind(neha::record::EventKind::StandingWorkUpdated.as_str())
-    .bind(work.to_string())
-    .fetch_optional(&mut *connection)
-    .await?;
-    let Some((data, acting)) = row else {
-        return Ok(None);
-    };
-    let prompt = serde_json::from_str::<serde_json::Value>(&data)
-        .ok()
-        .and_then(|data| {
-            data.get("prompt")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| StoreError::Corrupt("a Standing Work event has no prompt".to_owned()))?;
-    let author = acting
-        .ok_or_else(|| StoreError::Corrupt("a Standing Work prompt has no author".to_owned()))?
-        .parse::<Id>()
-        .map_err(|_| {
-            StoreError::Corrupt("a Standing Work prompt author is not an id".to_owned())
-        })?;
-    Ok(Some((prompt, author)))
-}
-
-async fn read_events(
-    pool: &PgPool,
-    space_id: Id,
-    cursor: Seq,
-    limit: usize,
-) -> Result<EventPage, StoreError> {
-    let _permit = space_semaphore(space_id)
-        .clone()
-        .acquire_owned()
-        .await
-        .unwrap();
-    let mut connection = pool.acquire().await?;
-    let mut transaction = connection.begin().await?;
-    let page = read_events_from(&mut transaction, space_id, cursor, limit).await?;
-    transaction.commit().await?;
-    Ok(page)
-}
-
-async fn read_routing(
-    pool: &PgPool,
-    space_id: Id,
-    ids: &RoutingIds,
-) -> Result<Routing, StoreError> {
-    let _permit = space_semaphore(space_id)
-        .clone()
-        .acquire_owned()
-        .await
-        .unwrap();
-    let mut connection = pool.acquire().await?;
-    let mut transaction = connection.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *transaction)
-        .await?;
-    let mut routing = Routing::default();
-
-    if !ids.runs.is_empty() {
-        let rows = space_raw_query(
-            space_id,
-            "SELECT run_id, chat_id, acting_id, message_id, subagent_title, thread_id \
-             FROM proj_runs WHERE space_id = $1 AND run_id = ANY($2)",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(ids.runs.iter().map(Id::to_string).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let run = required_id(row.try_get("run_id")?)?;
-            let thread_id: Option<String> = row.try_get("thread_id")?;
-            routing.runs.insert(
-                run,
-                RunRouting {
-                    chat: required_id(row.try_get("chat_id")?)?,
-                    acting: required_id(row.try_get("acting_id")?)?,
-                    message: required_id(row.try_get("message_id")?)?,
-                    subagent_title: row.try_get("subagent_title")?,
-                    thread_id: thread_id
-                        .map(|text| text.parse().map_err(|_| corrupt("thread_id is not a UUID")))
-                        .transpose()?,
-                },
-            );
-        }
-    }
-
-    if !ids.approvals.is_empty() {
-        let rows = space_raw_query(
-            space_id,
-            "SELECT approval_id, chat_id, run_id FROM proj_approvals \
-             WHERE space_id = $1 AND approval_id = ANY($2)",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(ids.approvals.iter().map(Id::to_string).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let approval = required_id(row.try_get("approval_id")?)?;
-            routing.approvals.insert(
-                approval,
-                ApprovalRouting {
-                    chat: required_id(row.try_get("chat_id")?)?,
-                    run: required_id(row.try_get("run_id")?)?,
-                },
-            );
-        }
-    }
-
-    if !ids.tasks.is_empty() {
-        let rows = space_raw_query(
-            space_id,
-            "SELECT task_id, group_id FROM proj_tasks \
-             WHERE space_id = $1 AND task_id = ANY($2)",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(ids.tasks.iter().map(Id::to_string).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let task = required_id(row.try_get("task_id")?)?;
-            routing.tasks.insert(
-                task,
-                TaskRouting {
-                    group: required_id(row.try_get("group_id")?)?,
-                },
-            );
-        }
-    }
-
-    if !ids.pages.is_empty() {
-        let rows = space_raw_query(
-            space_id,
-            "SELECT page_id, owner_id, access, chat_id, read_only FROM proj_pages \
-             WHERE space_id = $1 AND page_id = ANY($2)",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(ids.pages.iter().map(Id::to_string).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let page = required_id(row.try_get("page_id")?)?;
-            let access: String = row.try_get("access")?;
-            let access = serde_json::from_str::<PageAccess>(&access)
-                .map_err(|_| corrupt("page access is not valid JSON"))?;
-            let read_only = match row.try_get::<i32, _>("read_only")? {
-                0 => false,
-                1 => true,
-                _ => return Err(corrupt("page read_only is not boolean")),
-            };
-            routing.pages.insert(
-                page,
-                PageRouting {
-                    owner: required_id(row.try_get("owner_id")?)?,
-                    access,
-                    chat: required_id(row.try_get("chat_id")?)?,
-                    read_only,
-                },
-            );
-        }
-    }
-
-    transaction.commit().await?;
-    Ok(routing)
-}
-
-async fn read_history_snapshot(
-    transaction: &mut PgConnection,
-    space_id: Id,
-    request: HistoryRequest,
-    after_messages: &mut (dyn FnMut() -> BoxFuture<'static, ()> + Send),
-) -> Result<HistorySnapshot, StoreError> {
-    let HistoryRequest {
-        run,
-        chat,
-        thread,
-        group,
-        bot,
-        acting,
-        after,
-        cutoff,
-        run_seq,
-        subagent,
-        message_ids,
-        run_ids,
-        include_subagent_catalog,
-    } = request;
-    let current = space_raw_query_as::<RunRow>(
-        space_id,
-        &format!("SELECT {PG_RUN_COLUMNS} FROM proj_runs WHERE space_id = $1 AND run_id = $2"),
-    )
-    .bind(*space_id.as_uuid())
-    .bind(run.to_string())
-    .fetch_optional(&mut *transaction)
-    .await?
-    .ok_or_else(|| corrupt("history snapshot is missing its Run"))?
-    .into_view()?;
-    let expected_thread = thread.filter(|_| group);
-    let thread_key = expected_thread.map(|id| id.to_string()).unwrap_or_default();
-    let compactions = space_raw_query_as::<CompactionRow>(
-        space_id,
-        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
-         FROM proj_compactions \
-         WHERE space_id = $1 AND chat_id = $2 AND thread_key = $3 AND bot_id = $4 \
-           AND up_to_seq < $5",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(chat.to_string())
-    .bind(&thread_key)
-    .bind(bot.to_string())
-    .bind(cutoff.as_i64())
-    .fetch_all(&mut *transaction)
-    .await?
-    .into_iter()
-    .map(|row| row.into_view())
-    .collect::<Result<Vec<_>, _>>()?;
-
-    let compaction_up_to = compactions
-        .first()
-        .map(|view| view.up_to_seq)
-        .filter(|up_to| *up_to > after);
-    let (lower_op, lower_seq) = match compaction_up_to {
-        // Keep the single boundary row at `up_to_seq` so `summary_up_to_at`
-        // finds its date while skipping all earlier compacted Messages.
-        Some(up_to) => (">=", up_to),
-        None => (">", after),
-    };
-    let thread_predicate = if expected_thread.is_some() {
-        "thread_id = $5"
-    } else {
-        "thread_id IS NULL"
-    };
-    let range_sql = format!(
-        "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-         WHERE space_id = $1 AND chat_id = $2 AND seq {lower_op} $3 AND seq <= $4 \
-           AND {thread_predicate} ORDER BY seq ASC"
-    );
-    let mut range_query = space_raw_query_as::<MessageRow>(space_id, &range_sql)
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(lower_seq.as_i64())
-        .bind(cutoff.as_i64());
-    if let Some(thread) = expected_thread {
-        range_query = range_query.bind(thread.to_string());
-    }
-    let mut messages = range_query
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .map(|row| row.into_view())
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut seen_messages: std::collections::HashSet<Id> =
-        messages.iter().map(|message| message.id).collect();
-    let mut extra_ids: Vec<Id> = message_ids
-        .iter()
-        .copied()
-        .filter(|id| !seen_messages.contains(id))
-        .collect();
-    if !seen_messages.contains(&current.message) {
-        extra_ids.push(current.message);
-    }
-    let steer_set: std::collections::HashSet<Id> = message_ids.iter().copied().collect();
-    for chunk in sorted_unique_ids(extra_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
-        let rows = space_raw_query_as::<MessageRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                 WHERE space_id = $1 AND chat_id = $2 AND message_id = ANY($3)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let message = row.into_view()?;
-            if message.id != current.message && message.thread_id != expected_thread {
-                continue;
-            }
-            if seen_messages.insert(message.id) {
-                messages.push(message);
-            }
-        }
-    }
-    messages.sort_by_key(|message| message.seq);
-    after_messages().await;
-    #[cfg(any(test, feature = "test-support"))]
-    crate::store::read::run_history_snapshot_hook(run).await;
-
-    let file_ids = sorted_unique_ids(
-        messages
-            .iter()
-            .filter(|message| {
-                compaction_up_to.is_none_or(|up_to| message.seq != up_to)
-                    || steer_set.contains(&message.id)
-                    || message.id == current.message
-            })
-            .filter_map(|message| message.file)
-            .collect(),
-    );
-    let mut files = HashMap::new();
-    for chunk in file_ids.chunks(PG_SEARCH_CHAT_CHUNK) {
-        let rows = space_raw_query_as::<FileRow>(
-            space_id,
-            &format!(
-                "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
-                 WHERE space_id = $1 AND chat_id = $2 AND file_id = ANY($3)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(
-            chunk
-                .iter()
-                .map(|file| file.to_string())
-                .collect::<Vec<_>>(),
-        )
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let file = row.into_view()?;
-            files.insert((file.id, file.chat), file);
-        }
-    }
-
-    let mut runs = HashMap::from([(current.id, current)]);
-    for chunk in sorted_unique_ids(run_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
-        let rows = space_raw_query_as::<RunRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
-                 WHERE space_id = $1 AND run_id = ANY($2)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chunk.iter().map(|run| run.to_string()).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let run = row.into_view()?;
-            runs.insert(run.id, run);
-        }
-    }
-    if let Some(subagent) = subagent {
-        let rows = space_raw_query_as::<RunRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
-                 WHERE space_id = $1 AND subagent = $2 AND chat_id = $3 AND bot_id = $4 \
-                   AND acting_id = $5 AND seq < $6 ORDER BY seq ASC"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(subagent.to_string())
-        .bind(chat.to_string())
-        .bind(bot.to_string())
-        .bind(acting.to_string())
-        .bind(run_seq.as_i64())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let run = row.into_view()?;
-            runs.insert(run.id, run);
-        }
-    }
-    if include_subagent_catalog {
-        let catalog_thread_predicate = if group && thread.is_some() {
-            "m.thread_id = $5"
-        } else {
-            "m.thread_id IS NULL"
-        };
-        let sql = format!(
-            "SELECT {PG_RUN_COLUMNS} FROM proj_runs WHERE space_id = $1 AND run_id IN (\
-             SELECT r.run_id FROM proj_runs r JOIN proj_messages m \
-               ON m.space_id = r.space_id AND m.message_id = r.message_id \
-             WHERE r.space_id = $1 AND r.chat_id = $2 AND r.bot_id = $3 AND r.acting_id = $4 \
-               AND r.subagent IS NOT NULL AND ({catalog_thread_predicate}))"
-        );
-        let mut query = space_raw_query_as::<RunRow>(space_id, &sql)
-            .bind(*space_id.as_uuid())
-            .bind(chat.to_string())
-            .bind(bot.to_string())
-            .bind(acting.to_string());
-        if group && let Some(thread) = thread {
-            query = query.bind(thread.to_string());
-        }
-        let mut catalog_anchors = Vec::new();
-        for row in query.fetch_all(&mut *transaction).await? {
-            let run = row.into_view()?;
-            if !seen_messages.contains(&run.message) {
-                catalog_anchors.push(run.message);
-            }
-            runs.insert(run.id, run);
-        }
-        if !catalog_anchors.is_empty() {
-            for chunk in sorted_unique_ids(catalog_anchors).chunks(PG_SEARCH_CHAT_CHUNK) {
-                let rows = space_raw_query_as::<MessageRow>(
-                    space_id,
-                    &format!(
-                        "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                         WHERE space_id = $1 AND chat_id = $2 AND message_id = ANY($3)"
-                    ),
-                )
-                .bind(*space_id.as_uuid())
-                .bind(chat.to_string())
-                .bind(chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>())
-                .fetch_all(&mut *transaction)
-                .await?;
-                for row in rows {
-                    let message = row.into_view()?;
-                    if seen_messages.insert(message.id) {
-                        messages.push(message);
-                    }
-                }
-            }
-            messages.sort_by_key(|message| message.seq);
-        }
-    }
-
-    Ok(HistorySnapshot {
-        run,
-        chat,
-        group,
-        bot,
-        acting,
-        cutoff,
-        messages,
-        files,
-        compactions,
-        runs,
-        consumed_messages: message_ids,
-    })
-}
-
-fn postgres_run_columns(detail: bool) -> String {
-    let columns = if detail {
-        PG_RUN_COLUMNS.replacen("actions_json", "'[]' AS actions_json", 1)
-    } else {
-        PG_RUN_COLUMNS
-            .replacen("steps_json", "'[]' AS steps_json", 1)
-            .replacen("actions_json", "'[]' AS actions_json", 1)
-            .replacen("plan_json", "'[]' AS plan_json", 1)
-    };
-    format!(
-        "SELECT {columns}, \
-         CASE WHEN proj_runs.status IN ({TERMINAL_RUN_STATUSES}) THEN \
-          (SELECT at FROM events WHERE events.space_id = proj_runs.space_id \
-           AND seq = proj_runs.usage_seq) END AS finished_at, \
-         m.model_name, m.thinking_level, \
-         CASE WHEN EXISTS(SELECT 1 FROM run_reasoning rr WHERE rr.space_id = proj_runs.space_id \
-              AND rr.run = proj_runs.run_id) \
-              THEN 1::BIGINT ELSE 0::BIGINT END AS reasoning_present \
-         FROM proj_runs LEFT JOIN run_metadata m \
-           ON m.space_id = proj_runs.space_id AND m.run = proj_runs.run_id"
-    )
-}
-
-fn postgres_run_list_filter(query: &RunListQuery) -> (String, usize) {
-    let mut conditions = vec!["acting_id = $2".to_owned(), "subagent IS NULL".to_owned()];
-    let mut parameter = 3;
-    if !query.chats.is_empty() {
-        conditions.push(format!("chat_id = ANY(${parameter})"));
-        parameter += 1;
-    }
-    if query.bot.is_some() {
-        conditions.push(format!("bot_id = ${parameter}"));
-        parameter += 1;
-    }
-    if query.chat.is_some() {
-        conditions.push(format!("chat_id = ${parameter}"));
-        parameter += 1;
-    }
-    if query.thread.is_some() {
-        conditions.push(format!("thread_id = ${parameter}"));
-        parameter += 1;
-    }
-    if query.before_seq.is_some() {
-        conditions.push(format!("COALESCE(started_seq, seq) < ${parameter}"));
-        parameter += 1;
-    }
-    (conditions.join(" AND "), parameter)
-}
-
-async fn load_postgres_run_actions(
-    transaction: &mut sqlx::postgres::PgConnection,
-    space_id: Id,
-    runs: &mut [RunSnapshot],
-    detail: bool,
-) -> Result<(), StoreError> {
-    if runs.is_empty() {
-        return Ok(());
-    }
-    if detail {
-        let run = runs[0].run.id;
-        let rows = space_raw_query_as::<crate::projection::ActionRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_ACTION_COLUMNS} FROM proj_run_actions \
-                 WHERE space_id = $1 AND run_id = $2 ORDER BY step, seq, action_id"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(run.to_string())
-        .fetch_all(&mut *transaction)
-        .await?;
-        runs[0].run.actions = rows
-            .into_iter()
-            .map(|row| row.into_view())
-            .collect::<Result<_, _>>()?;
-        return Ok(());
-    }
-    let ids = sorted_unique_ids(runs.iter().map(|snapshot| snapshot.run.id).collect());
-    let mut actions: HashMap<Id, Vec<RunActionTool>> = HashMap::new();
-    let rows = space_raw_query(
-        space_id,
-        "SELECT run_id, tool, server_id, \
-         CASE WHEN tool IN ('read_file', 'write_file', 'list_files') \
-              THEN arguments_json::jsonb->>'path' ELSE NULL END AS action_path \
-         FROM proj_run_actions \
-         WHERE space_id = $1 AND run_id = ANY($2) \
-         ORDER BY step, seq, action_id",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(ids.iter().map(Id::to_string).collect::<Vec<_>>())
-    .fetch_all(&mut *transaction)
-    .await?;
-    for row in rows {
-        let run: String = row.try_get("run_id")?;
-        let run = run
-            .parse::<Id>()
-            .map_err(|_| corrupt("projection action Run id"))?;
-        actions.entry(run).or_default().push(RunActionTool {
-            tool: row.try_get("tool")?,
-            server: optional_id(row.try_get("server_id")?)?,
-            path: row.try_get("action_path")?,
-        });
-    }
-    for snapshot in runs {
-        snapshot.action_tools = actions.remove(&snapshot.run.id).unwrap_or_default();
-    }
-    Ok(())
-}
-
-async fn read_postgres_runs(
-    transaction: &mut sqlx::postgres::PgConnection,
-    space_id: Id,
-    request: RunReadRequest,
-) -> Result<RunSnapshotBatch, StoreError> {
-    let watermark: i64 = space_raw_query_scalar(
-        space_id,
-        "SELECT last_seq FROM space_cursors WHERE space_id = $1",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_one(&mut *transaction)
-    .await?;
-    let watermark = Seq::from_i64(watermark).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
-    let mut snapshots = Vec::new();
-    let mut detail = false;
-    match request {
-        RunReadRequest::One(run) => {
-            detail = true;
-            let sql = format!(
-                "{} WHERE proj_runs.space_id = $1 AND run_id = $2",
-                postgres_run_columns(true)
-            );
-            let row = space_raw_query_as::<RunReadRow>(space_id, &sql)
-                .bind(*space_id.as_uuid())
-                .bind(run.to_string())
-                .fetch_optional(&mut *transaction)
-                .await?;
-            snapshots.extend(row.map(|row| row.into_snapshot()).transpose()?);
-        }
-        RunReadRequest::Ids(ids) => {
-            let ids = sorted_unique_ids(ids);
-            if !ids.is_empty() {
-                let rows = space_raw_query_as::<RunReadRow>(
-                    space_id,
-                    &format!(
-                        "{} WHERE proj_runs.space_id = $1 AND run_id = ANY($2)",
-                        postgres_run_columns(false)
-                    ),
-                )
-                .bind(*space_id.as_uuid())
-                .bind(ids.iter().map(Id::to_string).collect::<Vec<_>>())
-                .fetch_all(&mut *transaction)
-                .await?;
-                snapshots.extend(
-                    rows.into_iter()
-                        .map(|row| row.into_snapshot())
-                        .collect::<Result<Vec<_>, _>>()?,
-                );
-            }
-        }
-        RunReadRequest::Children(children) => {
-            let rows = space_raw_query_as::<RunReadRow>(
-                space_id,
-                &format!(
-                    "{} WHERE proj_runs.space_id = $1 AND subagent_parent = $2 \
-                     AND acting_id = $3 AND chat_id = $4 AND subagent IS NOT NULL \
-                     ORDER BY started_at DESC, seq DESC, run_id DESC LIMIT $5",
-                    postgres_run_columns(false)
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(children.parent.to_string())
-            .bind(children.acting.to_string())
-            .bind(children.chat.to_string())
-            .bind(
-                i64::try_from(children.limit)
-                    .map_err(|_| corrupt("child Run limit is too large"))?,
-            )
-            .fetch_all(&mut *transaction)
-            .await?;
-            snapshots.extend(
-                rows.into_iter()
-                    .map(|row| row.into_snapshot())
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-        }
-        RunReadRequest::List(query) => {
-            if query.chats.is_empty() {
-                return Ok(RunSnapshotBatch {
-                    runs: Vec::new(),
-                    watermark,
-                });
-            }
-            let (filter, limit_parameter) = postgres_run_list_filter(&query);
-            let terminal_sql = format!(
-                "{} WHERE proj_runs.space_id = $1 AND {filter} AND status IN ({TERMINAL_RUN_STATUSES}) \
-                 ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC LIMIT ${limit_parameter}",
-                postgres_run_columns(false)
-            );
-            let mut terminal = space_raw_query_as::<RunReadRow>(space_id, &terminal_sql)
-                .bind(*space_id.as_uuid())
-                .bind(query.acting.to_string())
-                .bind(query.chats.iter().map(Id::to_string).collect::<Vec<_>>());
-            if let Some(bot) = query.bot {
-                terminal = terminal.bind(bot.to_string());
-            }
-            if let Some(chat) = query.chat {
-                terminal = terminal.bind(chat.to_string());
-            }
-            if let Some(thread) = query.thread {
-                terminal = terminal.bind(thread.to_string());
-            }
-            if let Some(before) = query.before_seq {
-                terminal = terminal.bind(before.as_i64());
-            }
-            snapshots.extend(
-                terminal
-                    .bind(
-                        i64::try_from(query.terminal_limit)
-                            .map_err(|_| corrupt("Run page limit is too large"))?,
-                    )
-                    .fetch_all(&mut *transaction)
-                    .await?
-                    .into_iter()
-                    .map(|row| row.into_snapshot())
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-            let active_sql = format!(
-                "{} WHERE proj_runs.space_id = $1 AND {filter} AND status IN ({ACTIVE_RUN_STATUSES}) \
-                 ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC",
-                postgres_run_columns(false)
-            );
-            let mut active = space_raw_query_as::<RunReadRow>(space_id, &active_sql)
-                .bind(*space_id.as_uuid())
-                .bind(query.acting.to_string())
-                .bind(query.chats.iter().map(Id::to_string).collect::<Vec<_>>());
-            if let Some(bot) = query.bot {
-                active = active.bind(bot.to_string());
-            }
-            if let Some(chat) = query.chat {
-                active = active.bind(chat.to_string());
-            }
-            if let Some(thread) = query.thread {
-                active = active.bind(thread.to_string());
-            }
-            if let Some(before) = query.before_seq {
-                active = active.bind(before.as_i64());
-            }
-            snapshots.extend(
-                active
-                    .fetch_all(&mut *transaction)
-                    .await?
-                    .into_iter()
-                    .map(|row| row.into_snapshot())
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-        }
-    }
-    load_postgres_run_actions(transaction, space_id, &mut snapshots, detail).await?;
-    Ok(RunSnapshotBatch {
-        runs: snapshots,
-        watermark,
-    })
-}
-
-async fn read_postgres_subagents(
-    transaction: &mut sqlx::postgres::PgConnection,
-    space_id: Id,
-    query: SubagentQuery,
-) -> Result<super::read::SubagentBatch, StoreError> {
-    let limit = query.limit;
-    let mut conditions = vec![
-        "proj_runs.space_id = $1".to_owned(),
-        "subagent IS NOT NULL".to_owned(),
-    ];
-    let mut bindings: Vec<String> = Vec::new();
-    let mut parameter = 2;
-    if let Some(chat) = query.chat {
-        conditions.push(format!("chat_id = ${parameter}"));
-        parameter += 1;
-        bindings.push(chat.to_string());
-    }
-    if let Some(bot) = query.bot {
-        conditions.push(format!("bot_id = ${parameter}"));
-        parameter += 1;
-        bindings.push(bot.to_string());
-    }
-    if let Some(acting) = query.acting {
-        conditions.push(format!("acting_id = ${parameter}"));
-        parameter += 1;
-        bindings.push(acting.to_string());
-    }
-    if let Some(subagent) = query.subagent {
-        conditions.push(format!("subagent = ${parameter}"));
-        parameter += 1;
-        bindings.push(subagent.to_string());
-    }
-    if let Some(thread) = query.thread {
-        if let Some(thread) = thread {
-            conditions.push(format!("thread_id = ${parameter}"));
-            parameter += 1;
-            bindings.push(thread.to_string());
-        } else {
-            conditions.push("thread_id IS NULL".to_owned());
-        }
-    }
-    if query.active_only {
-        conditions.push(format!("status IN ({ACTIVE_RUN_STATUSES})"));
-    }
-    let details = if query.active_only {
-        "subagent_title, NULL::TEXT AS result, NULL::TEXT AS error, 0::BIGINT AS step_count, \
-         0::BIGINT AS plan_count"
-    } else {
-        "subagent_title, result, error, jsonb_array_length(steps_json::jsonb)::BIGINT AS step_count, \
-         jsonb_array_length(plan_json::jsonb)::BIGINT AS plan_count"
-    };
-    let order = if query.thread.is_none() || limit.is_some() {
-        " ORDER BY seq DESC, run_id DESC"
-    } else {
-        ""
-    };
-    let mut sql = format!(
-        "SELECT run_id, subagent, chat_id, bot_id, acting_id, origin, seq, started_at, status, \
-         {details} FROM proj_runs WHERE {}{order}",
-        conditions.join(" AND ")
-    );
-    if limit.is_some() {
-        sql.push_str(&format!(" LIMIT ${parameter}"));
-    }
-    let mut query = space_raw_query_as::<SubagentReadRow>(space_id, &sql);
-    query = query.bind(*space_id.as_uuid());
-    for binding in bindings {
-        query = query.bind(binding);
-    }
-    if let Some(limit) = limit {
-        query = query.bind(
-            i64::try_from(limit).map_err(|_| corrupt("Subagent history limit is too large"))?,
-        );
-    }
-    Ok(super::read::SubagentBatch {
-        runs: query
-            .fetch_all(&mut *transaction)
-            .await?
-            .into_iter()
-            .map(|row| row.into_run())
-            .collect::<Result<_, _>>()?,
-    })
-}
-
-/// Reads one batch's preloaded Files from one PostgreSQL read-only snapshot.
-///
-/// The transaction fixes the projection cursor, manifest, and every File row
-/// together, and its transaction-local Space scope makes row-level security
-/// fail closed if a predicate and the RLS policy disagree. A stale cursor
-/// returns an empty batch so the commit planner reports `StalePreload` before
-/// reducing.
-#[allow(dead_code)]
-async fn read_preload(
-    pool: &PgPool,
-    space_id: Id,
-    mut request: PreloadRequest,
-) -> Result<PreloadBatch, PreloadError> {
-    let expected_seq = request.expected_seq;
-    let _permit = space_semaphore(space_id)
-        .clone()
-        .acquire_owned()
-        .await
-        .unwrap();
-    let mut connection = pool.acquire().await?;
-    let mut transaction = connection.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *transaction)
-        .await?;
-    let markers = space_raw_query(
-        space_id,
-        "SELECT key, value FROM meta WHERE space_id = $1 AND key IN \
-         ('projection_seq', 'hot_state_manifest_version')",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_all(&mut *transaction)
-    .await?;
-    let mut cursor = None;
-    let mut manifest = None;
-    for row in markers {
-        let key: String = row.try_get("key")?;
-        let value: String = row.try_get("value")?;
-        match key.as_str() {
-            "projection_seq" => cursor = Some(value),
-            "hot_state_manifest_version" => manifest = Some(value),
-            _ => unreachable!("marker query returned an unknown key"),
-        }
-    }
-    let watermark = projection_snapshot(cursor.as_deref(), manifest.as_deref())?;
-    if watermark != expected_seq {
-        return Ok(PreloadBatch::stale(watermark, request.read_set));
-    }
-
-    let mut files: HashMap<(Id, Id), _> = HashMap::new();
-    let pairs = requested_pairs(&request);
-    for chunk in pairs.chunks(PRELOAD_PAIR_CHUNK) {
-        let values = chunk
-            .iter()
-            .enumerate()
-            .map(|(index, _)| format!("(${}, ${})", 2 + index * 2, 3 + index * 2))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let rows = space_raw_query_as::<FileRow>(
-            space_id,
-            &format!(
-                "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
-                 WHERE space_id = $1 AND (chat_id, file_id) IN ({values})"
-            ),
-        )
-        .bind(*space_id.as_uuid());
-        let mut query = rows;
-        for (file, chat) in chunk {
-            query = query.bind(chat.to_string()).bind(file.to_string());
-        }
-        for row in query.fetch_all(&mut *transaction).await? {
-            let file = row.into_view()?;
-            files.insert((file.id, file.chat), file);
-        }
-    }
-    let scopes = request.file_scopes.iter().copied().collect::<Vec<_>>();
-    for chunk in scopes.chunks(PRELOAD_CHUNK) {
-        let rows = space_raw_query_as::<FileRow>(
-            space_id,
-            &format!(
-                "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
-                 WHERE space_id = $1 AND chat_id = ANY($2) ORDER BY seq ASC, file_id ASC"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(
-            chunk
-                .iter()
-                .map(|chat| chat.to_string())
-                .collect::<Vec<_>>(),
-        )
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let file = row.into_view()?;
-            files.insert((file.id, file.chat), file);
-        }
-    }
-    // The same snapshot names the Runs each cascade scope deletes, and which
-    // of them are still active, with the predicate the projection and entity
-    // writers apply.
-    let mut run_ids: BTreeMap<RunScope, BTreeSet<Id>> = BTreeMap::new();
-    let mut active_run_ids: BTreeMap<RunScope, BTreeSet<Id>> = BTreeMap::new();
-    for scope in &request.run_scopes {
-        let mut ids = BTreeSet::new();
-        let mut active = BTreeSet::new();
-        let chats: &[Id] = match scope {
-            RunScope::Bot { bot, chats } => {
-                let rows = space_raw_query(
-                    space_id,
-                    &format!(
-                        "SELECT run_id, (status IN ({ACTIVE_RUN_STATUSES})) AS active \
-                         FROM proj_runs WHERE space_id = $1 AND bot_id = $2"
-                    ),
-                )
-                .bind(*space_id.as_uuid())
-                .bind(bot.to_string())
-                .fetch_all(&mut *transaction)
-                .await?;
-                for row in rows {
-                    let run = required_id(row.try_get("run_id")?)?;
-                    if row.try_get::<bool, _>("active")? {
-                        active.insert(run);
-                    }
-                    ids.insert(run);
-                }
-                chats
-            }
-            RunScope::Chats(chats) => chats,
-        };
-        for chunk in chats.chunks(PRELOAD_CHUNK) {
-            let rows = space_raw_query(
-                space_id,
-                "SELECT run_id FROM proj_runs WHERE space_id = $1 AND chat_id = ANY($2)",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
-            .fetch_all(&mut *transaction)
-            .await?;
-            for row in rows {
-                ids.insert(required_id(row.try_get("run_id")?)?);
-            }
-        }
-        run_ids.entry(scope.clone()).or_default().extend(ids);
-        if matches!(scope, RunScope::Bot { .. }) {
-            active_run_ids
-                .entry(scope.clone())
-                .or_default()
-                .extend(active);
-        }
-    }
-
-    // Load requested terminal Runs + their Actions, then chase anchor Messages /
-    // Standing Work IDs / steer Messages in the same repeatable-read snapshot.
-    let mut all_sql_runs = request.sql_runs.clone();
-    all_sql_runs.extend(request.chase_run_messages.iter().copied());
-    all_sql_runs.extend(request.chase_run_standing.iter().copied());
-    all_sql_runs.extend(request.chase_steer_messages.iter().map(|(run, _)| *run));
-    let mut runs: HashMap<Id, crate::state::RunView> = HashMap::new();
-    let run_id_list: Vec<Id> = all_sql_runs.into_iter().collect();
-    for chunk in run_id_list.chunks(PRELOAD_CHUNK) {
-        let rows = space_raw_query_as::<RunRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
-                 WHERE space_id = $1 AND run_id = ANY($2)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let view = row.into_view()?;
-            runs.insert(view.id, view);
-        }
-    }
-    if !runs.is_empty() {
-        let found_runs: Vec<Id> = runs.keys().copied().collect();
-        for chunk in found_runs.chunks(PRELOAD_CHUNK) {
-            let rows = space_raw_query_as::<crate::projection::ActionRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_ACTION_COLUMNS} FROM proj_run_actions \
-                     WHERE space_id = $1 AND run_id = ANY($2) ORDER BY seq ASC, action_id ASC"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
-            .fetch_all(&mut *transaction)
-            .await?;
-            for row in rows {
-                let run_id = required_id(row.run_id.clone())?;
-                let action = row.into_view()?;
-                if let Some(run) = runs.get_mut(&run_id)
-                    && !run.actions.iter().any(|existing| existing.id == action.id)
-                {
-                    run.actions.push(action);
-                }
-            }
-        }
-    }
-
-    let mut message_pairs = request.sql_messages.clone();
-    let mut standing_works = request.sql_standing_firings.clone();
-    let mut group_threads_to_load = request.sql_group_threads.clone();
-    let mut chase_group_thread_messages = request.chase_group_thread_messages.clone();
-    for run_id in &request.chase_run_messages {
-        if let Some(run) = runs.get(run_id) {
-            message_pairs.insert((run.message, run.chat));
-            request.read_set.insert_message(run.message, run.chat);
-            if let Some(thread) = run.thread_id {
-                group_threads_to_load.insert((run.chat, thread));
-                request.read_set.insert_group_thread(run.chat, thread);
-            }
-            chase_group_thread_messages.insert((run.chat, run.message));
-        }
-    }
-    for run_id in &request.chase_run_standing {
-        if let Some(run) = runs.get(run_id)
-            && let Some(work) = run.standing_work
-        {
-            standing_works.insert(work);
-            request.read_set.insert_standing_firings(work);
-        }
-    }
-    for (run_id, msg_id) in &request.chase_steer_messages {
-        if let Some(run) = runs.get(run_id) {
-            message_pairs.insert((*msg_id, run.chat));
-            request.read_set.insert_message(*msg_id, run.chat);
-        }
-    }
-
-    // Load requested Messages by (chat, message_id) and (chat, up_to_seq).
-    let mut messages_by_key: HashMap<(Id, Seq), crate::state::MessageView> = HashMap::new();
-    let mut found_message_pairs: std::collections::HashSet<(Id, Id)> =
-        std::collections::HashSet::new();
-    let msg_pair_list: Vec<(Id, Id)> = message_pairs.iter().copied().collect();
-    for chunk in msg_pair_list.chunks(PRELOAD_PAIR_CHUNK) {
-        let values = chunk
-            .iter()
-            .enumerate()
-            .map(|(index, _)| format!("(${}, ${})", 2 + index * 2, 3 + index * 2))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut query = space_raw_query_as::<MessageRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                 WHERE space_id = $1 AND (chat_id, message_id) IN ({values})"
-            ),
-        )
-        .bind(*space_id.as_uuid());
-        for (msg, chat) in chunk {
-            query = query.bind(chat.to_string()).bind(msg.to_string());
-        }
-        for row in query.fetch_all(&mut *transaction).await? {
-            let view = row.into_view()?;
-            found_message_pairs.insert((view.id, view.chat));
-            messages_by_key.insert((view.id, view.seq), view);
-        }
-    }
-    for (msg, chat) in &message_pairs {
-        if found_message_pairs.contains(&(*msg, *chat)) {
-            continue;
-        }
-        let row = space_raw_query_as::<MessageCursorReadRow>(
-            space_id,
-            &format!(
-                "SELECT {MESSAGE_CURSOR_COLUMNS} FROM proj_message_cursors \
-                 WHERE space_id = $1 AND chat_id = $2 AND message_id = $3 \
-                 ORDER BY seq ASC LIMIT 1"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(msg.to_string())
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if let Some(row) = row {
-            let view = row.into_view()?;
-            messages_by_key.insert((view.id, view.seq), view);
-        }
-    }
-    let cursor_list: Vec<(Id, Seq)> = request.message_cursors.iter().copied().collect();
-    let mut found_cursors: std::collections::HashSet<(Id, Seq)> = std::collections::HashSet::new();
-    for chunk in cursor_list.chunks(PRELOAD_PAIR_CHUNK) {
-        let values = chunk
-            .iter()
-            .enumerate()
-            .map(|(index, _)| format!("(${}, ${})", 2 + index * 2, 3 + index * 2))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut query = space_raw_query_as::<MessageRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                 WHERE space_id = $1 AND (chat_id, seq) IN ({values})"
-            ),
-        )
-        .bind(*space_id.as_uuid());
-        for (chat, seq) in chunk {
-            query = query.bind(chat.to_string()).bind(seq.as_i64());
-        }
-        for row in query.fetch_all(&mut *transaction).await? {
-            let view = row.into_view()?;
-            found_cursors.insert((view.chat, view.seq));
-            messages_by_key.insert((view.id, view.seq), view);
-        }
-    }
-    for (chat, seq) in &cursor_list {
-        if found_cursors.contains(&(*chat, *seq)) {
-            continue;
-        }
-        let row = space_raw_query_as::<MessageCursorReadRow>(
-            space_id,
-            &format!(
-                "SELECT {MESSAGE_CURSOR_COLUMNS} FROM proj_message_cursors \
-                 WHERE space_id = $1 AND chat_id = $2 AND seq = $3 LIMIT 1"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(seq.as_i64())
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if let Some(row) = row {
-            let view = row.into_view()?;
-            messages_by_key.insert((view.id, view.seq), view);
-        }
-    }
-    for (group, msg_id) in &chase_group_thread_messages {
-        if let Some(thread_id) = messages_by_key
-            .values()
-            .filter(|message| message.id == *msg_id && message.chat == *group)
-            .min_by_key(|message| message.seq)
-            .map(|message| message.thread_id.unwrap_or(message.id))
-        {
-            group_threads_to_load.insert((*group, thread_id));
-            request.read_set.insert_group_thread(*group, thread_id);
-        }
-    }
-    let messages_collection = crate::state::HistoryCollection::preloaded(
-        messages_by_key.into_values(),
-        request.message_scopes.iter().copied(),
-    )
-    .with_complete_cursors(request.message_cursors.iter().copied());
-
-    // Load requested Pages + immutable versions.
-    let mut pages: HashMap<Id, crate::state::PageRecord> = HashMap::new();
-    let page_list: Vec<Id> = request.sql_pages.iter().copied().collect();
-    for chunk in page_list.chunks(PRELOAD_CHUNK) {
-        let rows = space_raw_query_as::<PageRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_PAGE_COLUMNS} FROM proj_pages \
-                 WHERE space_id = $1 AND page_id = ANY($2)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let view = row.into_view()?;
-            pages.insert(
-                view.id,
-                crate::state::PageRecord {
-                    view,
-                    versions: HashMap::new(),
-                },
-            );
-        }
-    }
-    if !pages.is_empty() {
-        let found_pages: Vec<Id> = pages.keys().copied().collect();
-        for chunk in found_pages.chunks(PRELOAD_CHUNK) {
-            let rows = space_raw_query_as::<PageVersionReadRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_PAGE_VERSION_COLUMNS} FROM proj_page_versions \
-                     WHERE space_id = $1 AND page_id = ANY($2)"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
-            .fetch_all(&mut *transaction)
-            .await?;
-            for row in rows {
-                let (page_id, version) = row.into_version()?;
-                if let Some(record) = pages.get_mut(&page_id) {
-                    record.versions.insert(version.version, version);
-                }
-            }
-        }
-    }
-
-    // Load requested historical Questions.
-    let mut questions: HashMap<Id, crate::state::QuestionView> = HashMap::new();
-    let question_list: Vec<Id> = request.sql_questions.iter().copied().collect();
-    for chunk in question_list.chunks(PRELOAD_CHUNK) {
-        let rows = space_raw_query_as::<QuestionReadRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_QUESTION_COLUMNS} FROM proj_questions \
-                 WHERE space_id = $1 AND question_id = ANY($2)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
-            let view = row.into_view()?;
-            questions.insert(view.question, view);
-        }
-    }
-
-    // Load requested Standing Work firing histories.
-    let mut standing_firings: HashMap<Id, Vec<crate::state::StandingWorkFireView>> = HashMap::new();
-    for work in standing_works {
-        let rows = space_raw_query_as::<StandingHistoryRow>(
-            space_id,
-            "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
-             FROM proj_standing_firings WHERE space_id = $1 AND work_id = $2 \
-             ORDER BY COALESCE(seq, 0) ASC, fired_at ASC, scheduled_at ASC",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(work.to_string())
-        .fetch_all(&mut *transaction)
-        .await?;
-        if !rows.is_empty() {
-            let history = rows
-                .into_iter()
-                .map(StandingHistoryRow::into_view)
-                .collect::<Result<Vec<_>, _>>()?;
-            standing_firings.insert(work, history);
-        }
-    }
-
-    // Load requested Compactions.
-    let mut compactions: HashMap<(Id, Option<Id>, Id), crate::state::CompactionView> =
-        HashMap::new();
-    for (chat, thread, bot) in &request.sql_compactions {
-        if let Some(view) =
-            read_compaction(space_id, &mut transaction, *chat, *thread, *bot).await?
-        {
-            compactions.insert((view.chat, view.thread, view.bot), view);
-        }
-    }
-
-    // Load requested Group Threads.
-    let mut group_threads: HashMap<(Id, Id), crate::state::ThreadView> = HashMap::new();
-    let thread_pairs: Vec<(Id, Id)> = group_threads_to_load.into_iter().collect();
-    for chunk in thread_pairs.chunks(PRELOAD_PAIR_CHUNK) {
-        let values = chunk
-            .iter()
-            .enumerate()
-            .map(|(index, _)| format!("(${}, ${})", 2 + index * 2, 3 + index * 2))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut query = space_raw_query_as::<ThreadRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_THREAD_COLUMNS} FROM proj_threads \
-                 WHERE space_id = $1 AND (group_id, thread_id) IN ({values})"
-            ),
-        )
-        .bind(*space_id.as_uuid());
-        for (group, thread) in chunk {
-            query = query.bind(group.to_string()).bind(thread.to_string());
-        }
-        for row in query.fetch_all(&mut *transaction).await? {
-            let view = row.into_snapshot()?.thread;
-            group_threads.insert((view.chat, view.id), view);
-        }
-    }
-
-    let mut standing_quiet_checks = BTreeSet::new();
-    for (work, scheduled_at) in &request.standing_quiet_checks {
-        let exists: Option<i32> = space_raw_query_scalar(
-            space_id,
-            "SELECT 1 FROM proj_runs \
-             WHERE space_id = $1 AND quiet = 1 \
-               AND standing_work_id = $2 AND standing_scheduled_at = $3 \
-             LIMIT 1",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(work.to_string())
-        .bind(scheduled_at.as_microseconds())
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if exists.is_some() {
-            standing_quiet_checks.insert((*work, *scheduled_at));
-        }
-    }
-
-    transaction.commit().await?;
-    Ok(PreloadBatch::from_projection(
-        watermark,
-        request,
-        files.into_values(),
-        run_ids,
-        active_run_ids,
-    )
-    .with_messages(messages_collection)
-    .with_pages(pages)
-    .with_runs(runs)
-    .with_questions(questions)
-    .with_standing_firings(standing_firings)
-    .with_compactions(compactions)
-    .with_group_threads(group_threads)
-    .with_standing_quiet_checks(standing_quiet_checks))
-}
-
-async fn read_projection_snapshot(
-    pool: &PgPool,
-    space_id: Id,
-    request: ReadRequest,
-) -> Result<ReadResponse, StoreError> {
-    let _permit = space_semaphore(space_id)
-        .clone()
-        .acquire_owned()
-        .await
-        .unwrap();
-    let mut connection = pool.acquire().await?;
-    let mut transaction = connection.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *transaction)
-        .await?;
-    let response = match request {
-        ReadRequest::Messages {
-            chat,
-            thread,
-            after,
-            limit,
-        } => {
-            let mut sql = format!(
-                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                 WHERE space_id = $1 AND chat_id = $2"
-            );
-            let mut parameter = 3;
-            if thread.is_some() {
-                sql.push_str(&format!(" AND thread_id = ${parameter}"));
-                parameter += 1;
-            }
-            sql.push_str(&format!(" AND seq > ${parameter} ORDER BY seq ASC"));
-            parameter += 1;
-            if read_limit(limit)?.is_some() {
-                sql.push_str(&format!(" LIMIT ${parameter}"));
-            }
-            let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-                .bind(*space_id.as_uuid())
-                .bind(chat.to_string());
-            if let Some(thread) = thread {
-                query = query.bind(thread.to_string());
-            }
-            query = query.bind(after.as_i64());
-            if let Some(limit) = read_limit(limit)? {
-                query = query.bind(limit);
-            }
-            let rows = query.fetch_all(&mut *transaction).await?;
-            ReadResponse::Messages(
-                rows.into_iter()
-                    .map(|row| row.into_view())
-                    .collect::<Result<_, _>>()?,
-            )
-        }
-        ReadRequest::Threads { group } => {
-            let rows = space_raw_query_as::<ThreadRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_THREAD_COLUMNS} FROM proj_threads \
-                     WHERE space_id = $1 AND group_id = $2 \
-                     ORDER BY last_activity_seq DESC, thread_id DESC"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(group.to_string())
-            .fetch_all(&mut *transaction)
-            .await?;
-            ReadResponse::Threads(
-                rows.into_iter()
-                    .map(|row| row.into_snapshot())
-                    .collect::<Result<_, _>>()?,
-            )
-        }
-        ReadRequest::Files { chat, after } => {
-            let rows = space_raw_query_as::<FileRow>(
-                space_id,
-                &format!(
-                    "SELECT {FILE_COLUMNS} FROM proj_files \
-                     WHERE space_id = $1 AND chat_id = $2 AND seq > $3 ORDER BY seq ASC"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(chat.to_string())
-            .bind(after.as_i64())
-            .fetch_all(&mut *transaction)
-            .await?;
-            ReadResponse::Files(
-                rows.into_iter()
-                    .map(|row| row.into_view())
-                    .collect::<Result<_, _>>()?,
-            )
-        }
-        ReadRequest::Tasks { groups, ready_only } => {
-            let groups = sorted_unique_ids(groups);
-            let mut tasks = Vec::new();
-            if !groups.is_empty() {
-                let ready = if ready_only {
-                    " AND state = 'ready' AND active_run_id IS NULL"
-                } else {
-                    ""
-                };
-                let rows = space_raw_query_as::<TaskRow>(
-                    space_id,
-                    &format!(
-                        "SELECT {TASK_COLUMNS} FROM proj_tasks \
-                         WHERE space_id = $1 AND group_id = ANY($2){ready} ORDER BY task_id ASC"
-                    ),
-                )
-                .bind(*space_id.as_uuid())
-                .bind(groups.iter().map(Id::to_string).collect::<Vec<_>>())
-                .fetch_all(&mut *transaction)
-                .await?;
-                tasks = rows
-                    .into_iter()
-                    .map(|row| row.into_view())
-                    .collect::<Result<Vec<_>, _>>()?;
-            }
-            ReadResponse::Tasks(tasks)
-        }
-        ReadRequest::Task { task } => {
-            let row = space_raw_query_as::<TaskRow>(
-                space_id,
-                &format!(
-                    "SELECT {TASK_COLUMNS} FROM proj_tasks WHERE space_id = $1 AND task_id = $2"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(task.to_string())
-            .fetch_optional(&mut *transaction)
-            .await?;
-            ReadResponse::Task(Box::new(row.map(|row| row.into_view()).transpose()?))
-        }
-        ReadRequest::Message { message } => {
-            let row = space_raw_query_as::<MessageRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                     WHERE space_id = $1 AND message_id = $2"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(message.to_string())
-            .fetch_optional(&mut *transaction)
-            .await?;
-            ReadResponse::Message(Box::new(row.map(|row| row.into_view()).transpose()?))
-        }
-        ReadRequest::Run { run } => {
-            let row = space_raw_query_as::<RunRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
-                     WHERE space_id = $1 AND run_id = $2 \
-                     AND status IN ('succeeded', 'failed', 'cancelled')"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(run.to_string())
-            .fetch_optional(&mut *transaction)
-            .await?;
-            ReadResponse::Run(Box::new(row.map(|row| row.into_view()).transpose()?))
-        }
-        ReadRequest::RunIdentity { run } => {
-            let row = space_raw_query_as::<RunIdentityRow>(
-                space_id,
-                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status, seq \
-                 FROM proj_runs WHERE space_id = $1 AND run_id = $2",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(run.to_string())
-            .fetch_optional(&mut *transaction)
-            .await?;
-            ReadResponse::RunIdentity(Box::new(row.map(|row| row.into_identity()).transpose()?))
-        }
-        ReadRequest::Runs(request) => {
-            ReadResponse::Runs(read_postgres_runs(&mut transaction, space_id, request).await?)
-        }
-        ReadRequest::Subagents(query) => ReadResponse::Subagents(
-            read_postgres_subagents(&mut transaction, space_id, query).await?,
-        ),
-        ReadRequest::BotUsages { bot, now } => {
-            let mut sql = "SELECT bot_id, started_at, usage_uncached_input AS uncached_input, \
-                           usage_cache_read AS cache_read, usage_cache_write AS cache_write, \
-                           usage_output AS output, usage_reasoning AS reasoning \
-                           FROM proj_runs WHERE space_id = $1 AND started_at IS NOT NULL"
-                .to_owned();
-            if bot.is_some() {
-                sql.push_str(" AND bot_id = $2");
-            }
-            sql.push_str(" ORDER BY bot_id, started_at");
-            let mut query =
-                space_raw_query_as::<RunUsageRow>(space_id, &sql).bind(*space_id.as_uuid());
-            if let Some(bot) = bot {
-                query = query.bind(bot.to_string());
-            }
-            let rows = query.fetch_all(&mut *transaction).await?;
-            ReadResponse::BotUsages(bot_usages(rows, now)?)
-        }
-        ReadRequest::File { file } => {
-            let row = space_raw_query_as::<FileRow>(
-                space_id,
-                &format!(
-                    "SELECT {FILE_COLUMNS} FROM proj_files WHERE space_id = $1 AND file_id = $2"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(file.to_string())
-            .fetch_optional(&mut *transaction)
-            .await?;
-            ReadResponse::File(row.map(|row| row.into_view()).transpose()?)
-        }
-        ReadRequest::ActionImage { run, action } => {
-            let image = space_raw_query_as::<ActionImageRow>(
-                space_id,
-                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, r.seq, a.image_sha256 \
-                 FROM proj_run_actions a \
-                 JOIN proj_runs r ON r.space_id = a.space_id AND r.run_id = a.run_id \
-                 WHERE a.space_id = $1 AND a.run_id = $2 AND a.action_id = $3",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(run.to_string())
-            .bind(action.to_string())
-            .fetch_optional(&mut *transaction)
-            .await?
-            .map(|row| row.into_snapshot())
-            .transpose()?;
-            ReadResponse::ActionImage(image)
-        }
-        ReadRequest::Page { page } => {
-            let row = space_raw_query_as::<PageRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_PAGE_COLUMNS} FROM proj_pages WHERE space_id = $1 AND page_id = $2"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(page.to_string())
-            .fetch_optional(&mut *transaction)
-            .await?;
-            ReadResponse::Page(row.map(|row| row.into_view()).transpose()?)
-        }
-        ReadRequest::PageLibrary { bot } => {
-            let pages = space_raw_query_as::<PageRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_PAGE_COLUMNS} FROM proj_pages \
-                     WHERE space_id = $1 AND bot_id = $2 ORDER BY updated DESC, page_id ASC"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(bot.to_string())
-            .fetch_all(&mut *transaction)
-            .await?;
-            let files = space_raw_query_as::<FileRow>(
-                space_id,
-                &format!(
-                    "SELECT {FILE_COLUMNS} FROM proj_files \
-                     WHERE space_id = $1 AND author = $2 ORDER BY seq ASC"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(
-                serde_json::to_string(&Author::Bot(bot))
-                    .map_err(|_| corrupt("the Bot File author could not be encoded"))?,
-            )
-            .fetch_all(&mut *transaction)
-            .await?;
-            ReadResponse::PageLibrary(super::PageLibraryRows {
-                bot,
-                pages: pages
-                    .into_iter()
-                    .map(|row| row.into_view())
-                    .collect::<Result<_, _>>()?,
-                files: files
-                    .into_iter()
-                    .map(|row| row.into_view())
-                    .collect::<Result<_, _>>()?,
-            })
-        }
-        ReadRequest::PluginEvents {
-            kinds,
-            after,
-            limit,
-        } => {
-            if kinds.is_empty() {
-                ReadResponse::PluginEvents(Vec::new())
-            } else {
-                let placeholders = (2..=kinds.len() + 1)
-                    .map(|parameter| format!("${parameter}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let after_parameter = kinds.len() + 2;
-                let sql = format!(
-                    "{EVENTS} WHERE space_id = $1 AND kind IN ({placeholders}) \
-                     AND seq > ${after_parameter} ORDER BY kind, seq"
-                );
-                let mut query = space_raw_query(space_id, &sql).bind(*space_id.as_uuid());
-                for kind in kinds {
-                    query = query.bind(kind.as_str());
-                }
-                query = query.bind(after.as_i64());
-                let rows = query.fetch_all(&mut *transaction).await?;
-                let mut events = Vec::with_capacity(rows.len());
-                for row in &rows {
-                    if let Some(event) = decode_event(row)? {
-                        events.push(event);
-                    }
-                }
-                ReadResponse::PluginEvents(ordered_events(events, limit))
-            }
-        }
-        ReadRequest::SearchMessages(search) => ReadResponse::SearchMessages(
-            search_postgres_messages(&mut transaction, space_id, search).await?,
-        ),
-        ReadRequest::SearchFiles(search) => ReadResponse::SearchFiles(
-            search_postgres_files(&mut transaction, space_id, search).await?,
-        ),
-        ReadRequest::SearchConversationHistory(request) => ReadResponse::Messages(
-            search_postgres_history(&mut transaction, space_id, request).await?,
-        ),
-        ReadRequest::ReadConversationWindow(request) => ReadResponse::Messages(
-            read_postgres_history_window(&mut transaction, space_id, request).await?,
-        ),
-        ReadRequest::GroupThreadActivity(request) => ReadResponse::ThreadActivity(
-            group_thread_activity_postgres(&mut transaction, space_id, request).await?,
-        ),
-        ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
-            read_history_snapshot(&mut transaction, space_id, request, &mut || {
-                Box::pin(async {})
-            })
-            .await?,
-        ),
-        ReadRequest::BotReplied(query) => ReadResponse::BotReplied(
-            read_bot_replied_since(&mut transaction, space_id, query).await?,
-        ),
-        ReadRequest::HandoffCount(request) => ReadResponse::HandoffCount(
-            read_handoff_count(&mut transaction, space_id, request).await?,
-        ),
-        ReadRequest::StandingHistory { work, limit } => ReadResponse::StandingHistory(
-            read_standing_history(&mut transaction, space_id, work, limit).await?,
-        ),
-        ReadRequest::StandingBaseline(request) => ReadResponse::StandingBaseline(
-            read_standing_baseline(&mut transaction, space_id, request).await?,
-        ),
-        ReadRequest::PushNotifications(request) => {
-            let mut notifications = super::read::PushNotifications::default();
-            if !request.runs.is_empty() {
-                let rows = space_raw_query(
-                    space_id,
-                    "SELECT r.run_id, r.chat_id, r.thread_id, r.bot_id, r.acting_id, \
-                     r.message_id, r.origin, r.quiet::BIGINT AS quiet, r.subagent, \
-                     r.reply_id, m.reply_to_id AS source_reply_to_id \
-                     FROM proj_runs r \
-                     LEFT JOIN proj_messages m ON m.space_id = r.space_id \
-                     AND m.message_id = r.message_id \
-                     WHERE r.space_id = $1 AND r.run_id = ANY($2)",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(request.runs.iter().map(Id::to_string).collect::<Vec<_>>())
-                .fetch_all(&mut *transaction)
-                .await?;
-                for row in rows {
-                    let run = row.push_run()?;
-                    notifications.runs.insert(run.id, run);
-                }
-            }
-            let mut messages = request.messages;
-            for run in notifications.runs.values() {
-                messages.push(run.message);
-                if let Some(reply_to) = run.source_reply_to {
-                    messages.push(reply_to);
-                }
-                if let Some(reply) = run.reply {
-                    messages.push(reply);
-                }
-            }
-            if !messages.is_empty() {
-                let rows = space_raw_query(
-                    space_id,
-                    "SELECT message_id, chat_id, thread_id, author, mentions_json, reply_to_id \
-                     FROM proj_messages WHERE space_id = $1 AND message_id = ANY($2)",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(
-                    sorted_unique_ids(messages)
-                        .iter()
-                        .map(Id::to_string)
-                        .collect::<Vec<_>>(),
-                )
-                .fetch_all(&mut *transaction)
-                .await?;
-                for row in rows {
-                    let message = row.push_message()?;
-                    notifications.messages.insert(message.id, message);
-                }
-            }
-            let mut bots = request.bots;
-            bots.extend(notifications.runs.values().map(|run| run.bot));
-            if !bots.is_empty() {
-                let rows = space_raw_query(
-                    space_id,
-                    "SELECT entity_id, dto_version::BIGINT AS dto_version, \
-                     data_json::jsonb ->> 'entity' AS entity, \
-                     data_json::jsonb ->> 'id' AS identity, \
-                     data_json::jsonb ->> 'name' AS name, \
-                     jsonb_typeof(data_json::jsonb -> 'name') AS name_type \
-                     FROM space_entities \
-                     WHERE space_id = $1 AND kind = 'bot' AND entity_id = ANY($2)",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(
-                    sorted_unique_ids(bots)
-                        .iter()
-                        .map(Id::to_string)
-                        .collect::<Vec<_>>(),
-                )
-                .fetch_all(&mut *transaction)
-                .await?;
-                for row in rows {
-                    let (bot, name) = row.push_bot_name()?;
-                    notifications.bot_names.insert(bot, name);
-                }
-            }
-            ReadResponse::PushNotifications(notifications)
-        }
-        ReadRequest::PendingDeliveries(deliveries) => {
-            let PendingDeliveryQuery {
-                bot,
-                chat,
-                acting,
-                cancelled,
-            } = deliveries;
-            let mut sql = format!(
-                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
-                 WHERE space_id = $1 AND bot_id = $2"
-            );
-            if chat.is_some() {
-                sql.push_str(" AND chat_id = $3");
-            }
-            if acting.is_some() {
-                let parameter = if chat.is_some() { 4 } else { 3 };
-                sql.push_str(&format!(" AND acting_id = ${parameter}"));
-            }
-            sql.push_str(
-                " AND subagent IS NOT NULL AND delivered = 0 \
-                 AND status IN ('succeeded', 'failed', 'cancelled')",
-            );
-            if !cancelled {
-                sql.push_str(" AND status <> 'cancelled'");
-            }
-            sql.push_str(" ORDER BY seq ASC");
-            let mut statement = space_raw_query_as::<RunRow>(space_id, &sql)
-                .bind(*space_id.as_uuid())
-                .bind(bot.to_string());
-            if let Some(chat) = chat {
-                statement = statement.bind(chat.to_string());
-            }
-            if let Some(acting) = acting {
-                statement = statement.bind(acting.to_string());
-            }
-            let mut runs = statement
-                .fetch_all(&mut *transaction)
-                .await?
-                .into_iter()
-                .map(|row| row.into_view())
-                .collect::<Result<Vec<_>, _>>()?;
-            for run in &mut runs {
-                let anchor_thread: Option<Option<String>> = space_raw_query_scalar(
-                    space_id,
-                    "SELECT thread_id FROM proj_messages \
-                     WHERE space_id = $1 AND message_id = $2 AND chat_id = $3",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(run.message.to_string())
-                .bind(run.chat.to_string())
-                .fetch_optional(&mut *transaction)
-                .await?;
-                if let Some(Some(thread_id)) = anchor_thread {
-                    run.thread_id = Some(
-                        thread_id
-                            .parse()
-                            .map_err(|_| corrupt("invalid anchor message thread id"))?,
-                    );
-                }
-            }
-            ReadResponse::PendingDeliveries(runs)
-        }
-        ReadRequest::LaneRuns(query) => {
-            ReadResponse::LaneRuns(read_lane_runs(space_id, &mut transaction, query).await?)
-        }
-        ReadRequest::ActiveSubagentRuns { bot } => ReadResponse::ActiveSubagentRuns(
-            read_active_subagent_runs(space_id, &mut transaction, bot).await?,
-        ),
-        ReadRequest::DeliveryContext(query) => ReadResponse::DeliveryContext(
-            read_delivery_context(space_id, &mut transaction, query).await?,
-        ),
-        ReadRequest::QueuePlace(query) => {
-            ReadResponse::QueuePlace(read_queue_place(space_id, &mut transaction, query).await?)
-        }
-        ReadRequest::ActiveTaskForRun { run } => ReadResponse::ActiveTaskForRun(
-            read_active_task_for_run(space_id, &mut transaction, run).await?,
-        ),
-        ReadRequest::SteerMessages { chat, message_ids } => ReadResponse::SteerMessages(
-            read_steer_messages(space_id, &mut transaction, chat, message_ids).await?,
-        ),
-        ReadRequest::StandingActiveRuns { work } => ReadResponse::StandingActiveRuns(
-            read_standing_active_runs(space_id, &mut transaction, work).await?,
-        ),
-        ReadRequest::StandingOccurrence { work, scheduled_at } => {
-            ReadResponse::StandingOccurrence(Box::new(
-                read_standing_occurrence(space_id, &mut transaction, work, scheduled_at).await?,
-            ))
-        }
-        ReadRequest::StandingHandledOccurrences { work, from, until } => {
-            ReadResponse::StandingHandledOccurrences(
-                read_standing_handled_occurrences(space_id, &mut transaction, work, from, until)
-                    .await?,
-            )
-        }
-        ReadRequest::StandingUnfiredChecks => ReadResponse::StandingUnfiredChecks(
-            read_standing_unfired_checks(space_id, &mut transaction).await?,
-        ),
-        ReadRequest::WakeupHydration(request) => ReadResponse::WakeupHydration(Box::new(
-            read_wakeup_hydration(space_id, &mut transaction, request).await?,
-        )),
-        ReadRequest::Thread { group, thread } => ReadResponse::Thread(Box::new(
-            read_thread(space_id, &mut transaction, group, thread).await?,
-        )),
-        ReadRequest::FilesInScope { chat, file_ids } => ReadResponse::FilesInScope(
-            read_files_in_scope(space_id, &mut transaction, chat, file_ids).await?,
-        ),
-        ReadRequest::Compaction { chat, thread, bot } => ReadResponse::Compaction(Box::new(
-            read_compaction(space_id, &mut transaction, chat, thread, bot).await?,
-        )),
-        ReadRequest::Questions { chat } => {
-            ReadResponse::Questions(read_questions_in(space_id, &mut transaction, chat).await?)
-        }
-        ReadRequest::Question { question } => ReadResponse::Question(Box::new(
-            read_question(space_id, &mut transaction, question).await?,
-        )),
-        ReadRequest::Approval { approval } => ReadResponse::Approval(Box::new(
-            read_approval(space_id, &mut transaction, approval).await?,
-        )),
-        ReadRequest::BotAffectedGroups { bot } => ReadResponse::BotAffectedGroups(
-            read_bot_affected_groups(space_id, &mut transaction, bot).await?,
-        ),
-        ReadRequest::CompletionTasks { run } => {
-            let mut tasks = CompletionTaskIds::default();
-            let active: Option<(String, String)> = space_raw_query_as(
-                space_id,
-                "SELECT task_id, group_id FROM proj_tasks \
-                 WHERE space_id = $1 AND active_run_id = $2 LIMIT 1",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(run.to_string())
-            .fetch_optional(&mut *transaction)
-            .await?;
-            if let Some((task, group)) = active {
-                let dependents: Vec<String> = space_raw_query_scalar(
-                    space_id,
-                    "SELECT d.task_id FROM proj_tasks AS d \
-                     WHERE d.space_id = $1 AND d.group_id = $2 AND d.state = 'waiting' \
-                       AND EXISTS (SELECT 1 FROM \
-                                   json_array_elements_text(d.needs_json::json) AS need(value) \
-                                   WHERE need.value = $3) \
-                       AND NOT EXISTS (SELECT 1 FROM \
-                           json_array_elements_text(d.needs_json::json) AS need(value) \
-                           LEFT JOIN proj_tasks AS completed \
-                               ON completed.space_id = d.space_id \
-                              AND completed.task_id = need.value \
-                           WHERE need.value <> $4 \
-                             AND (completed.task_id IS NULL \
-                                  OR completed.state <> 'completed')) \
-                     ORDER BY d.task_id",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(&group)
-                .bind(&task)
-                .bind(&task)
-                .fetch_all(&mut *transaction)
-                .await?;
-                tasks.active = Some(required_id(task)?);
-                tasks.dependents = dependents
-                    .into_iter()
-                    .map(required_id)
-                    .collect::<Result<Vec<_>, _>>()?;
-            }
-            ReadResponse::CompletionTasks(tasks)
-        }
-        ReadRequest::PendingQuestionIds { chat } => {
-            let rows: Vec<String> = space_raw_query_scalar(
-                space_id,
-                "SELECT question_id FROM proj_questions \
-                 WHERE space_id = $1 AND chat_id = $2 \
-                   AND decision_json IS NULL AND expired = 0 AND closed = 0",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(chat.to_string())
-            .fetch_all(&mut *transaction)
-            .await?;
-            ReadResponse::PendingQuestionIds(
-                rows.into_iter()
-                    .map(required_id)
-                    .collect::<Result<Vec<_>, _>>()?,
-            )
-        }
-        ReadRequest::ActiveRunCount { bot } => {
-            let active: i64 = space_raw_query_scalar(
-                space_id,
-                "SELECT COUNT(*) FROM proj_runs \
-                 WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
-                   AND status IN ('queued', 'running')",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(bot.to_string())
-            .fetch_one(&mut *transaction)
-            .await?;
-            ReadResponse::ActiveRunCount(super::read::total(active)?)
-        }
-        ReadRequest::RunStatusCounts => {
-            let mut counts = super::read::RunStatusCounts::default();
-            let rows = space_raw_query(
-                space_id,
-                "SELECT status, COUNT(*) AS count FROM proj_runs \
-                 WHERE space_id = $1 GROUP BY status",
-            )
-            .bind(*space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            for row in rows {
-                let (status, count) = row.run_status_count()?;
-                match status {
-                    neha::record::RunStatus::Queued => counts.queued = count,
-                    neha::record::RunStatus::Running => counts.running = count,
-                    neha::record::RunStatus::Waiting => counts.waiting = count,
-                    neha::record::RunStatus::Succeeded
-                    | neha::record::RunStatus::Failed
-                    | neha::record::RunStatus::Cancelled => {}
-                }
-            }
-            ReadResponse::RunStatusCounts(counts)
-        }
-        ReadRequest::Metrics => {
-            let mut metrics = super::read::ProjectionMetrics::default();
-            let counts = space_raw_query(
-                space_id,
-                "SELECT status, COUNT(*) AS count FROM proj_runs \
-                 WHERE space_id = $1 GROUP BY status",
-            )
-            .bind(*space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            for row in counts {
-                let (status, count) = row.run_status_count()?;
-                match status {
-                    neha::record::RunStatus::Queued => metrics.queued = count,
-                    neha::record::RunStatus::Running => metrics.running = count,
-                    neha::record::RunStatus::Waiting => metrics.waiting = count,
-                    neha::record::RunStatus::Succeeded
-                    | neha::record::RunStatus::Failed
-                    | neha::record::RunStatus::Cancelled => {}
-                }
-            }
-            metrics.approvals_pending = u64::try_from(
-                space_raw_query_scalar::<i64>(
-                    space_id,
-                    "SELECT COUNT(*) FROM proj_approvals \
-                     WHERE space_id = $1 AND decided IS NULL",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_one(&mut *transaction)
-                .await?,
-            )
-            .map_err(|_| corrupt("projected Approval count is negative"))?;
-            let recent = space_raw_query(
-                space_id,
-                "SELECT run_id, bot_id, status, seq, started_seq, usage_seq, \
-                 usage_uncached_input, usage_cache_read, usage_cache_write, \
-                 usage_output, usage_reasoning \
-                 FROM proj_runs WHERE space_id = $1 ORDER BY seq DESC LIMIT 10",
-            )
-            .bind(*space_id.as_uuid())
-            .fetch_all(&mut *transaction)
-            .await?;
-            metrics.recent_runs = recent
-                .iter()
-                .map(NotificationRow::projection_recent_run)
-                .collect::<Result<_, _>>()?;
-            ReadResponse::Metrics(metrics)
-        }
-    };
-    transaction.commit().await?;
-    Ok(response)
-}
-
-async fn read_bot_replied_since(
-    connection: &mut PgConnection,
-    space_id: Id,
-    query: BotReplyQuery,
-) -> Result<bool, StoreError> {
-    // A repeated Message ID keeps every Bot write as its own cursor row, so a
-    // later human rewrite of the same ID cannot hide an earlier Bot reply.
-    let sql = match query.thread {
-        Some(_) => {
-            "SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
-             WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
-               AND seq > $4 AND seq <= $5 AND bot_id IS NOT NULL)"
-        }
-        None => {
-            "SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
-             WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
-               AND seq > $3 AND seq <= $4 AND bot_id IS NOT NULL)"
-        }
-    };
-    let mut statement = space_raw_query_scalar::<bool>(space_id, sql).bind(*space_id.as_uuid());
-    statement = statement.bind(query.chat.to_string());
-    if let Some(thread) = query.thread {
-        statement = statement.bind(thread.to_string());
-    }
-    Ok(statement
-        .bind(query.after.as_i64())
-        .bind(query.upto.as_i64())
-        .fetch_one(&mut *connection)
-        .await?)
-}
-
-async fn read_handoff_count(
-    connection: &mut PgConnection,
-    space_id: Id,
-    request: HandoffBudgetRequest,
-) -> Result<u64, StoreError> {
-    let (sql, binds) = match request.thread {
-        Some(thread) => (
-            "SELECT COUNT(*) FROM proj_message_cursors \
-             WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
-               AND handoff_json IS NOT NULL \
-               AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
-                          WHERE space_id = $1 AND chat_id = $4 AND thread_id = $5 \
-                            AND bot_id IS NULL)",
-            vec![
-                request.chat.to_string(),
-                thread.to_string(),
-                request.chat.to_string(),
-                thread.to_string(),
-            ],
-        ),
-        None => (
-            "SELECT COUNT(*) FROM proj_message_cursors \
-             WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
-               AND handoff_json IS NOT NULL \
-               AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
-                          WHERE space_id = $1 AND chat_id = $3 AND thread_id IS NULL \
-                            AND bot_id IS NULL)",
-            vec![request.chat.to_string(), request.chat.to_string()],
-        ),
-    };
-    let mut query = space_raw_query_scalar::<i64>(space_id, sql).bind(*space_id.as_uuid());
-    for bind in binds {
-        query = query.bind(bind);
-    }
-    total(query.fetch_one(&mut *connection).await?)
-}
-
-/// Reads one lane's earliest queued Run and whether the lane still works one.
-async fn read_lane_runs(
-    space_id: Id,
-    connection: &mut PgConnection,
-    query: LaneRunQuery,
-) -> Result<LaneRuns, StoreError> {
-    let (queued, active_run) = match query.subagent {
-        Some(subagent) => {
-            let subagent_id = subagent.to_string();
-            let queued_id: Option<String> = space_raw_query_scalar(
-                space_id,
-                "SELECT run_id FROM proj_runs \
-                 WHERE space_id = $1 AND bot_id = $2 AND subagent = $3 \
-                   AND subagent IS NOT NULL \
-                   AND status IN ('queued', 'running', 'waiting') AND status = 'queued' \
-                 ORDER BY seq ASC LIMIT 1",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(query.bot.to_string())
-            .bind(subagent_id.clone())
-            .fetch_optional(&mut *connection)
-            .await?;
-            let active_id: Option<String> = space_raw_query_scalar(
-                space_id,
-                "SELECT run_id FROM proj_runs \
-                 WHERE space_id = $1 AND bot_id = $2 AND subagent = $3 \
-                   AND subagent IS NOT NULL \
-                   AND status IN ('queued', 'running', 'waiting') \
-                   AND status IN ('running', 'waiting') \
-                 ORDER BY seq ASC LIMIT 1",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(query.bot.to_string())
-            .bind(subagent_id)
-            .fetch_optional(&mut *connection)
-            .await?;
-            (parse_id(queued_id)?, parse_id(active_id)?)
-        }
-        None => {
-            let queued_id: Option<String> = space_raw_query_scalar(
-                space_id,
-                "SELECT run_id FROM proj_runs \
-                 WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
-                   AND status IN ('queued', 'running') AND status = 'queued' \
-                 ORDER BY seq ASC LIMIT 1",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(query.bot.to_string())
-            .fetch_optional(&mut *connection)
-            .await?;
-            (parse_id(queued_id)?, None)
-        }
-    };
-    Ok(LaneRuns { queued, active_run })
-}
-
-/// Reads every active (`queued`, `running`, or `waiting`) Subagent Run of one
-/// Bot from `proj_runs_active_subagent`.
-async fn read_active_subagent_runs(
-    space_id: Id,
-    connection: &mut PgConnection,
-    bot: Id,
-) -> Result<Vec<ActiveSubagentRun>, StoreError> {
-    let rows: Vec<(String, String)> = space_raw_query_as(
-        space_id,
-        "SELECT run_id, subagent FROM proj_runs \
-         WHERE space_id = $1 AND bot_id = $2 AND subagent IS NOT NULL \
-           AND status IN ('queued', 'running', 'waiting') \
-         ORDER BY seq ASC",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(bot.to_string())
-    .fetch_all(&mut *connection)
-    .await?;
-    rows.into_iter()
-        .map(|(run, subagent)| {
-            Ok(ActiveSubagentRun {
-                run: required_id(run)?,
-                subagent: required_id(subagent)?,
-            })
-        })
-        .collect()
-}
-
-/// Reads the Runs and cursors one finished Subagent's delivery decides with.
-async fn read_delivery_context(
-    space_id: Id,
-    connection: &mut PgConnection,
-    query: DeliveryContextQuery,
-) -> Result<DeliveryContext, StoreError> {
-    let run_ids: Vec<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT run_id FROM proj_runs \
-         WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
-           AND status IN ('queued', 'running') \
-           AND chat_id = $3 AND acting_id = $4",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(query.bot.to_string())
-    .bind(query.chat.to_string())
-    .bind(query.acting.to_string())
-    .fetch_all(&mut *connection)
-    .await?;
-    let active_runs = run_ids
-        .into_iter()
-        .map(required_id)
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let deliveries_since_user = if query.include_budget {
-        let last_user: i64 = match query.thread {
-            Some(thread) => {
-                space_raw_query_scalar(
-                    space_id,
-                    "SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
-                     WHERE space_id = $1 AND chat_id = $2 \
-                       AND thread_id = $3 AND bot_id IS NULL",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(query.chat.to_string())
-                .bind(thread.to_string())
-                .fetch_one(&mut *connection)
-                .await?
-            }
-            None => {
-                space_raw_query_scalar(
-                    space_id,
-                    "SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
-                     WHERE space_id = $1 AND chat_id = $2 \
-                       AND thread_id IS NULL AND bot_id IS NULL",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(query.chat.to_string())
-                .fetch_one(&mut *connection)
-                .await?
-            }
-        };
-        let deliveries: i64 = match query.thread {
-            Some(thread) => {
-                space_raw_query_scalar(
-                    space_id,
-                    "SELECT COUNT(*) FROM proj_runs AS r \
-                     WHERE r.space_id = $1 AND r.chat_id = $2 AND r.seq > $3 \
-                       AND r.bot_id = $4 AND r.acting_id = $5 \
-                       AND r.origin = 'subagent_delivery' \
-                       AND (SELECT c.thread_id FROM proj_message_cursors AS c \
-                            WHERE c.space_id = r.space_id AND c.chat_id = r.chat_id \
-                              AND c.message_id = r.message_id \
-                            ORDER BY c.seq ASC LIMIT 1) = $6",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(query.chat.to_string())
-                .bind(last_user)
-                .bind(query.bot.to_string())
-                .bind(query.acting.to_string())
-                .bind(thread.to_string())
-                .fetch_one(&mut *connection)
-                .await?
-            }
-            None => {
-                space_raw_query_scalar(
-                    space_id,
-                    "SELECT COUNT(*) FROM proj_runs AS r \
-                     WHERE r.space_id = $1 AND r.chat_id = $2 AND r.seq > $3 \
-                       AND r.bot_id = $4 AND r.acting_id = $5 \
-                       AND r.origin = 'subagent_delivery' \
-                       AND (SELECT c.thread_id FROM proj_message_cursors AS c \
-                            WHERE c.space_id = r.space_id AND c.chat_id = r.chat_id \
-                              AND c.message_id = r.message_id \
-                            ORDER BY c.seq ASC LIMIT 1) IS NULL",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(query.chat.to_string())
-                .bind(last_user)
-                .bind(query.bot.to_string())
-                .bind(query.acting.to_string())
-                .fetch_one(&mut *connection)
-                .await?
-            }
-        };
-        total(deliveries)?
-    } else {
-        0
-    };
-
-    Ok(DeliveryContext {
-        active_runs,
-        deliveries_since_user,
-    })
-}
-
-/// Reads the place a queued Run holds in its Bot's Main lane.
-async fn read_queue_place(
-    space_id: Id,
-    connection: &mut PgConnection,
-    query: QueuePlaceQuery,
-) -> Result<u32, StoreError> {
-    let active: i64 = space_raw_query_scalar(
-        space_id,
-        "SELECT COUNT(*) FROM proj_runs \
-         WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
-           AND status IN ('queued', 'running') AND seq < $3",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(query.bot.to_string())
-    .bind(query.before.as_i64())
-    .fetch_one(&mut *connection)
-    .await?;
-    active
-        .checked_add(1)
-        .and_then(|place| u32::try_from(place).ok())
-        .ok_or_else(|| StoreError::Corrupt("queue place is out of range".to_owned()))
-}
-
-/// Reads the Board Task currently bound to `run`, if any.
-async fn read_active_task_for_run(
-    space_id: Id,
-    connection: &mut PgConnection,
-    run: Id,
-) -> Result<Option<Id>, StoreError> {
-    let task: Option<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT task_id FROM proj_tasks \
-         WHERE space_id = $1 AND active_run_id = $2 LIMIT 1",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(run.to_string())
-    .fetch_optional(&mut *connection)
-    .await?;
-    parse_id(task)
-}
-
-/// Point-reads steer Messages and their Conversation-scoped File rows.
-async fn read_steer_messages(
-    space_id: Id,
-    connection: &mut PgConnection,
-    chat: Id,
-    message_ids: Vec<Id>,
-) -> Result<SteerMessages, StoreError> {
-    let mut messages = HashMap::new();
-    let mut file_ids = Vec::new();
-    for chunk in sorted_unique_ids(message_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
-        let rows = space_raw_query_as::<MessageRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                 WHERE space_id = $1 AND chat_id = $2 AND message_id = ANY($3)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>())
-        .fetch_all(&mut *connection)
-        .await?;
-        for row in rows {
-            let message = row.into_view()?;
-            if let Some(file) = message.file {
-                file_ids.push(file);
-            }
-            messages.insert(message.id, message);
-        }
-    }
-    let mut files = HashMap::new();
-    for chunk in sorted_unique_ids(file_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
-        let rows = space_raw_query_as::<FileRow>(
-            space_id,
-            &format!(
-                "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
-                 WHERE space_id = $1 AND chat_id = $2 AND file_id = ANY($3)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>())
-        .fetch_all(&mut *connection)
-        .await?;
-        for row in rows {
-            let file = row.into_view()?;
-            files.insert(file.id, file);
-        }
-    }
-    Ok(SteerMessages { messages, files })
-}
-
-/// Reads active (`queued`, `running`, `waiting`) Standing Work Run IDs via
-/// `proj_runs_standing_active`.
-async fn read_standing_active_runs(
-    space_id: Id,
-    connection: &mut PgConnection,
-    work: Option<Id>,
-) -> Result<Vec<Id>, StoreError> {
-    let rows: Vec<String> = match work {
-        Some(work) => {
-            space_raw_query_scalar(
-                space_id,
-                "SELECT run_id FROM proj_runs \
-                 WHERE space_id = $1 AND origin = 'standing_work' \
-                   AND status IN ('queued', 'running', 'waiting') \
-                   AND standing_work_id = $2 ORDER BY seq ASC",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(work.to_string())
-            .fetch_all(&mut *connection)
-            .await?
-        }
-        None => {
-            space_raw_query_scalar(
-                space_id,
-                "SELECT run_id FROM proj_runs \
-                 WHERE space_id = $1 AND origin = 'standing_work' \
-                   AND status IN ('queued', 'running', 'waiting') \
-                 ORDER BY seq ASC",
-            )
-            .bind(*space_id.as_uuid())
-            .fetch_all(&mut *connection)
-            .await?
-        }
-    };
-    rows.into_iter().map(required_id).collect()
-}
-
-/// Point-reads the firing and/or earliest quiet check Run for one Standing
-/// Work occurrence `(work, scheduled_at)`.
-async fn read_standing_occurrence(
-    space_id: Id,
-    connection: &mut PgConnection,
-    work: Id,
-    scheduled_at: Timestamp,
-) -> Result<StandingOccurrence, StoreError> {
-    let firing = space_raw_query_as::<StandingHistoryRow>(
-        space_id,
-        "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
-         FROM proj_standing_firings \
-         WHERE space_id = $1 AND work_id = $2 AND scheduled_at = $3 LIMIT 1",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(work.to_string())
-    .bind(scheduled_at.as_microseconds())
-    .fetch_optional(&mut *connection)
-    .await?
-    .map(StandingHistoryRow::into_view)
-    .transpose()?;
-    let check_id: Option<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT run_id FROM proj_runs \
-         WHERE space_id = $1 AND quiet = 1 \
-           AND standing_work_id = $2 AND standing_scheduled_at = $3 \
-         ORDER BY seq ASC LIMIT 1",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(work.to_string())
-    .bind(scheduled_at.as_microseconds())
-    .fetch_optional(&mut *connection)
-    .await?;
-    Ok(StandingOccurrence {
-        firing,
-        check_run: parse_id(check_id)?,
-    })
-}
-
-/// Reads handled (fired or quiet-checked) occurrence instants for `work` in
-/// `[from, until]` (inclusive).
-async fn read_standing_handled_occurrences(
-    space_id: Id,
-    connection: &mut PgConnection,
-    work: Id,
-    from: Timestamp,
-    until: Option<Timestamp>,
-) -> Result<std::collections::BTreeSet<Timestamp>, StoreError> {
-    let fired: Vec<i64> = match until {
-        Some(until) => {
-            space_raw_query_scalar(
-                space_id,
-                "SELECT scheduled_at FROM proj_standing_firings \
-                 WHERE space_id = $1 AND work_id = $2 \
-                   AND scheduled_at >= $3 AND scheduled_at <= $4",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(work.to_string())
-            .bind(from.as_microseconds())
-            .bind(until.as_microseconds())
-            .fetch_all(&mut *connection)
-            .await?
-        }
-        None => {
-            space_raw_query_scalar(
-                space_id,
-                "SELECT scheduled_at FROM proj_standing_firings \
-                 WHERE space_id = $1 AND work_id = $2 AND scheduled_at >= $3",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(work.to_string())
-            .bind(from.as_microseconds())
-            .fetch_all(&mut *connection)
-            .await?
-        }
-    };
-    let checked: Vec<i64> = match until {
-        Some(until) => {
-            space_raw_query_scalar(
-                space_id,
-                "SELECT DISTINCT standing_scheduled_at FROM proj_runs \
-                 WHERE space_id = $1 AND quiet = 1 AND standing_work_id = $2 \
-                   AND standing_scheduled_at >= $3 AND standing_scheduled_at <= $4",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(work.to_string())
-            .bind(from.as_microseconds())
-            .bind(until.as_microseconds())
-            .fetch_all(&mut *connection)
-            .await?
-        }
-        None => {
-            space_raw_query_scalar(
-                space_id,
-                "SELECT DISTINCT standing_scheduled_at FROM proj_runs \
-                 WHERE space_id = $1 AND quiet = 1 AND standing_work_id = $2 \
-                   AND standing_scheduled_at >= $3",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(work.to_string())
-            .bind(from.as_microseconds())
-            .fetch_all(&mut *connection)
-            .await?
-        }
-    };
-    let mut handled = std::collections::BTreeSet::new();
-    for micros in fired.into_iter().chain(checked) {
-        let timestamp = Timestamp::from_microseconds(micros)
-            .ok_or_else(|| corrupt("Standing Work occurrence timestamp is out of range"))?;
-        handled.insert(timestamp);
-    }
-    Ok(handled)
-}
-
-/// Reads terminal quiet check Runs that have not yet recorded a firing row.
-async fn read_standing_unfired_checks(
-    space_id: Id,
-    connection: &mut PgConnection,
-) -> Result<Vec<Id>, StoreError> {
-    let rows: Vec<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT r.run_id FROM proj_runs AS r \
-         WHERE r.space_id = $1 AND r.quiet = 1 \
-           AND r.status IN ('succeeded', 'failed', 'cancelled') \
-           AND r.standing_work_id IS NOT NULL \
-           AND r.standing_scheduled_at IS NOT NULL \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM proj_standing_firings AS f \
-               WHERE f.space_id = r.space_id \
-                 AND f.work_id = r.standing_work_id \
-                 AND f.scheduled_at = r.standing_scheduled_at \
-           ) \
-         ORDER BY r.seq ASC",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_all(&mut *connection)
-    .await?;
-    rows.into_iter().map(required_id).collect()
-}
-
-/// Reads the bounded projection inputs needed to rebuild `WakeupState` from an
-/// entities-hydrated Hot `State`.
-async fn read_wakeup_hydration(
-    space_id: Id,
-    connection: &mut PgConnection,
-    request: crate::store::read::WakeupHydrationRequest,
-) -> Result<crate::store::read::WakeupHydration, StoreError> {
-    let mut hydration = crate::store::read::WakeupHydration::default();
-    let work_ids = sorted_unique_ids(request.work_ids);
-    for chunk in work_ids.chunks(PG_SEARCH_CHAT_CHUNK) {
-        let ids: Vec<String> = chunk.iter().map(Id::to_string).collect();
-        let rows: Vec<(String, i64)> = space_raw_query_as(
-            space_id,
-            "SELECT work_id, scheduled_at FROM proj_standing_firings \
-             WHERE space_id = $1 AND work_id = ANY($2) ORDER BY scheduled_at ASC",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(ids)
-        .fetch_all(&mut *connection)
-        .await?;
-        for (work_id, scheduled_at) in rows {
-            let work = required_id(work_id)?;
-            let at = Timestamp::from_microseconds(scheduled_at)
-                .ok_or_else(|| corrupt("Standing Work firing scheduled_at is out of range"))?;
-            hydration.standing_firings.entry(work).or_default().push(at);
-        }
-    }
-
-    let quiet_rows: Vec<(String, String, String, String, i64)> = space_raw_query_as(
-        space_id,
-        "SELECT run_id, standing_work_id, bot_id, chat_id, standing_scheduled_at \
-         FROM proj_runs \
-         WHERE space_id = $1 AND quiet = 1 \
-           AND standing_work_id IS NOT NULL \
-           AND standing_scheduled_at IS NOT NULL \
-         ORDER BY seq ASC",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_all(&mut *connection)
-    .await?;
-    for (run_id, work_id, bot_id, chat_id, scheduled_at) in quiet_rows {
-        let scheduled_at = Timestamp::from_microseconds(scheduled_at)
-            .ok_or_else(|| corrupt("Standing Work quiet run scheduled_at is out of range"))?;
-        hydration
-            .quiet_runs
-            .push(crate::store::read::WakeupQuietRun {
-                run: required_id(run_id)?,
-                work: required_id(work_id)?,
-                bot: required_id(bot_id)?,
-                chat: required_id(chat_id)?,
-                scheduled_at,
-            });
-    }
-
-    Ok(hydration)
-}
-
-async fn read_thread(
-    space_id: Id,
-    connection: &mut PgConnection,
-    group: Option<Id>,
-    thread: Id,
-) -> Result<Option<crate::state::ThreadView>, StoreError> {
-    let row = match group {
-        Some(group) => {
-            space_raw_query_as::<ThreadRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_THREAD_COLUMNS} FROM proj_threads \
-                 WHERE space_id = $1 AND group_id = $2 AND thread_id = $3 LIMIT 1"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(group.to_string())
-            .bind(thread.to_string())
-            .fetch_optional(&mut *connection)
-            .await?
-        }
-        None => {
-            space_raw_query_as::<ThreadRow>(
-                space_id,
-                &format!(
-                    "SELECT {PG_THREAD_COLUMNS} FROM proj_threads \
-                 WHERE space_id = $1 AND thread_id = $2 LIMIT 1"
-                ),
-            )
-            .bind(*space_id.as_uuid())
-            .bind(thread.to_string())
-            .fetch_optional(&mut *connection)
-            .await?
-        }
-    };
-    row.map(|row| Ok(row.into_snapshot()?.thread)).transpose()
-}
-
-async fn read_files_in_scope(
-    space_id: Id,
-    connection: &mut PgConnection,
-    chat: Id,
-    file_ids: Vec<Id>,
-) -> Result<HashMap<Id, crate::state::FileView>, StoreError> {
-    let mut files = HashMap::new();
-    let ids = sorted_unique_ids(file_ids);
-    for chunk in ids.chunks(PG_SEARCH_CHAT_CHUNK) {
-        let id_strings: Vec<String> = chunk.iter().map(Id::to_string).collect();
-        let rows = space_raw_query_as::<FileRow>(
-            space_id,
-            &format!(
-                "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
-                 WHERE space_id = $1 AND chat_id = $2 AND file_id = ANY($3)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(id_strings)
-        .fetch_all(&mut *connection)
-        .await?;
-        for row in rows {
-            let view = row.into_view()?;
-            files.insert(view.id, view);
-        }
-    }
-    Ok(files)
-}
-
-async fn read_compaction(
-    space_id: Id,
-    connection: &mut PgConnection,
-    chat: Id,
-    thread: Option<Id>,
-    bot: Id,
-) -> Result<Option<crate::state::CompactionView>, StoreError> {
-    let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
-    let row = space_raw_query_as::<CompactionRow>(
-        space_id,
-        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
-         FROM proj_compactions \
-         WHERE space_id = $1 AND chat_id = $2 AND thread_key = $3 AND bot_id = $4 LIMIT 1",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(chat.to_string())
-    .bind(&thread_key)
-    .bind(bot.to_string())
-    .fetch_optional(&mut *connection)
-    .await?;
-    row.map(CompactionRow::into_view).transpose()
-}
-
-async fn read_questions_in(
-    space_id: Id,
-    connection: &mut PgConnection,
-    chat: Id,
-) -> Result<Vec<crate::state::QuestionView>, StoreError> {
-    let rows = space_raw_query_as::<QuestionReadRow>(
-        space_id,
-        &format!(
-            "SELECT {PG_QUESTION_COLUMNS} FROM proj_questions \
-             WHERE space_id = $1 AND chat_id = $2 ORDER BY seq ASC"
-        ),
-    )
-    .bind(*space_id.as_uuid())
-    .bind(chat.to_string())
-    .fetch_all(&mut *connection)
-    .await?;
-    rows.into_iter().map(QuestionReadRow::into_view).collect()
-}
-
-async fn read_question(
-    space_id: Id,
-    connection: &mut PgConnection,
-    question: Id,
-) -> Result<Option<crate::state::QuestionView>, StoreError> {
-    let row = space_raw_query_as::<QuestionReadRow>(
-        space_id,
-        &format!(
-            "SELECT {PG_QUESTION_COLUMNS} FROM proj_questions \
-             WHERE space_id = $1 AND question_id = $2 LIMIT 1"
-        ),
-    )
-    .bind(*space_id.as_uuid())
-    .bind(question.to_string())
-    .fetch_optional(&mut *connection)
-    .await?;
-    row.map(QuestionReadRow::into_view).transpose()
-}
-
-async fn read_approval(
-    space_id: Id,
-    connection: &mut PgConnection,
-    approval: Id,
-) -> Result<Option<crate::state::ApprovalView>, StoreError> {
-    let row: Option<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT card_json FROM proj_approvals WHERE space_id = $1 AND approval_id = $2 LIMIT 1",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(approval.to_string())
-    .fetch_optional(&mut *connection)
-    .await?;
-    row.map(|json| {
-        let dto: crate::entities::ApprovalCardDto = serde_json::from_str(&json)
-            .map_err(|error| corrupt(format!("invalid approval card json: {error}")))?;
-        Ok(crate::state::ApprovalView::from(dto))
-    })
-    .transpose()
-}
-
-async fn read_bot_affected_groups(
-    space_id: Id,
-    connection: &mut PgConnection,
-    bot: Id,
-) -> Result<Vec<Id>, StoreError> {
-    let bot_id = bot.to_string();
-    let author = serde_json::to_string(&Author::Bot(bot))
-        .map_err(|error| corrupt(format!("invalid bot author json: {error}")))?;
-    let mut groups = std::collections::BTreeSet::new();
-    let activity: Vec<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT DISTINCT group_id FROM proj_group_bot_activity \
-         WHERE space_id = $1 AND bot_id = $2",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(&bot_id)
-    .fetch_all(&mut *connection)
-    .await?;
-    for group in activity {
-        groups.insert(required_id(group)?);
-    }
-    let authored_messages: Vec<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT DISTINCT chat_id FROM proj_messages WHERE space_id = $1 AND author = $2",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(&author)
-    .fetch_all(&mut *connection)
-    .await?;
-    for chat in authored_messages {
-        groups.insert(required_id(chat)?);
-    }
-    let handoff_like = format!("%{bot_id}%");
-    let handoffs: Vec<(String, String)> = space_raw_query_as(
-        space_id,
-        "SELECT chat_id, handoff_json FROM proj_messages \
-         WHERE space_id = $1 AND handoff_json IS NOT NULL AND handoff_json LIKE $2",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(&handoff_like)
-    .fetch_all(&mut *connection)
-    .await?;
-    for (chat, handoff_json) in handoffs {
-        let handoff: neha::record::Handoff = serde_json::from_str(&handoff_json)
-            .map_err(|error| corrupt(format!("invalid message handoff json: {error}")))?;
-        if handoff.path.contains(&bot) {
-            groups.insert(required_id(chat)?);
-        }
-    }
-    let authored_files: Vec<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT DISTINCT chat_id FROM proj_file_scopes WHERE space_id = $1 AND author = $2",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(&author)
-    .fetch_all(&mut *connection)
-    .await?;
-    for chat in authored_files {
-        groups.insert(required_id(chat)?);
-    }
-    Ok(groups.into_iter().collect())
-}
-
-async fn read_standing_history(
-    connection: &mut PgConnection,
-    space_id: Id,
-    work: Id,
-    limit: usize,
-) -> Result<Option<Vec<crate::state::StandingWorkFireView>>, StoreError> {
-    let legacy: i64 = space_raw_query_scalar(
-        space_id,
-        "SELECT COUNT(*) FROM proj_standing_firings \
-         WHERE space_id = $1 AND work_id = $2 AND seq IS NULL",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(work.to_string())
-    .fetch_one(&mut *connection)
-    .await?;
-    if legacy != 0 {
-        return Ok(None);
-    }
-    let limit = read_limit(Some(limit))?.expect("a Standing Work history limit");
-    let rows = space_raw_query_as::<StandingHistoryRow>(
-        space_id,
-        "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
-         FROM proj_standing_firings WHERE space_id = $1 AND work_id = $2 \
-         ORDER BY seq DESC, fired_at DESC, scheduled_at DESC LIMIT $3",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(work.to_string())
-    .bind(limit)
-    .fetch_all(&mut *connection)
-    .await?;
-    rows.into_iter()
-        .map(|row| row.into_view())
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
-}
-
-async fn read_standing_baseline(
-    connection: &mut PgConnection,
-    space_id: Id,
-    request: StandingBaselineRequest,
-) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
-    if request.comparable_identity().is_none() {
-        return Ok(None);
-    }
-    let scheduled_at = request.scheduled_at.as_microseconds();
-    let rows = space_raw_query(
-        space_id,
-        "SELECT run_id, actions_json, standing_command, standing_interval, \
-         standing_generation, standing_manual::BIGINT AS standing_manual FROM proj_runs \
-         WHERE space_id = $1 AND standing_work_id = $2 AND run_id <> $3 \
-            AND quiet = 1 AND status IN ('succeeded', 'failed') \
-            AND (standing_scheduled_at < $4 \
-                OR (standing_scheduled_at = $4 AND seq < $5)) \
-         ORDER BY standing_scheduled_at DESC, seq DESC",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(request.work.to_string())
-    .bind(request.current_run.to_string())
-    .bind(scheduled_at)
-    .bind(request.seq.as_i64())
-    .fetch_all(&mut *connection)
-    .await?;
-    let outcomes: Vec<String> = space_raw_query_scalar(
-        space_id,
-        "SELECT outcome_json FROM proj_standing_firings WHERE space_id = $1 AND work_id = $2",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(request.work.to_string())
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut candidates = Vec::with_capacity(rows.len());
-    for row in rows {
-        let (
-            Ok(run_id),
-            Ok(actions_json),
-            Ok(standing_command),
-            Ok(standing_interval),
-            Ok(standing_generation),
-            Ok(standing_manual),
-        ) = (
-            row.try_get::<String, _>("run_id"),
-            row.try_get::<String, _>("actions_json"),
-            row.try_get::<Option<String>, _>("standing_command"),
-            row.try_get::<Option<i64>, _>("standing_interval"),
-            row.try_get::<Option<i64>, _>("standing_generation"),
-            row.try_get::<Option<i64>, _>("standing_manual"),
-        )
-        else {
-            return Ok(None);
-        };
-        candidates.push(StandingBaselineCandidateRow {
-            run_id,
-            actions_json,
-            standing_command,
-            standing_interval,
-            standing_generation,
-            standing_manual,
-        });
-    }
-    Ok(standing_baseline_from_rows(candidates, outcomes, &request))
-}
-
-async fn search_postgres_messages(
-    connection: &mut sqlx::postgres::PgConnection,
-    space_id: Id,
-    search: MessageSearch,
-) -> Result<Vec<MessageView>, StoreError> {
-    if search.chats.is_empty() || search.limit == 0 {
-        return Ok(Vec::new());
-    }
-    let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
-    let mut rows = Vec::new();
-    for chats in search.chats.chunks(PG_SEARCH_CHAT_CHUNK) {
-        let mut sql = format!(
-            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-             WHERE space_id = $1 AND chat_id IN ({}) \
-             AND text_folded LIKE $2 ESCAPE '\\'",
-            (3..=chats.len() + 2)
-                .map(|parameter| format!("${parameter}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        let mut parameter = chats.len() + 3;
-        if search.files_only {
-            sql.push_str(" AND file_id IS NOT NULL");
-        }
-        if search.since.is_some() {
-            sql.push_str(&format!(" AND at >= ${parameter}"));
-            parameter += 1;
-        }
-        if search.until.is_some() {
-            sql.push_str(&format!(" AND at <= ${parameter}"));
-            parameter += 1;
-        }
-        sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
-        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-            .bind(*space_id.as_uuid())
-            .bind(search_like_pattern(&search.query));
-        for chat in chats {
-            query = query.bind(chat.to_string());
-        }
-        if let Some(since) = search.since {
-            query = query.bind(since.as_microseconds());
-        }
-        if let Some(until) = search.until {
-            query = query.bind(until.as_microseconds());
-        }
-        rows.extend(query.bind(limit).fetch_all(&mut *connection).await?);
-    }
-    rows.sort_by_key(|row| std::cmp::Reverse(row.seq));
-    rows.truncate(search.limit);
-    rows.into_iter()
-        .map(|row| row.into_view())
-        .collect::<Result<Vec<_>, _>>()
-}
-
-async fn search_postgres_files(
-    connection: &mut sqlx::postgres::PgConnection,
-    space_id: Id,
-    search: FileSearch,
-) -> Result<Vec<FileSearchMatch>, StoreError> {
-    if search.chats.is_empty() || search.limit == 0 {
-        return Ok(Vec::new());
-    }
-    let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
-    let mut rows = Vec::with_capacity(search.limit);
-    for chats in search.chats.chunks(PG_SEARCH_CHAT_CHUNK) {
-        let mut sql = format!(
-            "SELECT {FILE_COLUMNS}, \
-             (SELECT message_id FROM proj_messages \
-              WHERE space_id = proj_files.space_id AND chat_id = proj_files.chat_id \
-                AND file_id = proj_files.file_id \
-              ORDER BY seq ASC LIMIT 1) AS carrier_message_id \
-             FROM proj_files \
-             WHERE space_id = $1 AND chat_id IN ({}) \
-               AND name_folded LIKE $2 ESCAPE '\\'",
-            (3..=chats.len() + 2)
-                .map(|parameter| format!("${parameter}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        let mut parameter = chats.len() + 3;
-        if search.since.is_some() {
-            sql.push_str(&format!(" AND at >= ${parameter}"));
-            parameter += 1;
-        }
-        if search.until.is_some() {
-            sql.push_str(&format!(" AND at <= ${parameter}"));
-            parameter += 1;
-        }
-        sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
-        let mut query = space_raw_query(space_id, &sql)
-            .bind(*space_id.as_uuid())
-            .bind(search_like_pattern(&search.query));
-        for chat in chats {
-            query = query.bind(chat.to_string());
-        }
-        if let Some(since) = search.since {
-            query = query.bind(since.as_microseconds());
-        }
-        if let Some(until) = search.until {
-            query = query.bind(until.as_microseconds());
-        }
-        let candidates = query.bind(limit).fetch_all(&mut *connection).await?;
-        for candidate in candidates {
-            let carrier: Option<String> = candidate.try_get("carrier_message_id")?;
-            rows.push((FileRow::from_row(&candidate)?, carrier));
-        }
-    }
-    rows.sort_by_key(|(file, _)| std::cmp::Reverse(file.seq));
-    rows.truncate(search.limit);
-    let mut carrier_ids = Vec::new();
-    for (_, carrier) in &rows {
-        if let Some(carrier) = carrier {
-            carrier_ids.push(carrier.clone());
-        }
-    }
-    let mut carriers = HashMap::new();
-    if !carrier_ids.is_empty() {
-        let placeholders = (2..=carrier_ids.len() + 1)
-            .map(|parameter| format!("${parameter}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut query = space_raw_query_as::<MessageRow>(
-            space_id,
-            &format!(
-                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                 WHERE space_id = $1 AND message_id IN ({placeholders})"
-            ),
-        )
-        .bind(*space_id.as_uuid());
-        for carrier in carrier_ids {
-            query = query.bind(carrier);
-        }
-        for row in query.fetch_all(connection).await? {
-            let message = row.into_view()?;
-            carriers.insert(message.id.to_string(), message);
-        }
-    }
-    rows.into_iter()
-        .map(|(file, carrier)| {
-            Ok(FileSearchMatch {
-                file: file.into_view()?,
-                carrier: carrier.and_then(|id| carriers.remove(&id)),
-            })
-        })
-        .collect()
-}
-
-/// Searches one Conversation's projection rows for every folded word.
-async fn search_postgres_history(
-    connection: &mut sqlx::postgres::PgConnection,
-    space_id: Id,
-    request: HistorySearchRequest,
-) -> Result<Vec<MessageView>, StoreError> {
-    let limit = read_limit(Some(request.limit))?.expect("a history search limit");
-    let mut sql = format!(
-        "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-         WHERE space_id = $1 AND chat_id = $2"
-    );
-    let mut parameter = 3;
-    if !request.terms.is_empty() {
-        // A Message matches when its own text holds every word, or when the
-        // File it carried does. The File branch joins the carrier's row, so
-        // one ORDER BY and one LIMIT cover both.
-        sql.push_str(" AND ((");
-        for index in 0..request.terms.len() {
-            if index > 0 {
-                sql.push_str(" AND ");
-            }
-            sql.push_str(&format!("text_folded LIKE ${parameter} ESCAPE '\\'"));
-            parameter += 1;
-        }
-        sql.push_str(
-            ") OR (proj_messages.file_id IS NOT NULL \
-             AND EXISTS (SELECT 1 FROM proj_file_scopes f \
-             WHERE f.space_id = proj_messages.space_id \
-             AND f.chat_id = proj_messages.chat_id \
-             AND f.file_id = proj_messages.file_id",
-        );
-        for _ in &request.terms {
-            sql.push_str(&format!(" AND f.name_folded LIKE ${parameter} ESCAPE '\\'"));
-            parameter += 1;
-        }
-        sql.push_str(")))");
-    }
-    if request.thread.is_some() {
-        sql.push_str(&format!(" AND thread_id = ${parameter}"));
-        parameter += 1;
-    }
-    if let Some(author) = request.author {
-        // The tag is one of two SQL constants, never a bound value.
-        sql.push_str(&format!(" AND position('{}' in author) > 0", author.tag()));
-    }
-    if request.since.is_some() {
-        sql.push_str(&format!(" AND at >= ${parameter}"));
-        parameter += 1;
-    }
-    if request.until.is_some() {
-        sql.push_str(&format!(" AND at <= ${parameter}"));
-        parameter += 1;
-    }
-    sql.push_str(&format!(" AND seq <= ${parameter}"));
-    parameter += 1;
-    if request.before_seq.is_some() {
-        sql.push_str(&format!(" AND seq < ${parameter}"));
-        parameter += 1;
-    }
-    sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
-    let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-        .bind(*space_id.as_uuid())
-        .bind(request.chat.to_string());
-    for term in &request.terms {
-        query = query.bind(search_like_pattern(term));
-    }
-    for term in &request.terms {
-        query = query.bind(search_like_pattern(term));
-    }
-    if let Some(thread) = request.thread {
-        query = query.bind(thread.to_string());
-    }
-    if let Some(since) = request.since {
-        query = query.bind(since.as_microseconds());
-    }
-    if let Some(until) = request.until {
-        query = query.bind(until.as_microseconds());
-    }
-    query = query.bind(request.max_seq.as_i64());
-    if let Some(before_seq) = request.before_seq {
-        query = query.bind(before_seq.as_i64());
-    }
-    query
-        .bind(limit)
-        .fetch_all(&mut *connection)
-        .await?
-        .into_iter()
-        .map(|row| row.into_view())
-        .collect::<Result<Vec<_>, StoreError>>()
-}
-
-/// Reads one Group Thread's activity at or before one cursor.
-async fn group_thread_activity_postgres(
-    connection: &mut sqlx::postgres::PgConnection,
-    space_id: Id,
-    request: ThreadActivityRequest,
-) -> Result<Vec<ThreadActivity>, StoreError> {
-    let bound = request.max_seq.as_i64();
-    let rows: Vec<(String, i64, i64, i64)> = space_raw_query_as(
-        space_id,
-        "SELECT m.thread_id, m.seq, m.at, \
-                (SELECT COALESCE(SUM(CASE WHEN m3.message_id <> m3.thread_id THEN 1 ELSE 0 END), 0)::BIGINT \
-                   FROM proj_messages m3 \
-                  WHERE m3.space_id = m.space_id AND m3.chat_id = m.chat_id \
-                    AND m3.thread_id = m.thread_id AND m3.seq <= $3) AS reply_count \
-           FROM proj_messages m \
-          WHERE m.space_id = $1 AND m.chat_id = $2 AND m.seq <= $3 \
-            AND m.thread_id IS NOT NULL \
-            AND m.seq = (SELECT MAX(m2.seq) FROM proj_messages m2 \
-                          WHERE m2.space_id = m.space_id AND m2.chat_id = m.chat_id \
-                            AND m2.thread_id = m.thread_id AND m2.seq <= $3)",
-    )
-    .bind(*space_id.as_uuid())
-    .bind(request.group.to_string())
-    .bind(bound)
-    .fetch_all(&mut *connection)
-    .await?;
-
-    rows.into_iter()
-        .map(|(thread, seq, at, reply_count)| {
-            ThreadActivity::from_row(thread, seq, at, reply_count)
-        })
-        .collect()
-}
-
-/// Reads one contiguous window of one Conversation's projection rows.
-async fn read_postgres_history_window(
-    connection: &mut sqlx::postgres::PgConnection,
-    space_id: Id,
-    request: HistoryWindowRequest,
-) -> Result<Vec<MessageView>, StoreError> {
-    if request.limit == 0 {
-        return Ok(Vec::new());
-    }
-    let limit = read_limit(Some(request.limit))?.expect("a history window limit");
-    let rows = if let Some(around_seq) = request.around_seq {
-        // The centre Message anchors the window: half the rows read at or
-        // before it, the rest after it, so the answer stays centred even when
-        // one side runs out. A one-Message window still holds the centre.
-        let before_count = (request.limit / 2).max(1);
-        let after_count = request.limit - before_count;
-        let before_count = read_limit(Some(before_count))?.expect("a nonzero history window half");
-        let after_count = read_limit(Some(after_count))?.expect("a history window half fits");
-        let mut sql = format!(
-            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-             WHERE space_id = $1 AND chat_id = $2"
-        );
-        let mut parameter = 3;
-        if request.thread.is_some() {
-            sql.push_str(&format!(" AND thread_id = ${parameter}"));
-            parameter += 1;
-        }
-        sql.push_str(&format!(" AND seq <= ${parameter}"));
-        parameter += 1;
-        sql.push_str(&format!(
-            " AND seq <= ${parameter} ORDER BY seq DESC LIMIT ${}",
-            parameter + 1
-        ));
-        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-            .bind(*space_id.as_uuid())
-            .bind(request.chat.to_string());
-        if let Some(thread) = request.thread {
-            query = query.bind(thread.to_string());
-        }
-        let mut before = query
-            .bind(request.max_seq.as_i64())
-            .bind(around_seq.as_i64())
-            .bind(before_count)
-            .fetch_all(&mut *connection)
-            .await?;
-        before.reverse();
-        let mut rows = before;
-        if after_count > 0 {
-            let mut sql = format!(
-                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-                 WHERE space_id = $1 AND chat_id = $2"
-            );
-            let mut parameter = 3;
-            if request.thread.is_some() {
-                sql.push_str(&format!(" AND thread_id = ${parameter}"));
-                parameter += 1;
-            }
-            sql.push_str(&format!(" AND seq <= ${parameter}"));
-            parameter += 1;
-            sql.push_str(&format!(
-                " AND seq > ${parameter} ORDER BY seq ASC LIMIT ${}",
-                parameter + 1
-            ));
-            let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-                .bind(*space_id.as_uuid())
-                .bind(request.chat.to_string());
-            if let Some(thread) = request.thread {
-                query = query.bind(thread.to_string());
-            }
-            let after = query
-                .bind(request.max_seq.as_i64())
-                .bind(around_seq.as_i64())
-                .bind(after_count)
-                .fetch_all(&mut *connection)
-                .await?;
-            rows.extend(after);
-        }
-        rows.sort_by_key(|row| row.seq);
-        rows.truncate(request.limit);
-        rows
-    } else if let Some(after_seq) = request.after_seq {
-        let mut sql = format!(
-            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-             WHERE space_id = $1 AND chat_id = $2"
-        );
-        let mut parameter = 3;
-        if request.thread.is_some() {
-            sql.push_str(&format!(" AND thread_id = ${parameter}"));
-            parameter += 1;
-        }
-        sql.push_str(&format!(" AND seq <= ${parameter}"));
-        parameter += 1;
-        sql.push_str(&format!(" AND seq > ${parameter}"));
-        parameter += 1;
-        if request.before_seq.is_some() {
-            sql.push_str(&format!(" AND seq < ${parameter}"));
-            parameter += 1;
-        }
-        sql.push_str(&format!(" ORDER BY seq ASC LIMIT ${parameter}"));
-        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-            .bind(*space_id.as_uuid())
-            .bind(request.chat.to_string());
-        if let Some(thread) = request.thread {
-            query = query.bind(thread.to_string());
-        }
-        query = query
-            .bind(request.max_seq.as_i64())
-            .bind(after_seq.as_i64());
-        if let Some(before_seq) = request.before_seq {
-            query = query.bind(before_seq.as_i64());
-        }
-        query.bind(limit).fetch_all(&mut *connection).await?
-    } else {
-        // The newest Messages are read newest first and reversed into the
-        // ascending order every window answer uses.
-        let mut sql = format!(
-            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-             WHERE space_id = $1 AND chat_id = $2"
-        );
-        let mut parameter = 3;
-        if request.thread.is_some() {
-            sql.push_str(&format!(" AND thread_id = ${parameter}"));
-            parameter += 1;
-        }
-        sql.push_str(&format!(" AND seq <= ${parameter}"));
-        parameter += 1;
-        if request.before_seq.is_some() {
-            sql.push_str(&format!(" AND seq < ${parameter}"));
-            parameter += 1;
-        }
-        sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
-        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-            .bind(*space_id.as_uuid())
-            .bind(request.chat.to_string());
-        if let Some(thread) = request.thread {
-            query = query.bind(thread.to_string());
-        }
-        query = query.bind(request.max_seq.as_i64());
-        if let Some(before_seq) = request.before_seq {
-            query = query.bind(before_seq.as_i64());
-        }
-        let mut rows = query.bind(limit).fetch_all(&mut *connection).await?;
-        rows.reverse();
-        rows
-    };
-    rows.into_iter()
-        .map(|row| row.into_view())
-        .collect::<Result<Vec<_>, StoreError>>()
-}
-
-#[cfg(test)]
-async fn read_raw_events(
-    pool: &PgPool,
-    space_id: Id,
-    cursor: Seq,
-    limit: usize,
-) -> Result<RawEventPage, StoreError> {
-    let _permit = space_semaphore(space_id)
-        .clone()
-        .acquire_owned()
-        .await
-        .unwrap();
-    let mut connection = pool.acquire().await?;
-    let mut transaction = connection.begin().await?;
-    let page = read_raw_events_from(&mut transaction, space_id, cursor, limit).await?;
-    transaction.commit().await?;
-    Ok(page)
-}
-
-/// Reads one scoped event page without taking a lease or writing a snapshot.
-pub(crate) async fn read_events_from(
-    connection: &mut PgConnection,
-    space_id: Id,
-    cursor: Seq,
-    limit: usize,
-) -> Result<EventPage, StoreError> {
-    let page = read_raw_events_from(connection, space_id, cursor, limit).await?;
-    Ok(EventPage {
-        events: page
-            .events
-            .into_iter()
-            .filter_map(|raw| raw.event)
-            .collect(),
-        next: page.next,
-    })
-}
-
-/// Reads every physical record row, retaining unknown presentation kinds as
-/// `None` so rebuild can validate sequence continuity before skipping them.
-pub(crate) async fn read_raw_events_from(
-    connection: &mut PgConnection,
-    space_id: Id,
-    cursor: Seq,
-    limit: usize,
-) -> Result<RawEventPage, StoreError> {
-    let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
-    let rows = space_query(
-        space_id,
-        &format!("{EVENTS} WHERE seq > ? ORDER BY seq LIMIT ?"),
-    )
-    .bind(cursor.as_i64())
-    .bind(limit)
-    .fetch_all(connection)
-    .await?;
-    let mut events = Vec::with_capacity(rows.len());
-    let mut next = cursor;
-    for row in &rows {
-        let seq = Seq::from_i64(row.try_get("seq")?).ok_or_else(|| corrupt("negative seq"))?;
-        let event = decode_event(row)?;
-        events.push(RawEvent { seq, event });
-        next = seq;
-    }
-    Ok(RawEventPage { events, next })
-}
-
-/// Rebuilds the target read models inside the offline migration's single
-/// transaction. The normal entity/projection writers and CommitPlan pipeline
-/// are the only source of cache rows; no source cache is copied.
-pub(crate) async fn rebuild_projections_in_transaction(
-    transaction: &mut PgConnection,
-    space_id: Id,
-) -> Result<(), StoreError> {
-    crate::projection::reset_postgres_projections(transaction, space_id).await?;
-    let last: i64 = space_raw_query_scalar(
-        space_id,
-        "SELECT last_seq FROM space_cursors WHERE space_id = $1",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_one(&mut *transaction)
-    .await?;
-    let last = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
-    let mut state = State::default();
-    let mut wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
-    let mut cursor = Seq::ZERO;
-    let mut applied_seq = Seq::ZERO;
-    while cursor < last {
-        let page = read_raw_events_from(transaction, space_id, cursor, PAGE_SIZE).await?;
-        if page.next <= cursor {
-            return Err(corrupt("projection replay made no progress"));
-        }
-        let events = page.clone().into_events_until(cursor, last)?;
-        cursor = page.next;
-        if events.is_empty() {
-            continue;
-        }
-        let next = events.last().expect("nonempty event page").seq;
-        let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
-            .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
-        crate::entities::write_postgres_entities(transaction, space_id, plan.entity_mutations())
-            .await?;
-        crate::projection::write_postgres_projections(
-            transaction,
-            space_id,
-            plan.projection_mutations(),
-        )
-        .await?;
-        plan.apply(applied_seq, &mut state, &mut wakeup)
-            .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
-        applied_seq = next;
-    }
-    if cursor != last {
-        return Err(corrupt(format!(
-            "projection replay ended at {cursor:?}, expected last_seq {last:?}"
-        )));
-    }
-    if applied_seq == Seq::ZERO {
-        let settings = crate::entities::EntityMaterializer::initial_settings(&state)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        crate::entities::write_postgres_entities(transaction, space_id, &[settings]).await?;
-    }
-    crate::projection::write_postgres_marker(transaction, space_id, last).await?;
-    Ok(())
-}
-
-async fn read_command(
-    connection: &mut PgConnection,
-    space_id: Id,
-    command: Id,
-) -> Result<Option<CommandRecord>, StoreError> {
-    let row = space_query(
-        space_id,
-        "SELECT fingerprint, last_seq, result FROM commands WHERE command_id = ?",
-    )
-    .bind(command.to_string())
-    .fetch_optional(connection)
-    .await?;
-    row.map(command_from_row).transpose()
-}
-
-fn command_from_row(row: PgRow) -> Result<CommandRecord, StoreError> {
-    let fingerprint: String = row.try_get("fingerprint")?;
-    let last: i64 = row.try_get("last_seq")?;
-    let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("command cursor"))?;
-    let stored: Option<String> = row.try_get("result")?;
-    let result = stored
-        .map(|text| serde_json::from_str(&text).map_err(|_| corrupt("command result")))
-        .transpose()?;
-    Ok(CommandRecord {
-        fingerprint,
-        last_seq,
-        result,
-    })
-}
-
-fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
-    text.map(|text| text.parse().map_err(|_| corrupt("id is not a UUID")))
-        .transpose()
-}
-
-fn required_id(text: String) -> Result<Id, StoreError> {
-    text.parse().map_err(|_| corrupt("id is not a UUID"))
-}
-
-fn corrupt(reason: impl Into<String>) -> StoreError {
-    StoreError::Corrupt(reason.into())
-}
-
-impl PostgresStore {
-    async fn record_usage_inner(
-        &self,
-        row: crate::billing::UsageRecordRow,
-    ) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        let q = space_raw_query(
-            self.space_id,
-            "INSERT INTO usage_records (\
-             space_id, id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
-             bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, provider_name, \
-             model_name, uncached_input, cache_read, cache_write, output, reasoning, \
-             cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced\
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) \
-             ON CONFLICT(space_id, idempotency_key) DO NOTHING",
-        )
-        .bind(self.space_id.as_uuid())
-        .bind(row.id.to_string())
-        .bind(&row.idempotency_key)
-        .bind(row.created_at)
-        .bind(&row.month_key)
-        .bind(&row.day_key)
-        .bind(row.acting_user_id.to_string())
-        .bind(row.bot_id.map(|id| id.to_string()))
-        .bind(row.bot_name.as_deref())
-        .bind(row.run_id.map(|id| id.to_string()))
-        .bind(row.call_kind.as_str())
-        .bind(row.provider_scope.as_str())
-        .bind(row.provider_id.to_string())
-        .bind(&row.provider_name)
-        .bind(&row.model_name)
-        .bind(i64::try_from(row.usage.uncached_input).unwrap_or(i64::MAX))
-        .bind(i64::try_from(row.usage.cache_read).unwrap_or(i64::MAX))
-        .bind(i64::try_from(row.usage.cache_write).unwrap_or(i64::MAX))
-        .bind(i64::try_from(row.usage.output).unwrap_or(i64::MAX))
-        .bind(i64::try_from(row.usage.reasoning).unwrap_or(i64::MAX))
-        .bind(i64::try_from(row.cost_micro_usd).unwrap_or(i64::MAX))
-        .bind(i64::try_from(row.cache_savings_micro_usd).unwrap_or(i64::MAX))
-        .bind(row.pricing_status.as_str())
-        .bind(i32::from(row.deployment_synced));
-        q.execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn usage_records_inner(
-        &self,
-        acting_user: Option<Id>,
-        since_micros: Option<i64>,
-        exclude_personal: bool,
-    ) -> Result<Vec<crate::billing::UsageRecordRow>, StoreError> {
-        let mut sql = String::from(
-            "SELECT id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
-             bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, provider_name, \
-             model_name, uncached_input, cache_read, cache_write, output, reasoning, \
-             cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced \
-             FROM usage_records WHERE space_id = $1",
-        );
-        let mut idx = 2usize;
-        if acting_user.is_some() {
-            sql.push_str(&format!(" AND acting_user_id = ${idx}"));
-            idx += 1;
-        }
-        if since_micros.is_some() {
-            sql.push_str(&format!(" AND created_at >= ${idx}"));
-        }
-        if exclude_personal {
-            sql.push_str(" AND provider_scope IN ('space', 'deployment')");
-        }
-        sql.push_str(" ORDER BY created_at ASC, id ASC");
-        let mut query = space_raw_query(self.space_id, &sql).bind(self.space_id.as_uuid());
-        if let Some(user) = acting_user {
-            query = query.bind(user.to_string());
-        }
-        if let Some(since) = since_micros {
-            query = query.bind(since);
-        }
-        let rows = query.fetch_all(&self.pool).await?;
-        rows.into_iter().map(|row| decode_usage_row(&row)).collect()
-    }
-
-    async fn member_month_space_spend_inner(
-        &self,
-        user: Id,
-        month_key: String,
-    ) -> Result<u64, StoreError> {
-        let total: i64 = space_raw_query_scalar(
-            self.space_id,
-            "SELECT \
-                 COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records \
-                     WHERE space_id = $1 AND month_key = $2 AND acting_user_id = $3 \
-                     AND provider_scope IN ('space', 'deployment')), 0)::BIGINT \
-               + COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records \
-                     WHERE space_id = $1 AND month_key = $2 AND owner_user_id = $3), 0)::BIGINT",
-        )
-        .bind(self.space_id.as_uuid())
-        .bind(month_key)
-        .bind(user.to_string())
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(u64::try_from(total.max(0)).unwrap_or(0))
-    }
-
-    async fn all_members_month_space_spend_inner(
-        &self,
-        month_key: String,
-    ) -> Result<HashMap<Id, u64>, StoreError> {
-        let mut totals = HashMap::new();
-        let rows = space_raw_query(
-            self.space_id,
-            "SELECT acting_user_id, COALESCE(SUM(cost_micro_usd), 0)::BIGINT AS total \
-             FROM usage_records \
-             WHERE space_id = $1 AND month_key = $2 AND provider_scope IN ('space', 'deployment') \
-             GROUP BY acting_user_id",
-        )
-        .bind(self.space_id.as_uuid())
-        .bind(&month_key)
-        .fetch_all(&self.pool)
-        .await?;
-        for row in rows {
-            let user_text: String = row.try_get("acting_user_id")?;
-            let user = user_text
-                .parse::<Id>()
-                .map_err(|_| corrupt("usage acting_user_id"))?;
-            let total: i64 = row.try_get("total")?;
-            totals.insert(user, u64::try_from(total.max(0)).unwrap_or(0));
-        }
-        let compute_rows = space_raw_query(
-            self.space_id,
-            "SELECT owner_user_id, COALESCE(SUM(cost_micro_usd), 0)::BIGINT AS total \
-             FROM compute_usage_records \
-             WHERE space_id = $1 AND month_key = $2 \
-             GROUP BY owner_user_id",
-        )
-        .bind(self.space_id.as_uuid())
-        .bind(&month_key)
-        .fetch_all(&self.pool)
-        .await?;
-        for row in compute_rows {
-            let user_text: String = row.try_get("owner_user_id")?;
-            let user = user_text
-                .parse::<Id>()
-                .map_err(|_| corrupt("compute usage owner_user_id"))?;
-            let total: i64 = row.try_get("total")?;
-            let total = u64::try_from(total.max(0)).unwrap_or(0);
-            let entry = totals.entry(user).or_default();
-            *entry = entry.saturating_add(total);
-        }
-        Ok(totals)
-    }
-
-    async fn run_costs_inner(
-        &self,
-        runs: Vec<Id>,
-    ) -> Result<HashMap<Id, crate::billing::RunCostTotals>, StoreError> {
-        let mut totals = HashMap::new();
-        for batch in runs.chunks(500) {
-            let placeholders = (0..batch.len())
-                .map(|i| format!("${}", i + 2))
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut query = space_raw_query(
-                self.space_id,
-                &format!(
-                    "SELECT run_id, COALESCE(SUM(cost_micro_usd), 0)::BIGINT AS cost, \
-                     COALESCE(SUM(cache_savings_micro_usd), 0)::BIGINT AS savings, \
-                     SUM(CASE WHEN pricing_status = 'unpriced' THEN 1 ELSE 0 END)::BIGINT AS unpriced, \
-                     MIN(provider_scope) AS scope \
-                     FROM usage_records WHERE space_id = $1 AND run_id IN ({placeholders}) GROUP BY run_id"
-                ),
-            )
-            .bind(self.space_id.as_uuid());
-            for run in batch {
-                query = query.bind(run.to_string());
-            }
-            for row in query.fetch_all(&self.pool).await? {
-                let run_text: String = row.try_get("run_id")?;
-                let run = run_text
-                    .parse::<Id>()
-                    .map_err(|_| corrupt("usage run_id"))?;
-                let cost: i64 = row.try_get("cost")?;
-                let savings: i64 = row.try_get("savings")?;
-                let unpriced: i64 = row.try_get("unpriced")?;
-                let scope_text: Option<String> = row.try_get("scope")?;
-                totals.insert(
-                    run,
-                    crate::billing::RunCostTotals {
-                        cost_micro_usd: u64::try_from(cost.max(0)).unwrap_or(0),
-                        cache_savings_micro_usd: u64::try_from(savings.max(0)).unwrap_or(0),
-                        unpriced_calls: u64::try_from(unpriced.max(0)).unwrap_or(0),
-                        provider_scope: scope_text
-                            .as_deref()
-                            .and_then(neha::usage::ProviderScope::parse),
-                    },
-                );
-            }
-        }
-        Ok(totals)
-    }
-
-    async fn quota_policy_inner(&self) -> Result<crate::billing::StoredQuotaPolicy, StoreError> {
-        let row = space_raw_query(
-            self.space_id,
-            "SELECT default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by \
-             FROM space_quota_policy WHERE space_id = $1 AND policy_key = 'default'",
-        )
-        .bind(self.space_id.as_uuid())
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(crate::billing::StoredQuotaPolicy::default());
-        };
-        let limit: Option<i64> = row.try_get("default_monthly_limit_micro_usd")?;
-        let dep_model: Option<String> = row.try_get("default_deployment_model")?;
-        let updated_at: i64 = row.try_get("updated_at")?;
-        let updated_by: Option<String> = row.try_get("updated_by")?;
-        Ok(crate::billing::StoredQuotaPolicy {
-            default_monthly_limit_micro_usd: limit.and_then(|v| u64::try_from(v).ok()),
-            default_deployment_model: dep_model
-                .map(|s| s.parse::<Id>())
-                .transpose()
-                .map_err(|_| corrupt("quota default_deployment_model"))?,
-            updated_at,
-            updated_by: updated_by
-                .map(|s| s.parse::<Id>())
-                .transpose()
-                .map_err(|_| corrupt("quota updated_by"))?,
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    async fn set_quota_policy_inner(
-        &self,
-        policy: crate::billing::StoredQuotaPolicy,
-    ) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        space_raw_query(
-            self.space_id,
-            "INSERT INTO space_quota_policy (\
-             space_id, policy_key, default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by\
-             ) VALUES ($1, 'default', $2, $3, $4, $5) \
-             ON CONFLICT(space_id, policy_key) DO UPDATE SET \
-             default_monthly_limit_micro_usd = EXCLUDED.default_monthly_limit_micro_usd, \
-             default_deployment_model = EXCLUDED.default_deployment_model, \
-             updated_at = EXCLUDED.updated_at, \
-             updated_by = EXCLUDED.updated_by",
-        )
-        .bind(self.space_id.as_uuid())
-        .bind(
-            policy
-                .default_monthly_limit_micro_usd
-                .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-        )
-        .bind(policy.default_deployment_model.map(|id| id.to_string()))
-        .bind(policy.updated_at)
-        .bind(policy.updated_by.map(|id| id.to_string()))
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn set_quota_policy_with_command_inner(
-        &self,
-        write: QuotaPolicyWrite,
-        command: Id,
-        fingerprint: String,
-        result: serde_json::Value,
-    ) -> Result<Option<CommandRecord>, StoreError> {
-        #[cfg(feature = "test-support")]
-        let refuse_before_commit =
-            if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
-                refused
-                    .iter()
-                    .position(|prefix| fingerprint.starts_with(prefix.as_str()))
-                    .map(|index| refused.remove(index))
-                    .is_some()
-            } else {
-                false
-            };
-        #[cfg(not(feature = "test-support"))]
-        let refuse_before_commit = false;
-
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        if let Some(record) = read_command(&mut tx, self.space_id, command).await? {
-            if record.fingerprint != fingerprint {
-                return Err(StoreError::IdempotencyConflict(command));
-            }
-            tx.commit().await?;
-            return Ok(Some(record));
-        }
-        apply_postgres_quota_policy_write(&mut tx, self.space_id, write).await?;
-        let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
-        space_query(
-            self.space_id,
-            "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
-             VALUES (?, ?, 0, 0, ?)",
-        )
-        .bind(command.to_string())
-        .bind(fingerprint)
-        .bind(stored)
-        .execute(&mut *tx)
-        .await?;
-        if refuse_before_commit {
-            return Err(StoreError::Corrupt(
-                "a test refused this append before commit".to_owned(),
-            ));
-        }
-        tx.commit().await?;
-        Ok(None)
-    }
-
-    async fn member_quotas_inner(
-        &self,
-    ) -> Result<Vec<crate::billing::StoredMemberQuota>, StoreError> {
-        let rows = space_raw_query(
-            self.space_id,
-            "SELECT user_id, mode, monthly_limit_micro_usd, updated_at, updated_by \
-             FROM space_member_quotas WHERE space_id = $1 ORDER BY user_id ASC",
-        )
-        .bind(self.space_id.as_uuid())
-        .fetch_all(&self.pool)
-        .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let user_text: String = row.try_get("user_id")?;
-            let mode_text: String = row.try_get("mode")?;
-            let limit: Option<i64> = row.try_get("monthly_limit_micro_usd")?;
-            let updated_at: i64 = row.try_get("updated_at")?;
-            let updated_by_text: String = row.try_get("updated_by")?;
-            let mode = match mode_text.as_str() {
-                "unlimited" => neha::surface::MemberQuotaMode::Unlimited,
-                "custom" => neha::surface::MemberQuotaMode::Custom,
-                _ => neha::surface::MemberQuotaMode::Default,
-            };
-            out.push(crate::billing::StoredMemberQuota {
-                user_id: user_text
-                    .parse::<Id>()
-                    .map_err(|_| corrupt("member quota user_id"))?,
-                mode,
-                monthly_limit_micro_usd: limit.and_then(|v| u64::try_from(v).ok()),
-                updated_at,
-                updated_by: updated_by_text
-                    .parse::<Id>()
-                    .map_err(|_| corrupt("member quota updated_by"))?,
-            });
-        }
-        Ok(out)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    async fn set_member_quota_inner(
-        &self,
-        quota: crate::billing::StoredMemberQuota,
-    ) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        apply_postgres_member_quota_write(&mut tx, self.space_id, MemberQuotaWrite::Upsert(quota))
-            .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    async fn delete_member_quota_inner(&self, user: Id) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        apply_postgres_member_quota_write(
-            &mut tx,
-            self.space_id,
-            MemberQuotaWrite::Delete { user },
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn set_member_quota_with_command_inner(
-        &self,
-        write: MemberQuotaWrite,
-        command: Id,
-        fingerprint: String,
-        result: serde_json::Value,
-    ) -> Result<Option<CommandRecord>, StoreError> {
-        #[cfg(feature = "test-support")]
-        let refuse_before_commit =
-            if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
-                refused
-                    .iter()
-                    .position(|prefix| fingerprint.starts_with(prefix.as_str()))
-                    .map(|index| refused.remove(index))
-                    .is_some()
-            } else {
-                false
-            };
-        #[cfg(not(feature = "test-support"))]
-        let refuse_before_commit = false;
-
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        if let Some(record) = read_command(&mut tx, self.space_id, command).await? {
-            if record.fingerprint != fingerprint {
-                return Err(StoreError::IdempotencyConflict(command));
-            }
-            tx.commit().await?;
-            return Ok(Some(record));
-        }
-        apply_postgres_member_quota_write(&mut tx, self.space_id, write).await?;
-        let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
-        space_query(
-            self.space_id,
-            "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
-             VALUES (?, ?, 0, 0, ?)",
-        )
-        .bind(command.to_string())
-        .bind(fingerprint)
-        .bind(stored)
-        .execute(&mut *tx)
-        .await?;
-        if refuse_before_commit {
-            return Err(StoreError::Corrupt(
-                "a test refused this append before commit".to_owned(),
-            ));
-        }
-        tx.commit().await?;
-        Ok(None)
-    }
-
-    async fn unsynced_deployment_usage_inner(
-        &self,
-    ) -> Result<Vec<crate::billing::UsageRecordRow>, StoreError> {
-        let rows = space_raw_query(
-            self.space_id,
-            "SELECT id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
-             bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, provider_name, \
-             model_name, uncached_input, cache_read, cache_write, output, reasoning, \
-             cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced \
-             FROM usage_records WHERE space_id = $1 AND provider_scope = 'deployment' AND deployment_synced = 0 \
-             ORDER BY created_at ASC",
-        )
-        .bind(self.space_id.as_uuid())
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter().map(|row| decode_usage_row(&row)).collect()
-    }
-
-    async fn unsynced_deployment_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
-        let total: i64 = space_raw_query_scalar(
-            self.space_id,
-            "SELECT \
-                 COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records \
-                     WHERE space_id = $1 AND provider_scope = 'deployment' AND deployment_synced = 0), 0)::BIGINT \
-               + COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records \
-                     WHERE space_id = $1 AND billing_scope = 'deployment' AND deployment_synced = 0), 0)::BIGINT",
-        )
-        .bind(self.space_id.as_uuid())
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(u64::try_from(total.max(0)).unwrap_or(0))
-    }
-
-    async fn unsynced_deployment_pending_inner(&self) -> Result<bool, StoreError> {
-        let pending: bool = space_raw_query_scalar(
-            self.space_id,
-            "SELECT \
-                 EXISTS(SELECT 1 FROM usage_records \
-                     WHERE space_id = $1 AND provider_scope = 'deployment' AND deployment_synced = 0) \
-               OR EXISTS(SELECT 1 FROM compute_usage_records \
-                     WHERE space_id = $1 AND billing_scope = 'deployment' AND deployment_synced = 0)",
-        )
-        .bind(self.space_id.as_uuid())
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(pending)
-    }
-
-    async fn mark_deployment_usage_synced_inner(&self, id: Id) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        space_raw_query(
-            self.space_id,
-            "UPDATE usage_records SET deployment_synced = 1 WHERE space_id = $1 AND id = $2",
-        )
-        .bind(self.space_id.as_uuid())
-        .bind(id.to_string())
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn record_compute_usage_inner(
-        &self,
-        row: crate::billing::ComputeUsageRecordRow,
-    ) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        space_raw_query(
-            self.space_id,
-            "INSERT INTO compute_usage_records (\
-             space_id, id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
-             computer_id, computer_name, is_default, session_id, slice_index, \
-             duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
-             deployment_synced\
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
-             ON CONFLICT(space_id, idempotency_key) DO NOTHING",
-        )
-        .bind(self.space_id.as_uuid())
-        .bind(row.id.to_string())
-        .bind(&row.idempotency_key)
-        .bind(row.created_at)
-        .bind(&row.month_key)
-        .bind(&row.day_key)
-        .bind(row.owner_user_id.to_string())
-        .bind(row.computer_id.to_string())
-        .bind(&row.computer_name)
-        .bind(i32::from(row.is_default))
-        .bind(&row.session_id)
-        .bind(i64::try_from(row.slice_index).unwrap_or(i64::MAX))
-        .bind(i64::try_from(row.duration_seconds).unwrap_or(i64::MAX))
-        .bind(row.billing_scope.as_str())
-        .bind(i64::try_from(row.rate_micro_usd_per_hour).unwrap_or(i64::MAX))
-        .bind(i64::try_from(row.cost_micro_usd).unwrap_or(i64::MAX))
-        .bind(i32::from(row.deployment_synced))
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn compute_usage_records_inner(
-        &self,
-        since: Option<i64>,
-        owner: Option<Id>,
-    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
-        let mut sql = String::from(
-            "SELECT id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
-             computer_id, computer_name, is_default, session_id, slice_index, \
-             duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
-             deployment_synced FROM compute_usage_records WHERE space_id = $1",
-        );
-        let mut idx = 2usize;
-        if since.is_some() {
-            sql.push_str(&format!(" AND created_at >= ${idx}"));
-            idx += 1;
-        }
-        if owner.is_some() {
-            sql.push_str(&format!(" AND owner_user_id = ${idx}"));
-        }
-        sql.push_str(" ORDER BY created_at ASC, id ASC");
-        let mut query = space_raw_query(self.space_id, &sql).bind(self.space_id.as_uuid());
-        if let Some(since) = since {
-            query = query.bind(since);
-        }
-        if let Some(owner) = owner {
-            query = query.bind(owner.to_string());
-        }
-        let rows = query.fetch_all(&self.pool).await?;
-        rows.into_iter()
-            .map(|row| decode_postgres_compute_usage_row(&row))
-            .collect()
-    }
-
-    async fn unsynced_compute_usage_inner(
-        &self,
-    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
-        let rows = space_raw_query(
-            self.space_id,
-            "SELECT id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
-             computer_id, computer_name, is_default, session_id, slice_index, \
-             duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
-             deployment_synced FROM compute_usage_records \
-             WHERE space_id = $1 AND billing_scope = 'deployment' AND deployment_synced = 0 \
-             ORDER BY created_at ASC",
-        )
-        .bind(self.space_id.as_uuid())
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter()
-            .map(|row| decode_postgres_compute_usage_row(&row))
-            .collect()
-    }
-
-    async fn mark_compute_usage_synced_inner(&self, id: Id) -> Result<(), StoreError> {
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        let (mut tx, _) = self.begin_write().await?;
-        space_raw_query(
-            self.space_id,
-            "UPDATE compute_usage_records SET deployment_synced = 1 WHERE space_id = $1 AND id = $2",
-        )
-        .bind(self.space_id.as_uuid())
-        .bind(id.to_string())
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-}
-
-async fn apply_postgres_quota_policy_write(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    space_id: Id,
-    write: QuotaPolicyWrite,
-) -> Result<(), StoreError> {
-    match write {
-        QuotaPolicyWrite::ClearDefaultDeploymentModel {
-            updated_at,
-            updated_by,
-        } => {
-            space_raw_query(
-                space_id,
-                "UPDATE space_quota_policy \
-                 SET default_deployment_model = NULL, updated_at = $2, updated_by = $3 \
-                 WHERE space_id = $1 AND policy_key = 'default' AND default_deployment_model IS NOT NULL",
-            )
-            .bind(space_id.as_uuid())
-            .bind(updated_at)
-            .bind(updated_by.map(|id| id.to_string()))
-            .execute(&mut **tx)
-            .await?;
-        }
-        QuotaPolicyWrite::SetDefaultDeploymentModel {
-            model,
-            updated_at,
-            updated_by,
-        } => {
-            space_raw_query(
-                space_id,
-                "INSERT INTO space_quota_policy (\
-                 space_id, policy_key, default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by\
-                 ) VALUES ($1, 'default', NULL, $2, $3, $4) \
-                 ON CONFLICT(space_id, policy_key) DO UPDATE SET \
-                 default_deployment_model = EXCLUDED.default_deployment_model, \
-                 updated_at = EXCLUDED.updated_at, \
-                 updated_by = EXCLUDED.updated_by",
-            )
-            .bind(space_id.as_uuid())
-            .bind(model.to_string())
-            .bind(updated_at)
-            .bind(updated_by.map(|id| id.to_string()))
-            .execute(&mut **tx)
-            .await?;
-        }
-        QuotaPolicyWrite::SetDefaultMonthlyLimit {
-            monthly_limit_micro_usd,
-            updated_at,
-            updated_by,
-        } => {
-            space_raw_query(
-                space_id,
-                "INSERT INTO space_quota_policy (\
-                 space_id, policy_key, default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by\
-                 ) VALUES ($1, 'default', $2, NULL, $3, $4) \
-                 ON CONFLICT(space_id, policy_key) DO UPDATE SET \
-                 default_monthly_limit_micro_usd = EXCLUDED.default_monthly_limit_micro_usd, \
-                 updated_at = EXCLUDED.updated_at, \
-                 updated_by = EXCLUDED.updated_by",
-            )
-            .bind(space_id.as_uuid())
-            .bind(monthly_limit_micro_usd.map(|v| i64::try_from(v).unwrap_or(i64::MAX)))
-            .bind(updated_at)
-            .bind(updated_by.map(|id| id.to_string()))
-            .execute(&mut **tx)
-            .await?;
-        }
-    }
-    Ok(())
-}
-
-async fn apply_postgres_member_quota_write(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    space_id: Id,
-    write: MemberQuotaWrite,
-) -> Result<(), StoreError> {
-    match write {
-        MemberQuotaWrite::Upsert(quota) => {
-            let mode_str = match quota.mode {
-                neha::surface::MemberQuotaMode::Default => "default",
-                neha::surface::MemberQuotaMode::Unlimited => "unlimited",
-                neha::surface::MemberQuotaMode::Custom => "custom",
-            };
-            space_raw_query(
-                space_id,
-                "INSERT INTO space_member_quotas (\
-                 space_id, user_id, mode, monthly_limit_micro_usd, updated_at, updated_by\
-                 ) VALUES ($1, $2, $3, $4, $5, $6) \
-                 ON CONFLICT(space_id, user_id) DO UPDATE SET \
-                 mode = EXCLUDED.mode, \
-                 monthly_limit_micro_usd = EXCLUDED.monthly_limit_micro_usd, \
-                 updated_at = EXCLUDED.updated_at, \
-                 updated_by = EXCLUDED.updated_by",
-            )
-            .bind(space_id.as_uuid())
-            .bind(quota.user_id.to_string())
-            .bind(mode_str)
-            .bind(
-                quota
-                    .monthly_limit_micro_usd
-                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-            )
-            .bind(quota.updated_at)
-            .bind(quota.updated_by.to_string())
-            .execute(&mut **tx)
-            .await?;
-        }
-        MemberQuotaWrite::Delete { user } => {
-            space_raw_query(
-                space_id,
-                "DELETE FROM space_member_quotas WHERE space_id = $1 AND user_id = $2",
-            )
-            .bind(space_id.as_uuid())
-            .bind(user.to_string())
-            .execute(&mut **tx)
-            .await?;
-        }
-    }
-    Ok(())
 }
 
 impl RecordBackend for PostgresStore {
@@ -6566,31 +672,58 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.put_secret(name, ciphertext))
     }
+
     fn replace_secret<'a>(
         &'a self,
         name: &'a str,
         expected: &'a [u8],
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
-        Box::pin(self.replace_secret(name, expected, ciphertext))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let replaced = aux::replace_secret(&mut tx.exec(), name, expected, &ciphertext).await?;
+            tx.commit().await?;
+            Ok(replaced)
+        })
     }
 
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
-        Box::pin(self.secret(name))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::secret(&mut tx.exec(), name).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
 
     fn secrets_for<'a>(
         &'a self,
         names: &'a [String],
     ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>> {
-        Box::pin(self.secrets_for(names))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::secrets_for(&mut tx.exec(), names).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
 
     fn master_key<'a>(
         &'a self,
         space_scope: &'a str,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
-        Box::pin(self.master_key(space_scope))
+        Box::pin(async move {
+            if space_scope != self.space_scope() {
+                return Err(corrupt(
+                    "the master-key scope does not belong to this Space",
+                ));
+            }
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::master_key(&mut tx.exec(), space_scope).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
 
     fn get_or_create_master_key(
@@ -6598,15 +731,37 @@ impl RecordBackend for PostgresStore {
         space_scope: String,
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>> {
-        Box::pin(self.get_or_create_master_key(space_scope, ciphertext))
+        Box::pin(async move {
+            if space_scope != self.space_scope() {
+                return Err(corrupt(
+                    "the master-key scope does not belong to this Space",
+                ));
+            }
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let value =
+                aux::get_or_create_master_key(&mut tx.exec(), &space_scope, &ciphertext).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
 
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(self.has_encrypted_rows())
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::has_encrypted_rows(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
 
     fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(self.legacy_import_done())
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::legacy_import_done(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
 
     fn get_or_create_secret(
@@ -6614,33 +769,458 @@ impl RecordBackend for PostgresStore {
         name: String,
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>> {
-        Box::pin(self.get_or_create_secret(name, ciphertext))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let value = aux::get_or_create_secret(&mut tx.exec(), &name, &ciphertext).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.delete_secret(name))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            aux::delete_secret(&mut tx.exec(), &name).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
 
     #[cfg(any(test, feature = "test-support"))]
     fn delete_secrets(&self, prefix: String) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.delete_secrets(prefix))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            aux::delete_secrets(&mut tx.exec(), &prefix).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn channel_connections(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelConnection>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = channel::channel_connections(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
+    fn channel_connection(
+        &self,
+        id: Id,
+    ) -> BoxFuture<'_, Result<Option<StoredChannelConnection>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let row = channel::channel_connection(&mut tx.exec(), id).await?;
+            tx.commit().await?;
+            Ok(row)
+        })
+    }
+
+    fn save_channel_connection(
+        &self,
+        connection: StoredChannelConnection,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            channel::save_channel_connection(&mut tx.exec(), &connection).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_channel_connection(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            channel::delete_channel_connection(&mut tx.exec(), id).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn claim_channel_connection<'a>(
+        &'a self,
+        id: Id,
+        pod_id: &'a str,
+        lease_us: i64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            let claimed =
+                channel::claim_channel_connection(&mut tx.exec(), id, pod_id, lease_us).await?;
+            tx.commit().await?;
+            Ok(claimed)
+        })
+    }
+
+    fn update_channel_cursor(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: String,
+        cursor: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            let updated =
+                channel::update_channel_cursor(&mut tx.exec(), id, generation, &pod_id, &cursor)
+                    .await?;
+            tx.commit().await?;
+            Ok(updated)
+        })
+    }
+
+    fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            let resumed =
+                channel::resume_channel_inbound(&mut tx.exec(), id, generation, now).await?;
+            tx.commit().await?;
+            Ok(resumed)
+        })
+    }
+
+    fn update_channel_status(
+        &self,
+        id: Id,
+        generation: i64,
+        status: String,
+        last_error: Option<String>,
+        paused_until: Option<i64>,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            let updated = channel::update_channel_status(
+                &mut tx.exec(),
+                id,
+                generation,
+                &status,
+                last_error.as_deref(),
+                paused_until,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(updated)
+        })
+    }
+
+    fn update_channel_target(
+        &self,
+        id: Id,
+        target: Option<Id>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            channel::update_channel_target(&mut tx.exec(), id, target).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn update_channel_sync_mode(
+        &self,
+        id: Id,
+        mode: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            channel::update_channel_sync_mode(&mut tx.exec(), id, &mode).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn record_channel_inbound(
+        &self,
+        id: Id,
+        context_token: String,
+        last_inbound_at: i64,
+        updated_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            channel::record_channel_inbound(
+                &mut tx.exec(),
+                id,
+                &context_token,
+                last_inbound_at,
+                updated_at,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn channel_inbound_seen(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let seen =
+                channel::channel_inbound_seen(&mut tx.exec(), connection, &message_id).await?;
+            tx.commit().await?;
+            Ok(seen)
+        })
+    }
+
+    fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            channel::save_channel_connection_with_secret(
+                &mut tx.exec(),
+                &row,
+                &secret_name,
+                &sealed,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            channel::delete_channel_connection_with_secret(&mut tx.exec(), id, &secret_name)
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let disabled =
+                channel::disable_channel_connection_with_secret(&mut tx.exec(), id, &secret_name)
+                    .await?;
+            tx.commit().await?;
+            Ok(disabled)
+        })
+    }
+
+    fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let tag = channel::channel_approval_tag(&mut tx.exec(), connection, approval).await?;
+            tx.commit().await?;
+            Ok(tag)
+        })
+    }
+
+    fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            channel::record_channel_approval_tag(
+                &mut tx.exec(),
+                connection,
+                approval,
+                &tag,
+                created_at,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let approval =
+                channel::channel_approval_for_tag(&mut tx.exec(), connection, &tag).await?;
+            tx.commit().await?;
+            Ok(approval)
+        })
+    }
+
+    fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            let claimed =
+                channel::begin_channel_inbound(&mut tx.exec(), connection, &message_id, created_at)
+                    .await?;
+            tx.commit().await?;
+            Ok(claimed)
+        })
+    }
+
+    fn mark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        action: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            channel::mark_channel_inbound(
+                &mut tx.exec(),
+                connection,
+                &message_id,
+                &action,
+                created_at,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            channel::unmark_channel_inbound(&mut tx.exec(), connection, &message_id).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            channel::delete_channel_inbound(&mut tx.exec(), connection).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let origin = channel::channel_run_origin(&mut tx.exec(), run).await?;
+            tx.commit().await?;
+            Ok(origin)
+        })
+    }
+
+    fn record_channel_run_origin(
+        &self,
+        run: Id,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            channel::record_channel_run_origin(&mut tx.exec(), run, connection).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_channel_run_origins(&self, connection: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let deleted = channel::delete_channel_run_origins(&mut tx.exec(), connection).await?;
+            tx.commit().await?;
+            Ok(deleted)
+        })
+    }
+
+    fn disable_channel_connections_for_user(
+        &self,
+        user: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let disabled =
+                channel::disable_channel_connections_for_user(&mut tx.exec(), user).await?;
+            tx.commit().await?;
+            Ok(disabled)
+        })
     }
 
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>> {
-        Box::pin(self.push_subscriptions())
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = aux::push_subscriptions(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
     }
 
     fn save_push_subscriptions(
         &self,
         subscriptions: Vec<StoredPushSubscription>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.save_push_subscriptions(subscriptions))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            #[cfg(feature = "test-support")]
+            let refuse_before_commit = self.refused_push_saves.swap(0, Ordering::SeqCst) != 0;
+            #[cfg(not(feature = "test-support"))]
+            let refuse_before_commit = false;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            aux::save_push_subscriptions(&mut tx.exec(), &subscriptions).await?;
+            if refuse_before_commit {
+                return Err(StoreError::Corrupt(
+                    "a test refused this Push subscription save before commit".to_owned(),
+                ));
+            }
+            tx.commit().await?;
+            Ok(())
+        })
     }
 
     #[cfg(all(test, feature = "test-support"))]
     fn fail_next_push_subscription_save_for_test(&self) {
-        self.fail_next_push_subscription_save_for_test()
+        self.refused_push_saves.fetch_add(1, Ordering::SeqCst);
     }
 
     fn import_legacy_state(
@@ -6648,16 +1228,25 @@ impl RecordBackend for PostgresStore {
         secrets: Vec<StoredSecret>,
         subscriptions: Vec<StoredPushSubscription>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.import_legacy_state(secrets, subscriptions))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            aux::import_legacy_state(&mut tx.exec(), &secrets, &subscriptions).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
 
     #[cfg(feature = "test-support")]
     fn refuse_next_append_matching_for_test(&self, prefix: String) {
-        self.refuse_next_append_matching_for_test(prefix)
+        self.refused_appends
+            .lock()
+            .expect("refused append list")
+            .push(prefix);
     }
 
     fn append(&self, request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>> {
-        Box::pin(self.append(request))
+        Box::pin(async move { Ok(self.append_inner(request, None).await?.result) })
     }
 
     fn append_planned(
@@ -6665,35 +1254,69 @@ impl RecordBackend for PostgresStore {
         request: AppendRequest,
         planner: AppendPlanner,
     ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>> {
-        Box::pin(self.append_planned(request, planner))
+        Box::pin(self.append_inner(request, Some(planner)))
     }
 
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>> {
-        Box::pin(self.last_seq())
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let seq = aux::read_last_seq(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(seq)
+        })
     }
+
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
-        Box::pin(self.projection_metadata())
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
+            let metadata = projection_metadata::read_projection_metadata(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(metadata)
+        })
     }
+
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        Box::pin(self.rebuild_projections())
+        Box::pin(self.rebuild_projections_inner())
     }
 
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>> {
-        Box::pin(self.replay(projection))
+        Box::pin(async move {
+            let mut cursor = Seq::ZERO;
+            loop {
+                let page = read_events(&self.pool, self.space_id, cursor, PAGE_SIZE).await?;
+                for event in &page.events {
+                    projection.apply(event).map_err(StoreError::Corrupt)?;
+                }
+                if page.next <= cursor {
+                    return Ok(cursor);
+                }
+                cursor = page.next;
+            }
+        })
     }
 
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
-        Box::pin(self.command(command))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let record = aux::command(&mut tx.exec(), command).await?;
+            tx.commit().await?;
+            Ok(record)
+        })
     }
 
     fn vault_values_for<'a>(
         &'a self,
         entries: &'a [Id],
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredVaultValue>, StoreError>> {
-        Box::pin(self.vault_values_for(entries))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let values = aux::vault_values_for(&mut tx.exec(), entries).await?;
+            tx.commit().await?;
+            Ok(values)
+        })
     }
 
     fn record_command_result(
@@ -6702,7 +1325,13 @@ impl RecordBackend for PostgresStore {
         fingerprint: String,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.record_command_result(command, fingerprint, result))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            aux::record_command_result(&mut tx.exec(), command, &fingerprint, &result).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
 
     fn continuation(
@@ -6710,21 +1339,38 @@ impl RecordBackend for PostgresStore {
         run: Id,
         step: u32,
     ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
-        Box::pin(self.continuation(run, step))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::continuation(&mut tx.exec(), run, step).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
+
     fn reasoning(
         &self,
         run: Id,
         step: u32,
     ) -> BoxFuture<'_, Result<Option<StoredReasoning>, StoreError>> {
-        Box::pin(self.reasoning(run, step))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::reasoning(&mut tx.exec(), run, step).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
+
     fn reasoning_summaries<'a>(
         &'a self,
         run: Id,
         steps: &'a [u32],
     ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>> {
-        Box::pin(self.reasoning_summaries(run, steps))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::reasoning_summaries(&mut tx.exec(), run, steps).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
 
     fn reasoning_texts<'a>(
@@ -6732,57 +1378,109 @@ impl RecordBackend for PostgresStore {
         run: Id,
         steps: &'a [u32],
     ) -> BoxFuture<'a, Result<HashMap<u32, String>, StoreError>> {
-        Box::pin(self.reasoning_texts(run, steps))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::reasoning_texts(&mut tx.exec(), run, steps).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
+
     fn run_metadata<'a>(
         &'a self,
         runs: &'a [Id],
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>> {
-        Box::pin(self.run_metadata(runs))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let value = aux::run_metadata(&mut tx.exec(), runs).await?;
+            tx.commit().await?;
+            Ok(value)
+        })
     }
-    fn record_usage(
-        &self,
-        row: crate::billing::UsageRecordRow,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.record_usage_inner(row))
+
+    fn record_usage(&self, row: UsageRecordRow) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            billing::record_usage(&mut tx.exec(), &row).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
+
     fn usage_records(
         &self,
         acting_user: Option<Id>,
         since_micros: Option<i64>,
         exclude_personal: bool,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::UsageRecordRow>, StoreError>> {
-        Box::pin(self.usage_records_inner(acting_user, since_micros, exclude_personal))
+    ) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows =
+                billing::usage_records(&mut tx.exec(), acting_user, since_micros, exclude_personal)
+                    .await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
     }
+
     fn member_month_space_spend(
         &self,
         user: Id,
         month_key: String,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
-        Box::pin(self.member_month_space_spend_inner(user, month_key))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let spend = billing::member_month_space_spend(&mut tx.exec(), user, &month_key).await?;
+            tx.commit().await?;
+            Ok(spend)
+        })
     }
+
     fn all_members_month_space_spend(
         &self,
         month_key: String,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
-        Box::pin(self.all_members_month_space_spend_inner(month_key))
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let totals = billing::all_members_month_space_spend(&mut tx.exec(), &month_key).await?;
+            tx.commit().await?;
+            Ok(totals)
+        })
     }
+
     fn run_costs(
         &self,
         runs: Vec<Id>,
-    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::RunCostTotals>, StoreError>> {
-        Box::pin(self.run_costs_inner(runs))
+    ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let totals = billing::run_costs(&mut tx.exec(), &runs).await?;
+            tx.commit().await?;
+            Ok(totals)
+        })
     }
-    fn quota_policy(&self) -> BoxFuture<'_, Result<crate::billing::StoredQuotaPolicy, StoreError>> {
-        Box::pin(self.quota_policy_inner())
+
+    fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let policy = billing::quota_policy(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(policy)
+        })
     }
+
     #[cfg(any(test, feature = "test-support"))]
-    fn set_quota_policy(
-        &self,
-        policy: crate::billing::StoredQuotaPolicy,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.set_quota_policy_inner(policy))
+    fn set_quota_policy(&self, policy: StoredQuotaPolicy) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            billing::set_quota_policy(&mut tx.exec(), &policy).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
+
     fn set_quota_policy_with_command(
         &self,
         write: QuotaPolicyWrite,
@@ -6790,24 +1488,63 @@ impl RecordBackend for PostgresStore {
         fingerprint: String,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
-        Box::pin(self.set_quota_policy_with_command_inner(write, command, fingerprint, result))
+        Box::pin(async move {
+            let refuse_before_commit = self.take_refuse_before_commit(&fingerprint);
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            if let Some(record) = billing::set_quota_policy_with_command(
+                &mut tx.exec(),
+                &write,
+                command,
+                &fingerprint,
+                &result,
+            )
+            .await?
+            {
+                tx.commit().await?;
+                return Ok(Some(record));
+            }
+            if refuse_before_commit {
+                return Err(StoreError::Corrupt(
+                    "a test refused this append before commit".to_owned(),
+                ));
+            }
+            tx.commit().await?;
+            Ok(None)
+        })
     }
-    fn member_quotas(
-        &self,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::StoredMemberQuota>, StoreError>> {
-        Box::pin(self.member_quotas_inner())
+
+    fn member_quotas(&self) -> BoxFuture<'_, Result<Vec<StoredMemberQuota>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = billing::member_quotas(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
     }
+
     #[cfg(any(test, feature = "test-support"))]
-    fn set_member_quota(
-        &self,
-        quota: crate::billing::StoredMemberQuota,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.set_member_quota_inner(quota))
+    fn set_member_quota(&self, quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            billing::set_member_quota(&mut tx.exec(), &quota).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
+
     #[cfg(any(test, feature = "test-support"))]
     fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.delete_member_quota_inner(user))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            billing::delete_member_quota(&mut tx.exec(), user).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
+
     fn set_member_quota_with_command(
         &self,
         write: MemberQuotaWrite,
@@ -6815,50 +1552,128 @@ impl RecordBackend for PostgresStore {
         fingerprint: String,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
-        Box::pin(self.set_member_quota_with_command_inner(write, command, fingerprint, result))
+        Box::pin(async move {
+            let refuse_before_commit = self.take_refuse_before_commit(&fingerprint);
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            if let Some(record) = billing::set_member_quota_with_command(
+                &mut tx.exec(),
+                &write,
+                command,
+                &fingerprint,
+                &result,
+            )
+            .await?
+            {
+                tx.commit().await?;
+                return Ok(Some(record));
+            }
+            if refuse_before_commit {
+                return Err(StoreError::Corrupt(
+                    "a test refused this append before commit".to_owned(),
+                ));
+            }
+            tx.commit().await?;
+            Ok(None)
+        })
     }
-    fn unsynced_deployment_usage(
-        &self,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::UsageRecordRow>, StoreError>> {
-        Box::pin(self.unsynced_deployment_usage_inner())
+
+    fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = billing::unsynced_deployment_usage(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
     }
-    fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
-        Box::pin(self.unsynced_deployment_spend_micro_usd_inner())
-    }
+
     fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(self.unsynced_deployment_pending_inner())
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let pending = billing::unsynced_deployment_pending(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(pending)
+        })
     }
+
+    fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let total = billing::unsynced_deployment_spend_micro_usd(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(total)
+        })
+    }
+
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.mark_deployment_usage_synced_inner(id))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            billing::mark_deployment_usage_synced(&mut tx.exec(), id).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
 
     fn record_compute_usage(
         &self,
-        row: crate::billing::ComputeUsageRecordRow,
+        row: ComputeUsageRecordRow,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.record_compute_usage_inner(row))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            billing::record_compute_usage(&mut tx.exec(), &row).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
+
     fn compute_usage_records(
         &self,
         since: Option<i64>,
         owner: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>> {
-        Box::pin(self.compute_usage_records_inner(since, owner))
+    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = billing::compute_usage_records(&mut tx.exec(), since, owner).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
     }
+
     fn unsynced_compute_usage(
         &self,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>> {
-        Box::pin(self.unsynced_compute_usage_inner())
+    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = billing::unsynced_compute_usage(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
     }
+
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.mark_compute_usage_synced_inner(id))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            billing::mark_compute_usage_synced(&mut tx.exec(), id).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
+
     fn claim_command(
         &self,
         command: Id,
         fingerprint: String,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
-        Box::pin(self.claim_command(command, fingerprint))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let existing = aux::claim_command(&mut tx.exec(), command, &fingerprint).await?;
+            tx.commit().await?;
+            Ok(existing)
+        })
     }
 
     fn settle_command(
@@ -6866,28 +1681,52 @@ impl RecordBackend for PostgresStore {
         command: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.settle_command(command, result))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            aux::settle_command(&mut tx.exec(), command, &result).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
 
     fn invalidate_restored_credentials(&self) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.invalidate_restored_credentials())
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            aux::invalidate_restored_credentials_in(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
 
     #[cfg(feature = "test-support")]
     fn refuse_next_append_before_commit_for_test(&self, prefix: String) {
-        self.refuse_next_append_before_commit_for_test(prefix)
+        self.refuse_next_append_before_commit_for_test(prefix);
     }
+
     #[cfg(feature = "test-support")]
     fn enforce_projection_marker_guard_for_test(&self) {
-        self.enforce_projection_marker_guard_for_test()
+        self.marker_guard_bypass.store(false, Ordering::SeqCst);
     }
 
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.set_min_reader_version(version))
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            aux::set_min_reader_version(&mut tx.exec(), version).await?;
+            tx.commit().await?;
+            Ok(())
+        })
     }
 
     fn record_bytes(&self) -> BoxFuture<'_, Result<Option<u64>, StoreError>> {
-        Box::pin(self.record_bytes())
+        Box::pin(async move {
+            let bytes: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())")
+                .fetch_one(&self.pool)
+                .await?;
+            Ok(u64::try_from(bytes).ok())
+        })
     }
 
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>> {
@@ -6899,7 +1738,7 @@ impl RecordBackend for PostgresStore {
         seq: Seq,
         next_wakeup_at: Option<Timestamp>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(self.close_projected(seq, next_wakeup_at))
+        Box::pin(self.close_projected_with(seq, next_wakeup_at, false))
     }
 
     fn close_projected_releasing_lease<'a>(
@@ -6907,7 +1746,7 @@ impl RecordBackend for PostgresStore {
         seq: Seq,
         next_wakeup_at: Option<Timestamp>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(self.close_projected_releasing_lease(seq, next_wakeup_at))
+        Box::pin(self.close_projected_with(seq, next_wakeup_at, true))
     }
 
     fn settle_handoff(&self, now: Timestamp) -> BoxFuture<'_, Result<(), StoreError>> {
@@ -6926,10 +1765,9 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
-            let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-            let (mut transaction, _) = self.begin_write().await?;
-            cluster::write_next_wakeup(&mut transaction, self.space_id, at).await?;
-            if let Err(error) = transaction.commit().await {
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            cluster::write_next_wakeup(tx.conn_mut(), self.space_id, at).await?;
+            if let Err(error) = tx.commit().await {
                 *self
                     .last_persisted_wakeup
                     .lock()
@@ -6951,6 +1789,321 @@ impl RecordBackend for PostgresStore {
     }
 }
 
+async fn initialize_metadata(
+    pool: &PgPool,
+    space_id: Id,
+    lease: &SpaceLease,
+) -> Result<String, StoreError> {
+    let mut tx = ScopedPgTx::begin_fenced(pool, space_id, lease).await?;
+    let space_uuid = *space_id.as_uuid();
+    sqlx::query(
+        "INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 0) ON CONFLICT DO NOTHING",
+    )
+    .bind(space_uuid)
+    .execute(tx.conn_mut())
+    .await?;
+    sqlx::query(
+        "INSERT INTO meta (space_id, key, value) VALUES ($1, 'space_scope', $2) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(space_uuid)
+    .bind(space_id.to_string())
+    .execute(tx.conn_mut())
+    .await?;
+    let scope: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'space_scope'")
+            .bind(space_uuid)
+            .fetch_one(tx.conn_mut())
+            .await?;
+    if scope != space_id.to_string() {
+        return Err(corrupt(
+            "the database belongs to a different Space identity",
+        ));
+    }
+    let global_minimum: i64 = sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+        .fetch_one(tx.conn_mut())
+        .await?;
+    let supported = crate::schema::build_schema_version();
+    let minimum: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+    )
+    .bind(space_uuid)
+    .fetch_optional(tx.conn_mut())
+    .await?;
+    match minimum {
+        Some(value) => {
+            let found: i64 = value
+                .parse()
+                .map_err(|_| crate::schema::SchemaError::InvalidMinReaderVersion)?;
+            if found > supported {
+                return Err(crate::schema::SchemaError::ReaderTooNew { found, supported }.into());
+            }
+        }
+        None => {
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2)",
+            )
+            .bind(space_uuid)
+            .bind(global_minimum.to_string())
+            .execute(tx.conn_mut())
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(scope)
+}
+
+/// Loads a leased Space projection with startup's strict physical-continuity
+/// proof by replaying committed events from sequence zero.
+#[cfg(test)]
+pub(crate) async fn load_projection(
+    pool: &PgPool,
+    space_id: Id,
+) -> Result<(State, Seq), StoreError> {
+    let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
+    let last = aux::read_last_seq(&mut tx.exec()).await?;
+    let shape = sqlx::query(
+        "SELECT COUNT(*) AS event_count, MIN(seq) AS min_seq, MAX(seq) AS max_seq \
+         FROM events WHERE space_id = $1",
+    )
+    .bind(*space_id.as_uuid())
+    .fetch_one(tx.conn_mut())
+    .await?;
+    projection_metadata::verify_event_continuity(
+        last,
+        shape.try_get("event_count")?,
+        shape.try_get("min_seq")?,
+        shape.try_get("max_seq")?,
+    )?;
+    let mut state = State::default();
+    let mut cursor = Seq::ZERO;
+    while cursor < last {
+        let page = reads::read_raw_events_from(&mut tx.exec(), cursor, PAGE_SIZE).await?;
+        if page.next <= cursor {
+            return Err(corrupt("record replay made no progress"));
+        }
+        let next_cursor = page.next;
+        let events = page.into_events_until(cursor, last)?;
+        for event in &events {
+            state.apply(event).map_err(StoreError::Corrupt)?;
+        }
+        cursor = next_cursor;
+    }
+    if cursor != last {
+        return Err(corrupt(format!(
+            "record replay ended at {cursor:?}, expected last_seq {last:?}"
+        )));
+    }
+    tx.commit().await?;
+    state.prune_finished_replay_state();
+    Ok((state, last))
+}
+
+/// Reads a cold Space projection from one consistent PostgreSQL snapshot.
+/// Concurrent appends may commit after this snapshot; they are observed on the
+/// next cold read rather than being misclassified as record corruption.
+pub(crate) async fn read_projection_with_cursor(
+    pool: &PgPool,
+    space_id: Id,
+) -> Result<(State, Seq), StoreError> {
+    let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
+    let mut state = State::default();
+    let mut cursor = Seq::ZERO;
+    loop {
+        let page = reads::read_events_from(&mut tx.exec(), cursor, PAGE_SIZE).await?;
+        for event in &page.events {
+            state.apply(event).map_err(StoreError::Corrupt)?;
+        }
+        if page.next <= cursor {
+            break;
+        }
+        cursor = page.next;
+    }
+    tx.commit().await?;
+    state.prune_finished_replay_state();
+    Ok((state, cursor))
+}
+
+/// Reads a cold Space projection without taking its writer lease.
+pub(crate) async fn read_projection(pool: &PgPool, space_id: Id) -> Result<State, StoreError> {
+    read_projection_with_cursor(pool, space_id)
+        .await
+        .map(|(state, _)| state)
+}
+
+/// Removes every persistent row for one cold Space.
+pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError> {
+    let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
+    let space_uuid = *space_id.as_uuid();
+    let lease = sqlx::query("SELECT owner_pod_id FROM space_leases WHERE space_id = $1 FOR UPDATE")
+        .bind(space_uuid)
+        .fetch_optional(tx.conn_mut())
+        .await?;
+    if let Some(row) = lease {
+        let owner: Option<uuid::Uuid> = row.try_get("owner_pod_id")?;
+        if let Some(owner) = owner {
+            let live: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+                 FROM cluster_nodes WHERE pod_id = $1",
+            )))
+            .bind(owner)
+            .fetch_optional(tx.conn_mut())
+            .await?;
+            if live.unwrap_or(false) {
+                return Err(StoreError::AlreadyOwned);
+            }
+        }
+    }
+    sqlx::query(
+        "INSERT INTO space_leases (space_id, fencing_token, draining) VALUES ($1, 1, true) \
+         ON CONFLICT(space_id) DO UPDATE SET owner_id = NULL, owner_pod_id = NULL, \
+         draining = true, heartbeat_at = NULL, \
+         fencing_token = space_leases.fencing_token + 1",
+    )
+    .bind(space_uuid)
+    .execute(tx.conn_mut())
+    .await?;
+    for table in purge_tables() {
+        // The event log is cleared through the owner-owned guard so the runtime
+        // role never holds DELETE on `events`; that function also re-checks the
+        // Space scope and the draining lease set just above.
+        if table == "events" {
+            continue;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE space_id = $1"
+        )))
+        .bind(space_uuid)
+        .execute(tx.conn_mut())
+        .await?;
+    }
+    sqlx::query("SELECT neha_purge_space_events($1)")
+        .bind(space_uuid)
+        .execute(tx.conn_mut())
+        .await?;
+    // Clear any retired Space tables in `current_schema()` if purging during an
+    // expanded rollout before `--contract` drops them.
+    let existing_retired =
+        crate::postgres::existing_tables(tx.conn_mut(), &crate::postgres::RETIRED_SPACE_TABLES)
+            .await
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    for table in crate::postgres::RETIRED_SPACE_TABLES {
+        if existing_retired.iter().any(|name| name == table) {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE space_id = $1"
+            )))
+            .bind(space_uuid)
+            .execute(tx.conn_mut())
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) fn purge_tables() -> impl Iterator<Item = &'static str> {
+    // The fencing tombstone is written before the purge and must survive it.
+    SPACE_TABLES
+        .iter()
+        .copied()
+        .filter(|table| *table != "space_leases")
+}
+
+async fn read_standing_prompt_source(
+    pool: &PgPool,
+    space_id: Id,
+    work: Id,
+) -> Result<Option<(String, Id)>, StoreError> {
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
+    let prompt = reads::read_standing_prompt_source(&mut tx.exec(), work).await?;
+    tx.commit().await?;
+    Ok(prompt)
+}
+
+async fn read_events(
+    pool: &PgPool,
+    space_id: Id,
+    cursor: Seq,
+    limit: usize,
+) -> Result<EventPage, StoreError> {
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
+    let page = reads::read_events_from(&mut tx.exec(), cursor, limit).await?;
+    tx.commit().await?;
+    Ok(page)
+}
+
+async fn read_routing(
+    pool: &PgPool,
+    space_id: Id,
+    ids: &RoutingIds,
+) -> Result<Routing, StoreError> {
+    let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
+    let routing = reads::read_routing(&mut tx.exec(), ids).await?;
+    tx.commit().await?;
+    Ok(routing)
+}
+
+async fn read_projection_snapshot(
+    pool: &PgPool,
+    space_id: Id,
+    request: ReadRequest,
+) -> Result<ReadResponse, StoreError> {
+    let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
+    let response = reads::read_projection_snapshot(&mut tx.exec(), request).await?;
+    tx.commit().await?;
+    Ok(response)
+}
+
+async fn read_preload(
+    pool: &PgPool,
+    space_id: Id,
+    request: PreloadRequest,
+) -> Result<PreloadBatch, PreloadError> {
+    let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
+    let batch = reads::read_preload(&mut tx.exec(), request).await?;
+    tx.commit().await?;
+    Ok(batch)
+}
+
+/// Reads every physical record row, retaining unknown presentation kinds as
+/// `None` so rebuild and migration can validate sequence continuity before
+/// skipping them.
+pub(crate) async fn read_raw_events_from(
+    connection: &mut PgConnection,
+    space_id: Id,
+    cursor: Seq,
+    limit: usize,
+) -> Result<RawEventPage, StoreError> {
+    let uuid = *space_id.as_uuid();
+    set_space_config(connection, uuid).await?;
+    let mut exec = DbExec::Postgres {
+        conn: connection,
+        space_id: Some(uuid),
+    };
+    reads::read_raw_events_from(&mut exec, cursor, limit).await
+}
+
+/// Rebuilds the target read models inside the offline migration's single
+/// transaction. The normal entity/projection writers and CommitPlan pipeline
+/// are the only source of cache rows; no source cache is copied.
+pub(crate) async fn rebuild_projections_in_transaction(
+    transaction: &mut PgConnection,
+    space_id: Id,
+) -> Result<(), StoreError> {
+    let uuid = *space_id.as_uuid();
+    set_space_config(transaction, uuid).await?;
+    let mut exec = DbExec::Postgres {
+        conn: transaction,
+        space_id: Some(uuid),
+    };
+    projection_metadata::rebuild_projections_in_tx(&mut exec).await?;
+    Ok(())
+}
+
+fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -6969,9 +2122,7 @@ mod tests {
     use crate::postgres::lease::{
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
-    use crate::postgres::{
-        space_query, space_query_scalar, space_raw_query, test_admin_pool, test_pool,
-    };
+    use crate::postgres::{test_admin_pool, test_pool};
 
     async fn insert_standing_seed(
         pool: &PgPool,
@@ -6979,9 +2130,9 @@ mod tests {
         work: Id,
         seed: &crate::store::read::standing_baseline_fixture::Seed,
     ) {
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         if seed.legacy {
-            space_raw_query(
-                space,
+            sqlx::query(
                 "INSERT INTO proj_runs (\
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                  quiet, standing_work_id, standing_scheduled_at, status, seq, usage_seq, \
@@ -7003,12 +2154,11 @@ mod tests {
             .bind(seed.status)
             .bind(seed.seq)
             .bind(&seed.actions_json)
-            .execute(pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
         } else {
-            space_raw_query(
-                space,
+            sqlx::query(
                 "INSERT INTO proj_runs (\
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                  quiet, standing_work_id, standing_scheduled_at, standing_command, \
@@ -7036,13 +2186,12 @@ mod tests {
             .bind(seed.status)
             .bind(seed.seq)
             .bind(&seed.actions_json)
-            .execute(pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
         }
         if let Some(outcome) = &seed.outcome_json {
-            space_raw_query(
-                space,
+            sqlx::query(
                 "INSERT INTO proj_standing_firings \
                  (space_id, work_id, scheduled_at, fired_at, outcome_json) \
                  VALUES ($1, $2, $3, 0, $4)",
@@ -7051,10 +2200,11 @@ mod tests {
             .bind(work.to_string())
             .bind(seed.firing_scheduled_at)
             .bind(outcome)
-            .execute(pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
         }
+        tx.commit().await.unwrap();
     }
 
     async fn insert_standing_fixture(
@@ -7072,10 +2222,10 @@ mod tests {
         space: Id,
         request: StandingBaselineRequest,
     ) -> Option<String> {
-        let mut connection = pool.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
-        read_standing_baseline(&mut transaction, space, request)
+        read_projection_snapshot(pool, space, ReadRequest::StandingBaseline(request))
             .await
+            .unwrap()
+            .standing_baseline()
             .unwrap()
             .map(|shell| shell.stdout)
     }
@@ -7219,18 +2369,16 @@ mod tests {
             input: None,
             result: None,
             delivered: 0,
+            tainted: None,
         };
-        let mut connection = pool.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
-        crate::projection::write_postgres_projections(
-            &mut transaction,
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+        crate::projection::writer::write_projections(
+            &mut tx.exec(),
             &[ProjectionMutation::RunUpsert(Box::new(row))],
         )
         .await
         .unwrap();
-        transaction.commit().await.unwrap();
-        drop(connection);
+        tx.commit().await.unwrap();
         let response = read_projection_snapshot(&pool, space, ReadRequest::Run { run })
             .await
             .unwrap();
@@ -7270,13 +2418,13 @@ mod tests {
         let newest = Id::new();
         let middle = Id::new();
         let author = json!({"kind": "user", "id": Id::new()}).to_string();
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
         for (message, chat, seq) in [
             (oldest, chats[0], 10_i64),
             (newest, chats[PG_SEARCH_CHAT_CHUNK], 30_i64),
             (middle, chats[1], 20_i64),
         ] {
-            space_raw_query(
-                space,
+            sqlx::query(
                 "INSERT INTO proj_messages \
                  (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
@@ -7287,10 +2435,11 @@ mod tests {
             .bind(chat.to_string())
             .bind(&author)
             .bind(seq)
-            .execute(&*pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
         }
+        tx.commit().await.unwrap();
         let reader = PostgresReader {
             pool: (*pool).clone(),
             space_id: space,
@@ -7355,8 +2504,8 @@ mod tests {
     }
 
     async fn insert_routing_run(pool: &PgPool, space: Id, run: Id, chat: Id, title: Option<&str>) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_runs (\
                  space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id,\
                  message_id, origin, quiet, status, seq, usage_seq, cwd_writable,\
@@ -7376,9 +2525,10 @@ mod tests {
         .bind(Id::new().to_string())
         .bind(Id::new().to_string())
         .bind(title)
-        .execute(pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[tokio::test]
@@ -7417,10 +2567,7 @@ mod tests {
             request
         };
 
-        let mut connection = pool.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
+        let mut tx = ScopedPgTx::begin_repeatable_read(&pool, space)
             .await
             .unwrap();
         let hook_store = Arc::clone(&projected);
@@ -7448,11 +2595,10 @@ mod tests {
                     .unwrap();
             })
         };
-        let snapshot = read_history_snapshot(&mut transaction, space, request.clone(), &mut hook)
+        let snapshot = reads::read_history_snapshot(&mut tx.exec(), request.clone(), &mut hook)
             .await
             .unwrap();
-        transaction.commit().await.unwrap();
-        drop(connection);
+        tx.commit().await.unwrap();
 
         assert_eq!(snapshot.messages.len(), 1);
         assert_eq!(snapshot.messages[0].text, "before");
@@ -7668,8 +2814,8 @@ mod tests {
         let other_group = Id::new();
         insert_routing_run(&pool, space, run, chat, Some("Research")).await;
         insert_routing_run(&pool, other_space, run, other_chat, None).await;
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_approvals (\
                  space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary,\
                  reason, expired, seq, handoff, card_json\
@@ -7681,11 +2827,10 @@ mod tests {
         .bind(chat.to_string())
         .bind(Id::new().to_string())
         .bind(Id::new().to_string())
-        .execute(&*pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
-        space_raw_query(
-            space,
+        sqlx::query(
             "INSERT INTO proj_tasks (\
                  space_id, task_id, group_id, root_message_id, thread_id, owner_id, state,\
                  created, changed_seq, tags_json, needs_json\
@@ -7697,11 +2842,10 @@ mod tests {
         .bind(Id::new().to_string())
         .bind(Id::new().to_string())
         .bind(owner.to_string())
-        .execute(&*pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
-        space_raw_query(
-            space,
+        sqlx::query(
             "INSERT INTO proj_pages (\
                  space_id, page_id, chat_id, owner_id, bot_id, title, access, read_only,\
                  current_version, media_type, size, sha256, created, updated, seq\
@@ -7714,11 +2858,15 @@ mod tests {
         .bind(Id::new().to_string())
         .bind(serde_json::to_string(&PageAccess::Space).unwrap())
         .bind("a".repeat(64))
-        .execute(&*pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
-        space_raw_query(
-            other_space,
+        tx.commit().await.unwrap();
+
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, other_space)
+            .await
+            .unwrap();
+        sqlx::query(
             "INSERT INTO proj_approvals (\
                  space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary,\
                  reason, expired, seq, handoff, card_json\
@@ -7730,11 +2878,10 @@ mod tests {
         .bind(other_chat.to_string())
         .bind(Id::new().to_string())
         .bind(Id::new().to_string())
-        .execute(&*pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
-        space_raw_query(
-            other_space,
+        sqlx::query(
             "INSERT INTO proj_tasks (\
                  space_id, task_id, group_id, root_message_id, thread_id, owner_id, state,\
                  created, changed_seq, tags_json, needs_json\
@@ -7746,11 +2893,10 @@ mod tests {
         .bind(Id::new().to_string())
         .bind(Id::new().to_string())
         .bind(other_owner.to_string())
-        .execute(&*pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
-        space_raw_query(
-            other_space,
+        sqlx::query(
             "INSERT INTO proj_pages (\
                  space_id, page_id, chat_id, owner_id, bot_id, title, access, read_only,\
                  current_version, media_type, size, sha256, created, updated, seq\
@@ -7763,9 +2909,10 @@ mod tests {
         .bind(Id::new().to_string())
         .bind(serde_json::to_string(&PageAccess::OwnerOnly).unwrap())
         .bind("b".repeat(64))
-        .execute(&*pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
 
         let ids = RoutingIds {
             runs: vec![run],
@@ -7877,9 +3024,11 @@ mod tests {
             .await
             .unwrap();
 
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         let wake: Option<i64> =
-            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
-                .fetch_optional(&*pool)
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_optional(tx.conn_mut())
                 .await
                 .unwrap();
         assert_eq!(
@@ -7888,18 +3037,22 @@ mod tests {
             "the due-now wakeup commits with the release"
         );
         let owner: Option<Uuid> =
-            space_query_scalar(space, "SELECT owner_pod_id FROM space_leases")
-                .fetch_one(&*pool)
+            sqlx::query_scalar("SELECT owner_pod_id FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
                 .await
                 .unwrap();
         assert!(
             owner.is_none(),
             "the handoff lease is released in the same transaction"
         );
-        let draining: bool = space_query_scalar(space, "SELECT draining FROM space_leases")
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
+        let draining: bool =
+            sqlx::query_scalar("SELECT draining FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
         assert!(draining, "the released lease is marked draining");
     }
 
@@ -7916,10 +3069,15 @@ mod tests {
             .unwrap();
         // Steal the lease so the release check fails inside the checkpoint
         // transaction, after the wakeup write.
-        space_query(space, "UPDATE space_leases SET owner_pod_id = NULL")
-            .execute(&*pool)
-            .await
-            .unwrap();
+        {
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            sqlx::query("UPDATE space_leases SET owner_pod_id = NULL WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
         let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
 
         let error = record
@@ -7931,11 +3089,14 @@ mod tests {
             matches!(error, StoreError::AlreadyOwned),
             "a lost lease refuses the release: {error:?}"
         );
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         let wake: Option<i64> =
-            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
-                .fetch_optional(&*pool)
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_optional(tx.conn_mut())
                 .await
                 .unwrap();
+        tx.commit().await.unwrap();
         assert_eq!(
             wake, None,
             "the wakeup rolls back with the failed release, so neither lands"
@@ -7969,9 +3130,11 @@ mod tests {
         // and the lease release in one transaction.
         record.settle_handoff(due).await.unwrap();
 
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         let wake: Option<i64> =
-            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
-                .fetch_optional(&*pool)
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_optional(tx.conn_mut())
                 .await
                 .unwrap();
         assert_eq!(
@@ -7980,15 +3143,19 @@ mod tests {
             "the settle writes the due-now wakeup"
         );
         let owner: Option<Uuid> =
-            space_query_scalar(space, "SELECT owner_pod_id FROM space_leases")
-                .fetch_one(&*pool)
+            sqlx::query_scalar("SELECT owner_pod_id FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
                 .await
                 .unwrap();
         assert!(owner.is_none(), "the settle releases the lease");
-        let draining: bool = space_query_scalar(space, "SELECT draining FROM space_leases")
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
+        let draining: bool =
+            sqlx::query_scalar("SELECT draining FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
         assert!(draining, "the released lease is marked draining");
     }
 
@@ -8014,9 +3181,11 @@ mod tests {
 
         record.settle_handoff(due).await.unwrap();
 
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         let wake: Option<i64> =
-            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
-                .fetch_optional(&*pool)
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_optional(tx.conn_mut())
                 .await
                 .unwrap();
         assert_eq!(
@@ -8025,16 +3194,79 @@ mod tests {
             "the settle writes the wakeup even after the lease was released"
         );
         let owner: Option<Uuid> =
-            space_query_scalar(space, "SELECT owner_pod_id FROM space_leases")
-                .fetch_one(&*pool)
+            sqlx::query_scalar("SELECT owner_pod_id FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
                 .await
                 .unwrap();
         assert!(owner.is_none(), "the lease stays released");
-        let draining: bool = space_query_scalar(space, "SELECT draining FROM space_leases")
-            .fetch_one(&*pool)
+        let draining: bool =
+            sqlx::query_scalar("SELECT draining FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        assert!(draining, "the released lease is marked draining");
+    }
+
+    #[tokio::test]
+    async fn settle_handoff_refuses_to_overwrite_wakeup_after_another_owner_took_over() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL fenced settle_handoff test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let first = PostgresStore::open((*pool).clone(), space).await.unwrap();
+
+        // Expire the first owner so a second owner takes over with a newer
+        // fencing token and writes its own future wakeup.
+        stop_heartbeat_for_test(&first.lease);
+        expire_lease_for_test(&pool, space).await.unwrap();
+        let second = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let new_owner_due = Timestamp::from_microseconds(1_900_000_000_000_000).unwrap();
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+        cluster::write_next_wakeup(tx.conn_mut(), space, Some(new_owner_due))
             .await
             .unwrap();
-        assert!(draining, "the released lease is marked draining");
+        tx.commit().await.unwrap();
+
+        // A stale owner settling a failed handoff must be rejected and must
+        // leave both the new owner's lease and its wakeup untouched.
+        let stale_due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let error = first.settle_handoff(stale_due).await.unwrap_err();
+        assert!(
+            matches!(error, StoreError::AlreadyOwned),
+            "stale owner settle must fail with AlreadyOwned: {error:?}"
+        );
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
+        let wake: Option<i64> =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_optional(tx.conn_mut())
+                .await
+                .unwrap();
+        assert_eq!(
+            wake,
+            Some(new_owner_due.as_microseconds()),
+            "stale settle must not overwrite the new owner's wakeup"
+        );
+        let owner: Option<Uuid> =
+            sqlx::query_scalar("SELECT owner_pod_id FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            owner,
+            Some(second.lease.owner_pod_id()),
+            "stale settle must not disturb the new owner's lease"
+        );
     }
 
     #[tokio::test]
@@ -8082,11 +3314,13 @@ mod tests {
         assert!(!delete, "neha_runtime must not hold DELETE on events");
 
         for statement in [
-            "UPDATE events SET data = '{}' WHERE seq = 1",
-            "DELETE FROM events WHERE seq = 1",
+            "UPDATE events SET data = '{}' WHERE space_id = $1 AND seq = 1",
+            "DELETE FROM events WHERE space_id = $1 AND seq = 1",
         ] {
-            let error = space_query(space, statement)
-                .execute(&*pool)
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            let error = sqlx::query(sqlx::AssertSqlSafe(statement))
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
                 .await
                 .expect_err("the runtime role must be refused");
             assert!(
@@ -8096,10 +3330,13 @@ mod tests {
         }
 
         // The refused writes changed nothing: the append alone is in the log.
-        let events: i64 = space_query_scalar(space, "SELECT COUNT(*) FROM events")
-            .fetch_one(&*pool)
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
+        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
             .await
             .unwrap();
+        tx.commit().await.unwrap();
         assert_eq!(events, 1);
         record.close().await.unwrap();
     }
@@ -8264,10 +3501,13 @@ mod tests {
             .await
             .unwrap();
 
-        let refused = space_raw_query(space, "SELECT neha_purge_space_events($1)")
-            .bind(*space.as_uuid())
-            .execute(&*pool)
-            .await;
+        let refused = {
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            sqlx::query("SELECT neha_purge_space_events($1)")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+        };
         assert!(
             refused
                 .as_ref()
@@ -8292,10 +3532,13 @@ mod tests {
             .await
             .unwrap();
         transaction.commit().await.unwrap();
-        let events: i64 = space_query_scalar(space, "SELECT COUNT(*) FROM events")
-            .fetch_one(&*pool)
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
+        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
             .await
             .unwrap();
+        tx.commit().await.unwrap();
         assert_eq!(events, 0);
         record.close().await.unwrap();
     }
@@ -8339,26 +3582,35 @@ mod tests {
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        space_query(
-            space,
-            "INSERT INTO space_leases (owner_id, fencing_token, heartbeat_at) \
-             VALUES (?, 1, now())",
-        )
-        .bind(uuid::Uuid::new_v4())
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            sqlx::query(
+                "INSERT INTO space_leases (space_id, owner_id, fencing_token, heartbeat_at) \
+                 VALUES ($1, $2, 1, now())",
+            )
+            .bind(*space.as_uuid())
+            .bind(uuid::Uuid::new_v4())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         assert!(matches!(
             PostgresStore::open((*pool).clone(), space).await,
             Err(StoreError::AlreadyOwned)
         ));
-        space_query(
-            space,
-            "UPDATE space_leases SET heartbeat_at = now() - interval '16 seconds'",
-        )
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            sqlx::query(
+                "UPDATE space_leases SET heartbeat_at = now() - interval '16 seconds' \
+                 WHERE space_id = $1",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         assert_eq!(fencing_token_for_test(&pool, space).await.unwrap(), Some(2));
         store.close().await.unwrap();
@@ -8738,10 +3990,15 @@ mod tests {
             permits,
             "writers queued on write_lock must not consume reader permits"
         );
-        let count: i64 = tokio::time::timeout(
-            Duration::from_secs(5),
-            space_query_scalar(space, "SELECT COUNT(*) FROM events").fetch_one(&*pool),
-        )
+        let count: i64 = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut tx = ScopedPgTx::begin_read(&pool, space).await?;
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(count)
+        })
         .await
         .expect("a reader must not wait for queued writers")
         .unwrap();
@@ -8824,14 +4081,18 @@ mod tests {
         let space = Id::new();
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         store.close().await.unwrap();
-        space_query(
-            space,
-            "UPDATE meta SET value = ? WHERE key = 'min_reader_version'",
-        )
-        .bind((SCHEMA_VERSION + 1).to_string())
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            sqlx::query(
+                "UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'min_reader_version'",
+            )
+            .bind(*space.as_uuid())
+            .bind((SCHEMA_VERSION + 1).to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         assert!(matches!(
             PostgresStore::open((*pool).clone(), space).await,
             Err(StoreError::Schema(crate::schema::SchemaError::ReaderTooNew {
@@ -8847,14 +4108,18 @@ mod tests {
             failed_activation.0, None,
             "a failed activation releases its lease"
         );
-        space_query(
-            space,
-            "UPDATE meta SET value = ? WHERE key = 'min_reader_version'",
-        )
-        .bind(SCHEMA_VERSION.to_string())
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            sqlx::query(
+                "UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'min_reader_version'",
+            )
+            .bind(*space.as_uuid())
+            .bind(SCHEMA_VERSION.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         let reopened = PostgresStore::open((*pool).clone(), space).await.unwrap();
         reopened.close().await.unwrap();
     }
@@ -8967,10 +4232,15 @@ mod tests {
         let home = crate::home::Home::open(home_directory.path()).unwrap();
         let scope = store.space_scope().to_owned();
         let kek = Arc::new(EnvKek::from_bytes([0x42_u8; 32]));
-        let secrets =
-            Secrets::load_with_kek(&home, store.clone(), scope.clone(), Some(kek.clone()))
-                .await
-                .unwrap();
+        let secrets = Secrets::load_with_kek(
+            &home,
+            store.clone(),
+            scope.clone(),
+            crate::config::DeploymentMode::Cluster,
+            Some(kek.clone()),
+        )
+        .await
+        .unwrap();
         let sealed_master_key = store.master_key().await.unwrap().unwrap();
         let identity = crate::identity::Identity::open_postgres_fenced(
             (*pool).clone(),
@@ -9067,10 +4337,15 @@ mod tests {
                 Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
             let reopened = Arc::new(Store::from_backend(record, None));
             let secrets_started = std::time::Instant::now();
-            let secrets =
-                Secrets::load_with_kek(&home, reopened.clone(), scope.clone(), Some(kek.clone()))
-                    .await
-                    .unwrap();
+            let secrets = Secrets::load_with_kek(
+                &home,
+                reopened.clone(),
+                scope.clone(),
+                crate::config::DeploymentMode::Cluster,
+                Some(kek.clone()),
+            )
+            .await
+            .unwrap();
             secrets_samples.push(secrets_started.elapsed());
             let projected = crate::store::ProjectedStore::open(Arc::clone(&reopened))
                 .await
@@ -9089,10 +4364,15 @@ mod tests {
         let record: Arc<dyn RecordBackend> =
             Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
         let replay_store = Arc::new(Store::from_backend(record, None));
-        let _replay_secrets =
-            Secrets::load_with_kek(&home, replay_store.clone(), scope.clone(), Some(kek))
-                .await
-                .unwrap();
+        let _replay_secrets = Secrets::load_with_kek(
+            &home,
+            replay_store.clone(),
+            scope.clone(),
+            crate::config::DeploymentMode::Cluster,
+            Some(kek),
+        )
+        .await
+        .unwrap();
         let replay_started = std::time::Instant::now();
         let mut replayed = State::default();
         let mut cursor = Seq::ZERO;
@@ -9151,8 +4431,8 @@ mod tests {
         version: i64,
         data: String,
     ) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(admin, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO space_entities \
              (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
              VALUES ($1, 'bot', $2, $3, $4, 0)",
@@ -9161,9 +4441,10 @@ mod tests {
         .bind(bot.to_string())
         .bind(i32::try_from(version).unwrap())
         .bind(data)
-        .execute(admin)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[tokio::test]
@@ -9200,8 +4481,8 @@ mod tests {
             (first, "First", "queued", 10_i64, Id::new()),
             (second, "Second", "running", 20_i64, Id::new()),
         ] {
-            space_raw_query(
-                space,
+            let mut tx = ScopedPgTx::begin_space_tx(&admin, space).await.unwrap();
+            sqlx::query(
                 "INSERT INTO space_entities \
                  (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
                  VALUES ($1, 'bot', $2, 1, $3, 0)",
@@ -9217,11 +4498,10 @@ mod tests {
                 })
                 .to_string(),
             )
-            .execute(&admin)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
-            space_raw_query(
-                space,
+            sqlx::query(
                 "INSERT INTO proj_messages (\
                      space_id, message_id, chat_id, author, text, text_folded, at, seq, \
                      runs_json, mentions_json, all_bots, compacted\
@@ -9231,11 +4511,10 @@ mod tests {
             .bind(message.to_string())
             .bind(chat.to_string())
             .bind(json!({"kind": "user", "id": user}).to_string())
-            .execute(&admin)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
-            space_raw_query(
-                space,
+            sqlx::query(
                 "INSERT INTO proj_runs (\
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                      origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
@@ -9253,46 +4532,49 @@ mod tests {
             .bind(message.to_string())
             .bind(status)
             .bind(seq)
-            .execute(&admin)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
+            tx.commit().await.unwrap();
         }
-        space_raw_query(
-            first,
-            "INSERT INTO proj_runs (\
-                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
-                 origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
-                 usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-                 steps_json, actions_json, plan_json, delivered\
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 'failed', 5, 0, 0, \
-               0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
-        )
-        .bind(*first.as_uuid())
-        .bind(old_run.to_string())
-        .bind(chat.to_string())
-        .bind(bot.to_string())
-        .bind(Id::new().to_string())
-        .bind(Id::new().to_string())
-        .bind(message.to_string())
-        .execute(&admin)
-        .await
-        .unwrap();
-        space_raw_query(
-            first,
-            "INSERT INTO proj_approvals (\
-                 space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary, \
-                 reason, decided, expired, seq, handoff, card_json\
-             ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', NULL, 0, 1, 0, '{}')",
-        )
-        .bind(*first.as_uuid())
-        .bind(Id::new().to_string())
-        .bind(run.to_string())
-        .bind(chat.to_string())
-        .bind(bot.to_string())
-        .bind(Id::new().to_string())
-        .execute(&admin)
-        .await
-        .unwrap();
+        {
+            let mut tx = ScopedPgTx::begin_space_tx(&admin, first).await.unwrap();
+            sqlx::query(
+                "INSERT INTO proj_runs (\
+                     space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                     origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+                     usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                     steps_json, actions_json, plan_json, delivered\
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 'failed', 5, 0, 0, \
+                   0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+            )
+            .bind(*first.as_uuid())
+            .bind(old_run.to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(message.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_approvals (\
+                     space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary, \
+                     reason, decided, expired, seq, handoff, card_json\
+                 ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', NULL, 0, 1, 0, '{}')",
+            )
+            .bind(*first.as_uuid())
+            .bind(Id::new().to_string())
+            .bind(run.to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(Id::new().to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
 
         let request = || {
             ReadRequest::PushNotifications(super::super::read::PushNotificationRequest {
@@ -9400,7 +4682,8 @@ mod preload_tests {
     use sqlx::PgPool;
 
     use super::{PostgresReader, ReadBackend};
-    use crate::postgres::{space_raw_query, test_pool};
+    use crate::db::ScopedPgTx;
+    use crate::postgres::test_pool;
     use crate::projection::RunScope;
     use crate::state::ReadSet;
     use crate::store::preload::{PRELOAD_CHUNK, PreloadError, PreloadRequest};
@@ -9412,29 +4695,30 @@ mod preload_tests {
         cursor: Option<&str>,
         manifest: Option<&str>,
     ) {
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         for (key, value) in [
             ("projection_seq", cursor),
             ("hot_state_manifest_version", manifest),
         ] {
             if let Some(value) = value {
-                space_raw_query(
-                    space,
+                sqlx::query(
                     "INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3) \
                      ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
                 )
                 .bind(*space.as_uuid())
                 .bind(key)
                 .bind(value)
-                .execute(pool)
+                .execute(tx.conn_mut())
                 .await
                 .unwrap();
             }
         }
+        tx.commit().await.unwrap();
     }
 
     async fn insert_file(pool: &PgPool, space: Id, file: Id, chat: Id, at: i64) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_file_scopes \
              (space_id, chat_id, file_id, name, name_folded, media_type, sha256, size, \
               author, acting_id, at, seq) \
@@ -9446,9 +4730,10 @@ mod preload_tests {
         .bind("a".repeat(64))
         .bind(json!({"kind": "user", "id": Id::new()}).to_string())
         .bind(at)
-        .execute(pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     fn request(
@@ -9492,8 +4777,8 @@ mod preload_tests {
         status: &str,
         seq: i64,
     ) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_runs (\
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                  quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
@@ -9511,9 +4796,10 @@ mod preload_tests {
         .bind(Id::new().to_string())
         .bind(status)
         .bind(seq)
-        .execute(pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[tokio::test]
@@ -9667,14 +4953,13 @@ mod preload_tests {
         );
         assert!(batch.read_set.allows_file(by_id, chat_a));
 
-        space_raw_query(
-            space,
-            "UPDATE meta SET value = '7' WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*space.as_uuid())
-        .execute(&*pool)
-        .await
-        .unwrap();
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+        sqlx::query("UPDATE meta SET value = '7' WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
         let stale = reader
             .preload(request(5, [by_id], [chat_a], &[(by_id, chat_a)]))
             .await
@@ -9807,12 +5092,13 @@ mod runtime_read_tests {
     use neha::id::Id;
     use serde_json::json;
 
-    use sqlx::{Acquire as _, PgPool, Row as _};
+    use sqlx::{PgPool, Row as _};
 
     use neha::seq::Seq;
 
     use super::read_projection_snapshot;
-    use crate::postgres::{space_raw_query, test_pool};
+    use crate::db::ScopedPgTx;
+    use crate::postgres::test_pool;
     use crate::store::read::{
         DeliveryContextQuery, LaneRunQuery, PendingDeliveryQuery, QueuePlaceQuery, ReadRequest,
     };
@@ -9831,8 +5117,8 @@ mod runtime_read_tests {
         delivered: bool,
         seq: i64,
     ) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_runs (\
                  space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
                  message_id, origin, quiet, status, seq, usage_seq, cwd_writable, \
@@ -9854,9 +5140,10 @@ mod runtime_read_tests {
         .bind(seq)
         .bind(subagent.then(|| Id::new().to_string()))
         .bind(i64::from(delivered))
-        .execute(pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     async fn insert_task(
@@ -9868,8 +5155,8 @@ mod runtime_read_tests {
         active_run: Option<Id>,
         needs: &[Id],
     ) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_tasks (\
                  space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
                  active_run_id, created, changed_seq, tags_json, needs_json\
@@ -9884,9 +5171,10 @@ mod runtime_read_tests {
         .bind(state)
         .bind(active_run.map(|run| run.to_string()))
         .bind(json!(needs.iter().map(Id::to_string).collect::<Vec<_>>()).to_string())
-        .execute(pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     async fn insert_question(
@@ -9897,8 +5185,8 @@ mod runtime_read_tests {
         pending: bool,
         seq: i64,
     ) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_questions (\
                  space_id, question_id, message_id, run_id, chat_id, bot_id, acting_id, step, \
                  call, input_json, decision_json, expired, closed, seq\
@@ -9913,9 +5201,10 @@ mod runtime_read_tests {
         .bind(Id::new().to_string())
         .bind((!pending).then(|| json!({"kind": "answered", "text": "yes"}).to_string()))
         .bind(seq)
-        .execute(pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[tokio::test]
@@ -10085,23 +5374,21 @@ mod runtime_read_tests {
                 .unwrap(),
             [pending]
         );
-        let mut connection = pool.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         // Tiny fixtures do not yield natural index plans; the forced plan
         // proves the pending-Question index is available and used.
         sqlx::query("SET LOCAL enable_seqscan = off")
-            .execute(&mut *transaction)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
-        let plan: Vec<String> = space_raw_query(
-            space,
+        let plan: Vec<String> = sqlx::query(
             "EXPLAIN (FORMAT TEXT) SELECT question_id FROM proj_questions \
              WHERE space_id = $1 AND chat_id = $2 AND decision_json IS NULL \
                AND expired = 0 AND closed = 0",
         )
         .bind(*space.as_uuid())
         .bind(chat.to_string())
-        .fetch_all(&mut *transaction)
+        .fetch_all(tx.conn_mut())
         .await
         .unwrap()
         .iter()
@@ -10111,8 +5398,7 @@ mod runtime_read_tests {
             plan.join("\n").contains("proj_questions_pending"),
             "{plan:?}"
         );
-        transaction.rollback().await.unwrap();
-        drop(connection);
+        tx.rollback().await.unwrap();
 
         pool.close().await;
     }
@@ -10130,8 +5416,8 @@ mod runtime_read_tests {
         message: Id,
         seq: i64,
     ) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_runs (\
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                  origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
@@ -10150,9 +5436,10 @@ mod runtime_read_tests {
         .bind(origin)
         .bind(status)
         .bind(seq)
-        .execute(pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10165,8 +5452,8 @@ mod runtime_read_tests {
         thread: Option<Id>,
         bot: Option<Id>,
     ) {
-        space_raw_query(
-            space,
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
+        sqlx::query(
             "INSERT INTO proj_message_cursors \
              (space_id, chat_id, message_id, seq, at, thread_id, bot_id, author, text) \
              VALUES ($1, $2, $3, $4, 0, $5, $6, '{}', '')",
@@ -10177,9 +5464,10 @@ mod runtime_read_tests {
         .bind(seq)
         .bind(thread.map(|thread| thread.to_string()))
         .bind(bot.map(|bot| bot.to_string()))
-        .execute(pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[tokio::test]
@@ -10247,16 +5535,15 @@ mod runtime_read_tests {
                 seq,
             )
             .await;
-            space_raw_query(
-                space,
-                "UPDATE proj_runs SET subagent = $2 WHERE space_id = $1 AND run_id = $3",
-            )
-            .bind(*space.as_uuid())
-            .bind(subagent.to_string())
-            .bind(run.to_string())
-            .execute(&*pool)
-            .await
-            .unwrap();
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            sqlx::query("UPDATE proj_runs SET subagent = $2 WHERE space_id = $1 AND run_id = $3")
+                .bind(*space.as_uuid())
+                .bind(subagent.to_string())
+                .bind(run.to_string())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
         }
         // A Board Task bound to `running`.
         let task = Id::new();
@@ -10484,10 +5771,9 @@ mod runtime_read_tests {
             assert!(def.contains(columns), "expected {columns} in {def}");
         }
 
-        let mut connection = pool.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         sqlx::query("SET LOCAL enable_seqscan = off")
-            .execute(&mut *transaction)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
         for (sql, expected_index) in [
@@ -10511,14 +5797,14 @@ mod runtime_read_tests {
                 "proj_message_cursors_chat_thread_seq",
             ),
         ] {
-            let mut query = space_raw_query(space, sql)
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(*space.as_uuid())
                 .bind(bot.to_string());
             if sql.contains("$3") {
                 query = query.bind(thread.to_string());
             }
             let plan: Vec<String> = query
-                .fetch_all(&mut *transaction)
+                .fetch_all(tx.conn_mut())
                 .await
                 .unwrap()
                 .iter()
@@ -10529,8 +5815,7 @@ mod runtime_read_tests {
                 "expected {expected_index} in plan for `{sql}`: {plan:?}"
             );
         }
-        transaction.rollback().await.unwrap();
-        drop(connection);
+        tx.rollback().await.unwrap();
 
         pool.close().await;
     }
@@ -10550,8 +5835,10 @@ mod runtime_read_tests {
         let (steer_msg, shared_file) = (Id::new(), Id::new());
         let author = serde_json::to_string(&neha::record::Author::User(acting)).unwrap();
         for (target_space, file_name) in [(space, "ours.txt"), (other_space, "theirs.txt")] {
-            space_raw_query(
-                target_space,
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, target_space)
+                .await
+                .unwrap();
+            sqlx::query(
                 "INSERT INTO proj_file_scopes \
                  (space_id, chat_id, file_id, name, name_folded, media_type, size, sha256, \
                   author, at, seq) \
@@ -10563,11 +5850,10 @@ mod runtime_read_tests {
             .bind(file_name)
             .bind(file_name)
             .bind(&author)
-            .execute(&*pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
-            space_raw_query(
-                target_space,
+            sqlx::query(
                 "INSERT INTO proj_messages \
                  (space_id, message_id, chat_id, thread_id, author, text, text_folded, file_id, \
                   at, seq, runs_json, mentions_json, all_bots, compacted) \
@@ -10578,9 +5864,10 @@ mod runtime_read_tests {
             .bind(chat.to_string())
             .bind(&author)
             .bind(shared_file.to_string())
-            .execute(&*pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
+            tx.commit().await.unwrap();
         }
         let steers = read_projection_snapshot(
             &pool,
@@ -10621,8 +5908,10 @@ mod runtime_read_tests {
                 1,
             ),
         ] {
-            space_raw_query(
-                target_space,
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, target_space)
+                .await
+                .unwrap();
+            sqlx::query(
                 "INSERT INTO proj_runs (\
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                      origin, standing_work_id, quiet, standing_scheduled_at, status, seq, \
@@ -10642,9 +5931,10 @@ mod runtime_read_tests {
             .bind(at)
             .bind(status)
             .bind(seq)
-            .execute(&*pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
+            tx.commit().await.unwrap();
         }
         assert_eq!(
             read_projection_snapshot(
@@ -10699,9 +5989,9 @@ mod runtime_read_tests {
         // Compaction-first HistorySnapshot skips compacted rows < up_to_seq.
         let (compacted_msg, boundary_msg, live_msg, hist_run) =
             (Id::new(), Id::new(), Id::new(), Id::new());
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
         for (id, seq) in [(compacted_msg, 1i64), (boundary_msg, 2), (live_msg, 3)] {
-            space_raw_query(
-                space,
+            sqlx::query(
                 "INSERT INTO proj_messages \
                  (space_id, message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
@@ -10713,12 +6003,11 @@ mod runtime_read_tests {
             .bind(&author)
             .bind(seq * 1_000_000)
             .bind(seq)
-            .execute(&*pool)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
         }
-        space_raw_query(
-            space,
+        sqlx::query(
             "INSERT INTO proj_compactions \
              (space_id, chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq) \
              VALUES ($1, $2, NULL, '', $3, 2, 'sum', 2)",
@@ -10726,9 +6015,10 @@ mod runtime_read_tests {
         .bind(*space.as_uuid())
         .bind(chat.to_string())
         .bind(bot.to_string())
-        .execute(&*pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
         insert_scope_run(
             &pool, space, hist_run, chat, bot, acting, "user", "running", live_msg, 3,
         )
@@ -10761,10 +6051,9 @@ mod runtime_read_tests {
         assert!(snapshot.message(live_msg).is_some());
 
         // Forced plans prove both Standing Work partial indexes are chosen on PG.
-        let mut connection = pool.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         sqlx::query("SET LOCAL enable_seqscan = off")
-            .execute(&mut *transaction)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
         for (sql, expected_index) in [
@@ -10782,10 +6071,10 @@ mod runtime_read_tests {
                 "proj_runs_standing_quiet",
             ),
         ] {
-            let plan: Vec<String> = space_raw_query(space, sql)
+            let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(*space.as_uuid())
                 .bind(work.to_string())
-                .fetch_all(&mut *transaction)
+                .fetch_all(tx.conn_mut())
                 .await
                 .unwrap()
                 .iter()
@@ -10796,8 +6085,7 @@ mod runtime_read_tests {
                 "expected {expected_index} in plan for `{sql}`: {plan:?}"
             );
         }
-        transaction.rollback().await.unwrap();
-        drop(connection);
+        tx.rollback().await.unwrap();
         pool.close().await;
     }
 

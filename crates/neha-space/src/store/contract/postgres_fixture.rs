@@ -4,8 +4,7 @@ use neha::id::Id;
 use tempfile::tempdir;
 
 use crate::home::Home;
-use crate::identity::postgres::PostgresIdentity;
-use crate::identity::{Identity, IdentityBackendInternal};
+use crate::identity::Identity;
 use crate::postgres::{test_pool, test_pool_shared};
 use crate::store::postgres::PostgresStore;
 use crate::store::{RecordBackend, Store};
@@ -25,8 +24,8 @@ impl PostgresFixture {
                 .unwrap(),
         );
         let store = Arc::new(Store::from_backend(record, None));
-        let identity_backend: Arc<dyn IdentityBackendInternal> = Arc::new(
-            PostgresIdentity::open_postgres_fenced(
+        let identity = Arc::new(
+            Identity::open_postgres_fenced(
                 (**pool).clone(),
                 space_id,
                 store.space_lease().expect("the Store holds its lease"),
@@ -34,7 +33,6 @@ impl PostgresFixture {
             .await
             .unwrap(),
         );
-        let identity = Arc::new(Identity::from_backend(identity_backend));
         ContractStores {
             _directory: directory,
             home,

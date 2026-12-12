@@ -31,8 +31,8 @@ const config: DeploymentConfig = {
   default_space_id: null,
   root_origin: "http://neha.test",
   domain: "neha.test",
-  origin: "http://neha.test",
-  email_verification: false,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 
@@ -96,7 +96,7 @@ describe("one-step setup", () => {
     const onAuthed = vi.fn();
     const view = render(() => (
       <SetupView
-        config={{ ...config, require_email: true, email_delivery: true, email_verification: true }}
+        config={{ ...config, require_email: true, email_delivery: true }}
         token="setup-secret"
         onAuthed={onAuthed}
       />

@@ -17,7 +17,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha_host::hosting::{HOST_SCHEMA_VERSION, HostStore};
+use neha_host::{HOST_SCHEMA_VERSION, HostStore};
 use neha_space::secrets::Secrets;
 use neha_space::test_support::manifest_version;
 use neha_space::test_support::postgres::{
@@ -1060,7 +1060,7 @@ async fn a_pre_hosted_compute_v12_host_source_migrates_with_billing_defaults() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_forty_source_skips_retired_identity_tables_and_copies_v38_data() {
+async fn a_version_forty_two_source_skips_retired_identity_tables_and_copies_v38_data() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1105,8 +1105,8 @@ async fn a_version_forty_source_skips_retired_identity_tables_and_copies_v38_dat
         "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)",
         "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
         "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')",
-        "PRAGMA user_version = 40",
-        "UPDATE meta SET value = '40' WHERE key = 'min_reader_version'",
+        "PRAGMA user_version = 42",
+        "UPDATE meta SET value = '42' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement).execute(&mut source).await.unwrap();
     }
@@ -1136,7 +1136,7 @@ async fn a_version_forty_source_skips_retired_identity_tables_and_copies_v38_dat
     assert!(report.contains("run_metadata: 1 -> 1"), "{report}");
     assert!(
         report.contains("compute_usage_records: 0 -> 0"),
-        "a v40 source starts the schema 41 ledger empty: {report}"
+        "a migrated source starts the compute ledger empty: {report}"
     );
     for retired in [
         "sessions",
@@ -1159,10 +1159,10 @@ async fn a_version_forty_source_skips_retired_identity_tables_and_copies_v38_dat
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert!(count > 0, "trusted v40 source left {table} empty");
+        assert!(count > 0, "trusted v42 source left {table} empty");
         assert!(
             report.contains(&format!("{table}: {count} -> {count}")),
-            "trusted v40 source should copy {table} directly rather than rebuild: {report}"
+            "trusted v42 source should copy {table} directly rather than rebuild: {report}"
         );
     }
     assert!(
@@ -1185,7 +1185,7 @@ async fn a_version_forty_source_skips_retired_identity_tables_and_copies_v38_dat
             .unwrap();
         assert!(
             !present,
-            "fresh v40 PostgreSQL target must not create retired {table}"
+            "a fresh PostgreSQL target must not create retired {table}"
         );
     }
     let marker: String =
@@ -1208,7 +1208,7 @@ async fn a_pre_contract_target_with_retired_identity_rows_fails_closed() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 40, min_reader_version = 40")
+    sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1281,7 +1281,11 @@ async fn a_version_thirty_seven_source_is_refused_before_any_target_write() {
     let refused = migrate(&target, &seed.root, false, false, &[]);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains("is not the supported baseline 40 or 41"),
+        stderr(&refused).contains(&format!(
+            "is not the supported baseline {} or {}",
+            neha_space::SCHEMA_VERSION - 1,
+            neha_space::SCHEMA_VERSION
+        )),
         "{}",
         stderr(&refused)
     );
@@ -1293,7 +1297,7 @@ async fn a_version_thirty_seven_source_is_refused_before_any_target_write() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v40_target_keeps_matching_minimum_reader_versions() {
+async fn an_expanded_v42_target_keeps_matching_minimum_reader_versions() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1301,7 +1305,7 @@ async fn an_expanded_v40_target_keeps_matching_minimum_reader_versions() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 40, min_reader_version = 40")
+    sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1320,7 +1324,7 @@ async fn an_expanded_v40_target_keeps_matching_minimum_reader_versions() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(minimum, "40");
+    assert_eq!(minimum, "42");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -1367,7 +1371,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                     .unwrap();
             }
             "missing-v37" => {
-                sqlx::query("UPDATE neha_schema SET version = 40, min_reader_version = 40")
+                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
                     .execute(&target.admin)
                     .await
                     .unwrap();
@@ -1381,7 +1385,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                 }
             }
             "missing-v38" => {
-                sqlx::query("UPDATE neha_schema SET version = 40, min_reader_version = 40")
+                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
                     .execute(&target.admin)
                     .await
                     .unwrap();
@@ -1395,7 +1399,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                 }
             }
             "missing-v40" => {
-                sqlx::query("UPDATE neha_schema SET version = 40, min_reader_version = 40")
+                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
                     .execute(&target.admin)
                     .await
                     .unwrap();
@@ -2395,7 +2399,7 @@ async fn a_host_and_two_spaces_migrate_together() {
     {
         let mut host_db = open_sqlite(&root.join("host").join("host.db")).await;
         sqlx::query(
-            "INSERT INTO passkeys \
+            "INSERT INTO host_passkeys \
              (credential_id, account_id, passkey_json, name, created_at) \
              VALUES (?, ?, '{}', 'migrated key', ?)",
         )
@@ -2406,7 +2410,7 @@ async fn a_host_and_two_spaces_migrate_together() {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO authenticators \
+            "INSERT INTO host_authenticators \
              (account_id, sealed_seed, confirmed, last_step, updated_at) \
              VALUES (?, ?, 1, ?, ?)",
         )
@@ -2418,7 +2422,7 @@ async fn a_host_and_two_spaces_migrate_together() {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO device_logins \
+            "INSERT INTO host_device_logins \
              (device_id, code_hash, poll_hash, token_hash, client_name, status, account_id, \
               expires_at, created_at) \
              VALUES ('migrated-device', ?, ?, ?, 'migrated cli', 'pending', NULL, ?, ?)",
@@ -2482,12 +2486,23 @@ async fn a_host_and_two_spaces_migrate_together() {
     assert_eq!(devices, 1);
     assert_success(&migrate(&target, &root, true, false, &[]));
 
+    let host_key_hex: String = fs::read(root.join("host").join("host.key"))
+        .unwrap()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let mut host_server = Server::start_host(
         &root,
         &[
-            ("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()),
+            ("NEHA_DEPLOYMENT_MODE".to_owned(), "cluster".to_owned()),
             ("NEHA_DATABASE_URL".to_owned(), target.runtime_url.clone()),
             ("NEHA_PUBLIC_URL".to_owned(), "http://localhost".to_owned()),
+            ("NEHA_HOST_KEY".to_owned(), host_key_hex),
+            (
+                "NEHA_GATEWAY_SECRET".to_owned(),
+                "test-gateway-secret".to_owned(),
+            ),
+            ("NEHA_TRUSTED_PROXIES".to_owned(), "127.0.0.1/32".to_owned()),
         ],
     );
     let client = reqwest::Client::builder()
@@ -2538,7 +2553,7 @@ async fn a_host_and_two_spaces_migrate_together() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
+async fn confirmed_host_authenticator_requires_a_fresh_host_target() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("deployment");
     let host = HostStore::open(&root).await.unwrap();
@@ -2556,7 +2571,7 @@ async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
     );
     let mut source = open_sqlite(&root.join("host").join("host.db")).await;
     sqlx::query(
-        "INSERT INTO authenticators \
+        "INSERT INTO host_authenticators \
          (account_id, sealed_seed, confirmed, last_step, updated_at) \
          VALUES (?, ?, 1, 0, 1)",
     )
@@ -2567,7 +2582,7 @@ async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
     .unwrap();
     source.close().await.unwrap();
 
-    for version in [11, 10] {
+    for version in [HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 2] {
         let Some(target) = PgTarget::new().await else {
             return;
         };
@@ -2580,12 +2595,11 @@ async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
         for (dry_run, resume) in [(true, false), (false, false), (false, true)] {
             let refused = migrate(&target, &root, dry_run, resume, &[]);
             assert!(!refused.status.success());
-            assert!(
-                stderr(&refused)
-                    .contains("confirmed Host Authenticators require a fresh Host 12/12 target"),
-                "{}",
-                stderr(&refused)
+            let expected = format!(
+                "confirmed Host Authenticators require a fresh Host \
+                 {HOST_SCHEMA_VERSION}/{HOST_SCHEMA_VERSION} target"
             );
+            assert!(stderr(&refused).contains(&expected), "{}", stderr(&refused));
             let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_accounts")
                 .fetch_one(&target.admin)
                 .await
@@ -2634,7 +2648,7 @@ async fn pre_watermark_v12_host_sqlite_migrates_and_backfills_subjects_on_postgr
         for stmt in [
             "DROP INDEX IF EXISTS space_members_space_subject",
             "DROP INDEX IF EXISTS space_members_subject",
-            "ALTER TABLE spaces DROP COLUMN directory_synced_seq",
+            "ALTER TABLE host_spaces DROP COLUMN directory_synced_seq",
             "ALTER TABLE space_members DROP COLUMN subject",
         ] {
             sqlx::query(stmt).execute(&mut source).await.unwrap();
@@ -2671,9 +2685,15 @@ async fn pre_watermark_v12_host_sqlite_migrates_and_backfills_subjects_on_postgr
     let mut host_server = Server::start_host(
         &root,
         &[
-            ("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()),
+            ("NEHA_DEPLOYMENT_MODE".to_owned(), "cluster".to_owned()),
             ("NEHA_DATABASE_URL".to_owned(), target.runtime_url.clone()),
             ("NEHA_PUBLIC_URL".to_owned(), "http://localhost".to_owned()),
+            ("NEHA_HOST_KEY".to_owned(), "55".repeat(32)),
+            (
+                "NEHA_GATEWAY_SECRET".to_owned(),
+                "test-gateway-secret".to_owned(),
+            ),
+            ("NEHA_TRUSTED_PROXIES".to_owned(), "127.0.0.1/32".to_owned()),
         ],
     );
     let client = reqwest::Client::builder()

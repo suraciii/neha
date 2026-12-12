@@ -84,8 +84,8 @@ use neha::seq::Seq;
 use serde_json::{Value, json};
 
 use crate::bot::run::known_usage;
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::{RunStatus, RunView};
 
 use crate::commands::{
@@ -407,6 +407,7 @@ pub(crate) fn stop_end_events(
         None,
         usage,
         None,
+        run.tainted,
     ));
     // A historical command that still settles with its run settles with the
     // stopped outcome, so a client that waits for it reads how the run ended.

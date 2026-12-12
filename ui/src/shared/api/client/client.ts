@@ -1,3 +1,4 @@
+import type { AddressMode, DeploymentMode, UxMode } from "@/generated/deployment";
 import type {
   AdmissionSettings,
   BrowserConnectPolled,
@@ -5,10 +6,13 @@ import type {
   ConnectPairResponse,
   ConnectPairState,
   DepartureImpact,
+  DeploymentConfig,
   DeviceApprovalResponse,
   EmailChangeResponse,
   HostAccount,
   HostMe,
+  IdentitiesResponse,
+  LinkedIdentityResponse,
   RegistrationMode,
   SessionView,
   SpaceDirectoryInvitation,
@@ -17,19 +21,25 @@ import type {
   SpaceInvitationComplete,
   SpaceInvitationInfo,
   UrlResponse,
-  DeploymentConfig as WireDeploymentConfig,
   PasskeyView as WirePasskeyView,
 } from "@/generated/host";
+import type { SpaceBootstrap } from "@/generated/space";
 import type {
   Account,
   ApiErrorBody,
   AuthenticatorSetup,
+  ChannelAuthPoll,
+  ChannelAuthStarted,
+  ChannelSummary,
+  ChannelSyncMode,
+  ChannelsResponse,
   FileSummary,
   PushStatus,
   PushSubscriptionBody,
   SpaceSettings,
 } from "../wire";
 
+export type { AddressMode, DeploymentMode, UxMode } from "@/generated/deployment";
 export type {
   AdmissionSettings,
   BrowserConnectPolled,
@@ -37,12 +47,18 @@ export type {
   ConnectPairResponse,
   ConnectPairState,
   DepartureImpact,
+  DeploymentConfig,
+  ExternalProviderView,
   HostAccount,
   HostMe,
+  IdentitiesResponse,
+  LinkedIdentityResponse,
+  LinkedIdentityView,
   RegistrationMode,
   SessionView,
   SpaceInvitationStatus,
 } from "@/generated/host";
+export type { SpaceBootstrap } from "@/generated/space";
 
 /**
  * A passkey as an older Space may answer it: the name, the current-session
@@ -78,21 +94,43 @@ export type EmailOtpResult = (HostAccount & { created?: boolean; url?: string })
 
 export type OpenRegisterResult = HostAccount & { url?: string };
 
-/**
- * The generated Deployment configuration plus the fields a Space page adds
- * from its own settings without asking the root, and the initial-credit flag
- * an older Control Plane may not answer yet.
- */
-export type DeploymentConfig = WireDeploymentConfig & {
-  space_id?: string | null;
-  /**
-   * The Control Plane added this field after the generated wire type
-   * shipped; optional so an N-1 Control Plane's answer still decodes.
-   */
-  initial_credit_enabled?: boolean;
-};
+/** Builds the Space-page deployment context from `/api/space/bootstrap`. */
+export function deploymentFromSpaceBootstrap(
+  bootstrap: SpaceBootstrap,
+  currentOrigin: string,
+): DeploymentConfig {
+  const rootOrigin = bootstrap.root_origin || currentOrigin;
+  let domain: string;
+  try {
+    domain = new URL(rootOrigin).hostname;
+  } catch {
+    domain = "";
+  }
+  return {
+    initialized: true,
+    ux_mode: bootstrap.ux_mode,
+    address_mode: bootstrap.address_mode,
+    deployment_mode: bootstrap.deployment_mode,
+    require_email: bootstrap.deployment_mode !== "local",
+    email_delivery: false,
+    email_otp_enabled: false,
+    registration_mode: "invite_only",
+    default_space_quota: 0,
+    initial_credit_enabled: false,
+    passkey_enabled: false,
+    default_space_id: null,
+    root_origin: rootOrigin,
+    domain,
+    password_login: true,
+    external_providers: [],
+    account: null,
+  };
+}
 
-/** Builds the Space-page half of the deployment context without a root request. */
+/**
+ * Builds the Space-page deployment context from an N-1 Space's `space_settings`
+ * when neither `/api/space/bootstrap` nor `/api/host/config` is available.
+ */
 export function deploymentFromSpaceSettings(
   settings: SpaceSettings,
   origin: string,
@@ -124,10 +162,9 @@ export function deploymentFromSpaceSettings(
     default_space_id: sameOrigin ? (settings.space_id ?? null) : null,
     root_origin: rootOrigin,
     domain,
-    origin,
-    email_verification: false,
+    password_login: true,
+    external_providers: [],
     account: null,
-    space_id: settings.space_id ?? null,
     space_name: settings.space_name ?? undefined,
   };
 }
@@ -164,12 +201,32 @@ function retryDelayMs(): number {
   return RETRY_DELAY_MIN_MS + Math.random() * (RETRY_DELAY_MAX_MS - RETRY_DELAY_MIN_MS);
 }
 
-function pause(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason !== undefined
+    ? signal.reason
+    : new DOMException("The operation was aborted.", "AbortError");
+}
+
+function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortReason(signal as AbortSignal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
+  return (
+    (error instanceof DOMException || error instanceof Error) &&
+    (error.name === "AbortError" || error.name === "TimeoutError")
+  );
 }
 
 /**
@@ -178,17 +235,21 @@ function isAbortError(error: unknown): boolean {
  * returned untouched, so its parsing and `ApiError` stay the caller's.
  */
 async function fetchWithRetry(path: string, init: RequestInit, retries: number): Promise<Response> {
+  const signal = init.signal;
   let attempt = 0;
   for (;;) {
     try {
       const response = await fetch(path, init);
       if (attempt >= retries || !RETRYABLE_STATUS.has(response.status)) return response;
+      // Release the discarded handoff response body before retrying or failing.
+      void response.body?.cancel().catch(() => undefined);
     } catch (error) {
-      // A cancelled request is the caller's decision, not a handoff.
-      if (attempt >= retries || isAbortError(error)) throw error;
+      // A cancelled or timed-out request is the caller's decision, not a handoff.
+      if (attempt >= retries || signal?.aborted || isAbortError(error)) throw error;
     }
+    if (signal?.aborted) throw abortReason(signal);
     attempt += 1;
-    await pause(retryDelayMs());
+    await pause(retryDelayMs(), signal);
   }
 }
 
@@ -256,8 +317,27 @@ export async function apiRequestVoid(path: string, init?: RequestInit): Promise<
 
 export const api = {
   me: () => apiRequest<Account>("/api/me"),
+  spaceBootstrap: () => apiRequest<SpaceBootstrap>("/api/space/bootstrap"),
   deploymentConfig: () => apiRequest<DeploymentConfig>("/api/host/config"),
   hostMe: () => apiRequest<HostMe>("/api/host/me"),
+  // The external identities this Account linked, oldest first. Linking one is
+  // a browser navigation: the answer names the provider URL to hand the
+  // browser to.
+  identities: () => apiRequest<IdentitiesResponse>("/api/host/identities"),
+  linkIdentity: (providerId: string) =>
+    apiRequest<UrlResponse>(`/api/host/oauth/${encodeURIComponent(providerId)}/link`, {
+      method: "POST",
+    }),
+  // Finishes a link the provider just proved. The callback cannot check the
+  // Session cookie across sites, so it hands the one-time value back to the
+  // page that started the link; that same-origin request carries the cookie.
+  completeIdentityLink: (token: string) =>
+    apiRequest<LinkedIdentityResponse>("/api/host/identities/link/complete", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  unlinkIdentity: (id: string) =>
+    apiRequestVoid(`/api/host/identities/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Ends this client's session, or every session of the account, and clears
   // the session cookie the browser holds.
   logout: (all: boolean) =>
@@ -508,4 +588,21 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ endpoint }),
     }),
+  // The signed-in User's Chat channels. The Space reads and writes only their
+  // own connection; the bot token never crosses this boundary.
+  channels: () => apiRequest<ChannelsResponse>("/api/channels"),
+  startChannelAuth: (body: { target_bot_id?: string } = {}) =>
+    apiRequest<ChannelAuthStarted>("/api/channels/weixin/auth/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  pollChannelAuth: (authId: string) =>
+    apiRequest<ChannelAuthPoll>(`/api/channels/weixin/auth/${encodeURIComponent(authId)}`),
+  patchChannel: (kind: string, body: { target_bot_id?: string; sync_mode?: ChannelSyncMode }) =>
+    apiRequest<ChannelSummary>(`/api/channels/${encodeURIComponent(kind)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  disconnectChannel: (kind: string) =>
+    apiRequestVoid(`/api/channels/${encodeURIComponent(kind)}`, { method: "DELETE" }),
 };

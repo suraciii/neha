@@ -54,6 +54,8 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_space_created ON host_deployment_compute_usage(space_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created ON host_deployment_compute_usage(created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS host_account_identities (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, provider_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT, created_at BIGINT NOT NULL, UNIQUE (provider_id, subject))",
+    "CREATE INDEX IF NOT EXISTS host_account_identities_account ON host_account_identities(account_id)",
 ];
 
 /// Additive Host schema 11 objects applied to an expanded v10 baseline.
@@ -130,9 +132,19 @@ static FRESH_HOST_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     sql
 });
 
+/// Additive Host schema 13 external sign-in objects applied to an expanded v12 baseline.
+const HOST_V13_SCHEMA: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS host_account_identities (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, provider_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT, created_at BIGINT NOT NULL, UNIQUE (provider_id, subject))",
+    "CREATE INDEX IF NOT EXISTS host_account_identities_account ON host_account_identities(account_id)",
+];
+
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
-    for statement in HOST_V11_SCHEMA.iter().chain(HOST_V12_SCHEMA.iter()) {
+    for statement in HOST_V11_SCHEMA
+        .iter()
+        .chain(HOST_V12_SCHEMA.iter())
+        .chain(HOST_V13_SCHEMA.iter())
+    {
         sql.push_str(statement);
         sql.push_str(";\n");
     }
@@ -251,6 +263,31 @@ pub(crate) async fn host_v12_schema_present(
     .await?)
 }
 
+/// Returns whether a Host baseline already has every schema 13 object.
+pub(crate) async fn host_v13_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relname = 'host_account_identities' \
+                   AND c.relkind IN ('r', 'p', 'v', 'f') \
+                   AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                        OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 1 \
+          AND (SELECT COUNT(*) \
+               FROM pg_catalog.pg_class c \
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+               WHERE n.nspname = current_schema() \
+                 AND c.relname = 'host_account_identities_account' \
+                 AND c.relkind IN ('i', 'I')) = 1",
+    )
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
 /// Returns whether a Host baseline already has every schema 11 object.
 pub(crate) async fn host_v11_schema_present(
     connection: &mut PgConnection,
@@ -354,12 +391,12 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
             if space < SCHEMA_VERSION || host < HOST_SCHEMA_VERSION {
                 space_schema::verify_existing_space_objects_in_tx(&mut transaction, space).await?;
                 if host < HOST_SCHEMA_VERSION {
-                    let v11_ready = host != HOST_SCHEMA_VERSION - 2
-                        || host_v11_schema_present(&mut transaction).await?;
-                    if !v11_ready || !host_v12_schema_present(&mut transaction).await? {
+                    let previous_ready = host != HOST_SCHEMA_VERSION - 2
+                        || host_v12_schema_present(&mut transaction).await?;
+                    if !previous_ready || !host_v13_schema_present(&mut transaction).await? {
                         return Err(SchemaError::Database(sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 11/12 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 12/13 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )));
@@ -424,7 +461,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_host_v10_without_v11_objects_is_refused() {
+    async fn postgres_host_v11_without_v12_objects_is_refused() {
         let Some(url) = test_database_url() else {
             return;
         };
@@ -441,13 +478,9 @@ mod tests {
             "DROP TABLE IF EXISTS host_device_logins",
             "DROP TABLE IF EXISTS host_authenticators",
             "DROP TABLE IF EXISTS host_passkeys",
-            "DROP INDEX IF EXISTS host_accounts_username",
-            "ALTER TABLE host_accounts DROP CONSTRAINT IF EXISTS host_accounts_identifier",
-            "ALTER TABLE host_accounts DROP COLUMN IF EXISTS username",
-            "ALTER TABLE host_accounts ALTER COLUMN email SET NOT NULL",
-            "ALTER TABLE host_sessions DROP COLUMN IF EXISTS passkey_id",
-            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS label",
-            "UPDATE host_schema SET version = 10, min_reader_version = 10",
+            "DROP TABLE IF EXISTS host_deployment_compute_usage",
+            "DROP TABLE IF EXISTS host_account_identities",
+            "UPDATE host_schema SET version = 11, min_reader_version = 11",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&admin)

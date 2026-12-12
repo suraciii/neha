@@ -31,8 +31,8 @@ const config: DeploymentConfig = {
   default_space_id: null,
   root_origin: "http://localhost:3000",
   domain: "example.test",
-  origin: "http://localhost:3000",
-  email_verification: false,
+  password_login: true,
+  external_providers: [],
   account,
 };
 
@@ -521,6 +521,10 @@ describe("the Deployment root", () => {
     expect(view.container.textContent).toContain("Ada · ada@example.test");
     expect(view.container.textContent).toContain("Operator");
     expect(view.container.textContent).not.toContain("Ada · Owner");
+    // HostAccountPage keeps the real subdomain config and opts into inline
+    // management via surface="host-root", without rendering Subdomain links.
+    expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
+    expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/me",
       expect.objectContaining({ credentials: "include" }),

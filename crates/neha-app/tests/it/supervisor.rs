@@ -423,6 +423,7 @@ mod unix_subprocess {
         let create = http
             .post(format!("{base_url}/v1/workers"))
             .bearer_auth("compose-secret")
+            .header("x-neha-epoch", "0")
             .json(&json!({
                 "computer": COMPUTER,
                 "workspace": format!("workspaces/{COMPUTER}"),
@@ -440,6 +441,7 @@ mod unix_subprocess {
         let start = http
             .post(format!("{base_url}/v1/workers/{COMPUTER}/start"))
             .bearer_auth("compose-secret")
+            .header("x-neha-epoch", "0")
             .send()
             .await
             .unwrap();
@@ -448,6 +450,7 @@ mod unix_subprocess {
         let reset = http
             .post(format!("{base_url}/v1/workers/{COMPUTER}/reset"))
             .bearer_auth("compose-secret")
+            .header("x-neha-epoch", "0")
             .send()
             .await
             .unwrap();
@@ -543,6 +546,7 @@ mod unix_subprocess {
         let create = http
             .post(format!("{base_url}/v1/workers"))
             .bearer_auth("volume-secret")
+            .header("x-neha-epoch", "0")
             .json(&json!({
                 "computer": COMPUTER,
                 "workspace": format!("spaces/{SPACE}/workspaces/{COMPUTER}"),

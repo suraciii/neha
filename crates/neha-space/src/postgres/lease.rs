@@ -9,8 +9,8 @@ use sqlx::postgres::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::cluster::ClusterNode;
-use super::{space_query_control, space_query_scalar};
-use crate::store::StoreError;
+use crate::db::{ScopedPgTx, set_space_config};
+use crate::store_error::StoreError;
 
 struct LeaseInner {
     control_pool: PgPool,
@@ -43,36 +43,35 @@ impl SpaceLease {
         }
         let owner_id = Uuid::new_v4();
         let owner_pod_id = node.pod_id();
-        let mut transaction = control_pool.begin().await?;
-        let fencing_token: Option<i64> = space_query_scalar(
-            space_id,
-            &format!(
-                "INSERT INTO space_leases \
-                 (owner_id, owner_pod_id, fencing_token, heartbeat_at, draining) \
-                 VALUES (?, ?, 1, now(), false) \
-                 ON CONFLICT(space_id) DO UPDATE SET \
-                    owner_id = excluded.owner_id, owner_pod_id = excluded.owner_pod_id, \
-                    fencing_token = space_leases.fencing_token + 1, \
-                    heartbeat_at = now(), draining = false \
-                 WHERE (space_leases.owner_pod_id IS NULL \
-                        AND (space_leases.owner_id IS NULL \
-                             OR space_leases.heartbeat_at < now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds')) \
-                     OR (space_leases.owner_pod_id IS NOT NULL AND NOT EXISTS ( \
-                       SELECT 1 FROM cluster_nodes owner \
-                      WHERE owner.pod_id = space_leases.owner_pod_id \
-                        AND owner.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
-                     )) \
-                 RETURNING fencing_token",
-            ),
-        )
-        .bind(owner_id)
-        .bind(owner_pod_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
+        let mut tx = ScopedPgTx::begin_control(&control_pool, space_id).await?;
+        let sql = format!(
+            "INSERT INTO space_leases \
+             (space_id, owner_id, owner_pod_id, fencing_token, heartbeat_at, draining) \
+             VALUES ($1, $2, $3, 1, now(), false) \
+             ON CONFLICT(space_id) DO UPDATE SET \
+                owner_id = excluded.owner_id, owner_pod_id = excluded.owner_pod_id, \
+                fencing_token = space_leases.fencing_token + 1, \
+                heartbeat_at = now(), draining = false \
+             WHERE (space_leases.owner_pod_id IS NULL \
+                    AND (space_leases.owner_id IS NULL \
+                         OR space_leases.heartbeat_at < now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds')) \
+                 OR (space_leases.owner_pod_id IS NOT NULL AND NOT EXISTS ( \
+                   SELECT 1 FROM cluster_nodes owner \
+                  WHERE owner.pod_id = space_leases.owner_pod_id \
+                    AND owner.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+                 )) \
+             RETURNING fencing_token",
+        );
+        let fencing_token: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(*space_id.as_uuid())
+            .bind(owner_id)
+            .bind(owner_pod_id)
+            .fetch_optional(tx.conn_mut())
+            .await?;
         let Some(fencing_token) = fencing_token else {
             return Err(StoreError::AlreadyOwned);
         };
-        transaction.commit().await?;
+        tx.commit().await?;
         crate::metrics::install().cluster_lease_acquired();
         Ok(Self {
             inner: Arc::new(LeaseInner {
@@ -127,11 +126,13 @@ impl SpaceLease {
     /// Pins this owner for one write transaction.
     pub async fn assert_owner(&self, connection: &mut PgConnection) -> Result<(), StoreError> {
         self.assert_live()?;
-        let owned: Option<i64> = space_query_scalar(
-            self.inner.space_id,
+        let space_uuid = *self.inner.space_id.as_uuid();
+        set_space_config(connection, space_uuid).await?;
+        let owned: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM space_leases \
-             WHERE owner_pod_id = ? AND fencing_token = ? FOR SHARE",
+             WHERE space_id = $1 AND owner_pod_id = $2 AND fencing_token = $3 FOR SHARE",
         )
+        .bind(space_uuid)
         .bind(self.inner.owner_pod_id)
         .bind(self.inner.fencing_token)
         .fetch_optional(connection)
@@ -197,9 +198,9 @@ async fn release_row(
     owner_pod_id: Uuid,
     fencing_token: i64,
 ) -> Result<(), StoreError> {
-    let mut transaction = control_pool.begin().await?;
-    release_row_in(&mut transaction, space_id, owner_pod_id, fencing_token).await?;
-    transaction.commit().await?;
+    let mut tx = ScopedPgTx::begin_control(control_pool, space_id).await?;
+    release_row_scoped(tx.conn_mut(), space_id, owner_pod_id, fencing_token).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -210,11 +211,22 @@ async fn release_row_in(
     owner_pod_id: Uuid,
     fencing_token: i64,
 ) -> Result<(), StoreError> {
-    let held: Option<i64> = space_query_scalar(
-        space_id,
+    set_space_config(transaction, *space_id.as_uuid()).await?;
+    release_row_scoped(transaction, space_id, owner_pod_id, fencing_token).await
+}
+
+async fn release_row_scoped(
+    transaction: &mut PgConnection,
+    space_id: Id,
+    owner_pod_id: Uuid,
+    fencing_token: i64,
+) -> Result<(), StoreError> {
+    let space_uuid = *space_id.as_uuid();
+    let held: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM space_leases \
-             WHERE owner_pod_id = ? AND fencing_token = ? FOR SHARE",
+         WHERE space_id = $1 AND owner_pod_id = $2 AND fencing_token = $3 FOR SHARE",
     )
+    .bind(space_uuid)
     .bind(owner_pod_id)
     .bind(fencing_token)
     .fetch_optional(&mut *transaction)
@@ -222,12 +234,12 @@ async fn release_row_in(
     if held.is_none() {
         return Err(StoreError::AlreadyOwned);
     }
-    space_query_control(
-        space_id,
+    sqlx::query(
         "UPDATE space_leases SET owner_id = NULL, owner_pod_id = NULL, \
-             heartbeat_at = NULL, draining = true \
-             WHERE owner_pod_id = ? AND fencing_token = ?",
+         heartbeat_at = NULL, draining = true \
+         WHERE space_id = $1 AND owner_pod_id = $2 AND fencing_token = $3",
     )
+    .bind(space_uuid)
     .bind(owner_pod_id)
     .bind(fencing_token)
     .execute(&mut *transaction)
@@ -274,13 +286,15 @@ impl Drop for LeaseInner {
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub async fn expire_lease_for_test(pool: &PgPool, space_id: Id) -> Result<(), sqlx::Error> {
-    super::space_query(
-        space_id,
+    let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
+    sqlx::query(
         "UPDATE cluster_nodes SET last_heartbeat = now() - interval '16 seconds' \
-         WHERE pod_id = (SELECT owner_pod_id FROM space_leases)",
+         WHERE pod_id = (SELECT owner_pod_id FROM space_leases WHERE space_id = $1)",
     )
-    .execute(pool)
+    .bind(*space_id.as_uuid())
+    .execute(tx.conn_mut())
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 

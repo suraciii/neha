@@ -16,6 +16,7 @@ import type {
   Computer,
   CreatedSpaceInvitation,
   DepartureImpact,
+  DeploymentConfig,
   InFlightMode,
   MemberQuotaMode,
   Model,
@@ -27,6 +28,7 @@ import type {
   ProviderProtocol,
   ProviderTestResult,
   QuotaStatusResult,
+  SpaceBootstrap,
   SpaceMember,
   SpaceQuotaGetResult,
   SpaceSettings,
@@ -39,6 +41,7 @@ import {
   ApiError,
   api,
   type Commands,
+  deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
   ProtocolError,
 } from "@/shared/api";
@@ -76,6 +79,7 @@ export type SettingsSection =
   | "members"
   | "invitations"
   | "notifications"
+  | "channels"
   | "account";
 
 // A phone can keep a section name written by an older client. Read the name it
@@ -96,6 +100,7 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     value === "vault" ||
     value === "members" ||
     value === "notifications" ||
+    value === "channels" ||
     value === "account"
     ? value
     : null;
@@ -226,16 +231,35 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  async function resolveDeployment(space: SpaceSettings): Promise<DeploymentConfig> {
+    let bootstrap: SpaceBootstrap | null = null;
+    try {
+      bootstrap = await api.spaceBootstrap();
+    } catch (reason) {
+      if (!(reason instanceof ApiError) || (reason.status !== 404 && reason.status !== 503)) {
+        throw reason;
+      }
+    }
+    if (bootstrap !== null && bootstrap.address_mode === "subdomain") {
+      const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
+      return space.space_name ? { ...derived, space_name: space.space_name } : derived;
+    }
+    try {
+      return await api.deploymentConfig();
+    } catch (reason) {
+      if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
+        return deploymentFromSpaceSettings(space, location.origin);
+      }
+      throw reason;
+    }
+  }
+
   async function refreshSpacePolicies(): Promise<boolean> {
     const request = ++policiesRequest;
     patch({ policiesStatus: "loading" });
     try {
       const space = await commands.command("space_settings");
-      // A Subdomain Space cannot reach the deployment root's Host API; its own
-      // settings answer the root origin, so derive the deployment from them.
-      const derived = deploymentFromSpaceSettings(space, location.origin);
-      const deployment =
-        derived.address_mode === "subdomain" ? derived : await api.deploymentConfig();
+      const deployment = await resolveDeployment(space);
       if (request !== policiesRequest) return false;
       patch({
         deployment,

@@ -502,26 +502,18 @@ async fn a_second_request_waits_for_the_first() {
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![hold("first answer"), text("second answer")]).await;
-    let (chat, computer, machine, device) =
+    let (chat, _computer, _machine, mut device) =
         paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
 
-    // With the Computer offline the pump starts nothing, so both requests
-    // queue without the second one stopping the first.
-    take_offline(&mut socket, device, computer).await;
+    // The first request works and holds the Bot on its gated answer. The
+    // second request asks to wait behind it instead of steering it.
     let first = submit(&mut socket, chat, "first", None).await;
-    assert_eq!(first["status"], "queued");
-    assert_eq!(first["position"], 1);
     let first_run = run_of(&first);
-    let second = submit(&mut socket, chat, "second", None).await;
+    wait_status(&mut socket, first_run, "running").await;
+    let second = submit_mode(&mut socket, chat, "second", None, Some(InFlightMode::Queue)).await;
     assert_eq!(second["status"], "queued");
     assert_eq!(second["position"], 2);
     let second_run = run_of(&second);
-
-    // The Computer returns: the first run works and holds the Bot, so the
-    // second waits behind it.
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    wait_status(&mut socket, first_run, "running").await;
     let shown = show_run(&mut socket, second_run).await;
     assert_eq!(shown["status"], "queued");
     assert_eq!(shown["position"], 2);
@@ -557,34 +549,34 @@ async fn a_queued_run_starts_after_a_restart() {
     let running = crate::start(home, 0).await.unwrap();
     let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        hold("first answer"),
-        text("recovered first"),
-        text("second answer"),
-    ])
-    .await;
-    let (chat, computer, machine, device) =
+    let (base, provider_task, gates, _recorded) =
+        gated_provider(vec![hold("first answer"), text("second answer")]).await;
+    let (chat, _computer, _machine, mut device) =
         paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
-    take_offline(&mut socket, device, computer).await;
+    let bot: Id =
+        serde_json::from_value(chat_view(&mut socket, chat).await["bot"].clone()).unwrap();
 
-    // The Space stops with two requests queued behind an offline Computer.
+    // Hold the pump before it takes the admit lock, so both requests are
+    // queued in the record and neither has started when the Space stops.
+    let (reached, _release) = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
     let first_run = run_of(&first);
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches its pre-admission pause");
     let second = submit(&mut socket, chat, "second", None).await;
     let second_run = run_of(&second);
     assert_eq!(second["status"], "queued");
     assert_eq!(second["position"], 2);
 
     let root = running.server_home();
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 
-    // The restart keeps the queue, and the returned Computer drains it in the
-    // record's order.
+    // The restart keeps the queue and drains it in the record's order.
     let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
-    let mut device = connect_computer(&restarted, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
     wait_status(&mut socket, first_run, "running").await;
     gates[0].open();
     assert_eq!(
@@ -598,7 +590,6 @@ async fn a_queued_run_starts_after_a_restart() {
         "a run that ended has no place in the queue"
     );
 
-    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     restarted.shutdown().await;
@@ -611,19 +602,20 @@ async fn a_woken_worker_drains_the_whole_backlog() {
     let running = crate::start(home, 0).await.unwrap();
     let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        hold("one"),
-        text("recovered one"),
-        text("two"),
-        text("three"),
-    ])
-    .await;
-    let (chat, computer, machine, device) =
+    let (base, provider_task, gates, _recorded) =
+        gated_provider(vec![hold("one"), text("two"), text("three")]).await;
+    let (chat, _computer, _machine, mut device) =
         paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
-    take_offline(&mut socket, device, computer).await;
+    let bot: Id =
+        serde_json::from_value(chat_view(&mut socket, chat).await["bot"].clone()).unwrap();
 
-    // An offline Computer lets the whole backlog queue in the record.
+    // Hold the pump before it takes the admit lock, so the whole backlog
+    // queues in the record without anything starting.
+    let (reached, _release) = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches its pre-admission pause");
     let second = submit(&mut socket, chat, "second", None).await;
     let third = submit(&mut socket, chat, "third", None).await;
     assert_eq!(second["position"], 2);
@@ -632,12 +624,11 @@ async fn a_woken_worker_drains_the_whole_backlog() {
 
     // The restart wakes each Bot once; one wake must work the whole backlog.
     let root = running.server_home();
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
     let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
-    let mut device = connect_computer(&restarted, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
     wait_status(&mut socket, first_run, "running").await;
     gates[0].open();
     assert_eq!(
@@ -653,7 +644,6 @@ async fn a_woken_worker_drains_the_whole_backlog() {
         "succeeded"
     );
 
-    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     restarted.shutdown().await;
@@ -725,13 +715,18 @@ async fn queued_runs_start_in_the_order_they_were_recorded() {
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![hold("one"), text("two"), text("three")]).await;
-    let (chat, computer, machine, device) =
+    let (chat, _computer, _machine, mut device) =
         paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
+    let bot: Id =
+        serde_json::from_value(chat_view(&mut socket, chat).await["bot"].clone()).unwrap();
 
-    // The offline Computer keeps the arrivals in the queue rather than letting
-    // each one redirect the run before it.
-    take_offline(&mut socket, device, computer).await;
+    // Holding the pump before admit keeps the arrivals in the queue rather
+    // than letting each one redirect the run before it.
+    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches its pre-admission pause");
     let second = submit(&mut socket, chat, "second", None).await;
     let third = submit(&mut socket, chat, "third", None).await;
     assert_eq!(first["position"], 1);
@@ -739,8 +734,7 @@ async fn queued_runs_start_in_the_order_they_were_recorded() {
     assert_eq!(third["position"], 3);
     let runs = [run_of(&first), run_of(&second), run_of(&third)];
 
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
+    release.notify_one();
     wait_status(&mut socket, runs[0], "running").await;
     gates[0].open();
     for run in runs {
@@ -778,19 +772,23 @@ async fn a_queued_run_moves_up_as_the_queue_moves() {
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![hold("one"), hold("two"), text("three")]).await;
-    let (chat, computer, machine, device) =
+    let (chat, _computer, _machine, mut device) =
         paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
+    let bot: Id =
+        serde_json::from_value(chat_view(&mut socket, chat).await["bot"].clone()).unwrap();
 
-    take_offline(&mut socket, device, computer).await;
+    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches its pre-admission pause");
     let second = submit(&mut socket, chat, "second", None).await;
     let third = submit(&mut socket, chat, "third", None).await;
     let (first_run, second_run, third_run) = (run_of(&first), run_of(&second), run_of(&third));
     assert_eq!(show_run(&mut socket, second_run).await["position"], 2);
     assert_eq!(show_run(&mut socket, third_run).await["position"], 3);
 
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
+    release.notify_one();
     wait_status(&mut socket, first_run, "running").await;
 
     // The run at the head ends; the next one works and the last one moves up.
@@ -1151,16 +1149,20 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     let running = crate::start(home, 0).await.unwrap();
     let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) =
-        gated_provider(vec![hold("first answer"), text("second answer")]).await;
-    let (chat, computer, machine, device) =
+    let (base, provider_task) = scripted_provider(vec![text("unused")]).await;
+    let (chat, _computer, _machine, mut device) =
         paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
-    take_offline(&mut socket, device, computer).await;
+    let bot: Id =
+        serde_json::from_value(chat_view(&mut socket, chat).await["bot"].clone()).unwrap();
 
-    // Two requests queue behind the offline Computer; the second one's command
-    // is replayed after the restart.
+    // Two requests queue while the pump is held; the second one's command is
+    // replayed after the restart.
+    let (reached, _release) = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
     let first_run = run_of(&first);
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches its pre-admission pause");
     let command_id = Id::new();
     let second = command(
         &mut socket,
@@ -1181,8 +1183,8 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     )
     .await;
     assert_eq!(second["status"], "queued");
+    assert_eq!(second["position"], 2);
     let second_run = run_of(&second);
-    _ = gates;
 
     // Take away the key both runs need after the restart.
     let provider = *running
@@ -1207,13 +1209,12 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
         .unwrap();
     database.close().await;
     let root = running.server_home();
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 
     let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
-    let mut device = connect_computer(&restarted, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
     assert_eq!(wait_run(&mut socket, first_run).await["status"], "failed");
     let failed = wait_run(&mut socket, second_run).await;
     assert_eq!(failed["status"], "failed");
@@ -1246,7 +1247,6 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
         before,
         "a retried command must not write again"
     );
-    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     restarted.shutdown().await;
@@ -2252,11 +2252,14 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_revoke_that_wins_keeps_a_queued_run_queued() {
+async fn a_revoke_that_wins_refuses_the_runs_tool() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task) =
-        scripted_provider(vec![tool("shell", json!({"command": "pwd"}))]).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("shell", json!({"command": "pwd"})),
+        text("the laptop is gone, so I did not run it"),
+    ])
+    .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
@@ -2280,18 +2283,50 @@ async fn a_revoke_that_wins_keeps_a_queued_run_queued() {
     )
     .await;
     release.notify_one();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-    let shown = show_run(&mut socket, run).await;
+    // The Run starts, but the revoked machine is offline: its Computer tool is
+    // refused before a card instead of reaching the machine, and the Model
+    // answers from the refusal.
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    let actions = finished["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{finished}");
+    assert_eq!(actions[0]["status"], "failed", "{finished}");
+    assert!(
+        actions[0]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("offline")),
+        "the refused tool records why it could not run: {finished}"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "an offline Local Computer refuses before a card"
+    );
+    // The refused call never reaches the revoked machine even though the Run
+    // recorded that it began planning the action.
+    let mut reached_machine = false;
+    loop {
+        let next = tokio::time::timeout(std::time::Duration::from_millis(300), device.next()).await;
+        let Ok(Some(Ok(message))) = next else {
+            break;
+        };
+        if let Message::Text(text) = message
+            && let Ok(HostFrame::Action { .. }) = serde_json::from_str::<HostFrame>(&text)
+        {
+            reached_machine = true;
+        }
+    }
+    assert!(!reached_machine, "nothing reaches the revoked machine");
     assert_eq!(
-        shown["status"], "queued",
-        "a run selected while the revoke wins stays queued: {shown}"
+        last_message(&mut socket, chat).await["text"],
+        "the laptop is gone, so I did not run it"
     );
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     assert!(!online_of(&listed, computer));
 
     provider_task.abort();
-    device.close(None).await.unwrap();
+    // The revoke already closed the device's channel.
+    device.close(None).await.ok();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -2621,19 +2656,17 @@ async fn a_resumed_run_rebuilds_the_history_it_first_saw() {
     let mut device = connect_computer(&running, &machine, computer).await;
     wait_online(&mut socket, computer).await;
 
-    // The Computer goes away before the queue forms, so A, B, and C queue in
-    // the record rather than stopping each other.
-    device.close(None).await.unwrap();
-    wait_offline(&mut socket, computer).await;
+    // A works and holds its answer. B and C ask to queue behind it instead of
+    // steering it, so B is recorded before A's answer exists.
     let a = run_of(&submit(&mut socket, chat, "A task", None).await);
-    let b = run_of(&submit(&mut socket, chat, "B task", None).await);
-    let c = run_of(&submit(&mut socket, chat, "C task", None).await);
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-
-    // A works and holds its answer; B queues behind it before that answer
-    // exists.
     wait_status(&mut socket, a, "running").await;
+    let b =
+        run_of(&submit_mode(&mut socket, chat, "B task", None, Some(InFlightMode::Queue)).await);
+    let c =
+        run_of(&submit_mode(&mut socket, chat, "C task", None, Some(InFlightMode::Queue)).await);
+    assert_eq!(show_run(&mut socket, b).await["position"], 2);
+    assert_eq!(show_run(&mut socket, c).await["position"], 3);
+
     gates[0].open();
     assert_eq!(wait_run(&mut socket, a).await["status"], "succeeded");
     let approval: Id =
@@ -2720,8 +2753,9 @@ async fn a_subagent_lane_with_unstartable_work_parks_and_retires() {
     let child = Id::new();
     let server = neha_space::test_support::server::server_for_test(&running);
     // The lane reads and the retire check both come from the projection, so
-    // the Run is recorded where a real one is. Its local Computer has no live
-    // channel, so the queued child cannot start and the lane must park.
+    // the Run is recorded where a real one is. The queued child carries the
+    // origin whose Local Computer is offline, which is the remaining case the
+    // queue cannot start; the lane must park instead of waking itself.
     neha_space::test_support::server::append_for_test(
         &server,
         neha_space::AppendRequest::new(
@@ -2774,7 +2808,9 @@ async fn a_subagent_lane_with_unstartable_work_parks_and_retires() {
                         "command": child,
                         "message": message,
                         "settles_command": false,
-                        "origin": "subagent",
+                        // Standing Work on the offline Local Computer is the
+                        // one remaining head the queue holds.
+                        "origin": "standing_work",
                         "subagent": subagent,
                         "subagent_title": "Research",
                         "subagent_parent": Id::new(),

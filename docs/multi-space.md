@@ -24,12 +24,30 @@ sees another Space's home. Production deployments must set
 process and are not a tenant security boundary.
 
 Hosted Spaces allow only remote HTTP MCP servers. A tenant cannot start a local
-subprocess MCP server on the Neha host. In multi-Space mode, Provider, MCP, and
-Plugin-index addresses resolve to public addresses only; loopback, private
-ranges, cloud metadata, environment proxies, and redirects are refused unless
-`NEHA_ALLOW_PRIVATE_ENDPOINTS=1` is explicitly set for a trusted internal
-network. A single-Space deployment allows private endpoints by default unless
-`NEHA_ALLOW_PRIVATE_ENDPOINTS=0` is set.
+subprocess MCP server on the Neha host. In multi-Space mode, tenant-configured
+Space Provider, Personal Provider, MCP, and Plugin-index addresses resolve to
+public addresses only; loopback, private ranges, cloud metadata, environment
+proxies, and redirects are refused by default. Operator-configured Deployment
+Providers are trusted infrastructure and may reach private or loopback gateways
+such as an internal Ollama, vLLM, or LiteLLM service.
+
+An operator has three ways to configure tenant outbound egress:
+
+- Set `NEHA_OUTBOUND_PROXY` to an `http://` or `https://` forward proxy (such as
+  Smokescreen or Squid) to route only tenant outbound traffic through that proxy
+  and delegate egress filtering to it. System-internal calls (Supervisor,
+  database, S3, and Deployment Providers) stay direct.
+- Set `NEHA_OUTBOUND_ALLOWLIST` to a comma-separated list of CIDRs, IPs,
+  hostnames, or `*.suffix` patterns (for example
+  `10.20.0.0/16,mcp.corp.internal,198.18.0.0/15`) to admit specific intranet
+  services or a fake-IP proxy range while keeping other private ranges and cloud
+  metadata blocked (in single-Space mode, a non-empty allowlist also switches
+  private-endpoint checks on unless `NEHA_ALLOW_PRIVATE_ENDPOINTS=1` is
+  explicitly set).
+- Set `NEHA_ALLOW_PRIVATE_ENDPOINTS=1` on a trusted internal network or
+  self-hosted machine behind a fake-IP proxy. A single-Space deployment allows
+  private endpoints by default unless `NEHA_ALLOW_PRIVATE_ENDPOINTS=0` or a
+  non-empty `NEHA_OUTBOUND_ALLOWLIST` is set.
 
 ## Turn it on
 
@@ -170,22 +188,23 @@ NEHA_HOME/
 │   ├── host.db        Accounts, Sessions, passkeys, Authenticators, device
 │   │                  logins, invitations, and the Space directory
 │   ├── host.key       The pairwise subject key
-│   ├── config.toml    The optional deployment File store table
+│   ├── config.toml    The optional deployment File store and [auth] tables
 │   └── operator-token The one-time setup token, until used
 └── spaces/
     └── <space-id>/    One Space home: record, secrets, and workspaces
 ```
 
-The deployment reads `host/config.toml` only for its `[storage]` table. A
-Cluster deployment can keep the same table in the deployment root
-`config.toml` instead. Set `NEHA_STORAGE_*` to override both.
+A Hosted deployment reads `host/config.toml` for its `[storage]` table and its
+external sign-in `[auth]` table. A Cluster deployment can keep both tables in
+the deployment root `config.toml` instead. Set `NEHA_STORAGE_*` to override the
+storage table.
 
 A hosted Space's File objects live in the deployment store under
 `<prefix>/spaces/<space-id>/`, not in its home. The Space home still holds the
 record, secrets, workspaces, and any local File bytes when the deployment uses
 the local store.
 
-A deployment migrates `host.db` in place to the current schema (version 12); an
+A deployment migrates `host.db` in place to the current schema (version 13); an
 older binary refuses the newer database by design. The old flat single-Space
 home is not migrated: archive it and start with an empty root.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
@@ -364,6 +383,150 @@ whether an email belongs to an Account; an Operator reads the
 transaction that creates the Account, so a failed redemption does not spend
 it. Sending more than three codes to one address, or ten from one source, in
 fifteen minutes is refused. A sender that is unreachable may delay a code.
+
+## External sign-in
+
+A Hosted Deployment can sign Users in with an external identity provider
+instead of, or beside, a password. The Operator configures each provider in the
+deployment's `host/config.toml`, and a Local Deployment refuses that
+configuration.
+
+Register this exact callback address at the provider:
+
+```text
+https://<deployment-domain>/api/host/oauth/<id>/callback
+```
+
+`<id>` is the provider's configured `id`. The address uses the public HTTPS
+origin, and two providers need two ids. An `id` holds 1 to 32 lowercase
+letters, digits, or hyphens, starts and ends with a letter or digit, and is
+unique in the deployment.
+
+The `[auth]` table configures the built-in Google, GitHub, and Microsoft
+providers and any standard OIDC provider:
+
+```toml
+[auth]
+password_login = true
+
+[[auth.providers]]
+id = "google"
+kind = "google"
+client_id = "1234567890-abc.apps.googleusercontent.com"
+client_secret_env = "NEHA_AUTH_GOOGLE_SECRET"
+
+[[auth.providers]]
+id = "github"
+kind = "github"
+client_id = "Ov23li..."
+client_secret_env = "NEHA_AUTH_GITHUB_SECRET"
+
+[[auth.providers]]
+id = "microsoft"
+kind = "microsoft"
+tenant = "common"
+client_id = "..."
+client_secret_env = "NEHA_AUTH_MICROSOFT_SECRET"
+
+[[auth.providers]]
+id = "corp-okta"
+kind = "oidc"
+display_name = "Acme SSO"
+issuer = "https://acme.okta.com/oauth2/default"
+client_id = "..."
+client_secret_env = "NEHA_AUTH_OKTA_SECRET"
+scopes = ["openid", "email", "profile"]
+allowed_email_domains = ["acme.com"]
+allow_sign_up = true
+trust_unverified_email = false
+```
+
+`client_secret_env` names the environment variable that holds the client
+secret. Keep the secret out of the TOML file: set it in the deployment
+environment, in the Compose `.env` file, or from a Kubernetes Secret. The
+deployment never writes a secret to a log or to `host.db`.
+
+The Compose stack passes the variable from `.env` to the Space service:
+
+```yaml
+services:
+  space:
+    environment:
+      NEHA_AUTH_GOOGLE_SECRET: ${NEHA_AUTH_GOOGLE_SECRET:?set NEHA_AUTH_GOOGLE_SECRET in .env}
+```
+
+Restart the deployment after changing the file, because it reads `[auth]` at
+start.
+
+### Provider setup
+
+| Kind | Provider | What to configure |
+| --- | --- | --- |
+| `google` | Google | An OAuth client of type Web application whose authorized redirect URI is the callback |
+| `github` | GitHub | An OAuth App whose authorization callback URL is the callback |
+| `microsoft` | Microsoft Entra ID | An App registration with a Web redirect URI; `tenant` is `common`, `organizations`, `consumers`, or a tenant UUID |
+
+Google and Microsoft return an OpenID Connect `id_token`, and GitHub reports the
+account's primary verified email. A provider must report a verified email; a
+GitHub account whose primary verified address ends in
+`users.noreply.github.com` is accepted.
+
+### Self-hosted OIDC
+
+Use `kind = "oidc"` for any other provider, and name the issuer that begins its
+discovery document. The issuer is an HTTPS URL with no query or fragment, and
+`display_name` is required for this kind. Only a loopback test provider may use
+a plain HTTP issuer.
+
+| Provider | `issuer` |
+| --- | --- |
+| Okta | `https://<organization>.okta.com/oauth2/default`, or `https://<organization>.okta.com` for the organization authorization server |
+| Keycloak | `https://<host>/realms/<realm>` |
+| Authentik | `https://<host>/application/o/<application-slug>/` |
+| Another OIDC provider | The URL that serves `/.well-known/openid-configuration` |
+
+Microsoft Entra ID uses the `microsoft` kind, so it names a `tenant` instead of
+an `issuer`: `common`, `organizations`, or the tenant UUID. Use the tenant UUID
+to accept one tenant only.
+
+An identity provider that never reports whether it verified an address is
+refused by default. Set `trust_unverified_email = true` only for an internal
+OIDC provider whose accounts are known to have verified addresses.
+
+### Admission through a provider
+
+`allowed_email_domains` accepts only addresses in the listed domains.
+`allow_sign_up = true` creates an Account for a new user even while
+registration is `invite_only`; without it, a new user needs `open` registration
+or an invitation. [Admission policy](#admission-policy-invite-only-vs-open-registration)
+covers the registration modes.
+
+### Require single sign-on
+
+Set `password_login = false` to require external sign-in:
+
+```toml
+[auth]
+password_login = false
+
+[[auth.providers]]
+id = "corp-okta"
+kind = "oidc"
+display_name = "Acme SSO"
+issuer = "https://acme.okta.com/oauth2/default"
+client_id = "..."
+client_secret_env = "NEHA_AUTH_OKTA_SECRET"
+```
+
+The deployment refuses to start unless at least one provider is configured.
+Every password flow then answers `403 password_login_disabled`, while Passkeys,
+external providers, and device sign-in stay available. Setup still creates the
+first Operator while the deployment has no Account.
+
+Keep an offline recovery path. Stop the deployment and run
+`neha deployment reset-password --account <username-or-email>` when an Operator
+loses access to the provider; [Users](users.md#sessions-and-passwords) covers
+the command and the PostgreSQL variant.
 
 ## Account invitations
 

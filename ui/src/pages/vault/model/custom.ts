@@ -117,15 +117,18 @@ function customSpec(row: CustomFieldRow): VaultFieldSpec {
 export function customSchemaDraft(rows: CustomFieldRow[]): VaultSchema | null {
   const seen = new Set<string>();
   const fields: VaultFieldSpec[] = [];
+  const required: string[] = [];
   for (const row of rows) {
     const key = row.key.trim();
     if (!FIELD_KEY.test(key) || seen.has(key)) continue;
     seen.add(key);
     const title = row.title.trim();
     fields.push(customSpec({ ...row, key, title: title === "" ? key : title }));
+    // The live preview marks the required fields before the save has a schema.
+    if (row.required) required.push(key);
   }
   if (fields.length === 0) return null;
-  return { type: "object", fields, required: [] };
+  return { type: "object", fields, required };
 }
 
 export interface CustomFieldCheck {

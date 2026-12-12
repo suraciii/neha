@@ -5,6 +5,8 @@ import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
 import { createResendCooldown } from "./cooldown";
+import ExternalProviders from "./ExternalProviders";
+import { clearOAuthError, oauthErrorCode, oauthErrorText } from "./external";
 import {
   clearFragment,
   entryError,
@@ -27,8 +29,12 @@ export interface LoginViewProps {
 type AuthMode = "password" | "otp" | "register";
 
 export default function LoginView(props: LoginViewProps) {
+  // A Deployment that turns password sign-in off admits people through the
+  // other methods it configured: an identity provider, a passkey, or an
+  // emailed code.
+  const passwordLogin = () => props.config?.password_login !== false;
   const openRegistration = () =>
-    props.config?.registration_mode === "open" && !props.invitationToken;
+    passwordLogin() && props.config?.registration_mode === "open" && !props.invitationToken;
   const emailOtpEnabled = () => props.config?.email_otp_enabled === true && !props.invitationToken;
   // A Deployment that signs people in with an email code leads with it; every
   // other entry point still opens on the password it has always used.
@@ -51,12 +57,12 @@ export default function LoginView(props: LoginViewProps) {
   const browserPasskey = createMemo(passkeySupported);
   const needsCode = () => challenge() !== null;
   const canUsePasskey = () =>
-    mode() === "password" &&
+    (!passwordLogin() || mode() === "password") &&
     props.config?.passkey_enabled === true &&
     !needsCode() &&
     browserPasskey();
   const passkeyUnavailable = () =>
-    mode() === "password" &&
+    (!passwordLogin() || mode() === "password") &&
     props.config?.passkey_enabled === true &&
     !needsCode() &&
     !browserPasskey();
@@ -64,6 +70,24 @@ export default function LoginView(props: LoginViewProps) {
   // every translated label keeps its wording and only the seconds change.
   const withCooldown = (label: string) =>
     cooldown.active() ? `${label} (${cooldown.remaining()}s)` : label;
+  // The callback returns here with the failure it recorded. The reader sees it
+  // once; the address bar drops it on the next tick so a reload stays quiet.
+  const initialOAuthError = oauthErrorCode();
+  const [oauthError] = createSignal(initialOAuthError);
+  if (initialOAuthError !== null) clearOAuthError();
+  const externalReturnTo = () =>
+    props.returnTo ?? new URLSearchParams(window.location.search).get("return_to") ?? undefined;
+  const externalInvite = () =>
+    new URLSearchParams(window.location.search).get("invite") ?? undefined;
+  const externalSpaceInvite = () =>
+    props.invitationToken ??
+    new URLSearchParams(window.location.search).get("space_invite") ??
+    undefined;
+  const noSignInMethod = () =>
+    !passwordLogin() &&
+    (props.config?.external_providers?.length ?? 0) === 0 &&
+    props.config?.passkey_enabled !== true &&
+    !emailOtpEnabled();
 
   function switchMode(next: AuthMode) {
     setMode(next);
@@ -147,6 +171,7 @@ export default function LoginView(props: LoginViewProps) {
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (pending()) return;
+    if (!passwordLogin() && mode() !== "otp") return;
     if (props.invitationToken || props.clearFragmentOnSubmit) clearFragment();
     setError(null);
     setNote(null);
@@ -273,6 +298,13 @@ export default function LoginView(props: LoginViewProps) {
         account: nameTakenAccount()?.email ?? nameTakenAccount()?.username ?? "",
       });
     }
+    if (
+      !passwordLogin() &&
+      mode() !== "otp" &&
+      (props.config?.external_providers?.length ?? 0) > 0
+    ) {
+      return t("auth.external.hint");
+    }
     if (needsCode()) return t("auth.totp.hint");
     if (mode() === "otp") {
       return openRegistration() ? t("auth.otp.hintOpen") : t("auth.otp.hint");
@@ -302,6 +334,18 @@ export default function LoginView(props: LoginViewProps) {
         when={nameTakenAccount()}
         fallback={
           <>
+            <Show when={oauthError()}>
+              {(code) => (
+                <p class="form__error" role="alert">
+                  {oauthErrorText(code())}
+                </p>
+              )}
+            </Show>
+            <Show when={noSignInMethod()}>
+              <p class="form__error" role="alert">
+                {t("auth.external.noneAvailable")}
+              </p>
+            </Show>
             <form
               class="form"
               aria-busy={pending() ? "true" : "false"}
@@ -311,29 +355,31 @@ export default function LoginView(props: LoginViewProps) {
                 when={needsCode()}
                 fallback={
                   <>
-                    <label class="field">
-                      <span class="field__label">{identifierLabel(props.config)}</span>
-                      <input
-                        class="input"
-                        name="identifier"
-                        type={props.config?.require_email === true ? "email" : "text"}
-                        autocomplete={props.config?.require_email === true ? "email" : "username"}
-                        autocapitalize="none"
-                        spellcheck={false}
-                        maxlength={254}
-                        required
-                        disabled={pending()}
-                        value={identifier()}
-                        onInput={(event) => {
-                          setIdentifier(event.currentTarget.value);
-                          cooldown.reset();
-                          if (emailCodeSent()) {
-                            setEmailCodeSent(false);
-                            setEmailCode("");
-                          }
-                        }}
-                      />
-                    </label>
+                    <Show when={passwordLogin() || canUsePasskey() || mode() === "otp"}>
+                      <label class="field">
+                        <span class="field__label">{identifierLabel(props.config)}</span>
+                        <input
+                          class="input"
+                          name="identifier"
+                          type={props.config?.require_email === true ? "email" : "text"}
+                          autocomplete={props.config?.require_email === true ? "email" : "username"}
+                          autocapitalize="none"
+                          spellcheck={false}
+                          maxlength={254}
+                          required
+                          disabled={pending()}
+                          value={identifier()}
+                          onInput={(event) => {
+                            setIdentifier(event.currentTarget.value);
+                            cooldown.reset();
+                            if (emailCodeSent()) {
+                              setEmailCodeSent(false);
+                              setEmailCode("");
+                            }
+                          }}
+                        />
+                      </label>
+                    </Show>
                     <Show when={mode() === "otp" && emailCodeSent()}>
                       <label class="field">
                         <span class="field__label">{t("auth.verification.code")}</span>
@@ -410,7 +456,7 @@ export default function LoginView(props: LoginViewProps) {
                         />
                       </label>
                     </Show>
-                    <Show when={mode() !== "otp"}>
+                    <Show when={mode() !== "otp" && passwordLogin()}>
                       <label class="field">
                         <span class="field__label">{t("auth.password")}</span>
                         <input
@@ -462,15 +508,17 @@ export default function LoginView(props: LoginViewProps) {
                   </p>
                 )}
               </Show>
-              <button
-                class="btn btn--primary btn--wide"
-                type="submit"
-                disabled={
-                  pending() || (mode() === "register" && emailOtpEnabled() && !emailCodeSent())
-                }
-              >
-                {submitLabel()}
-              </button>
+              <Show when={passwordLogin() || mode() === "otp"}>
+                <button
+                  class="btn btn--primary btn--wide"
+                  type="submit"
+                  disabled={
+                    pending() || (mode() === "register" && emailOtpEnabled() && !emailCodeSent())
+                  }
+                >
+                  {submitLabel()}
+                </button>
+              </Show>
               <Show when={needsCode()}>
                 <div class="auth__actions">
                   <button
@@ -517,10 +565,25 @@ export default function LoginView(props: LoginViewProps) {
               </Show>
               <Show when={passkeyUnavailable()}>
                 <p class="field__hint" role="status">
-                  {t("auth.passkey.browserUnavailable")}
+                  {passwordLogin()
+                    ? t("auth.passkey.browserUnavailable")
+                    : t("auth.external.passkeyUnavailable")}
                 </p>
               </Show>
-              <Show when={!needsCode() && emailOtpEnabled()}>
+              <Show when={!needsCode()}>
+                <ExternalProviders
+                  providers={props.config?.external_providers ?? []}
+                  returnTo={externalReturnTo()}
+                  invite={externalInvite()}
+                  spaceInvite={externalSpaceInvite()}
+                  disabled={pending()}
+                />
+              </Show>
+              <Show
+                when={
+                  !needsCode() && emailOtpEnabled() && (passwordLogin() || mode() === "password")
+                }
+              >
                 <button
                   class="link-btn"
                   type="button"
@@ -549,6 +612,7 @@ export default function LoginView(props: LoginViewProps) {
             </form>
             <Show
               when={
+                passwordLogin() &&
                 mode() === "password" &&
                 props.config?.require_email === true &&
                 props.config.email_delivery === true

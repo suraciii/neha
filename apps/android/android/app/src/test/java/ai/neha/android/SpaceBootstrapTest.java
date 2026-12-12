@@ -1,0 +1,280 @@
+package ai.neha.android;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class SpaceBootstrapTest {
+
+    @Test
+    public void parseAcceptsSingleOriginAndToleratesExtraFields() {
+        SpaceBootstrap bootstrap = SpaceBootstrap.parse(
+            "https://solo.example.com",
+            "{\"address_mode\":\"single_origin\",\"ux_mode\":\"single\"," +
+                "\"deployment_mode\":\"standalone\",\"initialized\":true," +
+                "\"quota\":5,\"account\":{\"id\":\"u1\",\"roles\":[\"owner\",null,false]}}"
+        );
+        assertNotNull(bootstrap);
+        assertEquals("single_origin", bootstrap.addressMode());
+        assertNull(bootstrap.rootOrigin());
+        assertTrue(bootstrap.isSingleOrigin());
+        assertFalse(bootstrap.isSubdomain());
+
+        SpaceBootstrap fromHostConfig = SpaceBootstrap.parse(
+            "https://solo.example.com",
+            "{\"address_mode\":\"single_origin\",\"root_origin\":\"https://solo.example.com\"}"
+        );
+        assertNotNull(fromHostConfig);
+        assertTrue(fromHostConfig.isSingleOrigin());
+        assertNull(fromHostConfig.rootOrigin());
+    }
+
+    @Test
+    public void parseAcceptsValidSubdomainAndNormalizesRoot() {
+        SpaceBootstrap bootstrap = SpaceBootstrap.parse(
+            "https://acme.example.com",
+            "{\"address_mode\":\"subdomain\",\"root_origin\":\"HTTPS://EXAMPLE.COM:443/\"," +
+                "\"ux_mode\":\"multi\"}"
+        );
+        assertNotNull(bootstrap);
+        assertEquals("subdomain", bootstrap.addressMode());
+        assertEquals("https://example.com", bootstrap.rootOrigin());
+        assertTrue(bootstrap.isSubdomain());
+        assertFalse(bootstrap.isSingleOrigin());
+
+        SpaceBootstrap nestedDomain = SpaceBootstrap.parse(
+            "https://acme.app.example.com:8443",
+            "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://app.example.com:8443\"}"
+        );
+        assertNotNull(nestedDomain);
+        assertEquals("https://app.example.com:8443", nestedDomain.rootOrigin());
+
+        SpaceBootstrap loopback = SpaceBootstrap.parse(
+            "http://acme.localhost:7612",
+            "{\"address_mode\":\"subdomain\",\"root_origin\":\"http://localhost:7612\"}"
+        );
+        assertNotNull(loopback);
+        assertEquals("http://localhost:7612", loopback.rootOrigin());
+    }
+
+    @Test
+    public void parseFailsClosedOnSpoofedForeignRootOrMultiLabelSubdomain() {
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://evil.com\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://a.b.example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://evil-example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.example.com:8443",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "http://acme.localhost:7612",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://localhost:7612\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com/login\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://user:pass@example.com\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://com\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.127.0.0.1",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://127.0.0.1\"}"
+            )
+        );
+    }
+
+    @Test
+    public void parseRejectsInvalidJsonAndInvalidModes() {
+        assertNull(SpaceBootstrap.parse("https://acme.example.com", null));
+        assertNull(SpaceBootstrap.parse("https://acme.example.com", ""));
+        assertNull(SpaceBootstrap.parse("https://acme.example.com", "{not-json}"));
+        assertNull(SpaceBootstrap.parse("https://acme.example.com", "{}"));
+        assertNull(SpaceBootstrap.parse("https://acme.example.com", "{\"address_mode\":\"other\"}"));
+        assertNull(SpaceBootstrap.parse("https://acme.example.com", "{\"address_mode\":null}"));
+        assertNull(SpaceBootstrap.parse("https://acme.example.com", "{\"address_mode\":\"subdomain\"}"));
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":null}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.example.com",
+                "{\"address_mode\":\"single_origin\"} trailing"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.parse(
+                "https://acme.example.com",
+                "{\"address_mode\":\"single_origin\",\"address_mode\":\"single_origin\"}"
+            )
+        );
+        assertNull(SpaceBootstrap.parse("http://acme.example.com", "{\"address_mode\":\"single_origin\"}"));
+    }
+
+    @Test
+    public void canonicalRootLoginRequiresSameOriginLoginPathSingleSpaceAndNoFragmentOrCredentials() {
+        String root = "https://example.com";
+        assertTrue(SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/login?space=acme"));
+        assertTrue(
+            SpaceBootstrap.isCanonicalRootLogin(root, "https://EXAMPLE.COM:443/login?space=acme&failed=1")
+        );
+
+        assertFalse(SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/login"));
+        assertFalse(SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/login?space="));
+        assertFalse(SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/login?space=%20"));
+        assertFalse(
+            SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/login?space=a&space=b")
+        );
+        assertFalse(
+            SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/login?space=acme#frag")
+        );
+        assertFalse(SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/login?space=acme#"));
+        assertFalse(
+            SpaceBootstrap.isCanonicalRootLogin(root, "https://user:pass@example.com/login?space=acme")
+        );
+        assertFalse(
+            SpaceBootstrap.isCanonicalRootLogin(root, "https://acme.example.com/login?space=acme")
+        );
+        assertFalse(SpaceBootstrap.isCanonicalRootLogin(root, "https://evil.com/login?space=acme"));
+        assertFalse(
+            SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/your-spaces?space=acme")
+        );
+    }
+
+    @Test
+    public void rootOriginUrlAndSpaceToRootTargetsEnforceOriginAndPaths() {
+        String root = "https://example.com";
+        assertTrue(SpaceBootstrap.isRootOriginUrl(root, "https://example.com/your-spaces"));
+        assertTrue(SpaceBootstrap.isRootOriginUrl(root, "https://example.com/account?tab=security"));
+        assertFalse(SpaceBootstrap.isRootOriginUrl(root, "https://user:pass@example.com/account"));
+        assertFalse(SpaceBootstrap.isRootOriginUrl(root, "https://acme.example.com/account"));
+        assertFalse(SpaceBootstrap.isRootOriginUrl(root, "https://example.com:8443/account"));
+
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/login?space=acme"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/your-spaces"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/account"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/space-invite#secret"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/invite/#secret"));
+        assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/login"));
+        assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/other"));
+        assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://evil.com/account"));
+    }
+
+    @Test
+    public void parseSpaceHandoffValidatesDirectSubdomainPathSingleCodeAndSeparatesOrigin() {
+        String root = "https://example.com";
+        SpaceBootstrap.Handoff handoff = SpaceBootstrap.parseSpaceHandoff(
+            root,
+            "https://ACME.Example.COM:443/__auth?code=one-time-secret"
+        );
+        assertNotNull(handoff);
+        assertEquals("https://acme.example.com", handoff.origin());
+        assertEquals("https://acme.example.com/__auth?code=one-time-secret", handoff.url());
+
+        SpaceBootstrap.Handoff local = SpaceBootstrap.parseSpaceHandoff(
+            "http://localhost:7612",
+            "http://acme.localhost:7612/__auth?code=local-code"
+        );
+        assertNotNull(local);
+        assertEquals("http://acme.localhost:7612", local.origin());
+        assertEquals("http://acme.localhost:7612/__auth?code=local-code", local.url());
+
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://example.com/__auth?code=abc"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://a.b.example.com/__auth?code=abc"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.evil.com/__auth?code=abc"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.example.com:8443/__auth?code=abc"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.example.com/login?code=abc"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.example.com/__auth"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.example.com/__auth?code="));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.example.com/__auth?code=%20"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.example.com/__auth?code=a&code=b"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.example.com/__auth?code=abc#frag"));
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, "https://acme.example.com/__auth?code=abc#"));
+        assertNull(
+            SpaceBootstrap.parseSpaceHandoff(root, "https://user:pass@acme.example.com/__auth?code=abc")
+        );
+    }
+
+    @Test
+    public void hostAndSpaceCookieHelpersFilterAndExpireAccurately() {
+        assertTrue(SpaceBootstrap.isHostCookieName("neha_host"));
+        assertTrue(SpaceBootstrap.isHostCookieName("__Host-neha_host"));
+        assertFalse(SpaceBootstrap.isHostCookieName("neha_host_extra"));
+        assertFalse(SpaceBootstrap.isHostCookieName("neha_space_1"));
+        assertFalse(SpaceBootstrap.isHostCookieName(null));
+
+        assertTrue(SpaceBootstrap.isSpaceCookieName("neha_session_1"));
+        assertTrue(SpaceBootstrap.isSpaceCookieName("neha_space_1"));
+        assertTrue(SpaceBootstrap.isSpaceCookieName("__Host-neha_space_1"));
+        assertFalse(SpaceBootstrap.isSpaceCookieName("neha_host"));
+        assertFalse(SpaceBootstrap.isSpaceCookieName("__Host-neha_host"));
+
+        String header =
+            "theme=dark; __Host-neha_host=tok==; neha_host=; __Host-neha_space_s1=space-tok";
+        assertEquals("__Host-neha_host=tok==", SpaceBootstrap.hostCookies(header));
+        assertEquals("__Host-neha_space_s1=space-tok", SpaceBootstrap.spaceCookies(header));
+        assertNull(SpaceBootstrap.hostCookies("theme=dark; neha_space_1=abc"));
+        assertNull(SpaceBootstrap.spaceCookies("theme=dark; neha_host=abc"));
+
+        assertEquals(
+            "__Host-neha_host=; Max-Age=0; Path=/; Secure",
+            SpaceBootstrap.expireCookieHeader("https://solo.example.com", "__Host-neha_host")
+        );
+        assertEquals(
+            "neha_host=; Max-Age=0; Path=/; Secure",
+            SpaceBootstrap.expireCookieHeader("https://solo.example.com", "neha_host")
+        );
+        assertEquals(
+            "neha_host=; Max-Age=0; Path=/",
+            SpaceBootstrap.expireCookieHeader("http://localhost:7612", "neha_host")
+        );
+        assertEquals(
+            "__Host-neha_host=; Max-Age=0; Path=/; Secure",
+            SpaceBootstrap.expireCookieHeader("http://localhost:7612", "__Host-neha_host")
+        );
+    }
+}

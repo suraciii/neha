@@ -8,14 +8,14 @@ use neha::surface::{
     SpaceQuotaMemberSet, UsageQueryScope, UsageSummaryRequest,
 };
 
+use super::authority::require_still_administers;
 use crate::billing::{
     StoredMemberQuota, StoredQuotaPolicy, aggregate_usage_summary, build_member_usage_rows,
     compute_totals_by_member, model_period_spend_by_member, period_start_micros,
     resolve_member_quota_status, unpriced_space_models,
 };
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
-use crate::space::authority::require_still_administers;
 use crate::store::{MemberQuotaWrite, QuotaPolicyWrite};
 
 use super::{CommandContext, Outcome, existing, existing_outcome, json_error, store_error};
@@ -25,8 +25,8 @@ use super::{CommandContext, Outcome, existing, existing_outcome, json_error, sto
 /// A lowered cap, or a new override, can stop a running Computer at once; the
 /// Worker manager re-checks admission instead of waiting for its next slice.
 fn notify_member_limit_changed(context: &CommandContext<'_>) {
-    if let Ok(space_id) = context.space_id.parse::<Id>() {
-        crate::workers::notify_demand_for_space(space_id);
+    if let Some(worker) = context.worker {
+        worker.notify_billing_change();
     }
 }
 

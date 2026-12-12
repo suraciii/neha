@@ -862,3 +862,52 @@ fn read_directory_package() -> BTreeMap<String, Vec<u8>> {
 
     read_directory(&root, &mut skipped).unwrap()
 }
+
+#[test]
+fn reads_the_servers_that_require_a_sign_in() {
+    let json = plugin_json_with_extension("gmail", r#"{"authRequiredServers":["mcp"]}"#);
+    let files = package(&[
+        ("plugin.json", json.as_str()),
+        (
+            "mcp.json",
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mcp":{"type":"streamable-http","url":"https://gmail.example/mcp"}}}"#,
+        ),
+    ]);
+    let loaded = validate(&files).expect("the package reads");
+    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    assert_eq!(loaded.servers.len(), 1);
+    assert!(loaded.servers[0].auth_required);
+
+    let json = plugin_json_with_extension("public", "{}");
+    let files = package(&[
+        ("plugin.json", json.as_str()),
+        (
+            "mcp.json",
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mcp":{"type":"streamable-http","url":"https://public.example/mcp"}}}"#,
+        ),
+    ]);
+    let loaded = validate(&files).expect("the package reads");
+    assert!(!loaded.servers[0].auth_required);
+}
+
+#[test]
+fn reports_a_malformed_auth_required_servers_list() {
+    let json = plugin_json_with_extension("gmail", r#"{"authRequiredServers":"mcp"}"#);
+    let files = package(&[
+        ("plugin.json", json.as_str()),
+        (
+            "mcp.json",
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mcp":{"type":"streamable-http","url":"https://gmail.example/mcp"}}}"#,
+        ),
+    ]);
+    let loaded = validate(&files).expect("the package reads");
+    assert!(!loaded.servers[0].auth_required);
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains("authRequiredServers")),
+        "{:?}",
+        loaded.skipped
+    );
+}

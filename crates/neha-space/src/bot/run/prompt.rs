@@ -16,7 +16,7 @@ use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 
 use super::execute::UnavailableMcp;
 use crate::bot::memory::memory_applies;
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::state::State;
 use crate::store::ProjectedStore;
 use crate::store::read::{HistoryRequest, HistorySnapshot};

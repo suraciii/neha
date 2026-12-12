@@ -1221,6 +1221,14 @@ pub struct RunView {
     /// or cleared it.
     #[serde(default)]
     pub plan: Vec<PlanEntry>,
+    /// Whether the Run read text it did not write.
+    ///
+    /// It is rebuilt from the record, so a restart cannot launder a tainted
+    /// Run: `false` is clean, and a missing value (a Run that has not
+    /// finished, or a record written before the field existed) is treated as
+    /// tainted.
+    #[serde(default)]
+    pub tainted: Option<bool>,
     /// Why the run stands aside, when it does.
     ///
     /// It is a wait of the live state rather than authority: a run with no
@@ -1577,7 +1585,6 @@ impl QuestionView {
 /// A Standing Work item as a client reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
-#[serde(deny_unknown_fields)]
 pub struct StandingWorkView {
     /// The Standing Work identifier.
     pub work: Id,
@@ -1633,7 +1640,6 @@ pub struct StandingWorkView {
 /// One Standing Work occurrence in history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
-#[serde(deny_unknown_fields)]
 pub struct StandingWorkFireView {
     /// The original scheduled instant.
     pub scheduled_at: Timestamp,

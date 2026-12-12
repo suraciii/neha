@@ -131,8 +131,8 @@ Every Deployment stores its Authenticator seeds in the Control Plane. The seed i
 
 Authenticator enrollment is fenced while the physical Host schema is older
 than this build's target. Start and confirm MUST refuse with
-`schema_upgrade_required` until a fresh Host 12 baseline or a completed
-contract reaches Host 12. An expanded Host 10 or Host 11 baseline therefore
+`schema_upgrade_required` until a fresh Host 13 baseline or a completed
+contract reaches Host 13. An expanded Host 11 or Host 12 baseline therefore
 cannot create a confirmed seed while an older binary can still serve it.
 
 The sealed seed is bound to its Account as associated data, so a copied row cannot be opened under another Account. No seed or unsealed secret appears in a Space database or Record Event.
@@ -152,6 +152,45 @@ Start, confirm, and remove record their redacted answers in the transaction that
 A confirmed seed gives way only to a removal with a code or an Operator's reset of another Account. A User cannot reset their own Authenticator, and an Admin without Operator authority cannot reset one.
 
 The Members list names which Accounts carry a confirmed seed and reveals no seed.
+
+## External identity providers
+
+An external identity provider admits a User through the Control Plane at the Deployment's root origin. It belongs to the Control Plane: a Space neither configures one nor renders one.
+
+The Deployment's `[auth]` table in `host/config.toml` or the Cluster root `config.toml` is the only source of providers. `client_secret_env` names an environment variable, and a secret value MUST NOT appear in a configuration file, a log, or the database.
+
+| Route | Contract |
+| --- | --- |
+| `GET /api/host/oauth/{provider}/start` | Redirects to the provider with a one-time `state`, PKCE `S256`, an OIDC `nonce`, and a browser-binding cookie |
+| `GET /api/host/oauth/{provider}/callback` | Consumes the `state` once, checks the binding cookie, exchanges the code, reads the identity, and admits or links one Account |
+| `GET /api/host/identities` | Lists the calling Account's links with the configured provider's identifier, kind, display name, recorded email, and creation time, oldest first |
+| `POST /api/host/oauth/{provider}/link` | Starts the same ceremony bound to the calling Account and Session and answers the provider address to follow |
+| `POST /api/host/identities/link/complete` | Finishes a proved link for the Account and Session that started it, and answers the provider it linked |
+| `DELETE /api/host/identities/{id}` | Removes one of the calling Account's links, or answers `400 last_sign_in_method` and `404` for a link of another Account |
+
+The Host Session cookie is `SameSite=Strict`, and the provider's redirect is a cross-site navigation, so a link callback MUST NOT depend on reading it. The callback consumes the binding and the one-time state as a sign-in does, then holds the proved pair behind one short-lived token.
+
+Only the browser that started the link can redeem that token, on the same origin and naming the starting Session. A link callback therefore proves the browser, and the confirmation proves the Account.
+
+The confirmation links the pair and answers `409 identity_taken` rather than moving one another Account holds.
+
+A way in counts only when the Deployment would actually offer it. Removing a link therefore judges a stored password by whether password sign-in is on, and keeps only links whose provider is still configured. Every count that decides the guard is read in the same transaction as the delete, so two removals cannot both count a third way in.
+
+An external access token and an `id_token` are read only in the callback. They MUST NOT be stored or logged, and MUST NOT enter the Vault; a Bot reaches an external tool through [MCP OAuth](../plugin/design.md#oauth) instead.
+
+The one-time `state`, PKCE verifier, `nonce`, and browser binding are transient authentication state. [Cluster deployments](#cluster-deployments) states their authority.
+
+`host_account_identities` binds one Account to one provider subject. `(provider_id, subject)` is unique, and the recorded email MAY change while the subject does not, so a changed address keeps its Account.
+
+An address links automatically only when the provider reports it verified and the Account's own address is verified. A provider address that matches an unverified Account MUST NOT merge into it, and a provider that reports no verified address MUST be refused unless its standard OIDC configuration asserts the address verified.
+
+A new Account is created only in `open` registration, with a valid Account or Space invitation, or through a provider whose configuration allows sign-up. It carries no password, starts with a verified address, and runs the same Space onboarding as [Registration and admission](product.md#registration-and-admission) states.
+
+An external sign-in admits an Account without an Authenticator code, as a passkey does. The Authenticator still guards password sign-in, Email-code sign-in, and an address change.
+
+With `password_login = false`, every password flow MUST answer `403 password_login_disabled`, and the Deployment MUST configure at least one provider. Setup still creates the first Operator Account, and a passkey and device sign-in stay available.
+
+A Local Deployment offers no external provider. It answers `400 invalid_argument` on every `/api/host/oauth/*` route and refuses a configured `[auth]` provider or `password_login = false` at start.
 
 ## Deployment policy
 
@@ -293,6 +332,8 @@ In a Cluster Deployment, Control Plane requests load-balance across multiple sta
 | Email verification and password-reset Email codes | PostgreSQL |
 | WebAuthn challenges | PostgreSQL |
 | Authenticator second-step challenges | PostgreSQL |
+| External sign-in state | PostgreSQL |
+| OIDC discovery documents and signing keys | A Host replica's memory; both are public |
 
 A Host replica failover preserves an in-progress authentication ceremony. The challenge remains single-use and keeps its original lifetime.
 

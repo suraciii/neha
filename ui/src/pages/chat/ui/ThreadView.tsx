@@ -234,12 +234,14 @@ export default function ThreadView(props: ThreadViewProps) {
   );
 
   // The Thread header names the state the roster row and the Chat header name:
-  // an unanswered Approval or Question first, then work in progress, then
-  // idle. The Thread's own projection can lag the Cards, so both enter.
+  // an unanswered Approval, Question, or Credential request first, then work in
+  // progress, then idle. The Thread's own projection can lag the Cards, so all
+  // of them enter.
   const state = () =>
     botStateOf({
       status: summary()?.status ?? null,
-      waiting: status.waiting().length > 0 || status.questionWaiting(),
+      waiting:
+        status.waiting().length > 0 || status.questionWaiting() || status.credentialWaiting(),
     });
   // A failed Thread keeps its own terminal mark; the helper's three tones do not
   // include one.

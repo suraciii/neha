@@ -9,6 +9,7 @@
 //! `"<method> <target>\n<timestamp>\n<host>"`. Verification refuses a value
 //! outside the clock window and compares in constant time.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,6 +33,73 @@ pub const CLUSTER_LEASE_TTL_SECS: i64 = 15;
 
 /// The HTTP header that carries a Supervisor's monotonic epoch.
 pub const EPOCH_HEADER: &str = "x-neha-epoch";
+
+/// The HTTP header a misdirected Pod uses to name the Space's current Owner address.
+pub const OWNER_ADDR_HEADER: &str = "x-neha-owner-addr";
+
+/// The shortest valid Space address, in ASCII bytes.
+pub const SPACE_ADDRESS_MIN: usize = 3;
+
+/// The longest valid Space address, in ASCII bytes.
+pub const SPACE_ADDRESS_MAX: usize = 48;
+
+/// Words a Space may not take, because the deployment uses them or a person
+/// would read them as the product rather than one Space.
+pub const RESERVED_SPACE_ADDRESSES: [&str; 36] = [
+    "www",
+    "app",
+    "api",
+    "auth",
+    "hub",
+    "admin",
+    "login",
+    "logout",
+    "signup",
+    "oauth",
+    "oidc",
+    "ws",
+    "cdn",
+    "static",
+    "assets",
+    "spaces",
+    "space",
+    "neha",
+    "help",
+    "support",
+    "status",
+    "security",
+    "privacy",
+    "terms",
+    "billing",
+    "docs",
+    "blog",
+    "mail",
+    "dev",
+    "test",
+    "staging",
+    "prod",
+    "internal",
+    "localhost",
+    "root",
+    "account",
+];
+
+/// Maps an IPv4-mapped IPv6 address to the IPv4 address it names.
+#[must_use]
+pub fn canonical_ip(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(address) => address
+            .to_ipv4_mapped()
+            .map_or(IpAddr::V6(address), IpAddr::V4),
+        IpAddr::V4(address) => IpAddr::V4(address),
+    }
+}
+
+/// Returns whether an IP address is unspecified (`0.0.0.0`, `::`, or `::ffff:0.0.0.0`).
+#[must_use]
+pub fn is_unspecified_ip(address: IpAddr) -> bool {
+    canonical_ip(address).is_unspecified()
+}
 
 /// One deployment's Gateway HMAC credential.
 pub struct GatewaySignature {
@@ -244,20 +312,51 @@ pub fn validate_public_host(
     Ok(())
 }
 
-/// Returns whether a value is a single-label Space address.
+/// Returns whether a value matches the syntax of a single-label Space address.
 ///
-/// One character or at least three, ASCII lowercase letters, digits, and
-/// interior `-` only, at most 48 bytes.
+/// 3 to 48 ASCII bytes: lowercase letters, digits, and single interior hyphens.
 #[must_use]
 pub fn valid_space_address(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.is_empty() || bytes.len() > 48 || bytes.len() == 2 {
+    if bytes.len() < SPACE_ADDRESS_MIN || bytes.len() > SPACE_ADDRESS_MAX {
         return false;
     }
     let is_edge = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     is_edge(bytes[0])
         && is_edge(bytes[bytes.len() - 1])
         && bytes.iter().all(|&byte| is_edge(byte) || byte == b'-')
+        && !value.contains("--")
+}
+
+/// Validates and normalizes a Space address for creation, rejecting reserved names.
+pub fn validate_space_address(address: &str) -> Result<String, String> {
+    let address = address.trim().to_ascii_lowercase();
+    if address.len() < SPACE_ADDRESS_MIN || address.len() > SPACE_ADDRESS_MAX {
+        return Err(format!(
+            "a Space address is {SPACE_ADDRESS_MIN} to {SPACE_ADDRESS_MAX} characters"
+        ));
+    }
+    let bytes = address.as_bytes();
+    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+        return Err("a Space address starts with a letter or a digit".to_owned());
+    }
+    if !bytes[bytes.len() - 1].is_ascii_lowercase() && !bytes[bytes.len() - 1].is_ascii_digit() {
+        return Err("a Space address ends with a letter or a digit".to_owned());
+    }
+    if bytes
+        .iter()
+        .any(|byte| !byte.is_ascii_lowercase() && !byte.is_ascii_digit() && *byte != b'-')
+    {
+        return Err("a Space address uses lowercase letters, digits, and hyphens".to_owned());
+    }
+    if address.contains("--") {
+        return Err("a Space address has no two hyphens in a row".to_owned());
+    }
+    if RESERVED_SPACE_ADDRESSES.contains(&address.as_str()) {
+        return Err("that address is reserved".to_owned());
+    }
+
+    Ok(address)
 }
 
 /// Returns whether a value is a canonical lowercase UUID the Supervisors accept.
@@ -504,12 +603,18 @@ mod tests {
         assert!(valid_identifier(COMPUTER));
         assert!(!valid_identifier("nope"));
         assert!(!valid_identifier(&COMPUTER.to_ascii_uppercase()));
-        assert!(valid_space_address("a"));
+        assert!(!valid_space_address("a"));
         assert!(valid_space_address("abc"));
         assert!(!valid_space_address("ab"));
         assert!(valid_space_address("a-b"));
+        assert!(!valid_space_address("a--b"));
         assert!(!valid_space_address("-ab"));
         assert!(!valid_space_address("ABC"));
+        assert!(super::validate_space_address("default").is_ok());
+        assert!(super::validate_space_address("admin").is_err());
+        assert!(super::is_unspecified_ip("0.0.0.0".parse().unwrap()));
+        assert!(super::is_unspecified_ip("::ffff:0.0.0.0".parse().unwrap()));
+        assert!(!super::is_unspecified_ip("10.0.0.1".parse().unwrap()));
     }
 
     type PublicHostCase = (

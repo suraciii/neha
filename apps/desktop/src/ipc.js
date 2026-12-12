@@ -42,7 +42,7 @@ function keyOf(sender) {
 function rootForSender(sender) {
   const key = ctx.keyOf(sender);
   if (key === null) return null;
-  const root = selection.hostedRootFor(key);
+  const root = selection.savedRootFor(ctx.model, key) ?? ctx.spaces.get(key)?.handoffRoot ?? null;
   return root === null ? null : { key, root };
 }
 
@@ -95,7 +95,7 @@ function isUpdaterSender(event) {
 function pickerRoot() {
   const active = ctx.spaceEntries().spaces.find((space) => space.active);
   if (active) {
-    const root = selection.hostedRootFor(active.key);
+    const root = selection.savedRootFor(ctx.model, active.key);
     if (root !== null) return { root, key: active.key };
   }
   for (const value of [...(ctx.model.roots ?? [])].reverse()) {

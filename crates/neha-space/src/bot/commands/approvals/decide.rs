@@ -239,6 +239,7 @@ pub(crate) async fn approval_decide(
             None,
             neha::usage::Usage::default(),
             Some("You denied the Watcher action, so the check stopped.".to_owned()),
+            run.as_ref().and_then(|run| run.tainted),
         ));
     }
     let appended = append(

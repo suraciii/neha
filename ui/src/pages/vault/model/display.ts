@@ -1,12 +1,11 @@
 // What one Vault row reads: who may use the entry, when a Bot last used it,
-// the readable fields it holds, and the environment variables its secrets
-// arrive under. A value is never part of any of these.
+// and the environment variables its secrets arrive under. The readable fields
+// a row shows come from the shared Vault rules, because a Bot's panel shows the
+// same values; a sealed value is never part of any of these.
 
-import type { Bot, VaultBots, VaultEntry, VaultUse, VaultVariable } from "@/shared/api";
+import type { Bot, VaultBots, VaultUse, VaultVariable } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
-import { isSecretField } from "@/shared/lib/vault";
-import { entrySchema } from "./templates";
 
 // The Bots an entry allows when it allows only some of them. A Space written
 // before the field answers no list.
@@ -41,43 +40,6 @@ export function vaultLastUsedLabel(lastUsed: VaultUse | null | undefined): strin
   return lastUsed.bot_name == null
     ? t("vault.row.lastUsed.unnamed", { time })
     : t("vault.row.lastUsed", { time, name: lastUsed.bot_name });
-}
-
-/** One readable field as the row shows it. */
-export interface VaultShownValue {
-  key: string;
-  title: string;
-  text: string;
-}
-
-// One value in the reader's words. A boolean reads as an answer rather than as
-// the wire's word, and a number keeps the digits it was saved with.
-export function vaultValueText(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "boolean") {
-    return value ? t("vault.value.true") : t("vault.value.false");
-  }
-  if (typeof value === "string") return value;
-  if (typeof value === "number") return String(value);
-  return JSON.stringify(value);
-}
-
-// The non-secret fields the entry holds, in the schema's declared order. A
-// value the schema does not name is left out: only a shape the record declares
-// is a field a reader should see.
-export function vaultShownValues(entry: VaultEntry): VaultShownValue[] {
-  const schema = entrySchema(entry);
-  const values = entry.values ?? {};
-  if (!schema) return [];
-  const shown: VaultShownValue[] = [];
-  for (const field of schema.fields) {
-    if (isSecretField(field)) continue;
-    if (!Object.hasOwn(values, field.key)) continue;
-    const value = values[field.key];
-    if (value === null || value === undefined) continue;
-    shown.push({ key: field.key, title: field.title, text: vaultValueText(value) });
-  }
-  return shown;
 }
 
 // What one variable means, as the row's tooltip states it: a shell variable,

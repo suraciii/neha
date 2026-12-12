@@ -1,11 +1,11 @@
 use super::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS, VERSION_FIFTEEN_STATEMENTS,
-    VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_FOURTEEN_STATEMENTS,
-    VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS,
-    VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS, VERSION_SIXTEEN_STATEMENTS,
-    VERSION_TEN_STATEMENTS, VERSION_THIRTEEN_STATEMENTS, VERSION_THREE_STATEMENTS,
-    VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
+    V40_TABLES, V42_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS,
+    VERSION_FIFTEEN_STATEMENTS, VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS,
+    VERSION_FOURTEEN_STATEMENTS, VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS,
+    VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS,
+    VERSION_SIXTEEN_STATEMENTS, VERSION_TEN_STATEMENTS, VERSION_THIRTEEN_STATEMENTS,
+    VERSION_THREE_STATEMENTS, VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -395,8 +395,8 @@ async fn upgrades_a_version_thirty_nine_database_with_the_compute_usage_ledger()
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        SCHEMA_VERSION,
-        "crossing the v39 boundary advances the reader gate"
+        39,
+        "a v39 database is now N-3: it upgrades, but keeps its older reader gate"
     );
     for table in V40_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
@@ -527,6 +527,194 @@ async fn upgrades_a_version_thirty_nine_database_with_the_compute_usage_ledger()
         !plan.contains("USE TEMP B-TREE FOR ORDER BY"),
         "unsynced scan must avoid a temp sort: {plan}"
     );
+}
+
+#[tokio::test]
+async fn upgrades_a_version_forty_one_database_with_the_channel_tables() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO usage_records \
+         (id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
+          call_kind, provider_scope, provider_id, provider_name, model_name, \
+          uncached_input, cache_read, cache_write, output, reasoning, \
+          cost_micro_usd, cache_savings_micro_usd, pricing_status) \
+         VALUES ('model-1', 'model-key', 1_000, '2026-12', '2026-12-09', 'u1', 'run', \
+                 'deployment', 'p1', 'Provider', 'm1', 1, 0, 0, 1, 0, 250, 0, 'priced')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    // Return the database to the schema 41 shape, before the channel tables.
+    for statement in [
+        "DROP INDEX idx_channel_run_origins_connection",
+        "DROP INDEX channel_approval_tags_tag",
+        "DROP INDEX idx_channel_inbound_messages_created",
+        "DROP INDEX idx_channel_connections_poll",
+        "DROP TABLE channel_run_origins",
+        "DROP TABLE channel_inbound_messages",
+        "DROP TABLE channel_approval_tags",
+        "DROP TABLE channel_connections",
+        "PRAGMA user_version = 41",
+        "UPDATE meta SET value = '41' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    for table in V42_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "the schema 41 fixture still has {table}"
+        );
+    }
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        SCHEMA_VERSION,
+        "crossing the v41 boundary advances the reader gate"
+    );
+    for table in V42_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+        let unsupported: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) \
+             WHERE upper(type) NOT IN ('TEXT', 'BIGINT', 'INTEGER')",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    for (table, expected) in [
+        (
+            "channel_connections",
+            &[
+                "channel_connections_user_kind",
+                "idx_channel_connections_poll",
+            ][..],
+        ),
+        (
+            "channel_run_origins",
+            &["idx_channel_run_origins_connection"][..],
+        ),
+    ] {
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master \
+             WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name",
+        )
+        .bind(table)
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(indexes, expected, "{table} index list");
+    }
+    let connection_index: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('idx_channel_connections_poll') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        connection_index,
+        ["status", "poller_lease_until"],
+        "the poll index serves the status and lease scan"
+    );
+    let unique_index: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('channel_connections_user_kind') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        unique_index,
+        ["user_id", "channel_kind"],
+        "one User holds one connection per channel kind"
+    );
+    let origin_index: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('idx_channel_run_origins_connection') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(origin_index, ["connection_id"]);
+
+    // New channel rows keep their documented defaults, and one User has at most
+    // one connection per channel kind.
+    sqlx::query(
+        "INSERT INTO channel_connections \
+         (id, user_id, channel_kind, external_bot_id, external_user_id, base_url, \
+          created_at, updated_at) \
+         VALUES ('conn-1', 'user-1', 'weixin', 'bot-1', 'wx-user-1', 'https://api', 1, 2)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let defaults: (String, String, String, String, i64) = sqlx::query_as(
+        "SELECT sync_cursor, last_context_token, sync_mode, status, token_generation \
+         FROM channel_connections WHERE id = 'conn-1'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        defaults,
+        (
+            String::new(),
+            String::new(),
+            "smart".to_owned(),
+            "active".to_owned(),
+            1
+        )
+    );
+    let duplicate = sqlx::query(
+        "INSERT INTO channel_connections \
+         (id, user_id, channel_kind, external_bot_id, external_user_id, base_url, \
+          created_at, updated_at) \
+         VALUES ('conn-2', 'user-1', 'weixin', 'bot-2', 'wx-user-2', 'https://api', 1, 2)",
+    )
+    .execute(&mut connection)
+    .await;
+    assert!(
+        duplicate.is_err(),
+        "one User may hold one connection per channel kind"
+    );
+    sqlx::query(
+        "INSERT INTO channel_run_origins (run_id, connection_id, created_at) VALUES ('run-1', 'conn-1', 3)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let duplicate_origin = sqlx::query(
+        "INSERT INTO channel_run_origins (run_id, connection_id, created_at) VALUES ('run-1', 'conn-1', 4)",
+    )
+    .execute(&mut connection)
+    .await;
+    assert!(duplicate_origin.is_err(), "one Run has one origin");
+
+    // A v40 upgrade preserves the schema 40 billing rows.
+    let model_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_records")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        model_rows, 1,
+        "the additive upgrade keeps Model billing rows"
+    );
+
+    // Re-running the migration on the upgraded database changes nothing.
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    let channel_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM channel_connections")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(channel_rows, 1, "a repeated migration keeps channel rows");
 }
 
 #[tokio::test]
@@ -759,6 +947,41 @@ async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
     assert!(
         crate::projection::validate_append_marker(Some("1"), Some("2"), one).is_err(),
         "the new writer must rebuild instead of re-signing"
+    );
+}
+
+/// A database whose marker claims the current manifest still cannot certify a
+/// File-scope table this build has to create: the new manifest promises the
+/// table, so the expansion drops the marker and the next open rebuilds.
+#[tokio::test]
+async fn the_current_manifest_marker_cannot_certify_a_missing_file_scope_table() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '16'), \
+         ('max_authority_kind_version', '36') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    let markers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        markers, 0,
+        "a manifest that promised the table cannot sign its absence"
     );
 }
 
@@ -1313,6 +1536,63 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
 }
 
 #[tokio::test]
+async fn upgrading_a_version_forty_two_database_adds_a_nullable_run_taint() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Rewind the additive column and the baseline to the previous release.
+    sqlx::query("ALTER TABLE proj_runs DROP COLUMN tainted")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO proj_runs (\
+         run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+         status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
+         usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json\
+         ) VALUES ('run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
+         'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 42")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '42' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    let shape: (String, i64, Option<String>) = sqlx::query_as(
+        "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_runs') \
+         WHERE name = 'tainted'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(shape, ("INTEGER".to_owned(), 0, None));
+    // The Run that ended before the column existed keeps NULL, which a reader
+    // treats as tainted.
+    let tainted: Option<i64> =
+        sqlx::query_scalar("SELECT tainted FROM proj_runs WHERE run_id = 'run'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(tainted, None);
+    // A recorded end written before the field existed decodes the same way.
+    let legacy: neha::record::RunFinished = serde_json::from_value(serde_json::json!({
+        "run": neha::id::Id::new().to_string(),
+        "status": "succeeded",
+    }))
+    .unwrap();
+    assert_eq!(legacy.tainted, None);
+}
+
+#[tokio::test]
 async fn fresh_schema_has_reasoning_and_metadata_tables_with_their_keys() {
     let mut connection = connection().await;
 
@@ -1717,6 +1997,9 @@ async fn creates_every_table_from_an_empty_database() {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     for table in V40_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+    }
+    for table in V42_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     for table in RETIRED_V39_TABLES {

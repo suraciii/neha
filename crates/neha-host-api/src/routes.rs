@@ -1,5 +1,6 @@
 //! Wire shapes for the Control Plane's HTTP endpoints (`/api/host/*`).
 
+use neha::deployment::{AddressMode, DeploymentMode, UxMode};
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -18,11 +19,8 @@ use crate::store::{
 #[ts(export_to = "host.ts")]
 pub struct DeploymentConfig {
     pub initialized: bool,
-    pub ux_mode: String,
-    pub address_mode: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub mode: Option<String>,
+    pub ux_mode: UxMode,
+    pub address_mode: AddressMode,
     pub require_email: bool,
     pub email_delivery: bool,
     pub email_otp_enabled: bool,
@@ -41,7 +39,6 @@ pub struct DeploymentConfig {
     pub space_name: Option<String>,
     pub root_origin: String,
     pub domain: String,
-    pub origin: String,
     /// The external HTTPS origin a Local Space also serves, when its operator
     /// configured a trusted TLS proxy. Absent on every other deployment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,14 +48,74 @@ pub struct DeploymentConfig {
     /// sends none; the client treats that as hosted, never as Local.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub deployment_mode: Option<String>,
+    pub deployment_mode: Option<DeploymentMode>,
     /// Whether this Deployment offers Browser connect. A server that predates
     /// the field sends none, and the client offers nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub connect_enabled: Option<bool>,
-    pub email_verification: bool,
+    /// Whether the deployment admits password sign-in. A server that predates
+    /// the field sends none, which reads as `true` so every earlier client
+    /// keeps offering the form it always offered.
+    #[serde(default = "password_login_default")]
+    pub password_login: bool,
+    /// The external identity providers this deployment configured, in the
+    /// order the sign-in page lists them. Empty means the deployment offers no
+    /// external sign-in, and the client shows nothing about it.
+    #[serde(default)]
+    pub external_providers: Vec<ExternalProviderView>,
     pub account: Option<HostAccount>,
+}
+
+/// The default for a server that predates the `password_login` field.
+fn password_login_default() -> bool {
+    true
+}
+
+/// One external identity provider the deployment offers.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ExternalProviderView {
+    /// The provider identifier its sign-in routes and links use.
+    pub id: String,
+    /// `google`, `github`, `microsoft`, or `oidc`.
+    pub kind: String,
+    /// The name the sign-in button shows.
+    pub display_name: String,
+}
+
+/// One external identity the signed-in Account has linked.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct LinkedIdentityView {
+    /// The link's identifier.
+    pub id: Id,
+    /// The configured provider this identity belongs to.
+    pub provider_id: String,
+    /// `google`, `github`, `microsoft`, or `oidc`.
+    pub kind: String,
+    /// The name the Account security page shows for the provider.
+    pub display_name: String,
+    /// The address the provider reported when the link was last used.
+    pub email: Option<String>,
+    /// When the link was made.
+    pub created_at: i64,
+}
+
+/// The identity one link just added.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct LinkedIdentityResponse {
+    /// The provider the new link signs in through.
+    pub provider_id: String,
+}
+
+/// The external identities linked to the signed-in Account.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct IdentitiesResponse {
+    /// Every link, oldest first.
+    pub identities: Vec<LinkedIdentityView>,
 }
 
 /// The answer to an Operator's mail-delivery test.

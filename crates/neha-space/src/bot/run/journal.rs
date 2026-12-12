@@ -19,8 +19,8 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use neha::vault::{
-    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultKind, VaultSchema, VaultTemplate, check_hint,
-    check_kind_usable, check_label, check_name, entry_variables, secret_variable,
+    VaultKind, VaultSchema, VaultTemplate, check_hint, check_kind_usable, check_label, check_name,
+    entry_variables, secret_variable,
 };
 use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
@@ -75,6 +75,7 @@ pub(crate) const MAX_TOOL_NAME_BYTES: usize = 64;
 ///
 /// Every producer of [`EventKind::RunFinished`] goes through this function so
 /// the wire shape, the acting User, and the Bot author stay in one place.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_run(
     bot: Id,
     acting: Id,
@@ -83,6 +84,7 @@ pub(crate) fn finish_run(
     reply: Option<Id>,
     usage: neha::usage::Usage,
     error: Option<String>,
+    tainted: Option<bool>,
 ) -> EventDraft {
     let data = RunFinished {
         run,
@@ -90,6 +92,7 @@ pub(crate) fn finish_run(
         reply,
         usage: Some(usage),
         error,
+        tainted,
     };
     EventDraft::new(
         EventKind::RunFinished,
@@ -886,15 +889,15 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) meter: Option<std::sync::Arc<crate::billing::RunUsageMeter>>,
     /// Whether the Run already read text it did not write.
     ///
-    /// A resumed Run rebuilds this flag from its recorded Actions, so a
-    /// restart cannot launder a tainted Run.
+    /// A Run is tainted by external untrusted text only: an MCP server's tool
+    /// answer, shell output, a file read, a skill's script, a screen or app
+    /// snapshot, or a tainted Subagent delivery or detail read. Space-internal
+    /// Messages, Group history, and Canvas are a trusted circle and never set
+    /// it. A resumed Run rebuilds this flag from its recorded Actions,
+    /// deliveries, and detail reads, so a restart cannot launder a tainted
+    /// Run. Silent compaction Note flush is skipped once this is true, so
+    /// untrusted text cannot persist into L0 memory without review.
     pub(crate) tainted: bool,
-    /// Whether the Run read untrusted external tool output or a Subagent
-    /// delivery outside the Conversation itself.
-    ///
-    /// Silent compaction Note flush is skipped once this is true so external
-    /// tool output cannot persist into L0 memory without review.
-    pub(crate) externally_tainted: bool,
     /// The system Message this Run sends.
     ///
     /// Built once at Run start and kept byte-identical across steps; only a
@@ -1496,27 +1499,32 @@ impl Recorder for RunRecorder<'_> {
             .map_err(|error| {
                 LoopError::Record(format!("the deliveries cannot be read: {error}"))
             })?;
-        let deliveries: Vec<neha_loop::Delivery> = {
+        let (deliveries, tainted): (Vec<neha_loop::Delivery>, bool) = {
             let state = self
                 .log
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            deliveries_in_thread(&state, self.log.run, candidates)
+            let children = deliveries_in_thread(&state, self.log.run, candidates);
+            // A Subagent's answer is text this Run did not write. Only a child
+            // whose durable flag is `Some(false)` is known clean: a missing
+            // flag (a record written before it existed) fails closed.
+            let tainted = children.iter().any(|child| child.tainted != Some(false));
+            let deliveries = children
                 .into_iter()
                 .map(|run| neha_loop::Delivery {
                     run: run.id,
                     text: super::prompt::delivery_text(&run),
                 })
-                .collect()
+                .collect();
+            (deliveries, tainted)
         };
-        // A Subagent's answer is text this Run did not write: reading one
-        // taints the Run, so its next durable write is reviewed. The reply
-        // keeps the delivered child ids, which lets a restart rebuild the same
+        // Reading a tainted child's answer taints the Run, so its next durable
+        // write is reviewed. The reply keeps the delivered child ids, and each
+        // child persists its own flag, which lets a restart rebuild the same
         // taint from the record.
-        if !deliveries.is_empty() {
+        if tainted {
             self.tainted = true;
-            self.externally_tainted = true;
         }
         Ok(deliveries)
     }
@@ -1623,13 +1631,6 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
-        // Hosted Compute may have drained this Run's Computer since its last
-        // Action. The check comes before every approval path: Auto review must
-        // not spend a Model call and no Card may be written for work the
-        // Computer can no longer finish.
-        if let Some(reason) = self.log.draining_refusal() {
-            return Err(LoopError::Refused(reason));
-        }
         // Listing the Computers a Run may use reads the projection and wakes
         // nothing, so it asks nobody.
         if call.tool == neha_loop::tools::LIST_COMPUTERS {
@@ -1960,13 +1961,6 @@ impl Recorder for RunRecorder<'_> {
         dispatched: &neha_loop::Dispatched,
         skipped: &[neha::record::SkippedCall],
     ) -> Result<(), LoopError> {
-        // Hosted Compute may have drained this Run's Computer since its last
-        // step. The Worker behind it is going away, so nothing more of the Run
-        // may start: the refusal ends the Run instead of failing one Action
-        // that the next step would only retry.
-        if let Some(reason) = self.log.draining_refusal() {
-            return Err(LoopError::Refused(reason));
-        }
         if !self
             .log
             .plane
@@ -2055,7 +2049,6 @@ impl Recorder for RunRecorder<'_> {
         // every later call that writes something durable is reviewed.
         if crate::bot::run::auto_review::action_taints(&tool, server) {
             self.tainted = true;
-            self.externally_tainted = true;
         }
         if let Some(server) = server
             && matches!(status, RecordedActionStatus::Succeeded)
@@ -2147,13 +2140,9 @@ impl Recorder for RunRecorder<'_> {
         request: &MemoryCall,
     ) -> Result<ToolOutput, LoopError> {
         // A Canvas call reads or writes the Group's shared document, which the
-        // record already holds; it never plans a memory write.
+        // record already holds; it never plans a memory write. A Canvas read
+        // stays inside the Space's trusted circle, so it taints nothing.
         if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
-            // A Canvas read returns text another member wrote, so the Run is
-            // tainted even though no Action reached a Computer.
-            if matches!(request, MemoryCall::CanvasRead) {
-                self.tainted = true;
-            }
             let admission = self.log.plane.context(Id::new());
             return crate::bot::run::canvas::answer(
                 &self.log,
@@ -2174,25 +2163,8 @@ impl Recorder for RunRecorder<'_> {
                 | MemoryCall::GroupRead(_)
                 | MemoryCall::GroupSearch(_)
         ) {
-            // A Group read (including `search_history` and `read_history` in a
-            // Group) may return another person's Thread or Message, so the
-            // answer is untrusted text even though it is Space-served.
-            let is_group = self
-                .log
-                .state()
-                .read()
-                .map_or(true, |state| state.groups.contains_key(&self.log.chat));
-            if matches!(
-                request,
-                MemoryCall::GroupRead(_) | MemoryCall::GroupSearch(_)
-            ) || (is_group
-                && matches!(
-                    request,
-                    MemoryCall::SearchHistory(_) | MemoryCall::ReadHistory(_)
-                ))
-            {
-                self.tainted = true;
-            }
+            // A Group or Board read stays inside the Space's trusted circle,
+            // so it taints nothing. Only an external result taints.
             return self.history(step, call, request).await;
         }
         // A call the record already answered does not run again: a replay
@@ -2279,12 +2251,6 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
-        // The same drain gate as `approve`: a durable memory write must not
-        // reach Auto review, a Card, or a wait once the Run's Computer is
-        // going away.
-        if let Some(reason) = self.log.draining_refusal() {
-            return Err(LoopError::Refused(reason));
-        }
         if !self.tainted
             || !matches!(
                 call.tool.as_str(),
@@ -2690,9 +2656,9 @@ impl Recorder for RunRecorder<'_> {
         let up_to_at = Some(visible[summarized - 1].at);
         // One silent turn writes what the Bot has not written down; then the
         // summary replaces the Chat history before the cut. A Run that read
-        // untrusted external tool output or a Subagent delivery skips silent
+        // untrusted external tool output or a tainted Subagent delivery skips silent
         // flush so untrusted text never persists into L0 memory without review.
-        if !self.externally_tainted {
+        if !self.tainted {
             let catalog = self.mcp.prompt_catalog();
             // Prune oversized old tool results only when the input exceeds the
             // Model's budget (e.g. during `context_too_large` recovery); inputs
@@ -3101,30 +3067,43 @@ impl RunRecorder<'_> {
             };
             let decision = decisive_rule(&matching);
             let decided_allow = decision == Some(Decision::Allow);
+            let tainted = self.tainted;
+            let approval_mode = state.approval_mode(self.log.acting);
             // A routine write runs by itself only in the private Chat where a
             // person chose it. In a Group or on the Board every management
             // write raises its card; a lasting Allow rule the User wrote still
-            // answers later cards.
+            // answers later cards. A tainted Run never runs a management
+            // write silently: external text must not change the Space without
+            // review.
             let runs = matches!(risk, neha_loop::tools::SpaceManagementRisk::Allow)
                 && private_chat
+                && !tainted
                 && decision != Some(Decision::Wait);
             // Minimal prompts skips routine organization, never a boundary
             // action (delete, instructions, grants, adding people) or an Ask
-            // rule the User wrote.
+            // rule the User wrote. A tainted Run keeps review or a card
+            // instead of the skip.
             let never_ask = attended
                 && may_skip
                 && !always_asks
-                && state.approval_mode(self.log.acting) == neha::record::ApprovalMode::NeverAsk
+                && approval_mode == neha::record::ApprovalMode::NeverAsk
+                && !tainted
                 && decision != Some(Decision::Wait);
             // A lasting Allow rule answers a card an attended Run raised, but
             // a Run no User started asks every management write: an automation
-            // never quietly creates Bots or changes configuration.
-            if runs || never_ask || (attended && !always_asks && decided_allow) {
+            // never quietly creates Bots or changes configuration. A tainted
+            // Run keeps the review path even under a lasting Allow, because
+            // injected text must not reuse consent the User gave a clean Run.
+            if runs || never_ask || (attended && !always_asks && decided_allow && !tainted) {
                 return Ok(neha_loop::Authorization::Allow(
                     neha_loop::Dispatched::default(),
                 ));
             }
-            let lasting_scope = if always_asks || !attended {
+            // A card that exists only because of the taint offers no lasting
+            // answer: injected text must not turn one review into standing
+            // consent. A boundary action never offered one anyway.
+            let tainted_card = tainted && !always_asks;
+            let lasting_scope = if always_asks || !attended || tainted_card {
                 None
             } else {
                 neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments)
@@ -3133,10 +3112,12 @@ impl RunRecorder<'_> {
                 .iter()
                 .find(|rule| rule.effect == RuleEffect::Ask)
                 .map(|rule| rule.rule);
-            // Auto may judge a routine management write only in a Run no User
-            // started. A boundary action, a write that adds people or widens
-            // access, and an Ask rule the User wrote stay human.
-            let reviewable = !attended
+            // Auto may judge a routine management write in a Run no User
+            // started, and in any tainted Run: a tainted Run asks for every
+            // management write, or lets the configured reviewer judge a
+            // routine one. A boundary action, a write that adds people or
+            // widens access, and an Ask rule the User wrote stay human.
+            let reviewable = (!attended || tainted)
                 && !always_asks
                 && ask_rule.is_none()
                 && management_reviewable(&state, self.log.acting, call);
@@ -3147,15 +3128,40 @@ impl RunRecorder<'_> {
                 ask_rule,
                 space_management_summary(&state, self.log.acting, call),
                 reviewable,
+                approval_mode,
             )
         };
-        let (run, bot, lasting_scope, rule, summary, reviewable) = plan;
+        let (run, bot, lasting_scope, rule, summary, reviewable, approval_mode) = plan;
         let mut review_reason = None;
-        if reviewable
-            && let ApprovalGate::Auto(target) =
-                crate::bot::run::auto_review::effective_gate(Some(self.log.deps), self.log.acting)
+        // Auto review judges a routine management write when the User chose
+        // Auto. Minimal prompts has no reviewer of its own, but a tainted Run
+        // under it still cannot run a management write silently: a configured
+        // reviewer may allow it, and otherwise the card below asks. Standard
+        // always asks the User directly.
+        let target = if reviewable {
+            match approval_mode {
+                neha::record::ApprovalMode::Auto => {
+                    match crate::bot::run::auto_review::effective_gate(
+                        Some(self.log.deps),
+                        self.log.acting,
+                    )
                     .await
-        {
+                    {
+                        ApprovalGate::Auto(target) => Some(target),
+                        _ => None,
+                    }
+                }
+                neha::record::ApprovalMode::NeverAsk if self.tainted => {
+                    crate::bot::run::auto_review::review_target(Some(self.log.deps))
+                        .await
+                        .map(Box::new)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(target) = target {
             let decision = crate::bot::run::auto_review::review_call(
                 self.log.deps,
                 &self.log,
@@ -3169,7 +3175,7 @@ impl RunRecorder<'_> {
             .await?;
             if decision.allows() {
                 let stale = self.log.state().read().map_or(true, |state| {
-                    state.approval_mode(self.log.acting) != neha::record::ApprovalMode::Auto
+                    state.approval_mode(self.log.acting) != approval_mode
                         || state.rules_of(bot.id).iter().any(|rule| {
                             rule.user == self.log.acting
                                 && rule.tool == call.tool
@@ -3201,6 +3207,10 @@ impl RunRecorder<'_> {
             "tool": call.tool,
             "arguments": call.arguments,
             "summary": summary,
+            // Every Space management write keeps this reason: the answerability
+            // rule and the push audience identify a management card by it. A
+            // "Review" card is the user-facing meaning of asking, not a reason
+            // value; the taint is what forced the card, not what kind it is.
             "reason": ApprovalReason::SpaceManagement,
             "ambiguous": false,
             "skill": null,
@@ -3545,6 +3555,9 @@ impl RunRecorder<'_> {
             state
                 .usable_vault_entries(self.log.acting, self.log.bot, Some(self.log.run))
                 .into_iter()
+                // A one-off grant admits the entry to this Run; it does not
+                // give the Bot the entry, so it may not delete it.
+                .filter(|entry| entry.bots.allows(self.log.bot))
                 .find(|entry| entry.name == name)
                 .map(|entry| entry.entry)
         };
@@ -3939,11 +3952,19 @@ impl RunRecorder<'_> {
             })
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
-        // A detail read answers with the Subagent's output or error: text this
-        // Run did not write, so its next durable write is reviewed. A plain
-        // list keeps its per-Subagent summaries and taints nothing.
-        if one.is_some_and(|id| batch.runs.iter().any(|run| run.subagent == id)) {
-            self.tainted = true;
+        // A detail read answers with the Subagent's output or error. It taints
+        // the Run only while that child's durable flag says it read external
+        // text; a plain list, or a clean child, taints nothing. The answer
+        // carries the same flag, so a replay rebuilds the decision.
+        if let Some(id) = one {
+            let runs = batch
+                .runs
+                .iter()
+                .filter(|run| run.subagent == id)
+                .collect::<Vec<_>>();
+            if select_subagent_record(&runs).is_some_and(|child| child.tainted != Some(false)) {
+                self.tainted = true;
+            }
         }
         Ok(ToolOutput::full(subagent_catalog_answer(&batch.runs, one)))
     }
@@ -4087,9 +4108,11 @@ pub(crate) fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
 ///
 /// It returns the entry the request replaces when the name is taken and the
 /// request replaces it. The rules are the ones the projection enforces too:
-/// a usable kind, the name and text bounds, one entry per name, the entry
-/// limit, and one pending request per name. The refusal text is the Model's
-/// own tool error.
+/// a usable kind, the name and text bounds, and one pending request per name.
+/// A taken name or a full Vault is not a refusal: the card is the User's chance
+/// to reuse an entry or to save a one-off value, and `vault_submit` refuses only
+/// a persistent save that would cross the entry limit. The refusal text is the
+/// Model's own tool error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_credential_request(
     state: &State,
@@ -4156,17 +4179,18 @@ pub(crate) fn plan_credential_request(
         ));
     }
     // A name the User already holds is not a refusal: the card offers the
-    // existing entry to authorize, and a replace asks the User to change it.
+    // existing entry to authorize, or a one-off entry beside it, and a replace
+    // asks the User to change it. Only a Bot that may already use the entry is
+    // asked to say whether the User should replace it. A new name is never
+    // refused for capacity here: the User still has to answer the card, and
+    // only a persistent save can overflow the Vault.
     match state.vault_entry_named(acting, name) {
         Some(existing) if replace => Ok(Some(existing.entry)),
-        Some(existing) if !existing.bots.allows(bot) => Ok(Some(existing.entry)),
+        Some(existing) if !existing.bots.allows(bot) => Ok(None),
         Some(_) => Err(format!(
             "the Vault already holds an entry named \"{name}\" that you may use; call \
              request_credential again with \"replace\": true if the User should replace it"
         )),
-        None if state.vault_count(acting) >= MAX_VAULT_ENTRIES => {
-            Err("the Vault holds its most entries, so remove one first".to_owned())
-        }
         None => Ok(None),
     }
 }
@@ -4468,6 +4492,10 @@ fn subagent_catalog_answer(runs: &[crate::store::read::SubagentRun], one: Option
             "plan": latest.plan,
             "runs": runs.len(),
             "output": latest.result,
+            // The parent Run becomes tainted only when the child read text it
+            // did not write. A record written before the flag existed fails
+            // closed to tainted.
+            "tainted": latest.tainted != Some(false),
         })
         .to_string();
     }
@@ -4566,6 +4594,7 @@ fn subagent_list_answer_from<'a>(
             "plan": latest.plan.len(),
             "runs": runs.len(),
             "output": latest.result,
+            "tainted": latest.tainted != Some(false),
         })
         .to_string();
     }
@@ -4770,6 +4799,7 @@ mod tests {
             crate::state::RunStatus::Succeeded,
             Some(reply),
             usage,
+            None,
             None,
         );
 

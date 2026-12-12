@@ -139,6 +139,7 @@ The Space opens a network connection only for a feature you configure or opt int
 - **MCP servers** are called when a Bot uses one of their tools. Disable or remove the server to stop its calls.
 - **S3 or another object store** is called when Files are stored there. Leave the store unset to keep File bytes local.
 - **Mail** is sent through `NEHA_MAIL_URL` (an HTTP JSON gateway) or `NEHA_SMTP_URL` (a standard SMTP relay, egress TCP 465 or 587) when email verification, an Account invitation, password reset, or Email OTP needs a message. Without either, the Deployment stays in self-test mode and sends no mail.
+- **Your external identity providers** are contacted only when a User signs in through one. The browser goes to the provider's authorization endpoint, and the Control Plane reads the provider's discovery document, token endpoint, and signing keys. A Deployment that configures no provider in `[auth]` makes no such call.
 - **The `models.dev` catalog** is refreshed in the background every `refresh_hours`, 24 by default. Set `refresh_hours = 0` in `<NEHA_HOME>/spaces/<space-id>/config.toml` to turn the background refresh off; `neha catalog refresh` still fetches the catalog when you run it.
 - **GitHub Releases** is checked by a released desktop or Android shell for a new version. Development and nightly builds do not check. The check sends no Account or Chat data.
 - **The `agent-desktop` driver** is downloaded from `vercel-labs/agent-desktop` when you enable or pair a Local Computer, including pairing this machine to a remote Hosted Space, and its SHA-256 is verified. Pairing, shell, and file access work while it downloads.
@@ -157,7 +158,7 @@ The served browser client loads no third-party scripts or fonts, and it sends no
 - A member who leaves a Group does not cause its Tasks or Threads to be reassigned.
 - Search answers one bounded page: the newest 20 matches per kind, and up to 100 after a widening. It offers no further page.
 - Typing Chinese or another composed script into a watched Screen is not available, and nothing carries the clipboard between your machine and a Screen.
-- Only `secret` Vault entries reach a Bot's action environment. A Hosted Computer has no Vault credential.
+- A Vault entry reaches a Bot's shell and skill scripts on a Local Computer and a Hosted Computer. The file tools receive no Vault value.
 - A process-local Hosted Computer cannot be started, stopped, or deleted on demand; that lifecycle belongs to a Worker-backed Computer.
 - The Android shell has no native push notifications.
 - A single-Space Deployment cannot delete its default Space. A multi-Space Deployment can delete an owned Space from Your Spaces.

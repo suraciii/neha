@@ -17,8 +17,8 @@ use crate::bot::run::RunQueue;
 use crate::commit::{append, append_request};
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
+use crate::error::ApiError;
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 use crate::server::FanoutRouter;
 use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::{AppendRequest, ProjectedStore};
@@ -222,9 +222,9 @@ pub(crate) async fn resume_pending_with_billing(
     store: Option<&crate::store::Store>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
-    deployment: Option<(Id, &std::sync::Arc<dyn crate::server::DelegatedModels>)>,
+    deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
     reservations: Option<&std::sync::Arc<crate::billing::QuotaReservations>>,
-    compute: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
+    worker_runtime: Option<&crate::workers::WorkerRuntime>,
     now: neha::time::Timestamp,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
@@ -299,6 +299,7 @@ pub(crate) async fn resume_pending_with_billing(
                 delegated_models: delegated,
                 space_id,
                 reservations,
+                worker_runtime,
                 scope: provider.scope,
                 model_name: &model.name,
                 model_priced: model.pricing.is_some(),
@@ -314,27 +315,10 @@ pub(crate) async fn resume_pending_with_billing(
     }
 
     let computer = run.computer.unwrap_or(bot.computer);
-    // Hosted Compute is checked after the Model quota and before the Run may
-    // start. A Worker the Operator paused or an exhausted credit pays for
-    // nothing, so the Run ends here with the refusal instead of queueing for a
-    // start the manager will refuse too. A missing meter means this Space runs
-    // no Workers, so no Hosted Computer here is worker-backed.
-    if let Some(compute) = compute {
-        let owner = state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?
-            .computers
-            .get(&computer)
-            .filter(|view| view.kind == "hosted")
-            .map(|view| view.owner);
-        if let Some(owner) = owner
-            && let Err(refusal) = compute.check_allowed(owner, run.acting).await
-        {
-            return Err(ApiError::invalid_argument(compute_refusal_text(
-                refusal, is_group,
-            )));
-        }
-    }
+    // Hosted Compute is not checked here. A Run starts its Model turn even
+    // when the Worker is paused or the credit is spent; the first Computer
+    // tool asks the same authority through the lazy bind and answers with the
+    // privacy-safe refusal. A pure chat never spends Hosted Compute.
     let access = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         resumed_access_with(&state, run, &bot)?
@@ -364,23 +348,6 @@ pub(crate) async fn resume_pending_with_billing(
         api_key,
         thinking,
     })
-}
-
-/// Returns the text a Compute refusal may show in a Run's Conversation.
-///
-/// A Group reply and its record are read by every member, so the Computer
-/// owner's exact monthly amounts stay out of them even when the owner is the
-/// one acting. A private Chat may name them to the User who may act on them.
-pub(crate) fn compute_refusal_text(
-    refusal: crate::billing::ComputeRefusal,
-    in_group: bool,
-) -> String {
-    let refusal = if in_group {
-        refusal.privacy_safe()
-    } else {
-        refusal
-    };
-    refusal.message()
 }
 
 /// Returns the text a Model quota refusal may show in a Run's Conversation.
@@ -417,7 +384,7 @@ async fn resolve_run_model(
     store: Option<&crate::store::Store>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
-    deployment: Option<(Id, &std::sync::Arc<dyn crate::server::DelegatedModels>)>,
+    deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
     bot: &BotView,
     acting: Id,
     is_group: bool,
@@ -617,6 +584,7 @@ pub async fn fail_queued_run(
         reply,
         usage,
         Some(reason.to_owned()),
+        run.tainted,
     )
     .acting(run.acting);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
@@ -676,6 +644,7 @@ pub async fn fail_denied_run(
             None,
             neha::usage::Usage::default(),
             Some(error.to_owned()),
+            run.tainted,
         )];
         let appended = append(
             store,
@@ -789,6 +758,7 @@ pub(crate) async fn fail_run_locked(
         reply,
         usage,
         Some(error.to_owned()),
+        run.tainted,
     ));
     let appended = append(
         store,
@@ -1169,31 +1139,6 @@ mod tests {
         assert!(
             error.message().contains("Model is disabled"),
             "the refusal names the disabled Model: {error}"
-        );
-    }
-
-    #[test]
-    fn a_group_never_learns_the_computer_owners_monthly_amounts() {
-        let refusal = crate::billing::ComputeRefusal::OwnerLimitExceeded {
-            spent_micro_usd: 12_340_000,
-            limit_micro_usd: 20_000_000,
-            resets_at: neha::time::Timestamp::UNIX_EPOCH,
-            for_owner: true,
-        };
-
-        let private = super::compute_refusal_text(refusal.clone(), false);
-        assert!(
-            private.contains("$12.34") && private.contains("$20.00"),
-            "a private Chat tells the owner what they spent: {private}"
-        );
-        let group = super::compute_refusal_text(refusal, true);
-        assert!(
-            !group.contains('$'),
-            "a Group reply must never carry the owner's amounts: {group}"
-        );
-        assert!(
-            group.contains("monthly Space spending limit"),
-            "the refusal still says which limit it hit: {group}"
         );
     }
 

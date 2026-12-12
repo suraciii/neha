@@ -19,6 +19,7 @@ mod compaction;
 mod computers;
 mod conversations;
 mod delivery;
+mod email;
 mod files;
 mod history;
 mod lifecycle;

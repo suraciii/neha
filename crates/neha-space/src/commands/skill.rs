@@ -13,8 +13,8 @@ use neha::record::{
 use neha::surface::{SkillAdd, SkillAddScript, SkillUpdate};
 use serde_json::{Value, json};
 
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::State;
 
 use super::{

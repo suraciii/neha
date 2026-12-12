@@ -19,8 +19,8 @@ use neha::surface::{PageSummary, PageView};
 use neha::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::Row;
 
+use crate::db::DbRow;
 use crate::entities::{ActionDto, ENTITY_DTO_VERSION, EntityKindName, StepDto};
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
@@ -334,23 +334,7 @@ impl WakeupHydrationRequest {
     }
 }
 
-/// One quiet Standing Work check Run needed to seed `WakeupState` occurrence
-/// logs and orphan-quiet tracking.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WakeupQuietRun {
-    pub(crate) run: Id,
-    pub(crate) work: Id,
-    pub(crate) bot: Id,
-    pub(crate) chat: Id,
-    pub(crate) scheduled_at: Timestamp,
-}
-
-/// Bounded projection rows used by [`crate::state::WakeupState::from_hot_and_projections`].
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct WakeupHydration {
-    pub(crate) standing_firings: HashMap<Id, Vec<Timestamp>>,
-    pub(crate) quiet_runs: Vec<WakeupQuietRun>,
-}
+pub(crate) use crate::state::wakeup::{WakeupHydration, WakeupQuietRun};
 /// Point-read steer Messages and their Conversation-scoped File rows.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SteerMessages {
@@ -1595,30 +1579,12 @@ pub(crate) const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, c
 pub(crate) const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
 pub(crate) const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json";
-pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered";
+pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, tainted";
 pub(crate) const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256";
 pub(crate) const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 pub(crate) const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
 pub(crate) const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
 pub(crate) const MESSAGE_CURSOR_COLUMNS: &str = "chat_id, message_id, seq, at, thread_id, author, reply_to_id, handoff_json, text, file_id, card_json";
-
-// PostgreSQL stores the portable boolean/count columns as INTEGER. Decode them
-// through BIGINT so both backends can share the authoritative projection rows.
-#[cfg(feature = "postgres")]
-pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots::BIGINT AS all_bots, compacted::BIGINT AS compacted, compacted_summary, automation_json";
-#[cfg(feature = "postgres")]
-pub(crate) const PG_THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count::BIGINT AS reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
-#[cfg(feature = "postgres")]
-pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual::BIGINT AS standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered";
-#[cfg(feature = "postgres")]
-pub(crate) const PG_ACTION_COLUMNS: &str = "action_id, run_id, step::BIGINT AS step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished::BIGINT AS finished, status, output, shell_json, truncated::BIGINT AS truncated, omitted_bytes, error, image_sha256";
-#[cfg(feature = "postgres")]
-pub(crate) const PG_PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only::BIGINT AS read_only, current_version::BIGINT AS current_version, media_type, size, sha256, created, updated, seq";
-#[cfg(feature = "postgres")]
-pub(crate) const PG_PAGE_VERSION_COLUMNS: &str =
-    "page_id, version::BIGINT AS version, media_type, size, sha256, at, seq";
-#[cfg(feature = "postgres")]
-pub(crate) const PG_QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step::BIGINT AS step, call, input_json, decision_json, answer_id, expired::BIGINT AS expired, closed::BIGINT AS closed, expires_at, seq";
 
 pub(crate) fn read_limit(limit: Option<usize>) -> Result<Option<i64>, StoreError> {
     limit
@@ -1839,6 +1805,7 @@ pub(crate) struct SubagentRun {
     pub(crate) error: Option<String>,
     pub(crate) steps: u32,
     pub(crate) plan: u32,
+    pub(crate) tainted: Option<bool>,
 }
 
 /// One consistent Subagent history read.
@@ -1900,128 +1867,71 @@ pub(crate) struct SubagentReadRow {
     pub(crate) error: Option<String>,
     pub(crate) step_count: i64,
     pub(crate) plan_count: i64,
+    pub(crate) tainted: Option<i64>,
 }
 
-macro_rules! impl_projection_row {
-    ($row:ty, $row_type:ty, $($field:ident),+ $(,)?) => {
-        impl<'r> sqlx::FromRow<'r, $row_type> for $row {
-            fn from_row(row: &'r $row_type) -> Result<Self, sqlx::Error> {
-                Ok(Self {
-                    $($field: row.try_get(stringify!($field))?,)+
-                })
-            }
-        }
-    };
+impl ActionImageRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            run_id: row.get_str("run_id")?,
+            chat_id: row.get_str("chat_id")?,
+            acting_id: row.get_str("acting_id")?,
+            status: row.get_str("status")?,
+            seq: row.get_i64("seq")?,
+            image_sha256: row.get_opt_str("image_sha256")?,
+        })
+    }
 }
 
-impl_projection_row!(
-    ActionImageRow,
-    sqlx::sqlite::SqliteRow,
-    run_id,
-    chat_id,
-    acting_id,
-    status,
-    seq,
-    image_sha256
-);
-impl_projection_row!(
-    RunIdentityRow,
-    sqlx::sqlite::SqliteRow,
-    run_id,
-    chat_id,
-    thread_id,
-    bot_id,
-    acting_id,
-    subagent,
-    origin,
-    status,
-    seq
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    ActionImageRow,
-    sqlx::postgres::PgRow,
-    run_id,
-    chat_id,
-    acting_id,
-    status,
-    seq,
-    image_sha256
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    RunIdentityRow,
-    sqlx::postgres::PgRow,
-    run_id,
-    chat_id,
-    thread_id,
-    bot_id,
-    acting_id,
-    subagent,
-    origin,
-    status,
-    seq
-);
-
-macro_rules! impl_run_read_row {
-    ($row:ty) => {
-        impl<'r> sqlx::FromRow<'r, $row> for RunReadRow {
-            fn from_row(row: &'r $row) -> Result<Self, sqlx::Error> {
-                Ok(Self {
-                    run: <RunRow as sqlx::FromRow<'r, $row>>::from_row(row)?,
-                    finished_at: row.try_get("finished_at")?,
-                    model_name: row.try_get("model_name")?,
-                    thinking_level: row.try_get("thinking_level")?,
-                    reasoning_present: row.try_get("reasoning_present")?,
-                })
-            }
-        }
-    };
+impl RunIdentityRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            run_id: row.get_str("run_id")?,
+            chat_id: row.get_str("chat_id")?,
+            thread_id: row.get_opt_str("thread_id")?,
+            bot_id: row.get_str("bot_id")?,
+            acting_id: row.get_str("acting_id")?,
+            subagent: row.get_opt_str("subagent")?,
+            origin: row.get_str("origin")?,
+            status: row.get_str("status")?,
+            seq: row.get_i64("seq")?,
+        })
+    }
 }
 
-impl_run_read_row!(sqlx::sqlite::SqliteRow);
-#[cfg(feature = "postgres")]
-impl_run_read_row!(sqlx::postgres::PgRow);
-
-impl_projection_row!(
-    SubagentReadRow,
-    sqlx::sqlite::SqliteRow,
-    run_id,
-    subagent,
-    chat_id,
-    bot_id,
-    acting_id,
-    origin,
-    seq,
-    started_at,
-    status,
-    subagent_title,
-    result,
-    error,
-    step_count,
-    plan_count
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    SubagentReadRow,
-    sqlx::postgres::PgRow,
-    run_id,
-    subagent,
-    chat_id,
-    bot_id,
-    acting_id,
-    origin,
-    seq,
-    started_at,
-    status,
-    subagent_title,
-    result,
-    error,
-    step_count,
-    plan_count
-);
+impl RunReadRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            run: RunRow::from_db_row(row)?,
+            finished_at: row.get_opt_i64("finished_at")?,
+            model_name: row.get_opt_str("model_name")?,
+            thinking_level: row.get_opt_str("thinking_level")?,
+            reasoning_present: row.get_int("reasoning_present")?,
+        })
+    }
+}
 
 impl SubagentReadRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            run_id: row.get_str("run_id")?,
+            subagent: row.get_str("subagent")?,
+            chat_id: row.get_str("chat_id")?,
+            bot_id: row.get_str("bot_id")?,
+            acting_id: row.get_str("acting_id")?,
+            origin: row.get_str("origin")?,
+            seq: row.get_i64("seq")?,
+            started_at: row.get_opt_i64("started_at")?,
+            status: row.get_str("status")?,
+            subagent_title: row.get_opt_str("subagent_title")?,
+            result: row.get_opt_str("result")?,
+            error: row.get_opt_str("error")?,
+            step_count: row.get_int("step_count")?,
+            plan_count: row.get_int("plan_count")?,
+            tainted: row.get_opt_int("tainted")?,
+        })
+    }
+
     pub(crate) fn into_run(self) -> Result<SubagentRun, StoreError> {
         Ok(SubagentRun {
             id: id(self.run_id)?,
@@ -2038,6 +1948,7 @@ impl SubagentReadRow {
             error: self.error,
             steps: count(self.step_count)?,
             plan: count(self.plan_count)?,
+            tainted: self.tainted.map(boolean).transpose()?,
         })
     }
 }
@@ -2045,385 +1956,218 @@ impl SubagentReadRow {
 pub(crate) const ACTIVE_RUN_STATUSES: &str = "'queued', 'running', 'waiting'";
 pub(crate) const TERMINAL_RUN_STATUSES: &str = "'succeeded', 'failed', 'cancelled'";
 
-impl_projection_row!(
-    MessageRow,
-    sqlx::sqlite::SqliteRow,
-    message_id,
-    chat_id,
-    thread_id,
-    run_id,
-    author,
-    acting_id,
-    text,
-    text_folded,
-    file_id,
-    card_json,
-    at,
-    seq,
-    reply_to_id,
-    handoff_json,
-    runs_json,
-    mentions_json,
-    all_bots,
-    compacted,
-    compacted_summary,
-    automation_json
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    MessageRow,
-    sqlx::postgres::PgRow,
-    message_id,
-    chat_id,
-    thread_id,
-    run_id,
-    author,
-    acting_id,
-    text,
-    text_folded,
-    file_id,
-    card_json,
-    at,
-    seq,
-    reply_to_id,
-    handoff_json,
-    runs_json,
-    mentions_json,
-    all_bots,
-    compacted,
-    compacted_summary,
-    automation_json
-);
-impl_projection_row!(
-    ThreadRow,
-    sqlx::sqlite::SqliteRow,
-    thread_id,
-    group_id,
-    author,
-    preview,
-    card_kind,
-    file_id,
-    created,
-    created_seq,
-    reply_count,
-    latest_json,
-    participants_json,
-    last_activity,
-    last_activity_seq,
-    last_run_status
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    ThreadRow,
-    sqlx::postgres::PgRow,
-    thread_id,
-    group_id,
-    author,
-    preview,
-    card_kind,
-    file_id,
-    created,
-    created_seq,
-    reply_count,
-    latest_json,
-    participants_json,
-    last_activity,
-    last_activity_seq,
-    last_run_status
-);
-impl_projection_row!(
-    FileRow,
-    sqlx::sqlite::SqliteRow,
-    file_id,
-    chat_id,
-    name,
-    name_folded,
-    media_type,
-    sha256,
-    size,
-    author,
-    acting_id,
-    at,
-    seq
-);
-impl_projection_row!(
-    TaskRow,
-    sqlx::sqlite::SqliteRow,
-    task_id,
-    group_id,
-    root_message_id,
-    thread_id,
-    owner_id,
-    assignee_id,
-    state,
-    active_run_id,
-    claimed_by_id,
-    created,
-    changed_seq,
-    tags_json,
-    needs_json
-);
-impl_projection_row!(
-    CompactionRow,
-    sqlx::sqlite::SqliteRow,
-    chat_id,
-    thread_id,
-    thread_key,
-    bot_id,
-    up_to_seq,
-    summary,
-    seq
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    CompactionRow,
-    sqlx::postgres::PgRow,
-    chat_id,
-    thread_id,
-    thread_key,
-    bot_id,
-    up_to_seq,
-    summary,
-    seq
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    FileRow,
-    sqlx::postgres::PgRow,
-    file_id,
-    chat_id,
-    name,
-    name_folded,
-    media_type,
-    sha256,
-    size,
-    author,
-    acting_id,
-    at,
-    seq
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    TaskRow,
-    sqlx::postgres::PgRow,
-    task_id,
-    group_id,
-    root_message_id,
-    thread_id,
-    owner_id,
-    assignee_id,
-    state,
-    active_run_id,
-    claimed_by_id,
-    created,
-    changed_seq,
-    tags_json,
-    needs_json
-);
-impl_projection_row!(
-    RunRow,
-    sqlx::sqlite::SqliteRow,
-    run_id,
-    chat_id,
-    thread_id,
-    bot_id,
-    acting_id,
-    command_id,
-    message_id,
-    origin,
-    quiet,
-    standing_work_id,
-    standing_scheduled_at,
-    standing_command,
-    standing_interval,
-    standing_generation,
-    standing_manual,
-    status,
-    started_at,
-    started_seq,
-    seq,
-    usage_seq,
-    reply_id,
-    error,
-    approval_id,
-    vault_request_id,
-    question_id,
-    cwd,
-    cwd_writable,
-    computer_id,
-    access_json,
-    usage_uncached_input,
-    usage_cache_read,
-    usage_cache_write,
-    usage_output,
-    usage_reasoning,
-    steps_json,
-    actions_json,
-    plan_json,
-    waiting_json,
-    subagent,
-    subagent_title,
-    subagent_parent,
-    input,
-    result,
-    delivered
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    RunRow,
-    sqlx::postgres::PgRow,
-    run_id,
-    chat_id,
-    thread_id,
-    bot_id,
-    acting_id,
-    command_id,
-    message_id,
-    origin,
-    quiet,
-    standing_work_id,
-    standing_scheduled_at,
-    standing_command,
-    standing_interval,
-    standing_generation,
-    standing_manual,
-    status,
-    started_at,
-    started_seq,
-    seq,
-    usage_seq,
-    reply_id,
-    error,
-    approval_id,
-    vault_request_id,
-    question_id,
-    cwd,
-    cwd_writable,
-    computer_id,
-    access_json,
-    usage_uncached_input,
-    usage_cache_read,
-    usage_cache_write,
-    usage_output,
-    usage_reasoning,
-    steps_json,
-    actions_json,
-    plan_json,
-    waiting_json,
-    subagent,
-    subagent_title,
-    subagent_parent,
-    input,
-    result,
-    delivered
-);
-impl_projection_row!(
-    ActionRow,
-    sqlx::sqlite::SqliteRow,
-    action_id,
-    run_id,
-    step,
-    seq,
-    tool,
-    arguments_json,
-    server_id,
-    computer_id,
-    skill_id,
-    script,
-    script_sha256,
-    finished,
-    status,
-    output,
-    shell_json,
-    truncated,
-    omitted_bytes,
-    error,
-    image_sha256
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    ActionRow,
-    sqlx::postgres::PgRow,
-    action_id,
-    run_id,
-    step,
-    seq,
-    tool,
-    arguments_json,
-    server_id,
-    computer_id,
-    skill_id,
-    script,
-    script_sha256,
-    finished,
-    status,
-    output,
-    shell_json,
-    truncated,
-    omitted_bytes,
-    error,
-    image_sha256
-);
-impl_projection_row!(
-    PageRow,
-    sqlx::sqlite::SqliteRow,
-    page_id,
-    chat_id,
-    owner_id,
-    bot_id,
-    title,
-    access,
-    read_only,
-    current_version,
-    media_type,
-    size,
-    sha256,
-    created,
-    updated,
-    seq
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    PageRow,
-    sqlx::postgres::PgRow,
-    page_id,
-    chat_id,
-    owner_id,
-    bot_id,
-    title,
-    access,
-    read_only,
-    current_version,
-    media_type,
-    size,
-    sha256,
-    created,
-    updated,
-    seq
-);
-impl_projection_row!(
-    RunUsageRow,
-    sqlx::sqlite::SqliteRow,
-    bot_id,
-    started_at,
-    uncached_input,
-    cache_read,
-    cache_write,
-    output,
-    reasoning
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    RunUsageRow,
-    sqlx::postgres::PgRow,
-    bot_id,
-    started_at,
-    uncached_input,
-    cache_read,
-    cache_write,
-    output,
-    reasoning
-);
+impl MessageRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            message_id: row.get_str("message_id")?,
+            chat_id: row.get_str("chat_id")?,
+            thread_id: row.get_opt_str("thread_id")?,
+            run_id: row.get_opt_str("run_id")?,
+            author: row.get_str("author")?,
+            acting_id: row.get_opt_str("acting_id")?,
+            text: row.get_str("text")?,
+            text_folded: row.get_str("text_folded")?,
+            file_id: row.get_opt_str("file_id")?,
+            card_json: row.get_opt_str("card_json")?,
+            at: row.get_i64("at")?,
+            seq: row.get_i64("seq")?,
+            reply_to_id: row.get_opt_str("reply_to_id")?,
+            handoff_json: row.get_opt_str("handoff_json")?,
+            runs_json: row.get_str("runs_json")?,
+            mentions_json: row.get_str("mentions_json")?,
+            all_bots: row.get_int("all_bots")?,
+            compacted: row.get_int("compacted")?,
+            compacted_summary: row.get_opt_str("compacted_summary")?,
+            automation_json: row.get_opt_str("automation_json")?,
+        })
+    }
+}
+
+impl ThreadRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            thread_id: row.get_str("thread_id")?,
+            group_id: row.get_str("group_id")?,
+            author: row.get_str("author")?,
+            preview: row.get_str("preview")?,
+            card_kind: row.get_opt_str("card_kind")?,
+            file_id: row.get_opt_str("file_id")?,
+            created: row.get_i64("created")?,
+            created_seq: row.get_i64("created_seq")?,
+            reply_count: row.get_int("reply_count")?,
+            latest_json: row.get_opt_str("latest_json")?,
+            participants_json: row.get_str("participants_json")?,
+            last_activity: row.get_i64("last_activity")?,
+            last_activity_seq: row.get_i64("last_activity_seq")?,
+            last_run_status: row.get_str("last_run_status")?,
+        })
+    }
+}
+
+impl FileRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            file_id: row.get_str("file_id")?,
+            chat_id: row.get_str("chat_id")?,
+            name: row.get_str("name")?,
+            name_folded: row.get_str("name_folded")?,
+            media_type: row.get_str("media_type")?,
+            sha256: row.get_str("sha256")?,
+            size: row.get_i64("size")?,
+            author: row.get_str("author")?,
+            acting_id: row.get_opt_str("acting_id")?,
+            at: row.get_i64("at")?,
+            seq: row.get_i64("seq")?,
+        })
+    }
+}
+
+impl TaskRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            task_id: row.get_str("task_id")?,
+            group_id: row.get_str("group_id")?,
+            root_message_id: row.get_str("root_message_id")?,
+            thread_id: row.get_str("thread_id")?,
+            owner_id: row.get_str("owner_id")?,
+            assignee_id: row.get_opt_str("assignee_id")?,
+            state: row.get_str("state")?,
+            active_run_id: row.get_opt_str("active_run_id")?,
+            claimed_by_id: row.get_opt_str("claimed_by_id")?,
+            created: row.get_i64("created")?,
+            changed_seq: row.get_i64("changed_seq")?,
+            tags_json: row.get_str("tags_json")?,
+            needs_json: row.get_str("needs_json")?,
+        })
+    }
+}
+
+impl CompactionRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            chat_id: row.get_str("chat_id")?,
+            thread_id: row.get_opt_str("thread_id")?,
+            thread_key: row.get_str("thread_key")?,
+            bot_id: row.get_str("bot_id")?,
+            up_to_seq: row.get_i64("up_to_seq")?,
+            summary: row.get_str("summary")?,
+            seq: row.get_i64("seq")?,
+        })
+    }
+}
+
+impl RunRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            run_id: row.get_str("run_id")?,
+            chat_id: row.get_str("chat_id")?,
+            thread_id: row.get_opt_str("thread_id")?,
+            bot_id: row.get_str("bot_id")?,
+            acting_id: row.get_str("acting_id")?,
+            command_id: row.get_str("command_id")?,
+            message_id: row.get_str("message_id")?,
+            origin: row.get_str("origin")?,
+            quiet: row.get_int("quiet")?,
+            standing_work_id: row.get_opt_str("standing_work_id")?,
+            standing_scheduled_at: row.get_opt_i64("standing_scheduled_at")?,
+            standing_command: row.get_opt_str("standing_command")?,
+            standing_interval: row.get_opt_i64("standing_interval")?,
+            standing_generation: row.get_opt_i64("standing_generation")?,
+            standing_manual: row.get_int("standing_manual")?,
+            status: row.get_str("status")?,
+            started_at: row.get_opt_i64("started_at")?,
+            started_seq: row.get_opt_i64("started_seq")?,
+            seq: row.get_i64("seq")?,
+            usage_seq: row.get_i64("usage_seq")?,
+            reply_id: row.get_opt_str("reply_id")?,
+            error: row.get_opt_str("error")?,
+            approval_id: row.get_opt_str("approval_id")?,
+            vault_request_id: row.get_opt_str("vault_request_id")?,
+            question_id: row.get_opt_str("question_id")?,
+            cwd: row.get_opt_str("cwd")?,
+            cwd_writable: row.get_int("cwd_writable")?,
+            computer_id: row.get_opt_str("computer_id")?,
+            access_json: row.get_opt_str("access_json")?,
+            usage_uncached_input: row.get_i64("usage_uncached_input")?,
+            usage_cache_read: row.get_i64("usage_cache_read")?,
+            usage_cache_write: row.get_i64("usage_cache_write")?,
+            usage_output: row.get_i64("usage_output")?,
+            usage_reasoning: row.get_i64("usage_reasoning")?,
+            steps_json: row.get_str("steps_json")?,
+            actions_json: row.get_str("actions_json")?,
+            plan_json: row.get_str("plan_json")?,
+            waiting_json: row.get_opt_str("waiting_json")?,
+            subagent: row.get_opt_str("subagent")?,
+            subagent_title: row.get_opt_str("subagent_title")?,
+            subagent_parent: row.get_opt_str("subagent_parent")?,
+            input: row.get_opt_str("input")?,
+            result: row.get_opt_str("result")?,
+            delivered: row.get_int("delivered")?,
+            tainted: row.get_opt_int("tainted")?,
+        })
+    }
+}
+
+impl ActionRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            action_id: row.get_str("action_id")?,
+            run_id: row.get_str("run_id")?,
+            step: row.get_int("step")?,
+            seq: row.get_i64("seq")?,
+            tool: row.get_str("tool")?,
+            arguments_json: row.get_str("arguments_json")?,
+            server_id: row.get_opt_str("server_id")?,
+            computer_id: row.get_opt_str("computer_id")?,
+            skill_id: row.get_opt_str("skill_id")?,
+            script: row.get_opt_str("script")?,
+            script_sha256: row.get_opt_str("script_sha256")?,
+            finished: row.get_int("finished")?,
+            status: row.get_str("status")?,
+            output: row.get_str("output")?,
+            shell_json: row.get_opt_str("shell_json")?,
+            truncated: row.get_int("truncated")?,
+            omitted_bytes: row.get_i64("omitted_bytes")?,
+            error: row.get_opt_str("error")?,
+            image_sha256: row.get_opt_str("image_sha256")?,
+        })
+    }
+}
+
+impl PageRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            page_id: row.get_str("page_id")?,
+            chat_id: row.get_str("chat_id")?,
+            owner_id: row.get_str("owner_id")?,
+            bot_id: row.get_str("bot_id")?,
+            title: row.get_str("title")?,
+            access: row.get_str("access")?,
+            read_only: row.get_int("read_only")?,
+            current_version: row.get_int("current_version")?,
+            media_type: row.get_str("media_type")?,
+            size: row.get_i64("size")?,
+            sha256: row.get_str("sha256")?,
+            created: row.get_i64("created")?,
+            updated: row.get_i64("updated")?,
+            seq: row.get_i64("seq")?,
+        })
+    }
+}
+
+impl RunUsageRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            bot_id: row.get_str("bot_id")?,
+            started_at: row.get_i64("started_at")?,
+            uncached_input: row.get_i64("uncached_input")?,
+            cache_read: row.get_i64("cache_read")?,
+            cache_write: row.get_i64("cache_write")?,
+            output: row.get_i64("output")?,
+            reasoning: row.get_i64("reasoning")?,
+        })
+    }
+}
 
 /// The Standing Work firing columns needed to rebuild its public history view.
 #[derive(Debug)]
@@ -2435,25 +2179,17 @@ pub(crate) struct StandingHistoryRow {
     pub(crate) run_error: Option<String>,
 }
 
-impl_projection_row!(
-    StandingHistoryRow,
-    sqlx::sqlite::SqliteRow,
-    scheduled_at,
-    fired_at,
-    outcome_json,
-    run_status,
-    run_error
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    StandingHistoryRow,
-    sqlx::postgres::PgRow,
-    scheduled_at,
-    fired_at,
-    outcome_json,
-    run_status,
-    run_error
-);
+impl StandingHistoryRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            scheduled_at: row.get_i64("scheduled_at")?,
+            fired_at: row.get_i64("fired_at")?,
+            outcome_json: row.get_str("outcome_json")?,
+            run_status: row.get_opt_str("run_status")?,
+            run_error: row.get_opt_str("run_error")?,
+        })
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct PageVersionReadRow {
@@ -2466,31 +2202,19 @@ pub(crate) struct PageVersionReadRow {
     pub(crate) seq: i64,
 }
 
-impl_projection_row!(
-    PageVersionReadRow,
-    sqlx::sqlite::SqliteRow,
-    page_id,
-    version,
-    media_type,
-    size,
-    sha256,
-    at,
-    seq
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    PageVersionReadRow,
-    sqlx::postgres::PgRow,
-    page_id,
-    version,
-    media_type,
-    size,
-    sha256,
-    at,
-    seq
-);
-
 impl PageVersionReadRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            page_id: row.get_str("page_id")?,
+            version: row.get_int("version")?,
+            media_type: row.get_str("media_type")?,
+            size: row.get_i64("size")?,
+            sha256: row.get_str("sha256")?,
+            at: row.get_i64("at")?,
+            seq: row.get_i64("seq")?,
+        })
+    }
+
     pub(crate) fn into_version(self) -> Result<(Id, crate::state::PageVersionView), StoreError> {
         Ok((
             id(self.page_id)?,
@@ -2526,47 +2250,27 @@ pub(crate) struct QuestionReadRow {
     pub(crate) seq: i64,
 }
 
-impl_projection_row!(
-    QuestionReadRow,
-    sqlx::sqlite::SqliteRow,
-    question_id,
-    message_id,
-    run_id,
-    chat_id,
-    bot_id,
-    acting_id,
-    step,
-    call,
-    input_json,
-    decision_json,
-    answer_id,
-    expired,
-    closed,
-    expires_at,
-    seq
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    QuestionReadRow,
-    sqlx::postgres::PgRow,
-    question_id,
-    message_id,
-    run_id,
-    chat_id,
-    bot_id,
-    acting_id,
-    step,
-    call,
-    input_json,
-    decision_json,
-    answer_id,
-    expired,
-    closed,
-    expires_at,
-    seq
-);
-
 impl QuestionReadRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            question_id: row.get_str("question_id")?,
+            message_id: row.get_opt_str("message_id")?,
+            run_id: row.get_str("run_id")?,
+            chat_id: row.get_str("chat_id")?,
+            bot_id: row.get_str("bot_id")?,
+            acting_id: row.get_str("acting_id")?,
+            step: row.get_int("step")?,
+            call: row.get_str("call")?,
+            input_json: row.get_str("input_json")?,
+            decision_json: row.get_opt_str("decision_json")?,
+            answer_id: row.get_opt_str("answer_id")?,
+            expired: row.get_int("expired")?,
+            closed: row.get_int("closed")?,
+            expires_at: row.get_opt_i64("expires_at")?,
+            seq: row.get_i64("seq")?,
+        })
+    }
+
     pub(crate) fn into_view(self) -> Result<crate::state::QuestionView, StoreError> {
         Ok(crate::state::QuestionView {
             question: id(self.question_id)?,
@@ -2606,39 +2310,23 @@ pub(crate) struct MessageCursorReadRow {
     pub(crate) card_json: Option<String>,
 }
 
-impl_projection_row!(
-    MessageCursorReadRow,
-    sqlx::sqlite::SqliteRow,
-    chat_id,
-    message_id,
-    seq,
-    at,
-    thread_id,
-    author,
-    reply_to_id,
-    handoff_json,
-    text,
-    file_id,
-    card_json
-);
-#[cfg(feature = "postgres")]
-impl_projection_row!(
-    MessageCursorReadRow,
-    sqlx::postgres::PgRow,
-    chat_id,
-    message_id,
-    seq,
-    at,
-    thread_id,
-    author,
-    reply_to_id,
-    handoff_json,
-    text,
-    file_id,
-    card_json
-);
-
 impl MessageCursorReadRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            chat_id: row.get_str("chat_id")?,
+            message_id: row.get_str("message_id")?,
+            seq: row.get_i64("seq")?,
+            at: row.get_i64("at")?,
+            thread_id: row.get_opt_str("thread_id")?,
+            author: row.get_str("author")?,
+            reply_to_id: row.get_opt_str("reply_to_id")?,
+            handoff_json: row.get_opt_str("handoff_json")?,
+            text: row.get_str("text")?,
+            file_id: row.get_opt_str("file_id")?,
+            card_json: row.get_opt_str("card_json")?,
+        })
+    }
+
     pub(crate) fn into_view(self) -> Result<MessageView, StoreError> {
         Ok(MessageView {
             id: id(self.message_id)?,
@@ -2716,105 +2404,92 @@ fn bytes(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| corrupt("projection byte count is negative"))
 }
 
-pub(crate) trait NotificationRow {
-    fn push_run(&self) -> Result<PushRun, StoreError>;
-    fn push_message(&self) -> Result<PushMessage, StoreError>;
-    fn push_bot_name(&self) -> Result<(Id, String), StoreError>;
-    fn projection_recent_run(&self) -> Result<ProjectionRecentRun, StoreError>;
-    fn run_status_count(&self) -> Result<(RunStatus, u64), StoreError>;
+impl PushRun {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
+        let origin = row.get_str("origin")?;
+        Ok(Self {
+            id: id(row.get_str("run_id")?)?,
+            chat: id(row.get_str("chat_id")?)?,
+            thread: optional_id(row.get_opt_str("thread_id")?)?,
+            bot: id(row.get_str("bot_id")?)?,
+            acting: id(row.get_str("acting_id")?)?,
+            message: id(row.get_str("message_id")?)?,
+            source_reply_to: optional_id(row.get_opt_str("source_reply_to_id")?)?,
+            origin: scalar(origin)?,
+            quiet: boolean(row.get_int("quiet")?)?,
+            subagent: optional_id(row.get_opt_str("subagent")?)?,
+            reply: optional_id(row.get_opt_str("reply_id")?)?,
+        })
+    }
 }
 
-macro_rules! impl_notification_row {
-    ($row:ty) => {
-        impl NotificationRow for $row {
-            fn push_run(&self) -> Result<PushRun, StoreError> {
-                let origin: String = self.try_get("origin")?;
-                Ok(PushRun {
-                    id: id(self.try_get("run_id")?)?,
-                    chat: id(self.try_get("chat_id")?)?,
-                    thread: optional_id(self.try_get("thread_id")?)?,
-                    bot: id(self.try_get("bot_id")?)?,
-                    acting: id(self.try_get("acting_id")?)?,
-                    message: id(self.try_get("message_id")?)?,
-                    source_reply_to: optional_id(self.try_get("source_reply_to_id")?)?,
-                    origin: scalar(origin)?,
-                    quiet: boolean(self.try_get("quiet")?)?,
-                    subagent: optional_id(self.try_get("subagent")?)?,
-                    reply: optional_id(self.try_get("reply_id")?)?,
-                })
-            }
-
-            fn push_message(&self) -> Result<PushMessage, StoreError> {
-                let author: String = self.try_get("author")?;
-                let mentions: String = self.try_get("mentions_json")?;
-                Ok(PushMessage {
-                    id: id(self.try_get("message_id")?)?,
-                    chat: id(self.try_get("chat_id")?)?,
-                    thread: optional_id(self.try_get("thread_id")?)?,
-                    author: json(&author)?,
-                    mentions: json(&mentions)?,
-                    reply_to: optional_id(self.try_get("reply_to_id")?)?,
-                })
-            }
-
-            fn push_bot_name(&self) -> Result<(Id, String), StoreError> {
-                // Push needs only the display name. Validate the authoritative
-                // DTO version and row identity without decoding or returning
-                // instructions and the rest of the Bot configuration.
-                let bot = id(self.try_get("entity_id")?)?;
-                let dto_version: i64 = self.try_get("dto_version")?;
-                if dto_version != i64::from(ENTITY_DTO_VERSION) {
-                    return Err(corrupt("a projected Bot has an unsupported DTO version"));
-                }
-                let entity: Option<String> = self.try_get("entity")?;
-                let identity: Option<String> = self.try_get("identity")?;
-                if entity.as_deref() != Some(EntityKindName::Bot.as_str())
-                    || identity.as_deref() != Some(bot.to_string().as_str())
-                {
-                    return Err(corrupt("a projected Bot identity does not match its row"));
-                }
-                let name_type: Option<String> = self.try_get("name_type")?;
-                let name: Option<String> = self.try_get("name")?;
-                if name_type.as_deref() != Some("string") {
-                    return Err(corrupt("a projected Bot has no string name"));
-                }
-                let name = name.ok_or_else(|| corrupt("a projected Bot has no name"))?;
-                Ok((bot, name))
-            }
-
-            fn projection_recent_run(&self) -> Result<ProjectionRecentRun, StoreError> {
-                let status: String = self.try_get("status")?;
-                let usage = Usage {
-                    uncached_input: bytes(self.try_get("usage_uncached_input")?)?,
-                    cache_read: bytes(self.try_get("usage_cache_read")?)?,
-                    cache_write: bytes(self.try_get("usage_cache_write")?)?,
-                    output: bytes(self.try_get("usage_output")?)?,
-                    reasoning: bytes(self.try_get("usage_reasoning")?)?,
-                };
-                Ok(ProjectionRecentRun {
-                    id: id(self.try_get("run_id")?)?,
-                    bot: id(self.try_get("bot_id")?)?,
-                    status: scalar(status)?,
-                    queued_seq: seq(self.try_get("seq")?)?,
-                    started_seq: optional_seq(self.try_get("started_seq")?)?,
-                    usage: Some(usage),
-                })
-            }
-
-            fn run_status_count(&self) -> Result<(RunStatus, u64), StoreError> {
-                let status: String = self.try_get("status")?;
-                let status = scalar(status)?;
-                let count = u64::try_from(self.try_get::<i64, _>("count")?)
-                    .map_err(|_| corrupt("projected Run count is negative"))?;
-                Ok((status, count))
-            }
-        }
-    };
+impl PushMessage {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
+        let author = row.get_str("author")?;
+        let mentions = row.get_str("mentions_json")?;
+        Ok(Self {
+            id: id(row.get_str("message_id")?)?,
+            chat: id(row.get_str("chat_id")?)?,
+            thread: optional_id(row.get_opt_str("thread_id")?)?,
+            author: json(&author)?,
+            mentions: json(&mentions)?,
+            reply_to: optional_id(row.get_opt_str("reply_to_id")?)?,
+        })
+    }
 }
 
-impl_notification_row!(sqlx::sqlite::SqliteRow);
-#[cfg(feature = "postgres")]
-impl_notification_row!(sqlx::postgres::PgRow);
+pub(crate) fn push_bot_name_from_row(row: &DbRow) -> Result<(Id, String), StoreError> {
+    // Push needs only the display name. Validate the authoritative DTO version
+    // and row identity without decoding or returning instructions and the rest
+    // of the Bot configuration.
+    let bot = id(row.get_str("entity_id")?)?;
+    let dto_version = row.get_int("dto_version")?;
+    if dto_version != i64::from(ENTITY_DTO_VERSION) {
+        return Err(corrupt("a projected Bot has an unsupported DTO version"));
+    }
+    let entity = row.get_opt_str("entity")?;
+    let identity = row.get_opt_str("identity")?;
+    if entity.as_deref() != Some(EntityKindName::Bot.as_str())
+        || identity.as_deref() != Some(bot.to_string().as_str())
+    {
+        return Err(corrupt("a projected Bot identity does not match its row"));
+    }
+    let name_type = row.get_opt_str("name_type")?;
+    let name = row.get_opt_str("name")?;
+    if name_type.as_deref() != Some("string") {
+        return Err(corrupt("a projected Bot has no string name"));
+    }
+    let name = name.ok_or_else(|| corrupt("a projected Bot has no name"))?;
+    Ok((bot, name))
+}
+
+impl ProjectionRecentRun {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
+        let status = row.get_str("status")?;
+        let usage = Usage {
+            uncached_input: bytes(row.get_i64("usage_uncached_input")?)?,
+            cache_read: bytes(row.get_i64("usage_cache_read")?)?,
+            cache_write: bytes(row.get_i64("usage_cache_write")?)?,
+            output: bytes(row.get_i64("usage_output")?)?,
+            reasoning: bytes(row.get_i64("usage_reasoning")?)?,
+        };
+        Ok(Self {
+            id: id(row.get_str("run_id")?)?,
+            bot: id(row.get_str("bot_id")?)?,
+            status: scalar(status)?,
+            queued_seq: seq(row.get_i64("seq")?)?,
+            started_seq: optional_seq(row.get_opt_i64("started_seq")?)?,
+            usage: Some(usage),
+        })
+    }
+}
+
+pub(crate) fn run_status_count_from_row(row: &DbRow) -> Result<(RunStatus, u64), StoreError> {
+    let status = scalar(row.get_str("status")?)?;
+    let count = u64::try_from(row.get_i64("count")?)
+        .map_err(|_| corrupt("projected Run count is negative"))?;
+    Ok((status, count))
+}
 
 fn json<T: DeserializeOwned>(text: &str) -> Result<T, StoreError> {
     serde_json::from_str(text)
@@ -2873,6 +2548,19 @@ pub(crate) struct StandingBaselineCandidateRow {
     pub(crate) standing_interval: Option<i64>,
     pub(crate) standing_generation: Option<i64>,
     pub(crate) standing_manual: Option<i64>,
+}
+
+impl StandingBaselineCandidateRow {
+    pub(crate) fn from_db_row(row: &DbRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            run_id: row.get_str("run_id")?,
+            actions_json: row.get_str("actions_json")?,
+            standing_command: row.get_opt_str("standing_command")?,
+            standing_interval: row.get_opt_i64("standing_interval")?,
+            standing_generation: row.get_opt_i64("standing_generation")?,
+            standing_manual: row.get_opt_int("standing_manual")?,
+        })
+    }
 }
 
 /// Selects a projected baseline without allowing an older complete row to hide
@@ -3108,6 +2796,7 @@ impl RunRow {
             once_read_grant: None,
             computer: optional_id(self.computer_id)?,
             access: optional_json(self.access_json)?,
+            tainted: self.tainted.map(boolean).transpose()?,
             steps: json::<Vec<StepDto>>(&self.steps_json)?
                 .into_iter()
                 .map(StepView::from)
@@ -3674,7 +3363,7 @@ mod tests {
     use neha::id::Id;
     use neha::record::StandingOutcome;
 
-    use super::{NotificationRow, search_like_pattern, sqlite_fts_query};
+    use super::{push_bot_name_from_row, search_like_pattern, sqlite_fts_query};
 
     #[test]
     fn search_quotes_keep_literal_punctuation() {
@@ -3768,7 +3457,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-            let decoded = row.push_bot_name();
+            let decoded = push_bot_name_from_row(&crate::db::DbRow::Sqlite(row));
             if valid {
                 assert_eq!(decoded.unwrap(), (bot, "Scout".to_owned()));
             } else {

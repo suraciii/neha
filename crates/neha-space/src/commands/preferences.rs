@@ -8,8 +8,8 @@ use neha::id::Id;
 use neha::record::{ApprovalMode, Author, EventDraft, EventKind, InFlightMode};
 use serde_json::json;
 
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 
 use super::{CommandContext, Outcome, append, recorded_outcome, replay_owned};
 

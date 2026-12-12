@@ -15,6 +15,7 @@ use neha::record::{Author, EventDraft, EventKind, McpTransport};
 use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
+use crate::error::ApiError;
 use crate::identity::Account;
 use crate::local::LocalPluginRoot;
 use crate::mcp::{
@@ -22,7 +23,6 @@ use crate::mcp::{
 };
 use crate::plugins::{PackageExtraction, materialize_package, package_executable_paths};
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 use crate::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
 use super::{
@@ -40,13 +40,29 @@ async fn mcp_reachable(
     credential: Option<&str>,
     headers: &std::collections::BTreeMap<String, String>,
     security: crate::config::SecurityPolicy,
+    check_tools: bool,
 ) -> Result<(), crate::mcp::McpError> {
     let client = crate::mcp::McpClient::new(url, credential, security)?;
-    let client = client.with_headers(headers);
-    client
-        .with_timeout(std::time::Duration::from_secs(3))
-        .open()
-        .await
+    let mut client = client
+        .with_headers(headers)
+        .with_timeout(std::time::Duration::from_secs(3));
+    // The handshake and the optional tool list share one budget: a slow
+    // server cannot spend three seconds per page and hold a Plugins listing.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        client.open().await?;
+        // Some servers answer the handshake with a stale bearer and refuse
+        // only the tool list. A row that shows a credential as connected must
+        // prove the list is authorized too; a resources-only server never
+        // declared tools, so it is already reachable.
+        if check_tools && client.supports_tools() {
+            client.tools().await?;
+        }
+        Ok::<_, crate::mcp::McpError>(())
+    })
+    .await
+    .map_err(|_| {
+        crate::mcp::McpError::Unreachable("the MCP server did not answer in time".to_owned())
+    })?
 }
 
 /// The fixed reason an HTTP row shows for one failed handshake.
@@ -391,7 +407,8 @@ async fn mcp_view_reachable(
                 url,
                 Some(credential),
                 &server.headers,
-                context.config.policy.security,
+                context.config.policy.security.clone(),
+                true,
             )
             .await
             .is_ok(),
@@ -663,7 +680,8 @@ pub(super) async fn mcp_add(
             &url,
             arguments.credential.as_deref(),
             &std::collections::BTreeMap::new(),
-            context.config.policy.security,
+            context.config.policy.security.clone(),
+            arguments.credential.is_some(),
         )
         .await;
         let connected = connection.is_ok();
@@ -828,7 +846,8 @@ pub(super) async fn mcp_add(
         &url,
         arguments.credential.as_deref(),
         &std::collections::BTreeMap::new(),
-        context.config.policy.security,
+        context.config.policy.security.clone(),
+        arguments.credential.is_some(),
     )
     .await;
     let connected = connection.is_ok();
@@ -1062,7 +1081,7 @@ async fn mcp_reader_connection(
             context.secrets,
             context.oauth,
             &context.config.mcp.oauth_clients,
-            context.config.policy.security,
+            context.config.policy.security.clone(),
             server.server,
             reader,
         )
@@ -1075,6 +1094,12 @@ async fn mcp_reader_connection(
             }
         }
     };
+    if resolved.token().is_none()
+        && server.transport() == McpTransport::StreamableHttp
+        && crate::mcp::anonymous_requires_sign_in(server, &context.config.mcp.oauth_clients)
+    {
+        return Ok((None, kind, false, Some("auth_required".to_owned())));
+    }
     let connection = match server.transport() {
         // An HTTP server may accept an anonymous handshake. Probe with the
         // credential a call would find, or with none, and reduce every failure
@@ -1085,23 +1110,12 @@ async fn mcp_reader_connection(
                     url,
                     resolved.token(),
                     &server.headers,
-                    context.config.policy.security,
+                    context.config.policy.security.clone(),
+                    resolved.token().is_some(),
                 )
                 .await;
                 match first {
-                    Ok(()) => {
-                        // An anonymous handshake that succeeds is not the whole
-                        // story when the server publishes authorization
-                        // metadata: its tools still need a bearer, so the row
-                        // asks the person to sign in.
-                        if resolved.token().is_none()
-                            && advertises_authorization(context, url, &server.headers).await
-                        {
-                            Err("auth_required".to_owned())
-                        } else {
-                            Ok(())
-                        }
-                    }
+                    Ok(()) => Ok(()),
                     // A live token the server refused may be revoked before
                     // its recorded expiry: refresh once and retry once.
                     Err(crate::mcp::McpError::NotConnected { status: 401 })
@@ -1112,7 +1126,7 @@ async fn mcp_reader_connection(
                             context.oauth,
                             server.server,
                             reader,
-                            context.config.policy.security,
+                            context.config.policy.security.clone(),
                             &context.config.mcp.oauth_clients,
                             &resolved,
                         )
@@ -1122,7 +1136,8 @@ async fn mcp_reader_connection(
                                 url,
                                 refreshed.token(),
                                 &server.headers,
-                                context.config.policy.security,
+                                context.config.policy.security.clone(),
+                                refreshed.token().is_some(),
                             )
                             .await
                             .map_err(mcp_http_failure_reason),

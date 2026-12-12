@@ -104,16 +104,23 @@ impl Secrets {
         } else {
             kek::from_env()?
         };
-        Self::load_with_kek(home, store, space_scope, kek).await
+        Self::load_with_kek(home, store, space_scope, deployment, kek).await
     }
 
-    /// Loads the master key with an explicitly selected envelope provider.
-    pub(crate) async fn load_with_kek(
+    /// Loads the master key with an explicitly resolved deployment mode and
+    /// optional envelope provider, without reading environment variables.
+    pub async fn load_with_kek(
         home: &Home,
         store: Arc<Store>,
         space_scope: String,
+        deployment: DeploymentMode,
         kek: Option<Arc<dyn KekProvider>>,
     ) -> Result<Self, SecretsError> {
+        let kek = if deployment == DeploymentMode::Local {
+            None
+        } else {
+            kek
+        };
         let key = if let Some(kek) = kek {
             load_enveloped_master_key(home, &store, &space_scope, kek.as_ref()).await?
         } else {
@@ -169,7 +176,7 @@ impl Secrets {
     pub async fn for_test(home: &Home) -> Result<Self, SecretsError> {
         let store = Arc::new(Store::open(home).await?);
         let scope = store.space_scope().to_owned();
-        Self::load_with_kek(home, store, scope, None).await
+        Self::load_with_kek(home, store, scope, DeploymentMode::Local, None).await
     }
 
     /// Blocks replacement secrets after a failed legacy import.
@@ -745,6 +752,33 @@ impl Secrets {
         Ok(opened)
     }
 
+    /// Seals one named auxiliary secret for the caller to store atomically.
+    pub(crate) fn seal_named_secret(
+        &self,
+        name: &str,
+        value: &[u8],
+    ) -> Result<Vec<u8>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        self.seal_named(name, value)
+    }
+
+    /// Stores one named auxiliary secret, replacing its previous value.
+    /// Returns one named auxiliary secret, when it is stored.
+    pub(crate) async fn get_named_secret(
+        &self,
+        name: &str,
+    ) -> Result<Option<String>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let Some(sealed) = self.store.secret(name).await? else {
+            return Ok(None);
+        };
+        let plain = self.open_named(name, &sealed)?;
+        String::from_utf8(plain)
+            .map(Some)
+            .map_err(|_| SecretsError::Corrupt)
+    }
+
+    /// Removes one named auxiliary secret. An absent row is already clean.
     /// Returns the VAPID signing key, creating it on first use.
     ///
     /// The insert-only first use makes concurrent calls converge on one key.
@@ -952,6 +986,98 @@ pub(crate) fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>
         .try_into()
         .map(Some)
         .map_err(|_| SecretsError::Corrupt)
+}
+
+/// Opens one connection's sealed master key with an explicitly provided
+/// deployment KEK.
+///
+/// A Standalone deployment without a KEK stores the master key on local disk,
+/// so the caller falls back to [`existing_master_key`] when this answers `None`.
+pub(crate) fn open_enveloped_master_key_with_kek(
+    space_scope: &str,
+    sealed: &[u8],
+    kek: Option<&dyn KekProvider>,
+) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
+    let Some(kek) = kek else {
+        return Ok(None);
+    };
+    let key = kek.load()?;
+    Ok(Some(kek::open_master_key(&key, space_scope, sealed)?))
+}
+
+/// Opens one named auxiliary secret with an already-unsealed master key.
+pub(crate) fn open_auxiliary_secret(
+    space_scope: &str,
+    key: &[u8; KEY_BYTES],
+    name: &str,
+    sealed: &[u8],
+) -> Result<String, SecretsError> {
+    if sealed.len() <= crypto::NONCE_BYTES {
+        return Err(SecretsError::Corrupt);
+    }
+    let plain =
+        crypto::open(key, sealed, &secret_aad(space_scope, name)).map_err(|error| match error {
+            crypto::CryptoError::Key => SecretsError::Key,
+            crypto::CryptoError::Encrypt => SecretsError::Decrypt,
+            crypto::CryptoError::Decrypt => SecretsError::Decrypt,
+        })?;
+    String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
+}
+
+/// Opens one named auxiliary secret without creating a master key or reading
+/// environment variables.
+///
+/// Hosting reads a channel token while a Space is passivated: the read must
+/// not activate the Space, migrate anything, or mint a key. A Space with no
+/// master key or no such row answers `None`.
+pub async fn open_secret_read_only_with_kek(
+    home: &Home,
+    store: Arc<Store>,
+    name: &str,
+    deployment: DeploymentMode,
+    kek: Option<&dyn KekProvider>,
+) -> Result<Option<String>, SecretsError> {
+    let scope = store.space_scope().to_owned();
+    let key = if deployment == DeploymentMode::Local {
+        existing_master_key(home)?
+    } else if let Some(sealed) = store.master_key().await? {
+        match open_enveloped_master_key_with_kek(&scope, &sealed, kek)? {
+            Some(key) => Some(key),
+            None => existing_master_key(home)?,
+        }
+    } else {
+        // A Standalone deployment without a KEK keeps the master key on
+        // local disk; only a Cluster or enveloped Standalone has a row.
+        existing_master_key(home)?
+    };
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    let Some(sealed) = store.secret(name).await? else {
+        return Ok(None);
+    };
+    let secrets = Secrets::from_key(home, store, scope, key)?;
+    let plain = secrets.open_named(name, &sealed)?;
+    String::from_utf8(plain)
+        .map(Some)
+        .map_err(|_| SecretsError::Corrupt)
+}
+
+/// Opens one named auxiliary secret without creating a master key, reading
+/// deployment mode and KEK from the environment.
+#[doc(hidden)]
+pub async fn open_secret_read_only(
+    home: &Home,
+    store: Arc<Store>,
+    name: &str,
+) -> Result<Option<String>, SecretsError> {
+    let deployment = DeploymentMode::from_env()?;
+    let kek = if deployment == DeploymentMode::Local {
+        None
+    } else {
+        kek::from_env()?
+    };
+    open_secret_read_only_with_kek(home, store, name, deployment, kek.as_deref()).await
 }
 
 fn secret_aad(space_scope: &str, name: &str) -> Vec<u8> {
@@ -1357,6 +1483,9 @@ pub enum SecretsError {
     /// A stored value does not decode.
     #[error("the stored credential is corrupt")]
     Corrupt,
+    /// The backing store could not be read or written.
+    #[error("cannot use the credential store: {0}")]
+    Store(String),
     /// No row exists for the requested credential.
     #[error("the credential is not present")]
     NotFound,
@@ -1381,9 +1510,13 @@ mod tests {
 
     use neha::record::OAuthTokenAuthMethod;
 
-    use super::{OAuthCredential, Secrets, SecretsError, SshSecret, StoredMcpCredential};
+    use super::{
+        OAuthCredential, Secrets, SecretsError, SshSecret, StoredMcpCredential,
+        open_secret_read_only_with_kek,
+    };
+    use crate::config::DeploymentMode;
     use crate::home::Home;
-    use crate::kek::{EnvKek, open_master_key};
+    use crate::kek::{EnvKek, KekProvider, open_master_key};
     use crate::store::{SecretWrite, Store};
 
     #[tokio::test]
@@ -1414,9 +1547,15 @@ mod tests {
         let home = Home::open(dir.path()).unwrap();
         let store = Arc::new(Store::open(&home).await.unwrap());
         let scope = store.space_scope().to_owned();
-        let original = Secrets::load_with_kek(&home, store.clone(), scope.clone(), None)
-            .await
-            .unwrap();
+        let original = Secrets::load_with_kek(
+            &home,
+            store.clone(),
+            scope.clone(),
+            DeploymentMode::Standalone,
+            None,
+        )
+        .await
+        .unwrap();
         let provider = Id::new();
         original
             .store_provider_key(provider, "existing-provider-key")
@@ -1431,10 +1570,15 @@ mod tests {
         assert!(store.master_key().await.unwrap().is_none());
 
         let kek = Arc::new(EnvKek::from_bytes([5_u8; 32]));
-        let migrated =
-            Secrets::load_with_kek(&home, store.clone(), scope.clone(), Some(kek.clone()))
-                .await
-                .unwrap();
+        let migrated = Secrets::load_with_kek(
+            &home,
+            store.clone(),
+            scope.clone(),
+            DeploymentMode::Standalone,
+            Some(kek.clone()),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             migrated.provider_key(provider).await.unwrap(),
             "existing-provider-key"
@@ -1448,9 +1592,10 @@ mod tests {
         assert!(store.master_key().await.unwrap().is_some());
         std::fs::remove_file(home.root().join("secrets/master.key")).unwrap();
 
-        let reopened = Secrets::load_with_kek(&home, store, scope, Some(kek))
-            .await
-            .unwrap();
+        let reopened =
+            Secrets::load_with_kek(&home, store, scope, DeploymentMode::Standalone, Some(kek))
+                .await
+                .unwrap();
         assert_eq!(
             reopened.provider_key(provider).await.unwrap(),
             "existing-provider-key"
@@ -1469,9 +1614,15 @@ mod tests {
         let home = Home::open(dir.path()).unwrap();
         let store = Arc::new(Store::open(&home).await.unwrap());
         let scope = store.space_scope().to_owned();
-        let original = Secrets::load_with_kek(&home, store.clone(), scope.clone(), None)
-            .await
-            .unwrap();
+        let original = Secrets::load_with_kek(
+            &home,
+            store.clone(),
+            scope.clone(),
+            DeploymentMode::Standalone,
+            None,
+        )
+        .await
+        .unwrap();
         let vapid = original.vapid_private_key().await.unwrap();
         drop(original);
         Arc::try_unwrap(store)
@@ -1495,10 +1646,15 @@ mod tests {
 
         let store = Arc::new(Store::open(&home).await.unwrap());
         let kek = Arc::new(EnvKek::from_bytes([8_u8; 32]));
-        let migrated =
-            Secrets::load_with_kek(&home, store.clone(), scope.clone(), Some(kek.clone()))
-                .await
-                .unwrap();
+        let migrated = Secrets::load_with_kek(
+            &home,
+            store.clone(),
+            scope.clone(),
+            DeploymentMode::Standalone,
+            Some(kek.clone()),
+        )
+        .await
+        .unwrap();
         assert_eq!(migrated.vapid_private_key().await.unwrap(), vapid);
         assert_eq!(store.master_key().await.unwrap().unwrap().len(), 60);
         drop(migrated);
@@ -1510,9 +1666,10 @@ mod tests {
             .unwrap();
 
         let store = Arc::new(Store::open(&home).await.unwrap());
-        let reopened = Secrets::load_with_kek(&home, store, scope, Some(kek))
-            .await
-            .unwrap();
+        let reopened =
+            Secrets::load_with_kek(&home, store, scope, DeploymentMode::Standalone, Some(kek))
+                .await
+                .unwrap();
         assert_eq!(reopened.vapid_private_key().await.unwrap(), vapid);
     }
 
@@ -1527,6 +1684,7 @@ mod tests {
             &first_home,
             first_store.clone(),
             first_scope.clone(),
+            DeploymentMode::Standalone,
             Some(kek.clone()),
         )
         .await
@@ -1540,6 +1698,7 @@ mod tests {
             &second_home,
             second_store.clone(),
             second_scope.clone(),
+            DeploymentMode::Standalone,
             Some(kek.clone()),
         )
         .await
@@ -1562,8 +1721,14 @@ mod tests {
             .unwrap();
         second_database.close().await;
         assert!(matches!(
-            Secrets::load_with_kek(&second_home, second_store, second_scope, Some(kek.clone()))
-                .await,
+            Secrets::load_with_kek(
+                &second_home,
+                second_store,
+                second_scope,
+                DeploymentMode::Standalone,
+                Some(kek.clone()),
+            )
+            .await,
             Err(SecretsError::Kek(_))
         ));
 
@@ -1581,7 +1746,14 @@ mod tests {
             .unwrap();
         first_database.close().await;
         assert!(matches!(
-            Secrets::load_with_kek(&first_home, first_store, first_scope, Some(kek)).await,
+            Secrets::load_with_kek(
+                &first_home,
+                first_store,
+                first_scope,
+                DeploymentMode::Standalone,
+                Some(kek),
+            )
+            .await,
             Err(SecretsError::Kek(_))
         ));
     }
@@ -2032,5 +2204,58 @@ mod tests {
                 .open_vault_value(entry, owner, sealed, &bytes),
             Err(SecretsError::Decrypt)
         ));
+    }
+
+    #[tokio::test]
+    async fn explicit_kek_opens_enveloped_secrets_without_env_and_local_ignores_kek() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(Store::open(&home).await.unwrap());
+        let scope = store.space_scope().to_owned();
+        let kek: Arc<dyn KekProvider> = Arc::new(EnvKek::from_bytes([0x3c_u8; 32]));
+
+        // Local deployments never envelope even when a KEK provider is passed.
+        let local = Secrets::load_with_kek(
+            &home,
+            store.clone(),
+            scope.clone(),
+            DeploymentMode::Local,
+            Some(Arc::clone(&kek)),
+        )
+        .await
+        .unwrap();
+        assert!(store.master_key().await.unwrap().is_none());
+        let provider = Id::new();
+        local
+            .store_provider_key(provider, "local-key")
+            .await
+            .unwrap();
+        drop(local);
+
+        // Standalone upgrades the master key to an envelope and read-only reads
+        // open the secret via the explicit KEK after master.key is removed.
+        let standalone = Secrets::load_with_kek(
+            &home,
+            store.clone(),
+            scope,
+            DeploymentMode::Standalone,
+            Some(Arc::clone(&kek)),
+        )
+        .await
+        .unwrap();
+        assert!(store.master_key().await.unwrap().is_some());
+        drop(standalone);
+        std::fs::remove_file(home.root().join("secrets/master.key")).unwrap();
+
+        let opened = open_secret_read_only_with_kek(
+            &home,
+            store,
+            &super::provider_name(provider),
+            DeploymentMode::Standalone,
+            Some(kek.as_ref()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened.as_deref(), Some("local-key"));
     }
 }

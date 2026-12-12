@@ -398,6 +398,7 @@ copy_dto!(McpServerDto, McpServerView {
     plugin: Option<Id> = "Default::default",
     headers: BTreeMap<String, String> = "Default::default",
     oauth_client: Option<crate::state::McpOAuthClientView> = "Default::default",
+    auth_required: bool = "Default::default",
     seq: Seq = "seq_zero",
 } + ordinal: u32);
 
@@ -639,6 +640,10 @@ pub(crate) struct ActiveRunDto {
     pub(crate) access: Option<AccessDto>,
     #[serde(default)]
     pub(crate) plan: Vec<PlanEntry>,
+    /// Whether the finished Run read external untrusted text. A record written
+    /// before the field existed keeps `None`, which a reader treats as tainted.
+    #[serde(default)]
+    pub(crate) tainted: Option<bool>,
     #[serde(default)]
     pub(crate) waiting: Option<crate::state::RunWaitView>,
     #[serde(default)]
@@ -724,6 +729,7 @@ impl From<&RunView> for ActiveRunDto {
             computer: source.computer,
             access: source.access.as_ref().map(AccessDto::from),
             plan: source.plan.clone(),
+            tainted: source.tainted,
             waiting: source.waiting.clone(),
             run_observation: None,
             run_decision: None,

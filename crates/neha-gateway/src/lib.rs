@@ -13,7 +13,7 @@ pub mod rendezvous;
 #[cfg(feature = "postgres")]
 mod postgres;
 
-pub use config::{Config, ConfigError};
+pub use config::{Config, ConfigError, GatewayDatabaseConfig};
 #[cfg(feature = "test-support")]
 pub use directory::MemoryDirectory;
 pub use directory::{

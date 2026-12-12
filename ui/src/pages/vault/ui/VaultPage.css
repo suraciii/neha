@@ -20,15 +20,10 @@
   }
 
   /* The phone's workspace carries its own Back; the wide layout leaves the
-     roster visible, so its way out is the roster. */
+     roster visible, so its way out is the roster. Sizing and circle framing
+     come from `.icon-btn` and `.page__back` in primitives.css. */
   .vault__back {
     display: none;
-    place-items: center;
-    flex: none;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    border-radius: var(--r-sm);
-    color: var(--ink-2);
   }
 
   .vault__title {
@@ -546,11 +541,7 @@
     }
 
     .vault__back {
-      display: grid;
-      width: var(--h-ctl-lg);
-      height: var(--h-ctl-lg);
-      border: 1px solid var(--line);
-      border-radius: 50%;
+      display: inline-grid;
     }
 
     .vault__body {
@@ -595,30 +586,6 @@
 
     .vault-mcp__row .btn {
       margin-inline-start: 0;
-    }
-
-    .vault-conflict {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--sp-3);
-      padding: 10px var(--sp-3);
-      border: 1px solid var(--attention-line);
-      border-radius: var(--r-md);
-      background: var(--attention-soft);
-    }
-
-    .vault-conflict__text {
-      flex: 1;
-      min-width: 0;
-      margin: 0;
-      color: var(--attention);
-      font-size: var(--text-sm);
-      line-height: 1.45;
-    }
-
-    .vault-conflict .btn {
-      flex: none;
     }
 
     .vault-form__replace {

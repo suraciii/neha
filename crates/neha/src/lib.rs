@@ -7,6 +7,7 @@
 //! numbers, timestamps, stable error codes, event classification, and
 //! the bounds a File must fit.
 
+pub mod deployment;
 pub mod diagnostics;
 pub mod error;
 pub mod event;
@@ -16,6 +17,7 @@ pub mod id;
 pub mod memory;
 pub mod record;
 pub mod role;
+pub mod routing;
 pub mod search;
 pub mod seq;
 pub mod surface;

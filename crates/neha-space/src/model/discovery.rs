@@ -4,7 +4,6 @@
 //! response is parsed only after its body has stayed within the byte limit.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use neha::surface::ProviderProtocol;
@@ -12,7 +11,7 @@ use reqwest::Url;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::net::{EgressResolver, destination_is_allowed};
+use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 
 /// The largest Model-list response accepted from an endpoint.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -145,26 +144,26 @@ pub async fn discover_models_with_timeout(
     timeout: Duration,
 ) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
     let url = listing_url(base_url, protocol)?;
-    if !security.allow_private_endpoints {
-        ensure_destination_allowed(&url)?;
-    }
+    ensure_destination_allowed(&url, &security)?;
 
     // A redirect would replay the credential to a destination the Admin did
     // not name. Discovery asks one exact endpoint in every deployment.
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
-    if !security.allow_private_endpoints {
-        // A proxy would resolve the destination outside the policy.
-        builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
-            allow_loopback: false,
-        }));
-    }
+    let builder =
+        apply_outbound_policy(builder, &security, false).map_err(|_| DiscoveryError::Transport)?;
     let client = builder.build().map_err(|_| DiscoveryError::Transport)?;
     let response = authenticate(client.get(url), api_key, protocol)
         .send()
         .await
-        .map_err(|_| DiscoveryError::Transport)?;
+        .map_err(|error| {
+            if find_policy_error(&error).is_some() {
+                DiscoveryError::AddressNotAllowed
+            } else {
+                DiscoveryError::Transport
+            }
+        })?;
     if !response.status().is_success() {
         return Err(DiscoveryError::HttpStatus(response.status().as_u16()));
     }
@@ -221,9 +220,12 @@ fn authenticate(
     }
 }
 
-/// Refuses address literals outside the multi-Space outbound policy.
-fn ensure_destination_allowed(url: &Url) -> Result<(), DiscoveryError> {
-    if destination_is_allowed(url.host_str().unwrap_or_default(), false) {
+/// Refuses address literals outside the deployment's outbound policy.
+fn ensure_destination_allowed(
+    url: &Url,
+    security: &crate::config::SecurityPolicy,
+) -> Result<(), DiscoveryError> {
+    if endpoint_is_allowed(security, url.host_str().unwrap_or_default(), false) {
         Ok(())
     } else {
         Err(DiscoveryError::AddressNotAllowed)
@@ -630,6 +632,10 @@ mod tests {
 
     #[test]
     fn non_public_destinations_are_refused_before_a_request() {
+        let strict = crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            ..Default::default()
+        };
         for base in [
             "http://127.0.0.1/v1",
             "http://10.0.0.1/v1",
@@ -639,13 +645,13 @@ mod tests {
         ] {
             let url = listing_url(base, ProviderProtocol::ChatCompletions).unwrap();
             assert!(matches!(
-                ensure_destination_allowed(&url),
+                ensure_destination_allowed(&url, &strict),
                 Err(DiscoveryError::AddressNotAllowed)
             ));
         }
 
         let public = listing_url("https://8.8.8.8/v1", ProviderProtocol::ChatCompletions).unwrap();
-        ensure_destination_allowed(&public).unwrap();
+        ensure_destination_allowed(&public, &strict).unwrap();
     }
 
     #[test]

@@ -109,8 +109,9 @@ describe("the Vault tab", () => {
     const listed = row(view, "e1");
     expect(listed.textContent).toContain("Bastion SSH key");
     expect(listed.textContent).toContain("prod-bastion · SSH key");
+    expect(listed.querySelector(".row__meta .mono")?.textContent).toBe("prod-bastion");
     expect(listed.textContent).toContain("Reach the production bastion.");
-    expect(listed.textContent).toContain("host: 10.0.1.5");
+    expect(listed.textContent).toContain("Host: 10.0.1.5");
     expect(listed.textContent).toContain("Shell variable PROD_BASTION_PASSPHRASE");
     expect(listed.textContent).toContain("Key file PROD_BASTION_PRIVATE_KEY_FILE");
     expect(listed.textContent).toContain("Never used");
@@ -164,7 +165,7 @@ describe("the Vault tab", () => {
     expect(space.vaultEntries[0]?.bots).toEqual({ chosen: ["b2", "b1"] });
     // The list follows the write: the entry is now one this Bot may use.
     await waitFor(() => expect(row(view, "e1")).toBeTruthy());
-    expect(view.container.textContent).toContain("Existing credential granted");
+    expect(view.container.textContent).toContain("Access granted");
   });
 
   it("shows a refused grant beside the picker", async () => {
@@ -277,7 +278,7 @@ describe("the Vault tab", () => {
     // the write is still on its way.)
     await waitFor(() => expect(row(view, "e2")).toBeTruthy());
     await new Promise((resolve) => setTimeout(resolve, 0));
-    fireEvent.click(buttonIn(row(view, "e1"), "Revoke Scout"));
+    fireEvent.click(buttonIn(row(view, "e1"), "Revoke access"));
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(2));
     expect(space.vaultUpdates[1]).toEqual({
       entry: "e1",
@@ -335,7 +336,7 @@ describe("the Vault tab", () => {
     // than losing the entry.
     fireEvent.click(buttonIn(row(view, "e2"), "Revoke"));
     await waitFor(() => expect(buttonIn(row(view, "e2"), "Cancel")).toBeTruthy());
-    fireEvent.click(buttonIn(row(view, "e2"), "Revoke Scout"));
+    fireEvent.click(buttonIn(row(view, "e2"), "Revoke access"));
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
     expect(space.vaultUpdates[0]).toEqual({
       entry: "e2",
@@ -348,7 +349,7 @@ describe("the Vault tab", () => {
 
     fireEvent.click(buttonIn(row(view, "e1"), "Revoke"));
     await waitFor(() => expect(buttonIn(row(view, "e1"), "Cancel")).toBeTruthy());
-    fireEvent.click(buttonIn(row(view, "e1"), "Revoke Scout"));
+    fireEvent.click(buttonIn(row(view, "e1"), "Revoke access"));
 
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(2));
     expect(space.vaultUpdates[1]).toEqual({
@@ -394,5 +395,41 @@ describe("the Vault tab", () => {
     space.vaultEntries = [];
     const empty = renderTab();
     await waitFor(() => expect(empty.container.textContent).toContain("No credentials yet"));
+  });
+
+  it("tolerates an older Space that lists no variables", async () => {
+    // A Space written before the field answers no `variables` at all, so the
+    // row must not read a list that is not there.
+    space.vaultEntries = [entry({ variables: undefined })];
+    const view = renderTab();
+
+    await waitFor(() => expect(row(view, "e1")).toBeTruthy());
+    expect(row(view, "e1").textContent).toContain("Bastion SSH key");
+    expect(row(view, "e1").textContent).toContain("Host: 10.0.1.5");
+    expect(row(view, "e1").textContent).not.toContain("PROD_BASTION_PASSPHRASE");
+  });
+
+  it("clears an armed removal when another client revokes this Bot", async () => {
+    space.vaultEntries = [entry({ bots: { chosen: ["b1", "b2"] } })];
+    const view = renderTab();
+
+    await waitFor(() => expect(row(view, "e1")).toBeTruthy());
+    fireEvent.click(buttonIn(row(view, "e1"), "Revoke"));
+    await waitFor(() => expect(buttonIn(row(view, "e1"), "Cancel")).toBeTruthy());
+
+    // Another surface revokes this Bot: the row leaves, and the confirmation
+    // the reader armed leaves with it.
+    space.vaultEntries = [entry({ bots: { chosen: ["b2"] } })];
+    view.setEvents(1);
+    await waitFor(() => expect(view.container.querySelector('[data-vault-entry="e1"]')).toBeNull());
+    expect(view.container.textContent).toContain("No Vault entries are granted to Scout yet.");
+
+    // Access comes back from elsewhere. The row returns unarmed: nothing asks
+    // the reader to confirm a removal they did not start in this state.
+    space.vaultEntries = [entry({ bots: { chosen: ["b1", "b2"] } })];
+    view.setEvents(2);
+    await waitFor(() => expect(row(view, "e1")).toBeTruthy());
+    expect(row(view, "e1").querySelector(".inline-confirm")).toBeNull();
+    expect(buttonIn(row(view, "e1"), "Revoke")).toBeTruthy();
   });
 });

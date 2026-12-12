@@ -20,8 +20,8 @@ const config: DeploymentConfig = {
   default_space_id: "s1",
   root_origin: "http://neha.test",
   domain: "neha.test",
-  origin: "http://neha.test",
-  email_verification: false,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 
@@ -273,7 +273,7 @@ describe("Space invitation", () => {
       .mockResolvedValueOnce(answer({ verification_required: true }));
     const view = render(() => (
       <SpaceInviteView
-        config={{ ...config, require_email: true, email_delivery: true, email_verification: true }}
+        config={{ ...config, require_email: true, email_delivery: true }}
         token="space-secret"
         register
       />
@@ -317,5 +317,89 @@ describe("Space invitation", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Space invitation external sign-in", () => {
+  const withProviders: DeploymentConfig = {
+    ...config,
+    external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
+  };
+
+  it("carries the Space invitation into the provider start on the invitation page", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const view = render(() => <SpaceInviteView config={withProviders} token="space-secret" />);
+
+    await waitFor(() =>
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    expect(assign).toHaveBeenCalledWith(
+      `${window.location.origin}/api/host/oauth/google/start?space_invite=space-secret`,
+    );
+  });
+
+  it("offers the same providers on the registration page", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const view = render(() => (
+      <SpaceInviteView config={withProviders} token="space-secret" register />
+    ));
+
+    await waitFor(() =>
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("withholds password registration when password sign-in is off", async () => {
+    const externalOnly: DeploymentConfig = {
+      ...withProviders,
+      require_email: true,
+      password_login: false,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => answer(lookup));
+    const view = render(() => <SpaceInviteView config={externalOnly} token="space-secret" />);
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy(),
+    );
+    expect(
+      view.getByText(
+        "This Deployment signs people in with an identity provider. Choose one to join this Space.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByRole("link", { name: "Create Account" })).toBeNull();
+    expect(view.getByRole("link", { name: "I already have an Account" })).toBeTruthy();
+    cleanup();
+
+    const registering = render(() => (
+      <SpaceInviteView config={externalOnly} token="space-secret" register />
+    ));
+    await waitFor(() =>
+      expect(registering.getByRole("button", { name: "Continue with Google" })).toBeTruthy(),
+    );
+    expect(registering.queryByLabelText("Password")).toBeNull();
+    expect(registering.queryByLabelText("Display name")).toBeNull();
+    expect(registering.queryByRole("button", { name: "Create Account" })).toBeNull();
+  });
+
+  it("explains a failure when the callback returns without the invitation token", async () => {
+    history.replaceState(null, "", "/space-invite?oauth_error=taken");
+    const view = render(() => <SpaceInviteView config={withProviders} token="" />);
+
+    await waitFor(() =>
+      expect(
+        view.getByText(/This external account is already linked to another Account/),
+      ).toBeTruthy(),
+    );
+    expect(window.location.search).toBe("");
   });
 });

@@ -20,6 +20,7 @@ mod approvals;
 mod attention;
 mod board;
 mod bot;
+mod channel;
 mod chats;
 mod computer;
 mod connect;
@@ -181,6 +182,11 @@ enum Top {
         #[command(subcommand)]
         command: account::EmailCommand,
     },
+    /// Manage the external identities linked to this Account.
+    Account {
+        #[command(subcommand)]
+        command: account::AccountCommand,
+    },
     /// Read or change how your Messages behave while a Bot works.
     Preference {
         #[command(subcommand)]
@@ -227,6 +233,11 @@ enum Top {
     Chat {
         #[command(subcommand)]
         command: chats::ChatCommand,
+    },
+    /// Bind an external chat channel and manage its target Bot and sync mode.
+    Channel {
+        #[command(subcommand)]
+        command: channel::ChannelCommand,
     },
     /// Create and manage Groups and their members.
     Group {
@@ -390,6 +401,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Logout { all } => account::logout(all).await,
         Top::Password { command } => account::password(command).await,
         Top::Email { command } => account::email(command).await,
+        Top::Account { command } => account::account(command).await,
         Top::Preference { command } => preferences::run(command).await,
         Top::Provider { command } => providers::provider(command).await,
         Top::Catalog { command } => providers::catalog(command).await,
@@ -400,6 +412,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Computer { command } => computer::run(command).await,
         Top::Supervisor(command) => supervisor::run(*command).await,
         Top::Chat { command } => chats::chat(command).await,
+        Top::Channel { command } => channel::run(command).await,
         Top::Group { command } => chats::group(command).await,
         Top::Task { command } => board::task(command).await,
         Top::Board { command } => board::board(command).await,

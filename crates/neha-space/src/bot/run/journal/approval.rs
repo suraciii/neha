@@ -170,12 +170,14 @@ pub(super) fn plan_approval_bound(
         computer_view.ssh = Some(config.clone());
         computer_view.workspace = workspace.to_owned();
     }
-    // A granted Local Computer that is offline answers before a card: an
-    // answer could not run, and the Model must say so instead of asking the
-    // User to approve a command the machine will never see. An SSH Computer
-    // is never offline in that sense: the Space dials it when the action runs,
-    // and a host that cannot answer fails the action instead of the Card.
-    if computer != home && computer_view.kind == "local" && !log.links().online(computer) {
+    // A Local Computer that is offline answers before a card: an answer could
+    // not run, and the Model must say so instead of asking the User to approve
+    // a command the machine will never see. Home and granted Local share this
+    // rule; a sleeping Hosted Computer still asks and wakes on approval. An SSH
+    // Computer is never offline in that sense: the Space dials it when the
+    // action runs, and a host that cannot answer fails the action instead of
+    // the card.
+    if computer_view.kind == "local" && !log.links().online(computer) {
         return Ok(ApprovalPlan::Refuse(format!(
             "{} is offline, so nothing can run there now",
             computer_view.name
@@ -678,14 +680,19 @@ fn transfer_precheck(
     }
     // An SSH Computer has no daemon that could wait for a channel: the Run
     // dials it when the copy runs, so an offline-looking status blocks nothing.
-    if source != home
-        && state
-            .computers
-            .get(&source)
-            .is_some_and(|view| view.kind == "local")
+    // A Local Computer does wait for its channel, Home or granted alike.
+    if state
+        .computers
+        .get(&source)
+        .is_some_and(|view| view.kind == "local")
         && !log.links().online(source)
     {
         return Err("the source Computer is offline, so nothing can be read there now".to_owned());
+    }
+    if let Some(worker) = log.plane.worker_runtime.as_ref()
+        && let Some(reason) = worker.draining_reason(source)
+    {
+        return Err(reason);
     }
     if let Err(error) =
         crate::bot::computer_access::resolve_run_computer_use(state, run, bot, source)
@@ -860,6 +867,19 @@ mod tests {
             state.computer_order.push(computer);
             state.bots.insert(bot.id, bot.clone());
             state.runs.insert(run.id, run.clone());
+        }
+        // A Local Computer's actions reach it across a channel, so the policy
+        // refuses one that has no live link before any card. These fixtures
+        // exercise rules and cards, not the offline guard, so a Local Computer
+        // is connected here. An SSH Computer is dialed by this process and
+        // needs no link.
+        if kind == "local" {
+            let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+            space.plane.links.connect(
+                computer,
+                frames,
+                crate::computer_link::AccessCapabilities::UNSUPPORTED,
+            );
         }
 
         Panel {

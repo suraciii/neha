@@ -403,50 +403,10 @@ function canonicalLocalRedirect(fromOrigin, nextUrl) {
 }
 
 /**
- * The deployment root that can sign an Account in for one Space.
- *
- * A Local Space keeps its stable `neha-<hash>.localhost` browser host, while a
- * hosted Space sits one label below the deployment's root. A bare domain or an
- * unrelated IP names no deployment root, so it cannot widen navigation.
- */
-function rootOriginFor(value) {
-  let current;
-  try {
-    current = new URL(String(value));
-  } catch {
-    return null;
-  }
-  if (current.username || current.password) return null;
-  if (
-    (current.protocol === "http:" || current.protocol === "https:") &&
-    current.hostname === "127.0.0.1"
-  ) {
-    return current.origin;
-  }
-  if (current.protocol === "http:" && current.hostname.endsWith(".localhost")) {
-    return `http://localhost${current.port ? `:${current.port}` : ""}`;
-  }
-  if (current.protocol === "http:" && current.hostname === "localhost") {
-    return current.origin;
-  }
-  if (current.protocol !== "https:") return null;
-  const labels = current.hostname.split(".");
-  const domainLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-  if (
-    labels.length < 3 ||
-    labels.some((label) => !domainLabel.test(label)) ||
-    /^\d+$/.test(labels[labels.length - 1])
-  ) {
-    return null;
-  }
-  return `https://${labels.slice(1).join(".")}${current.port ? `:${current.port}` : ""}`;
-}
-
-/**
  * The exact deployment root a request may carry credentials to.
  *
- * A saved Space's parent host is only a candidate; this accepts a clean HTTPS
- * origin or a loopback HTTP origin, with no path, query, fragment, or userinfo.
+ * Accepts a clean HTTPS origin or a loopback HTTP origin, with no path, query,
+ * fragment, or userinfo.
  */
 function normalizedRoot(value) {
   let url;
@@ -464,10 +424,107 @@ function normalizedRoot(value) {
     : null;
 }
 
-/** The deployment root a saved Space can open, or null when it has none. */
-function hostedRootFor(value) {
-  if (value === LOCAL_KEY) return null;
-  return normalizedRoot(rootOriginFor(value));
+/**
+ * Whether `spaceUrl` is a direct single-label subdomain of `rootOrigin` with
+ * the same scheme and port.
+ *
+ * Also permits `*.localhost` under `http://localhost[:port]` ONLY when
+ * explicitly declared via `rootOrigin`. Never accepts IP roots, credentials,
+ * or multi-label descendants.
+ */
+function isDirectSubdomainOf(spaceUrl, rootOrigin) {
+  const root = normalizedRoot(rootOrigin);
+  if (root === null) return false;
+  let rootParsed;
+  let space;
+  try {
+    rootParsed = new URL(root);
+    space = new URL(String(spaceUrl));
+  } catch {
+    return false;
+  }
+  if (space.username || space.password) return false;
+  if (space.protocol !== rootParsed.protocol || space.port !== rootParsed.port) return false;
+  if (space.origin === root) return false;
+  const rootHost = rootParsed.hostname;
+  if (isIP(rootHost.replace(/^\[|\]$/g, "")) !== 0) return false;
+  const rootLabels = rootHost.split(".");
+  if (!rootLabels.every((label) => HOSTNAME_LABEL.test(label))) return false;
+  if (rootHost !== "localhost") {
+    if (rootLabels.length < 2) return false;
+    if (/^\d+$/.test(rootLabels[rootLabels.length - 1])) return false;
+  }
+  const suffix = `.${rootHost}`;
+  if (!space.hostname.endsWith(suffix)) return false;
+  const label = space.hostname.slice(0, space.hostname.length - suffix.length);
+  return HOSTNAME_LABEL.test(label) && space.hostname === `${label}.${rootHost}`;
+}
+
+/**
+ * Validates a Space's `GET /api/space/bootstrap` response against its own
+ * origin, failing closed on any unrecognized or spoofed claim.
+ *
+ * @param {string} spaceOrigin
+ * @param {unknown} body
+ * @returns {{ addressMode: "single_origin", rootOrigin: null } | { addressMode: "subdomain", rootOrigin: string } | null}
+ */
+function validateSpaceBootstrap(spaceOrigin, body) {
+  if (typeof body !== "object" || body === null) return null;
+  let parsedSpace;
+  try {
+    parsedSpace = new URL(String(spaceOrigin));
+  } catch {
+    return null;
+  }
+  if (
+    parsedSpace.username ||
+    parsedSpace.password ||
+    (parsedSpace.protocol !== "https:" && parsedSpace.protocol !== "http:")
+  ) {
+    return null;
+  }
+  const payload = /** @type {Record<string, any>} */ (body);
+  if (payload.address_mode === "single_origin") {
+    return { addressMode: "single_origin", rootOrigin: null };
+  }
+  if (payload.address_mode === "subdomain") {
+    if (typeof payload.root_origin !== "string") return null;
+    const root = normalizedRoot(payload.root_origin);
+    if (root === null || !isDirectSubdomainOf(spaceOrigin, root)) return null;
+    return { addressMode: "subdomain", rootOrigin: root };
+  }
+  return null;
+}
+
+/** Reads and validates optional bootstrap metadata stored on one remote entry. */
+function readBootstrapFields(url, entry) {
+  if (typeof entry !== "object" || entry === null) return {};
+  if (entry.addressMode === "single_origin") {
+    return { addressMode: "single_origin" };
+  }
+  if (entry.addressMode === "subdomain" && typeof entry.rootOrigin === "string") {
+    const root = normalizedRoot(entry.rootOrigin);
+    if (root !== null && isDirectSubdomainOf(url, root)) {
+      return { addressMode: "subdomain", rootOrigin: root };
+    }
+  }
+  return {};
+}
+
+/** The verified deployment root a saved Space belongs to, or null. */
+function savedRootFor(model, key) {
+  if (!model || !Array.isArray(model.remotes) || key === LOCAL_KEY || typeof key !== "string") {
+    return null;
+  }
+  const normalizedKey = originKey(key);
+  if (normalizedKey === null) return null;
+  const entry = model.remotes.find((candidate) => originKey(candidate.url) === normalizedKey);
+  if (!entry || entry.addressMode !== "subdomain" || typeof entry.rootOrigin !== "string") {
+    return null;
+  }
+  const root = normalizedRoot(entry.rootOrigin);
+  if (root === null || !isDirectSubdomainOf(entry.url, root)) return null;
+  return root;
 }
 
 /** Whether a root view may stay on `value` without leaving its own origin. */
@@ -509,7 +566,7 @@ function rootHandoff(rootOrigin, value) {
     next.origin === root ||
     next.username ||
     next.password ||
-    rootOriginFor(next.href) !== root
+    !isDirectSubdomainOf(next.href, root)
   ) {
     return null;
   }
@@ -529,9 +586,10 @@ function rememberedRemoteUrl(value) {
   }
 }
 
-/** Whether `nextUrl` is the one root-domain sign-in page for this Space. */
-function canonicalRootLogin(spaceOrigin, nextUrl) {
-  const root = rootOriginFor(spaceOrigin);
+/** Whether `nextUrl` is the one root-domain sign-in page for this Space's deployment root. */
+function canonicalRootLogin(knownRoot, nextUrl) {
+  if (!knownRoot) return false;
+  const root = normalizedRoot(knownRoot);
   if (root === null) return false;
   let next;
   try {
@@ -666,6 +724,7 @@ function readV2(body) {
       if (key === null) return null;
       const label = typeof entry.label === "string" ? entry.label.trim() : "";
       const name = typeof entry.name === "string" ? entry.name.trim() : "";
+      const bootstrap = readBootstrapFields(url, entry);
       const known = model.remotes.find((candidate) => originKey(candidate.url) === key);
       if (known) {
         known.url = url;
@@ -673,6 +732,11 @@ function readV2(body) {
         if (name) known.name = name;
         if (entry.catalog === true) known.catalog = true;
         if (entry.localComputer === true) known.localComputer = true;
+        if (bootstrap.addressMode) {
+          known.addressMode = bootstrap.addressMode;
+          if (bootstrap.rootOrigin) known.rootOrigin = bootstrap.rootOrigin;
+          else delete known.rootOrigin;
+        }
       } else {
         model.remotes.push({
           url,
@@ -680,6 +744,7 @@ function readV2(body) {
           ...(name ? { name } : {}),
           ...(entry.catalog === true ? { catalog: true } : {}),
           ...(entry.localComputer === true ? { localComputer: true } : {}),
+          ...bootstrap,
         });
       }
     }
@@ -732,6 +797,7 @@ function serialize(model) {
     ...(entry.name ? { name: entry.name } : {}),
     ...(entry.catalog === true ? { catalog: true } : {}),
     ...(entry.localComputer === true ? { localComputer: true } : {}),
+    ...readBootstrapFields(entry.url, entry),
   }));
   if (model.dismissed?.length) body.dismissed = model.dismissed;
   if (model.roots?.length) body.roots = model.roots;
@@ -744,8 +810,19 @@ function setQuitOnClose(model, value) {
   return { ...model, quitOnClose: value === true };
 }
 
-/** Adds or updates the remote Space at `url`, and makes it the last shown. */
-function withRemote(model, url, label) {
+/**
+ * Adds or updates the remote Space at `url`, and makes it the last shown.
+ *
+ * The third argument may be a label string or a bootstrap/options object
+ * `{ label?, addressMode?, rootOrigin? }` (or `null` when bootstrap probing
+ * returned nothing). A fourth argument may also carry `{ addressMode, rootOrigin }`.
+ *
+ * @param {any} model
+ * @param {string} url
+ * @param {string | { label?: string, addressMode?: string, rootOrigin?: string | null } | null} [labelOrOptions]
+ * @param {{ addressMode?: string, rootOrigin?: string | null } | null} [bootstrap]
+ */
+function withRemote(model, url, labelOrOptions, bootstrap) {
   const remembered = rememberedRemoteUrl(url);
   if (remembered === null) return model;
   const key = originKey(remembered);
@@ -754,11 +831,36 @@ function withRemote(model, url, label) {
   const remotes = model.remotes.map((entry) => ({ ...entry }));
   if (index >= 0) remotes[index] = { ...remotes[index], url: remembered };
   else remotes.push({ url: remembered });
-  if (label !== undefined) {
-    const entry = remotes[index >= 0 ? index : remotes.length - 1];
-    const trimmed = String(label).trim();
+  const entry = remotes[index >= 0 ? index : remotes.length - 1];
+  const isObjectArg = typeof labelOrOptions === "object" && labelOrOptions !== null;
+  const labelValue = isObjectArg
+    ? labelOrOptions.label
+    : typeof labelOrOptions === "string"
+      ? labelOrOptions
+      : undefined;
+  if (labelValue !== undefined) {
+    const trimmed = String(labelValue).trim();
     if (trimmed) entry.label = trimmed;
     else delete entry.label;
+  }
+  const metadata = bootstrap ?? (isObjectArg ? labelOrOptions : null);
+  let appliedBootstrap = false;
+  if (metadata && typeof metadata === "object") {
+    const validated = readBootstrapFields(remembered, metadata);
+    if (validated.addressMode) {
+      entry.addressMode = validated.addressMode;
+      if (validated.rootOrigin) entry.rootOrigin = validated.rootOrigin;
+      else delete entry.rootOrigin;
+      appliedBootstrap = true;
+    }
+  }
+  if (
+    !appliedBootstrap &&
+    entry.addressMode === "subdomain" &&
+    !isDirectSubdomainOf(remembered, entry.rootOrigin)
+  ) {
+    delete entry.addressMode;
+    delete entry.rootOrigin;
   }
   return {
     ...model,
@@ -766,6 +868,31 @@ function withRemote(model, url, label) {
     dismissed: (model.dismissed ?? []).filter((value) => value !== key),
     last: key,
   };
+}
+
+/** Records the verified bootstrap metadata for one saved remote Space. */
+function setRemoteBootstrap(model, key, bootstrap) {
+  if (key === LOCAL_KEY || !bootstrap || typeof bootstrap !== "object") return model;
+  const normalizedKey = originKey(key);
+  if (normalizedKey === null) return model;
+  let changed = false;
+  const remotes = model.remotes.map((entry) => {
+    if (originKey(entry.url) !== normalizedKey) return entry;
+    const validated = readBootstrapFields(entry.url, bootstrap);
+    if (!validated.addressMode) return entry;
+    if (
+      entry.addressMode === validated.addressMode &&
+      (entry.rootOrigin ?? null) === (validated.rootOrigin ?? null)
+    ) {
+      return entry;
+    }
+    changed = true;
+    const next = { ...entry, addressMode: validated.addressMode };
+    if (validated.rootOrigin) next.rootOrigin = validated.rootOrigin;
+    else delete next.rootOrigin;
+    return next;
+  });
+  return changed ? { ...model, remotes } : model;
 }
 
 /** Forgets the remote Space whose origin is `key`. */
@@ -804,11 +931,8 @@ function setRemoteLocalComputer(model, key, value) {
  */
 function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
   if (!Array.isArray(spaces)) return model;
-  try {
-    new URL(root);
-  } catch {
-    return model;
-  }
+  const canonicalRoot = normalizedRoot(root);
+  if (canonicalRoot === null) return model;
   const wanted = new Map();
   for (const space of spaces) {
     if (typeof space?.address !== "string" || space.address.trim() === "") return model;
@@ -816,16 +940,16 @@ function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
     const address = space.address.trim().toLowerCase();
     // One DNS label, as the root's own address rules require. A catalog entry
     // must not be able to name another host, port, or path.
-    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(address)) return model;
+    if (!HOSTNAME_LABEL.test(address)) return model;
     let url;
     try {
-      const base = new URL(root);
+      const base = new URL(canonicalRoot);
       url = `${base.protocol}//${address}.${base.host}/`;
     } catch {
       return model;
     }
     const key = originKey(url);
-    if (key === null || rootOriginFor(url) !== root) return model;
+    if (key === null || !isDirectSubdomainOf(url, canonicalRoot)) return model;
     wanted.set(key, typeof space.name === "string" ? space.name.trim() : "");
   }
   const dismissed = model.dismissed ?? [];
@@ -834,11 +958,11 @@ function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
   for (const entry of model.remotes) {
     const key = originKey(entry.url);
     if (key === null) continue;
-    const underRoot = rootOriginFor(entry.url) === root;
+    const underRoot = isDirectSubdomainOf(entry.url, canonicalRoot);
     if (underRoot && entry.catalog === true && !wanted.has(key) && !keep.includes(key)) continue;
     if (wanted.has(key)) {
       seen.add(key);
-      const copy = { ...entry };
+      const copy = { ...entry, addressMode: "subdomain", rootOrigin: canonicalRoot };
       const name = wanted.get(key);
       if (name) copy.name = name;
       remotes.push(copy);
@@ -848,7 +972,13 @@ function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
   }
   for (const [key, name] of wanted) {
     if (seen.has(key) || dismissed.includes(key)) continue;
-    remotes.push({ url: `${key}/`, ...(name ? { name } : {}), catalog: true });
+    remotes.push({
+      url: `${key}/`,
+      ...(name ? { name } : {}),
+      catalog: true,
+      addressMode: "subdomain",
+      rootOrigin: canonicalRoot,
+    });
   }
   const last =
     model.last === LOCAL_KEY && model.local
@@ -856,7 +986,9 @@ function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
       : model.last !== null && remotes.some((entry) => originKey(entry.url) === model.last)
         ? model.last
         : null;
-  const roots = model.roots?.includes(root) ? model.roots : [...(model.roots ?? []), root];
+  const roots = model.roots?.includes(canonicalRoot)
+    ? model.roots
+    : [...(model.roots ?? []), canonicalRoot];
   return { ...model, remotes, roots, last };
 }
 
@@ -1039,7 +1171,7 @@ module.exports = {
   emptyModel,
   emptyRemoteAccess,
   evictionVictim,
-  hostedRootFor,
+  isDirectSubdomainOf,
   isLoopbackHost,
   normalizeExternalOrigin,
   nextAfterRemoval,
@@ -1056,12 +1188,13 @@ module.exports = {
   rememberedRemoteUrl,
   rename,
   hasOtherViewOnHost,
+  savedRootFor,
   savedViews,
-  rootOriginFor,
   rootHandoff,
   rootNavigationAllowed,
   serialize,
   setQuitOnClose,
+  setRemoteBootstrap,
   sameRemoteAccess,
   settledRemoteUrl,
   spaceEntries,
@@ -1070,6 +1203,7 @@ module.exports = {
   remoteLocalComputer,
   setRemoteLocalComputer,
   validateRemoteAccess,
+  validateSpaceBootstrap,
   withRemoteAccess,
   withLocal,
   withRemote,

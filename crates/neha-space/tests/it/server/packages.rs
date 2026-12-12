@@ -1765,6 +1765,88 @@ async fn a_member_refreshes_when_a_package_is_removed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_builtin_fastmail_package_installs_its_inbox_manager_skill() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "fastmail".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(preview["servers"][0]["name"], json!("fastmail-mcp"));
+    assert_eq!(
+        preview["servers"][0]["url"],
+        json!("https://api.fastmail.com/mcp")
+    );
+    assert_eq!(preview["skipped"], json!([]));
+    assert_eq!(preview["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        preview["skills"][0]["name"],
+        json!("fastmail-inbox-manager")
+    );
+    assert!(
+        preview["skills"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Triage a mailbox")
+    );
+
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "fastmail".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    let detail = command(&mut socket, Id::new(), CommandCall::PluginDetail { plugin }).await;
+    assert_eq!(detail["source"], json!(official));
+    assert_eq!(detail["skipped"], json!([]));
+    assert_eq!(detail["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["skills"][0]["name"], json!("fastmail-inbox-manager"));
+
+    let skill: Id = serde_json::from_value(detail["skills"][0]["skill"].clone()).unwrap();
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["name"], json!("fastmail-inbox-manager"));
+    assert_eq!(shown["plugin"], json!(plugin));
+    assert!(shown["scripts"].as_array().unwrap().is_empty());
+    let body = shown["body"].as_str().unwrap();
+    for section in [
+        "Triage by priority",
+        "Draft replies first",
+        "Accept corrections as Guidelines",
+        "Daily briefing Schedule",
+    ] {
+        assert!(
+            body.contains(section),
+            "the installed Skill covers {section}"
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn members_read_the_official_directory_but_only_the_admin_installs_it() {
     let (_dir, running, invite) = running().await;
     let (mut admin_socket, _token) = admin(&running, &invite).await;
@@ -1862,5 +1944,216 @@ async fn members_read_the_official_directory_but_only_the_admin_installs_it() {
 
     member_socket.close(None).await.unwrap();
     admin_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_mail_plugins_own_their_inbox_manager_skills() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let mut plugins = Vec::new();
+    for name in ["fastmail", "gmail"] {
+        let preview = command(
+            &mut socket,
+            Id::new(),
+            CommandCall::PluginPreviewIndex {
+                index: official.to_owned(),
+                name: name.to_owned(),
+            },
+        )
+        .await;
+        let installed = command(
+            &mut socket,
+            Id::new(),
+            CommandCall::PluginInstallIndex {
+                index: official.to_owned(),
+                name: name.to_owned(),
+                expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+                expected_source: preview["source"].as_str().unwrap().to_owned(),
+                expected_installed_digest: None,
+            },
+        )
+        .await;
+        assert_eq!(
+            installed["skipped"],
+            json!([]),
+            "{name} installs its own Skill"
+        );
+        let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+        plugins.push(plugin);
+    }
+
+    // Removing the first mail Plugin must not remove the second one's Skill.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginRemove { plugin: plugins[0] },
+    )
+    .await;
+    let detail = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginDetail { plugin: plugins[1] },
+    )
+    .await;
+    assert_eq!(detail["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["skills"][0]["name"], json!("gmail-inbox-manager"));
+    let skill: Id = serde_json::from_value(detail["skills"][0]["skill"].clone()).unwrap();
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["name"], json!("gmail-inbox-manager"));
+    assert!(
+        shown["body"]
+            .as_str()
+            .unwrap()
+            .contains("Draft replies first")
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "gmail".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(preview["skipped"], json!([]));
+    assert_eq!(
+        preview["servers"][0]["url"],
+        json!("https://gmailmcp.googleapis.com/mcp/v1self")
+    );
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "gmail".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+
+    let server = {
+        let state = running.test_fields().state.read().unwrap();
+        let plugin = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .expect("the package is installed");
+        assert_eq!(plugin.servers.len(), 1);
+        state.mcp(plugin.servers[0]).cloned().unwrap()
+    };
+    assert!(
+        server.auth_required,
+        "Gmail is installed as a lazy-auth server"
+    );
+    assert!(server.url.as_deref().unwrap().ends_with("/mcp/v1self"));
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::McpServerAuthRequired
+                && event.data["server"] == json!(server.server)
+                && event.data["auth_required"] == json!(true)
+        }),
+        "the install records the lazy-auth declaration"
+    );
+
+    // An installation from before this declaration has version 1.0.0 and no
+    // auth_required flag. The corrected 1.0.1 must update it in place, keeping
+    // the server id and Vault credential.
+    running
+        .test_fields()
+        .secrets
+        .store_mcp_credential(server.server, None, "kept-token")
+        .await
+        .unwrap();
+    {
+        let mut state = running.test_fields().state.write().unwrap();
+        let old = state
+            .plugins
+            .iter_mut()
+            .find(|view| view.plugin == plugin)
+            .expect("the package is installed");
+        old.version = Some("1.0.0".to_owned());
+        let old_server = state
+            .mcps
+            .iter_mut()
+            .find(|view| view.server == server.server)
+            .expect("the server is installed");
+        old_server.auth_required = false;
+    }
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "gmail".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: Some(preview["digest"].as_str().unwrap().to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(
+        updated["plugin"],
+        json!(plugin),
+        "an update keeps the package id"
+    );
+    {
+        let state = running.test_fields().state.read().unwrap();
+        let plugin = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .expect("the package is still installed");
+        assert_eq!(plugin.version.as_deref(), Some("1.0.1"));
+        assert_eq!(plugin.servers, vec![server.server]);
+        let updated_server = state.mcp(server.server).unwrap();
+        assert!(
+            updated_server.auth_required,
+            "the update adds the declaration"
+        );
+    }
+    assert!(
+        running
+            .test_fields()
+            .secrets
+            .has_mcp_credential(server.server, None)
+            .await
+            .unwrap(),
+        "the update keeps the Vault credential"
+    );
+
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }

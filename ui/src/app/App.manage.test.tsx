@@ -3232,7 +3232,7 @@ describe("App management", () => {
     // One Models section holds the Providers, their Models, and the catalog;
     // Account holds terminal sign-in; Members holds Invitations for Admins;
     // Space Computers stays hidden while the Space runs no Hosted Computers.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(11);
     expect(element(view, ".settings__item").textContent).toBe("Preferences");
     expect(settingsSection(view, "Members")).toBeTruthy();
     expect(() => settingsSection(view, "Invitations")).toThrow();

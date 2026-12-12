@@ -14,8 +14,12 @@ use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
 use neha::surface::{
-    ClientFrame, CommandCall, FileSummary, MCP_OAUTH_CLIENT_CAPABILITY, MODEL_PRICING_CAPABILITY,
-    PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
+    ClientFrame, CommandCall, FileSummary, MCP_OAUTH_CLIENT_CAPABILITY,
+    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MODEL_PRICING_CAPABILITY, PROTOCOL_VERSION,
+    STANDING_WORK_CAPABILITY, ServerFrame,
+};
+use neha_space::channel::api::{
+    ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
 };
 use neha_space::commands::responses::RunShowResult;
 use serde::de::DeserializeOwned;
@@ -50,6 +54,12 @@ const BOT_CHAT_ENV: &str = "NEHA_CHAT";
 const BOT_HOST_ENV: &str = "NEHA_BOT_HOST";
 /// The shared context for a request that could not reach its Space.
 pub(crate) const SPACE_UNREACHABLE: &str = "the Space could not be reached";
+/// How long one channel API request may take.
+const CHANNEL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one channel QR poll may wait for iLink to report a scan.
+const CHANNEL_POLL_TIMEOUT: Duration = Duration::from_secs(45);
+/// The channel kind the HTTP surface serves.
+const CHANNEL_WEIXIN: &str = "weixin";
 
 /// A command the Space read and refused.
 ///
@@ -420,6 +430,127 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
             .unwrap_or("no message"),
     );
     bail!("the Space refused ({code}): {message}");
+}
+
+/// One channel login start's body.
+#[derive(Serialize)]
+struct ChannelAuthStartBody {
+    /// The Bot the connection posts to, when the User chose one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_bot_id: Option<Id>,
+}
+
+/// One channel setting change; an absent field keeps the stored value.
+#[derive(Serialize)]
+struct ChannelPatchBody<'a> {
+    /// The new target Bot, when the change names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_bot_id: Option<Id>,
+    /// The new sync mode, when the change names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync_mode: Option<&'a str>,
+}
+
+/// Returns a request client whose deadline bounds one channel API exchange.
+fn channel_client(timeout: Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .context("cannot build the channel HTTP client")
+}
+
+/// Lists the signed-in User's channel connections.
+pub async fn channels(credential: &Credential) -> Result<ChannelsResponse> {
+    let url = credential.url.trim_end_matches('/');
+    let response = channel_client(CHANNEL_REQUEST_TIMEOUT)?
+        .get(format!("{url}/api/channels"))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    accepted_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's channel list is not JSON")
+}
+
+/// Starts one channel QR login and returns the code to show.
+pub async fn channel_auth_start(
+    credential: &Credential,
+    target_bot: Option<Id>,
+) -> Result<ChannelAuthStarted> {
+    let url = credential.url.trim_end_matches('/');
+    let response = channel_client(CHANNEL_REQUEST_TIMEOUT)?
+        .post(format!("{url}/api/channels/{CHANNEL_WEIXIN}/auth/start"))
+        .bearer_auth(&credential.token)
+        .json(&ChannelAuthStartBody {
+            target_bot_id: target_bot,
+        })
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    accepted_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's channel login is not JSON")
+}
+
+/// Polls one channel QR login.
+///
+/// The Space waits for iLink to report a scan, so this call keeps a longer
+/// deadline than the other channel requests.
+pub async fn channel_auth_poll(credential: &Credential, auth: Id) -> Result<ChannelAuthPoll> {
+    let url = credential.url.trim_end_matches('/');
+    let response = channel_client(CHANNEL_POLL_TIMEOUT)?
+        .get(format!("{url}/api/channels/{CHANNEL_WEIXIN}/auth/{auth}"))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    accepted_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's channel login state is not JSON")
+}
+
+/// Changes one connection's target Bot, its sync mode, or both.
+pub async fn channel_patch(
+    credential: &Credential,
+    target_bot: Option<Id>,
+    sync_mode: Option<&str>,
+) -> Result<ChannelSummary> {
+    let url = credential.url.trim_end_matches('/');
+    let response = channel_client(CHANNEL_REQUEST_TIMEOUT)?
+        .patch(format!("{url}/api/channels/{CHANNEL_WEIXIN}"))
+        .bearer_auth(&credential.token)
+        .json(&ChannelPatchBody {
+            target_bot_id: target_bot,
+            sync_mode,
+        })
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    accepted_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's channel connection is not JSON")
+}
+
+/// Disconnects the signed-in User's channel and forgets its credentials.
+pub async fn channel_disconnect(credential: &Credential) -> Result<()> {
+    let url = credential.url.trim_end_matches('/');
+    let response = channel_client(CHANNEL_REQUEST_TIMEOUT)?
+        .delete(format!("{url}/api/channels/{CHANNEL_WEIXIN}"))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    accepted_session(response).await?;
+    Ok(())
 }
 
 /// Accepts a pairing answer without reflecting the Space's own text.
@@ -1350,6 +1481,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
                     STANDING_WORK_CAPABILITY.to_owned(),
                     MODEL_PRICING_CAPABILITY.to_owned(),
                     MCP_OAUTH_CLIENT_CAPABILITY.to_owned(),
+                    MCP_SERVER_AUTH_REQUIRED_CAPABILITY.to_owned(),
                 ],
                 time_zone: None,
                 release: None,

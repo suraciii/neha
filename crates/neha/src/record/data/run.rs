@@ -539,6 +539,14 @@ pub struct RunFinished {
     /// The failure.
     #[serde(default)]
     pub error: Option<String>,
+    /// Whether the Run read text it did not write.
+    ///
+    /// `false` is a Run that read only the Conversation itself, `true` one
+    /// that read external untrusted text, and a missing value a record written
+    /// before the field existed. A reader treats a missing value as tainted,
+    /// so an old end can never launder a Run.
+    #[serde(default)]
+    pub tainted: Option<bool>,
 }
 
 /// One tool call the Model asked for in one step.
@@ -679,7 +687,6 @@ impl PlanState {
 /// One entry of a plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct PlanEntry {
     /// The line's title, as the Bot wrote it.
     pub title: String,

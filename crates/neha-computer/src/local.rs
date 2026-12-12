@@ -1544,8 +1544,9 @@ pub mod test_support {
     /// The arguments that start a fenced shell.
     ///
     /// A test names the overlays, the toolchain roots, the read-only grants,
-    /// and the write roots it wants mounted; the host's real system folders
-    /// are discovered by the builder itself.
+    /// and the write roots it wants mounted. A grant is its open descriptor
+    /// number and the sandbox path it appears at; the host's real system
+    /// folders are discovered by the builder itself.
     #[allow(clippy::too_many_arguments)]
     pub fn sandbox_args(
         source: &OsStr,
@@ -1555,8 +1556,8 @@ pub mod test_support {
         denied: &[PathBuf],
         protected: &[PathBuf],
         toolchain: &[PathBuf],
-        read_roots: &[(OsString, PathBuf)],
-        write_roots: &[(OsString, PathBuf)],
+        read_roots: &[(i32, PathBuf)],
+        write_roots: &[(i32, PathBuf)],
     ) -> Vec<OsString> {
         super::shell::sandbox_args(&super::shell::GrantedSandbox {
             source,

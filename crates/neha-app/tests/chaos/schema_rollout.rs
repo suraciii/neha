@@ -15,8 +15,9 @@ use super::pg_test;
 use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
-// The real N-1 binary selected by NEHA_TEST_OLD_REF is a Host schema 12 build.
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+// The real N-1 binary selected by NEHA_TEST_OLD_REF is one Host schema behind
+// this build, so its fixture pins the version it writes.
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
 
 const CREATE_RETIRED_V39_SQL: &str = "\
     CREATE TABLE IF NOT EXISTS tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, token_hash));\n\

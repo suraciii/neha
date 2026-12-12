@@ -13,9 +13,9 @@ use neha::record::McpScope;
 use serde_json::{Value, json};
 
 use crate::bot::run::{discover_server_tools, mcp_tool_fits_run, server_secret_set};
+use crate::error::ApiError;
 use crate::identity::Account;
 use crate::mcp::McpTool;
-use crate::server::ApiError;
 use crate::vault::SecretSet;
 
 use super::{CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, ensure_result_size};
@@ -301,7 +301,7 @@ pub(super) async fn mcp_tools(
         &view,
         &CommandMcp {
             blobs: context.blobs,
-            security: context.config.policy.security,
+            security: context.config.policy.security.clone(),
             oauth: context.oauth,
             deployment: &context.config.mcp.oauth_clients,
         },

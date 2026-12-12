@@ -10,6 +10,7 @@ use neha::record::{GroupRole, NotificationScope, PlanState};
 use neha::seq::Seq;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use super::RunScope;
 use super::VaultRequestView;
 use super::chats::ChatRuns;
 use super::standing::{StandingWorkFireView, StandingWorkView};
@@ -18,7 +19,6 @@ use super::{
     ModelView, PageAcl, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
     ThreadView, Usage, UserView,
 };
-use crate::projection::RunScope;
 use neha::time::Timestamp;
 
 /// A typed entity key that a reducer expected to have loaded.

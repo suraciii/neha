@@ -32,9 +32,9 @@ use crate::bot::run::{
 };
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
+use crate::error::ApiError;
 use crate::local::LocalPluginRoot;
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 #[cfg(test)]
 use crate::server::FanoutRouter;
 use crate::state::State;
@@ -98,7 +98,7 @@ pub(crate) async fn resume_run(
             secrets,
             plane.delegated_models(),
             Some(&plane.quota_reservations),
-            plane.compute_meter.as_ref(),
+            plane.worker_runtime.as_deref(),
             deps.plane.expiry.clock().now(),
             run,
         )
@@ -140,7 +140,7 @@ pub(crate) async fn resume_run(
                 secrets,
                 plane.delegated_models(),
                 Some(&plane.quota_reservations),
-                plane.compute_meter.as_ref(),
+                plane.worker_runtime.as_deref(),
                 deps.plane.expiry.clock().now(),
                 run,
             )
@@ -166,7 +166,7 @@ pub(crate) async fn resume_run(
             state,
             local_plugins,
             blobs,
-            plane.config.policy.security,
+            plane.config.policy.security.clone(),
             &plane.oauth,
             &plane.config.mcp.oauth_clients,
             secrets,
@@ -178,6 +178,8 @@ pub(crate) async fn resume_run(
         )
         .await;
         super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
+        // A resumed step can name a granted Computer or transfer_file; the
+        // first turn offered those, and the replay must offer the same set.
         super::execution::offer_multi_computer_tools(&mut offered, state, run.id, run.bot);
         restore_loaded_mcp_tools(state, run.id, &offered.mcp, &mut offered.tools);
         // The Model adapter decides whether a replayed picture may reach the
@@ -237,7 +239,7 @@ pub(crate) async fn resume_run(
             secrets,
             plane.delegated_models(),
             Some(&plane.quota_reservations),
-            plane.compute_meter.as_ref(),
+            plane.worker_runtime.as_deref(),
             deps.plane.expiry.clock().now(),
             run,
         )
@@ -252,7 +254,7 @@ pub(crate) async fn resume_run(
         state,
         local_plugins,
         blobs,
-        plane.config.policy.security,
+        plane.config.policy.security.clone(),
         &plane.oauth,
         &plane.config.mcp.oauth_clients,
         secrets,

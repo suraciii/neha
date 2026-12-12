@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/neha",
     "crates/neha-app",
+    "crates/neha-channel",
     "crates/neha-computer",
     "crates/neha-gateway",
     "crates/neha-host",
@@ -37,6 +38,7 @@ flate2 = "1"
 futures-util = "0.3"
 hmac = "0.13"
 http-body-util = "0.1"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 json-subscriber = { version = "0.3.1", features = ["tracing-log"] }
 # Native SMTP delivery next to the HTTP JSON gateway. The defaults would pull
@@ -60,7 +62,6 @@ tempfile = "3"
 tokio-tungstenite = "0.30"
 tower = "0.5"
 uuid = "1"
-windows-sys = "0.61"
 x11rb = { version = "0.13", features = ["xtest"] }
 reqwest = { version = "0.13", default-features = false }
 rustix = { version = "1", features = ["fs"] }

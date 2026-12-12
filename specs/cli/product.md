@@ -55,7 +55,7 @@ Every sign-in saves a `HostCredential`. The same Host Session token authenticate
 | Command group | Commands | Authority |
 | --- | --- | --- |
 | Account | `neha login [--url ROOT] [--name IDENTIFIER] [--password] [--device-code] [--code CODE]`, `neha join <link> [--email EMAIL] [--name DISPLAY_NAME]`, `neha logout [--all]`, `neha whoami` | Control Plane |
-| Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha email change <new-email>`, `neha device approve` | Control Plane |
+| Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha email change <new-email>`, `neha account identities list\|unlink`, `neha device approve` | Control Plane |
 | Browser connect | `neha connect-qr [--watch]` | Selected Deployment |
 | Space Members and invitations | `neha user list\|role\|transfer\|remove`, `neha invitation create [--for LABEL]\|list\|revoke` | Selected Space, or `--target` |
 | Space lifecycle | `neha space list\|create\|use\|rename\|leave\|delete` | Selected Space or deployment directory |
@@ -105,6 +105,20 @@ The terminal saves its session credential only after the approved token works fo
 `neha email change <new-email>` changes a Hosted Account's sign-in address. It MUST confirm the current password when the Account has a password, and a current Authenticator code when the Account has an Authenticator.
 
 A Deployment that delivers email sends a six-digit code to the new address. Every change ends the Account's other Host Sessions, and a Deployment that cannot deliver email refuses a verified address while moving an unverified one directly. A Local Deployment has no email to change.
+
+`neha account identities list` prints one line per external identity linked to the signed-in Account: its identifier, the provider's display name, the address the provider reported, and when the Account linked it. A provider that reported no address contributes no address column. An Account with none prints that this Account has no linked external identities.
+
+`neha account identities list --json` prints the Control Plane's answer instead, as an object whose `identities` each carry `id`, `provider_id`, `kind`, `display_name`, `email`, and `created_at`.
+
+`neha account identities unlink <id>` removes one linked external identity after confirmation. `--yes` is the explicit answer for a script, and a terminal MUST type `yes`. A command whose standard input is not a terminal without `--yes` refuses and changes nothing.
+
+Both commands use the saved deployment sign-in and need no selected Space.
+
+| The Control Plane's answer | Meaning | The command |
+| --- | --- | --- |
+| `204` | The identity is gone | Prints one confirmation sentence and exits zero |
+| `400 last_sign_in_method` | The Account would keep no usable sign-in method | Refuses and exits non-zero; says to set a password with `neha password` or add a passkey in the browser first |
+| `404 not_found` | No such identity belongs to the signed-in Account | Refuses and exits non-zero; says the identity does not exist or does not belong to this Account |
 
 ## Multiple Spaces
 
@@ -385,7 +399,7 @@ Without the option, a new Bot starts on its owner's Default Computer. A machine 
 
 `neha bot access <bot>` shows a Bot's file access: `full access: on` or `full access: off`, then one `grant <path>` line per granted folder, or `grants: none`. A User the Bot is shared with reads `file access: the owner's` instead: the owner's file access belongs to the owner, and the Space never sends it to another User.
 
-`neha bot show` prints the same lines for the owner and `file access: the owner's` for another User. It also prints the Bot's [sharing](#sharing-a-bot), its own Model and thinking level when set, its instructions when set, and `manage Bots and Groups: on` or `off`.
+`neha bot show` prints the same lines for the owner and `file access: the owner's` for another User. It also prints the Bot's [sharing](#sharing-a-bot), its own Model and thinking level when set, its instructions when set, and `manage Bots, Groups, and Boards: on` or `off`.
 
 A Bot on a Hosted Computer has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
@@ -401,7 +415,7 @@ A Bot cannot be created on, or changed to, a paused Model or a Model from a paus
 
 `neha bot set <bot> --reset-model` puts the Bot back on the Space's default Model, and `--reset-thinking` puts it back on the Space's default level; the command prints `Space default` for each.
 
-`neha bot set <bot> --manage-bots on|off` changes the owner's [Space management capability](../bot/product.md#managing-bots-and-groups). It starts off, the initial Neha Bot starts on, and a Bot created by a management tool stays off until its owner changes it. The command prints `manage Bots and Groups: on` or `off`.
+`neha bot set <bot> --manage-bots on|off` changes the owner's [Space management capability](../bot/product.md#managing-bots-groups-and-boards). It starts off, the initial Neha Bot starts on, and a Bot created by a management tool stays off until its owner changes it. The command prints `manage Bots, Groups, and Boards: on` or `off`.
 
 `neha bot set <bot> --instructions <text>` replaces the Bot's instructions, and `--clear-instructions` removes them. Empty instructions are refused; clear them instead.
 
@@ -459,11 +473,11 @@ These commands are not `neha bot access`, which shows and changes the folders a 
 
 ## Runs
 
-`neha run list [--bot <id>] [--chat <id> | --group <id>] [--limit <N>] [--json]` lists the Runs the caller acts for, newest first. `--bot` narrows the list to one Bot.
+`neha run list [--bot <id>] [--chat <id> | --group <id> | --board <id>] [--limit <N>] [--json]` lists the Runs the caller acts for, newest first. `--bot` narrows the list to one Bot.
 
-The default page holds 20 Runs. `--limit` accepts 1 through 50. `--bot`, `--chat`, and `--group` are mutually exclusive.
+The default page holds 20 Runs. `--limit` accepts 1 through 50. `--bot`, `--chat`, `--group`, and `--board` are mutually exclusive.
 
-`--chat` and `--group` both select one Conversation. A Group identifier is its Conversation identifier.
+`--chat`, `--group`, and `--board` each select one conversation container. A Group or Board identifier names its container.
 
 Each line has the Run identifier, status, origin, UTC start time, duration, external call count, and total tokens:
 
@@ -533,15 +547,15 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 ## Subagents
 
-A Subagent belongs to a Chat or Group Thread and to the parent Bot. The CLI reads and stops it; the User never sends work to a Subagent directly.
+A Subagent belongs to a Chat, Group Thread, or Board Task Thread and to the parent Bot. The CLI reads and stops it; the User never sends work to a Subagent directly.
 
 | Command | What it does |
 | --- | --- |
-| `neha subagent list` | Lists one Chat's or Group's Subagents with their status, Run count, and title |
+| `neha subagent list` | Lists one Chat's, Group's, or Board's Subagents with their status, Run count, and title |
 | `neha subagent show <id>` | Prints one Subagent's title, status, latest Run, start time, Plan and step counts, and, for its Acting User, its output or failure |
-| `neha subagent stop <id>` | Ends the Subagent's active Run; the Chat stays responsive |
+| `neha subagent stop <id>` | Ends the Subagent's active Run; the parent stays responsive |
 
-`list` reads `--chat <id>`, `--bot <name|id>`, or `--group <name|id>`, and the three options are mutually exclusive. Without one it reads the Primary Bot's Chat, or the caller's only Chat as `neha chat read` does; a Bot the caller has no Chat with has no Subagents.
+`list` reads `--chat <id>`, `--bot <name|id>`, `--group <name|id>`, or `--board <name|id>`, and those four options are mutually exclusive. Without one it reads the Primary Bot's Chat, or the caller's only Chat as `neha chat read` does; a Bot the caller has no Chat with has no Subagents.
 
 Each list line is the Subagent's identifier, its status, its Run count, and its title:
 
@@ -549,9 +563,9 @@ Each list line is the Subagent's identifier, its status, its Run count, and its 
 <subagent>  succeeded  2 runs  Research the three options
 ```
 
-A Chat or Group with no Subagents prints `No Subagents.`
+A Chat, Group, or Board with no Subagents prints `No Subagents.`
 
-`neha subagent show <id>` prints the Subagent's title, status, Acting User, Chat or Group, latest Run, when that Run started, its Plan and step counts, and, for its Acting User, its latest output or its failure:
+`neha subagent show <id>` prints the Subagent's title, status, Acting User, Chat, Group, or Board, latest Run, when that Run started, its Plan and step counts, and, for its Acting User, its latest output or its failure:
 
 ```text
 Subagent <subagent>: failed
@@ -595,9 +609,7 @@ Without a Chat or `--group`, `neha chat read` reads the Primary Bot's Chat, or t
 
 `neha group grant list <group>` prints each principal and role. `neha group bot subscribe <group> <bot> mentions|new_threads` sets one Bot's Group subscription.
 
-`neha group board set <group> (<board-id> | --none)` attaches or detaches the Group's one Board.
-
-`neha bot delete <bot>` deletes a Bot after confirmation. It stops the Bot's Runs, removes its private Chats and details, deletes its Pages, and leaves deleted-name tombstones in Groups.
+`neha bot delete <bot>` deletes a Bot after confirmation. It stops the Bot's Runs, removes its private Chats and details, deletes its Pages, and leaves deleted-name tombstones in Groups and Boards.
 
 `neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. `neha chat files --bot <bot>` reads the Files of that same Chat. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
 
@@ -605,9 +617,9 @@ Without a Chat or `--group`, `neha chat read` reads the Primary Bot's Chat, or t
 
 | Command | What it does |
 | --- | --- |
-| `neha group create <name> [--public] [--board <id>] --user <id-or-name>... --bot <id-or-name>...` | Creates a Group |
+| `neha group create <name> [--public] --user <id-or-name>... --bot <id-or-name>...` | Creates a Group |
 | `neha group list` | Lists the caller's Groups |
-| `neha group show <group>` | Prints the Group's Grants, Bot subscriptions, and attached Board |
+| `neha group show <group>` | Prints the Group's Grants and Bot subscriptions |
 | `neha group read <group> [--thread <id>] [--limit <n>]` | Prints the Group's Threads, or one Thread's Messages |
 | `neha group canvas read <group> [--json]` | Prints the Group's Canvas |
 | `neha group canvas write <group> --file <path> [--expected-revision <n>]` | Saves the Group's Canvas |
@@ -638,25 +650,29 @@ A `neha chat send` that meets a waiting Credential request asks for the value wi
 
 ## Threads
 
-`neha thread list <group>` prints the Group's Threads by latest activity. `neha thread open <group> ...` starts a Thread, and `neha thread reply <thread-id> ...` adds a single-level Reply to its Root.
+`neha thread list <group> | --board <board>` prints a Group's or Board's Threads by latest activity. `neha thread open <group> | --board <board> ...` starts a Thread, and `neha thread reply <thread-id> ...` adds a single-level Reply to its Root.
 
 `neha thread read <thread-id>` prints the Root and its Replies oldest first. A Chat id is refused because a Chat has no Threads.
 
 ## Tasks
 
-`neha task create <group> "<text>" [--assignee <bot>] [--tag <t>...] [--needs <id>...]` creates a Task on a new Group Thread Root. `neha task promote <root-msg-id>` promotes an existing Group Root without changing its text.
+`neha task create <board> "<text>" [--assignee <bot>] [--tag <t>...] [--needs <id>...]` creates a Task on an active Board. `neha task promote <root-msg-id> --board <board>` promotes a Group Root onto an active Board, seeding a new Board Task and Board Thread with a read-only back-reference.
 
-`neha task list [--board <b> | --group <g>] [--state <s..>] [--tag <t..>] [--assignee <bot>]` lists readable Tasks. `neha task show <id>` prints one Task and its `active_run`.
+`neha task list [--board <b>] [--state <s..>] [--tag <t..>] [--assignee <bot>]` lists readable Tasks. `neha task show <id>` prints one Task and its `active_run`.
 
 `neha task assign <id> --bot <bot>` changes the assignee. `neha task cancel <id>` cancels a Task, and `neha task reopen <id>` moves a completed Task to ready. Task commands refuse a Chat id.
 
 ## Boards
 
-`neha board create <name> [--claimant <bot>...] [--tag <t>...]` creates a Board. `neha board list` lists readable Boards, and `neha board show <id>` prints one Board and its attached Groups.
+`neha board create <name> [--public] [--user <id-or-name>...] [--bot <id-or-name>...] [--claimant <bot>...]` creates a standalone solo or shared Board. `neha board list [--archived]` lists readable Boards, and `neha board show <id>` prints one Board's Grants, claimants, Canvas documents, and Task counts.
 
-`neha board update <id> [--name <name>] [--claimant <bot>...] [--tag <t>...]` changes its name, claimants, or persistent tag filter. `neha board delete <id>` deletes it and detaches its Groups.
+`neha board grant set <board> --user <id-or-name> <read|post|manage>`, `--bot <id-or-name>`, or `--everyone <read|post>` sets a Board Grant. `neha board grant revoke <board> --user|--bot|--everyone` revokes one, and `neha board grant list <board>` prints each principal and role.
 
-Board scheduling uses only Bots on Neha's built-in loop. The CLI exposes only the Board commands listed here.
+`neha board update <id> [--name <name>] [--claimant <bot>...]` updates a Board, `neha board archive <id>` and `neha board restore <id>` change its lifecycle, and `neha board delete <id>` deletes a Board the caller owns.
+
+`neha board canvas read <board> [--doc <name>] [--list] [--json]` and `neha board canvas write <board> [--doc <name>] --file <path> [--expected-revision <n>]` read and update a Board's Canvas documents. `neha board outputs <board>` lists the Board's Pages and delivered Files.
+
+Board scheduling uses only Bots on Neha's built-in loop.
 
 ## Pages
 
@@ -672,20 +688,22 @@ A User's credential reads and manages Pages:
 | `neha page share <id> --people <ids>…` | Shares with named Users; owner only |
 | `neha page share <id> --space` | Shares with the Space; owner only |
 | `neha page share <id> --group <group>` | Shares with Users who have Group `Read`; owner only |
+| `neha page share <id> --board <board>` | Shares with Users who have Board `Read`; owner only |
 | `neha page share <id>` | Makes the Page private; owner only |
 | `neha page delete <id>` | Deletes the Page; owner only |
 
-A shared Page is readable through `page show` and in its viewer, not only through its source Chat or Group. [Library](../library/product.md#reading-and-sharing) owns access and versions.
+A shared Page is readable through `page show` and in its viewer, not only through its source Chat, Group, or Board. [Library](../library/product.md#reading-and-sharing) owns access and versions.
 
 ## Search
 
 `neha search <query>` prints the matches the caller can read, grouped by kind. Each match prints where it is, who wrote it, when the record holds it, and the words that matched.
 
-`--chat <chat>` narrows the search to that Chat's Messages and Files. `--bot <bot>` narrows it to that Bot's Chat and to the Bot itself. `--file` narrows it to Messages that carry a File, and to the Files it names.
+`--chat <chat>`, `--group <group>`, or `--board <board>` narrows the search to that container's Messages, Files, and Canvas. `--bot <bot>` narrows it to that Bot's Chat and to the Bot itself. `--file` narrows it to Messages carrying a File and their Files.
 
 `--since <time>` and `--until <time>` narrow the search to a time range, as RFC 3339 instants. `--older` widens the search to older matches.
 
 The command searches the same record the browser client does. Another User's Chats, the Vault, and a Bot's memory are never searched.
+
 ## Memory
 
 The Bot's owner and a User allowed to use the Bot read its memory from the CLI. [Bot](../bot/product.md#memory) owns what a Memory entry is, its kinds and scopes, and who reads and clears one.
@@ -694,7 +712,7 @@ The Bot's owner and a User allowed to use the Bot read its memory from the CLI. 
 
 The command prints the current scope's used size and each kind's limit. With no entry, it says to ask the Bot in a Chat to remember something.
 
-`neha bot memory add <bot> --kind rule|note [--group <group>] <text>` saves an entry. Without `--group` the owner writes an `owner` entry and another User writes a `user` entry for their Chat with the Bot; `--group` writes a Group entry when the User MAY post there and the Bot is a member.
+`neha bot memory add <bot> --kind rule|note [--group <group> | --board <board>] <text>` saves an entry. Without `--group` or `--board`, the owner writes `owner` and another User writes `user`; `--group` or `--board` writes that container's scope when the User MAY post and the Bot belongs there.
 
 `neha bot memory edit <bot> <entry> <text>` replaces one entry the User can clear, keeping its kind and scope. A new entry uses `add`; `edit` takes the id the listing prints.
 
@@ -706,34 +724,46 @@ The command prints the current scope's used size and each kind's limit. With no 
 
 | Command | What it does |
 | --- | --- |
-| `neha vault list` | Prints each entry's id, label, template, name, hint, Bots, non-secret values, delivery variables, and last use |
+| `neha vault list` | Prints each entry's id, label, template, name, hint, Bots as `bots all`, `bots <ids>`, or `bots none`, non-secret values, delivery variables, and last use |
 | `neha vault requests` | Prints the requests that wait for the User, with each request's id, Bot, Chat, label, purpose, template, and defaults |
-| `neha vault set <name> --label <L> --hint <H>` | Saves an entry from a template or from `--field`, `--secret-file`, and `--schema-file` values |
-| `neha vault edit <entry>` | Changes the label with `--label`, the hint with `--hint`, non-secret fields with `--field`, and the Bots with `--all-bots` or `--bot` |
-| `neha vault replace <entry>` | Replaces one or more secret values from `--secret-file` or hidden prompts |
+| `neha vault set <name> --label <L> --hint <H>` | Saves an entry from a template or from `--field`, `--secret-file`, and `--schema-file` values, offered to Bots by `--all-bots`, `--bot`, or `--no-bots` |
+| `neha vault edit <entry>` | Changes the label with `--label`, the hint with `--hint`, non-secret fields with `--field` or `--clear-field`, and the Bots with `--all-bots`, `--bot`, or `--no-bots` |
+| `neha vault replace <entry>` | Replaces secret values from `--secret-file`, clears optional ones with `--clear-secret`, or answers prompts |
 | `neha vault remove <entry>` | Removes one of the User's entries |
 | `neha vault submit <request>` | Answers a waiting request with `--field` and `--secret-file` values, or with an entry the User already holds |
 | `neha vault decline <request>` | Declines a waiting request, and the Run continues |
 
-A secret value never comes from the command line. `neha vault set` reads a single-value entry from `NEHA_VAULT_VALUE` or a prompt that hides it, and a structured entry reads each secret field from `--secret-file <field>=<path>` or a hidden prompt.
+A secret value never comes from the command line. `neha vault set` reads a single-value entry from `NEHA_VAULT_VALUE` or a prompt that hides it, and a structured entry reads each secret field from `--secret-file <field>=<path>` or a prompt.
 
-`--template` names `secret`, `ssh`, `login`, `database`, or `custom` and defaults to `secret`. A `custom` entry takes its schema from a local JSON file named by `--schema-file <path>`. Non-secret fields come from repeated `--field <key>=<value>` options, and a field left out takes its default.
+A command that prompts for a `multiline` secret field asks for a file path instead of the value.
 
-`--all-bots` offers the entry to every Bot, and one or more `--bot <id>` options offer it to those Bots. Without either option `neha vault set` offers the entry to every Bot, and `neha vault edit` keeps the recorded list.
+`--template` names `secret`, `ssh`, `login`, `database`, or `custom` and defaults to `secret`. A `custom` entry takes its schema from a local JSON file named by `--schema-file <path>`. Non-secret fields come from repeated `--field <key>=<value>` options, and a field left out takes its `default`; an `ssh` save without `--field port` records `22`.
+
+`--all-bots` offers the entry to every Bot, and one or more `--bot <id>` options offer it to those Bots. Without any of them, `neha vault set` offers the entry to every Bot, and `neha vault edit` keeps the recorded list.
+
+`--no-bots` saves or edits the entry with no Bot, so it stays paused until a Bot is granted it. Giving `--no-bots` with `--all-bots` or `--bot` is refused, because they set the same Bot list.
 
 The legacy form `neha vault set secret <name>` saves the same entry as `neha vault set <name>`. [Vault](../vault/product.md#creating-an-entry) states the entry a save creates.
 
-`neha vault submit` fills the request's fields from `--field`, `--secret-file`, and hidden prompts, or grants an existing entry with `--grant-entry <entry>`. A grant lasts for one Run with `--ephemeral` and beyond it otherwise. A newly saved entry joins the Vault unless `--ephemeral` keeps it for the Run alone.
+`neha vault submit` fills the request's fields from `--field`, `--secret-file`, and prompts, or grants an existing entry with `--grant-entry <entry>`. A grant lasts for one Run with `--ephemeral` and beyond it otherwise. A newly saved entry joins the Vault unless `--ephemeral` keeps it for the Run alone.
+
+A field a submit leaves out takes its `default`, and the saved entry records that value.
 
 `neha vault decline <request>` declines the request without ending the Run, and no entry is created or changed. [Bot](../bot/product.md#credentials) states the refusal the Bot receives.
 
 `neha vault edit <entry>` changes the label, the hint, the non-secret fields, or the Bots, and an edit that names no change is refused. The entry's name never changes.
 
+`neha vault edit --clear-field <key>` clears an optional non-secret field, and the option repeats. The edit refuses a required, unknown, or secret field, and combines `--clear-field` with `--field` for other keys.
+
 `neha vault replace <entry>` replaces one or more secret values. A structured entry names only the secret fields the User changed, and a single-value entry reads `NEHA_VAULT_VALUE`, `--secret-file value=<path>`, or a hidden prompt. Replacing a value repairs an entry marked `needs attention`.
+
+`neha vault replace --clear-secret <key>` clears an optional secret field, and the option repeats. The command refuses a required, unknown, or non-secret field, and the Space refuses clearing the entry's last secret. It combines `--clear-secret` with `--secret-file` for other fields.
 
 An entry whose value cannot be read is marked `needs attention`; its other fields still print. A structured entry prints its template and its non-secret values as a summary, and no command prints a secret value.
 
 A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and with `never used` otherwise. The browser's [Vault](../client/product.md#vault) lists the same entries.
+
+The Bots column prints `bots all`, `bots <ids>`, or `bots none`, so a paused entry reads `bots none`.
 
 ## Approvals
 
@@ -749,7 +779,7 @@ A record written before the current policy can still name the first use of a Scr
 
 `neha rule list`, `neha rule add`, and `neha rule remove` manage lasting Approval rules. An Approval rule names a built-in Computer tool (`shell`, `read_file`, `write_file`, or `list_files`), a Skill's script, or an MCP server's tool. One that names a Record operation, such as a memory tool or `plan`, or an unknown tool is refused.
 
-A Space management tool MAY be named. An Allow rule about deletion or a Group grant is refused.
+A Space management tool MAY be named. An Allow rule about deleting a Bot or Board, changing a Group or Board Grant, changing a Bot's instructions, Model, or thinking level, or adding or removing another User is refused.
 
 An Approval rule naming a tool outside the loop MUST be offered by an MCP server enabled for the Bot and reachable by the Acting User (the named server, when the Approval rule names one). A name no such server lists is refused as unknown, so a misspelling is never recorded.
 
@@ -767,7 +797,7 @@ At a terminal, `neha chat send` shows a waiting Approval with the cautions the S
 
 An ambiguous form gives the reason `a form no rule can judge`, not an Approval rule the User set. When the Action cannot make a lasting Approval rule, the Card shows no Always allow and no scope.
 
-It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal it prints the run and approval ids and exits, for `neha approval allow` to answer. A Group Approval offers no Always allow.
+It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal it prints the run and approval ids and exits, for `neha approval allow` to answer. A Group or Board Approval offers no Always allow.
 
 ## Questions
 
@@ -775,16 +805,16 @@ It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal i
 
 | Command | What it does |
 | --- | --- |
-| `neha question list [--chat <id> \| --group <id>]` | Lists the Questions that wait for the signed-in User |
+| `neha question list [--chat <id> \| --group <id> \| --board <id>]` | Lists the Questions that wait for the signed-in User |
 | `neha question show <id>` | Prints one readable Question and its state |
 | `neha question answer <id> [--option <n>] [text]` | Answers one Question |
 | `neha question skip <id>` | Skips one Question without writing an answer Message |
 
-`neha question list` reads every Chat and Group the User can read. `--chat` and `--group` narrow it to one Chat or Group and MUST NOT appear together. Each row identifies the Question and its Run.
+`neha question list` reads every Chat, Group, and Board the User can read. `--chat`, `--group`, and `--board` narrow it to one container and MUST NOT appear together. Each row identifies the Question and its Run.
 
 It names the Bot and shows the Question text with numbered options. A row with an expiry also shows the remaining minutes.
 
-`neha question show <id>` prints the Question and its supporting text. It lists the options and identifies the Chat or Group and Run. It also names the Bot.
+`neha question show <id>` prints the Question and its supporting text. It lists the options and identifies the Chat, Group, or Board and Run. It also names the Bot.
 
 The step and call index follow. An answered Question also prints its answer Message and text.
 
@@ -798,7 +828,7 @@ The step and call index follow. An answered Question also prints its answer Mess
 
 `neha question answer <id>` MUST name `--option` or `text`. Option numbers start at one and follow the order `question list` and `question show` print. An option without text sends the option's text; text with an option follows it on a new line, as the browser Card does.
 
-At a terminal, `neha chat send` prints a waiting Question and says that a new `neha chat send` in the same Chat or Group answers it. It also prints the `neha question skip` command. Without a terminal, it prints the Run and Question ids and exits while the Run waits.
+At a terminal, `neha chat send` prints a waiting Question and says that a new `neha chat send` in the same Chat, Group, or Board Thread answers it. It also prints the `neha question skip` command. Without a terminal, it prints the Run and Question ids and exits while the Run waits.
 
 ## Attention
 
@@ -822,6 +852,31 @@ A Credential request and a takeover request stay private to the acting User even
 A lost Conversation or Bot access removes the item. A lost `Post` role removes an ordinary Group Approval or Question; a Space management Approval keeps the acting-User-or-owner rule.
 
 The list is live: answering, skipping, an expiry, or a Run ending removes the item from the next read, and no command records attention state.
+
+## Chat channels
+
+[Chat channel](../channel/product.md) owns what a bound WeChat account does in a Chat. The CLI connects, inspects, retargets, and disconnects the signed-in User's connection.
+
+| Command | What it does |
+| --- | --- |
+| `neha channel list` | Prints each channel kind, whether the caller is connected, its state, sync mode, target Bot, and whether the proactive window is open |
+| `neha channel connect wechat [--bot <bot>]` | Starts a QR login and waits for the scan; `--bot` names the target |
+| `neha channel status [wechat]` | Prints one connection's state, target Bot, external account, and last error |
+| `neha channel target wechat <bot>` | Sets the target Bot without a new scan |
+| `neha channel set wechat --sync smart\|wechat-only` | Sets the sync mode, where `smart` is the default |
+| `neha channel disconnect wechat` | Removes the connection and its sealed token after confirmation |
+
+A `<bot>` reads a Bot name first, then an id the caller MAY use, and `--bot` accepts the same value.
+
+`neha channel connect wechat` is refused before WeChat 8.0.70. It prints the QR code and the `qrcode_content` as text, then waits until the scan confirms, the code expires, or five minutes pass.
+
+The command prints the connection's state and target when it confirms. A refused scan or an expired code exits non-zero and changes no connection.
+
+`neha channel status wechat` reads `GET /api/channels`; without a kind it prints every connection of the selected Space.
+
+`neha channel list` prints `enabled: off` when the Operator turned the channel off. Every other `neha channel` command then refuses because the channel is unavailable.
+
+A disconnect needs the connected kind and confirmation. `neha channel disconnect wechat` removes the connection, its token, and its record of which Runs came from WeChat.
 
 ## Automations
 
@@ -912,11 +967,11 @@ For a single Space, the command MUST write the source identity to `state/postgre
 
 After replay, the command MUST rebuild `space_next_wakeups` from the projected Automations, queued Automation Runs, and pending expiries. A Space with no due work MUST have no row.
 
-The target MUST be Space 40/min40 or expanded Space 39/min39 with the schema 37, schema 38, and schema 40 objects. The Host dimension MUST be fresh Host 12/min12, expanded Host 11/min11 with the Host schema 12 objects, or expanded Host 10/min10 with both the Host schema 11 and 12 objects. Any other matrix MUST be refused before row migration.
+The target MUST be Space 40/min40 or expanded Space 39/min39 with the schema 37, schema 38, and schema 40 objects. The Host dimension MUST be fresh Host 13/min13, expanded Host 12/min12 with the Host schema 13 objects, or expanded Host 11/min11 with both the Host schema 12 and 13 objects. Any other matrix MUST be refused before row migration.
 
 If the source Host contains any confirmed Authenticator, the target Host MUST
-be fresh 12/12. Dry-run, migration, and resume MUST refuse an expanded Host
-10/10 or 11/11 target before any target write, so an older Host binary cannot
+be fresh 13/13. Dry-run, migration, and resume MUST refuse an expanded Host
+11/11 or 12/12 target before any target write, so an older Host binary cannot
 serve the copied seed with password-only sign-in.
 
 The command MUST preserve the accepted Host physical version and minimum reader. Each Space's `meta.min_reader_version` MUST match the target Space matrix.
@@ -990,3 +1045,5 @@ A single-Space Hosted Deployment sets the same rate and pause with `neha operato
 - `neha run show --raw` reads internal Actions. It does not yet print Record operations, Steers, Compactions, or the raw Event sequence.
 - `neha vault set` saves no one-off entry; `neha vault submit --ephemeral` saves one in answer to a request.
 - `neha vault list` filters by no template, Bot, or readable state.
+- Standalone Board CLI commands (`board grant`, `board archive`, `board restore`, `board canvas --doc`, `board outputs`, solo or shared `board create`, and `task create <board>`) are not yet implemented. The CLI currently attaches Boards to Groups with `neha group board set`.
+- Board flags on other commands (`page share --board`, `bot memory add --board`, and `--board` on `run list`, `subagent list`, `thread list|open`, `search`, and `question list`) are not yet implemented.

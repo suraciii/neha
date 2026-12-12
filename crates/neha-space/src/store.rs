@@ -15,9 +15,7 @@ use neha::id::Id;
 use neha::record::{Event, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
-use thiserror::Error;
 
-use crate::billing::{RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow};
 use crate::commit::CommitPlan;
 use crate::home::Home;
 #[cfg(feature = "postgres")]
@@ -25,15 +23,23 @@ use crate::ownership::OwnershipGuard;
 #[cfg(feature = "postgres")]
 use crate::postgres::lease::SpaceLease;
 use crate::projection::ProjectionMetadata;
-use crate::schema::SchemaError;
 use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
+use rows::{
+    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
+};
 
+mod append;
 pub(crate) mod append_rules;
+pub(crate) mod aux;
+pub(crate) mod billing;
+pub(crate) mod channel;
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
 pub(crate) mod preload;
 pub(crate) mod projected;
+mod projection_metadata;
 pub(crate) mod read;
+mod reads;
 pub(crate) mod rows;
 pub(crate) mod sqlite;
 
@@ -43,11 +49,8 @@ pub use read::FileSearchMatch;
 pub use read::PageLibraryRows;
 pub use read::ThreadSnapshot;
 
-/// A projection of the record, rebuilt by replaying events in order.
-pub trait Projection: Send {
-    /// Applies one event, or reports why it does not fit.
-    fn apply(&mut self, event: &Event) -> Result<(), String>;
-}
+pub use crate::state::Projection;
+pub use crate::store_error::StoreError;
 
 /// A request to append the events of one command.
 #[derive(Clone, Debug)]
@@ -410,6 +413,53 @@ pub struct StoredPushSubscription {
     pub auth: String,
     /// When the device was first registered, in Unix microseconds.
     pub created_at: i64,
+}
+
+/// One external chat channel connection as the database stores it.
+///
+/// This is auxiliary state: the connection is not a Record event, and replay
+/// never recreates it. The bot token is not here; it lives in `space_secrets`
+/// under a name derived from this row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredChannelConnection {
+    /// The connection identifier.
+    pub id: Id,
+    /// The User who owns the connection.
+    pub user_id: Id,
+    /// The channel kind, such as `weixin`.
+    pub channel_kind: String,
+    /// The Bot the connection posts to, when one is chosen.
+    pub target_bot_id: Option<Id>,
+    /// The external account's bot identity.
+    pub external_bot_id: String,
+    /// The one external user allowed to write through the connection.
+    pub external_user_id: String,
+    /// The external API base the login returned.
+    pub base_url: String,
+    /// The long-poll cursor.
+    pub sync_cursor: String,
+    /// The last inbound conversation context token.
+    pub last_context_token: String,
+    /// When the external user last wrote, in Unix microseconds.
+    pub last_inbound_at: Option<i64>,
+    /// `smart` or `wechat_only`.
+    pub sync_mode: String,
+    /// `active`, `paused`, `reauth_required`, or `disabled`.
+    pub status: String,
+    /// Incremented by each login or rebind so a poller reloads its token.
+    pub token_generation: i64,
+    /// When a paused connection may resume, in Unix microseconds.
+    pub paused_until: Option<i64>,
+    /// The last failure, as a bounded diagnostic.
+    pub last_error: Option<String>,
+    /// The Pod that currently long-polls this connection.
+    pub poller_pod_id: Option<String>,
+    /// The Pod lease expiry, in Unix microseconds.
+    pub poller_lease_until: Option<i64>,
+    /// When the connection was created, in Unix microseconds.
+    pub created_at: i64,
+    /// When the row last changed, in Unix microseconds.
+    pub updated_at: i64,
 }
 
 /// One sealed auxiliary secret as the database stores it.
@@ -787,10 +837,173 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         name: String,
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>>;
-    #[cfg(any(test, feature = "test-support"))]
     fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>>;
     #[cfg(any(test, feature = "test-support"))]
     fn delete_secrets(&self, prefix: String) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Returns every external channel connection of this Space.
+    fn channel_connections(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelConnection>, StoreError>>;
+    /// Returns one external channel connection.
+    #[allow(dead_code)]
+    // Read by the Store contract tests; runtime paths patch single fields.
+    fn channel_connection(
+        &self,
+        id: Id,
+    ) -> BoxFuture<'_, Result<Option<StoredChannelConnection>, StoreError>>;
+    /// Inserts or replaces one external channel connection.
+    // Used by the Store contract tests; runtime paths use the atomic forms.
+    #[allow(dead_code)]
+    fn save_channel_connection(
+        &self,
+        connection: StoredChannelConnection,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes one external channel connection.
+    // Used by the Store contract tests; runtime paths use the atomic forms.
+    #[allow(dead_code)]
+    fn delete_channel_connection(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Claims the poller lease for one connection.
+    ///
+    /// The PostgreSQL adapter decides expiry with the database clock; a
+    /// single-process SQLite Space claims its own rows.
+    fn claim_channel_connection<'a>(
+        &'a self,
+        id: Id,
+        pod_id: &'a str,
+        lease_us: i64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>>;
+    /// Writes one connection's poll cursor only while its token generation is current.
+    fn update_channel_cursor(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: String,
+        cursor: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Resumes one connection only when its pause has expired.
+    fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Writes one connection's status only while its token generation is current.
+    fn update_channel_status(
+        &self,
+        id: Id,
+        generation: i64,
+        status: String,
+        last_error: Option<String>,
+        paused_until: Option<i64>,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Changes one connection's target without touching poll state.
+    fn update_channel_target(
+        &self,
+        id: Id,
+        target: Option<Id>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Changes one connection's sync mode without touching poll state.
+    fn update_channel_sync_mode(
+        &self,
+        id: Id,
+        mode: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Records one inbound message's reply context without touching the cursor.
+    fn record_channel_inbound(
+        &self,
+        id: Id,
+        context_token: String,
+        last_inbound_at: i64,
+        updated_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Reports whether one external message was already routed.
+    fn channel_inbound_seen(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Stores one connection and its sealed token in one transaction.
+    fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes one connection, its origins, markers, and sealed token together.
+    fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Disables one connection and removes its token and associated rows together.
+    fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
+    /// Returns the persisted short tag of one Approval.
+    fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>>;
+    /// Persists one Approval's final short tag; an existing row wins.
+    fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Resolves one persisted short tag to its Approval.
+    fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> BoxFuture<'_, Result<Option<Id>, StoreError>>;
+
+    /// Claims one external message for delivery; false means it was claimed.
+    fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Records that one external message was routed.
+    fn mark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        action: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Forgets one routed-message receipt so a failed delivery retries.
+    fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes the routed-message records of one connection.
+    fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Returns the connection that started one Run, when a channel did.
+    fn channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>>;
+    /// Records the connection that started one Run, idempotently.
+    fn record_channel_run_origin(
+        &self,
+        run: Id,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes every Run origin of one connection.
+    fn delete_channel_run_origins(&self, connection: Id) -> BoxFuture<'_, Result<u64, StoreError>>;
+    /// Disables every connection of one User and returns their identifiers.
+    fn disable_channel_connections_for_user(
+        &self,
+        user: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>>;
+
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>>;
     fn save_push_subscriptions(
         &self,
@@ -901,16 +1114,16 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn record_compute_usage(
         &self,
-        row: crate::billing::ComputeUsageRecordRow,
+        row: ComputeUsageRecordRow,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     fn compute_usage_records(
         &self,
         since: Option<i64>,
         owner: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>>;
+    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>>;
     fn unsynced_compute_usage(
         &self,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>>;
+    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>>;
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn claim_command(
         &self,
@@ -1776,7 +1989,6 @@ impl Store {
     }
 
     /// Removes one auxiliary secret.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secret(&self, name: String) -> Result<(), StoreError> {
         self.backend.delete_secret(name).await
     }
@@ -1785,6 +1997,275 @@ impl Store {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secrets(&self, prefix: String) -> Result<(), StoreError> {
         self.backend.delete_secrets(prefix).await
+    }
+
+    /// Returns every external channel connection of this Space.
+    pub(crate) async fn channel_connections(
+        &self,
+    ) -> Result<Vec<StoredChannelConnection>, StoreError> {
+        self.backend.channel_connections().await
+    }
+
+    /// Returns one external channel connection.
+    #[allow(dead_code)]
+    // Read by the Store contract tests; runtime paths patch single fields.
+    pub(crate) async fn channel_connection(
+        &self,
+        id: Id,
+    ) -> Result<Option<StoredChannelConnection>, StoreError> {
+        self.backend.channel_connection(id).await
+    }
+
+    /// Inserts or replaces one external channel connection.
+    // Used by the Store contract tests; runtime paths use the atomic forms.
+    #[allow(dead_code)]
+    pub(crate) async fn save_channel_connection(
+        &self,
+        connection: StoredChannelConnection,
+    ) -> Result<(), StoreError> {
+        self.backend.save_channel_connection(connection).await
+    }
+
+    /// Removes one external channel connection.
+    // Used by the Store contract tests; runtime paths use the atomic forms.
+    #[allow(dead_code)]
+    pub(crate) async fn delete_channel_connection(&self, id: Id) -> Result<(), StoreError> {
+        self.backend.delete_channel_connection(id).await
+    }
+
+    /// Claims the poller lease for one connection.
+    pub(crate) async fn claim_channel_connection(
+        &self,
+        id: Id,
+        pod_id: &str,
+        lease_us: i64,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .claim_channel_connection(id, pod_id, lease_us)
+            .await
+    }
+
+    /// Writes one connection's poll cursor only while its token generation is current.
+    pub(crate) async fn update_channel_cursor(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: String,
+        cursor: String,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .update_channel_cursor(id, generation, pod_id, cursor)
+            .await
+    }
+
+    /// Resumes one connection only when its pause has expired.
+    pub(crate) async fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .resume_channel_inbound(id, generation, now)
+            .await
+    }
+
+    /// Writes one connection's status only while its token generation is current.
+    pub(crate) async fn update_channel_status(
+        &self,
+        id: Id,
+        generation: i64,
+        status: String,
+        last_error: Option<String>,
+        paused_until: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .update_channel_status(id, generation, status, last_error, paused_until)
+            .await
+    }
+
+    /// Changes one connection's target without touching poll state.
+    pub(crate) async fn update_channel_target(
+        &self,
+        id: Id,
+        target: Option<Id>,
+    ) -> Result<(), StoreError> {
+        self.backend.update_channel_target(id, target).await
+    }
+
+    /// Changes one connection's sync mode without touching poll state.
+    pub(crate) async fn update_channel_sync_mode(
+        &self,
+        id: Id,
+        mode: String,
+    ) -> Result<(), StoreError> {
+        self.backend.update_channel_sync_mode(id, mode).await
+    }
+
+    /// Records one inbound message's reply context without touching the cursor.
+    pub(crate) async fn record_channel_inbound(
+        &self,
+        id: Id,
+        context_token: String,
+        last_inbound_at: i64,
+        updated_at: i64,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .record_channel_inbound(id, context_token, last_inbound_at, updated_at)
+            .await
+    }
+
+    /// Reports whether one external message was already routed.
+    pub(crate) async fn channel_inbound_seen(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .channel_inbound_seen(connection, message_id)
+            .await
+    }
+
+    /// Stores one connection and its sealed token in one transaction.
+    pub(crate) async fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .save_channel_connection_with_secret(row, secret_name, sealed)
+            .await
+    }
+
+    /// Removes one connection, its origins, markers, and sealed token together.
+    pub(crate) async fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .delete_channel_connection_with_secret(id, secret_name)
+            .await
+    }
+
+    /// Disables one connection and removes its token and associated rows together.
+    pub(crate) async fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .disable_channel_connection_with_secret(id, secret_name)
+            .await
+    }
+
+    /// Returns the persisted short tag of one Approval.
+    pub(crate) async fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> Result<Option<String>, StoreError> {
+        self.backend
+            .channel_approval_tag(connection, approval)
+            .await
+    }
+
+    /// Persists one Approval's final short tag; an existing row wins.
+    pub(crate) async fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .record_channel_approval_tag(connection, approval, tag, created_at)
+            .await
+    }
+
+    /// Resolves one persisted short tag to its Approval.
+    pub(crate) async fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> Result<Option<Id>, StoreError> {
+        self.backend.channel_approval_for_tag(connection, tag).await
+    }
+
+    /// Claims one external message for delivery; false means it was claimed.
+    pub(crate) async fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .begin_channel_inbound(connection, message_id, created_at)
+            .await
+    }
+
+    /// Records that one external message was routed.
+    pub(crate) async fn mark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        action: String,
+        created_at: i64,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .mark_channel_inbound(connection, message_id, action, created_at)
+            .await
+    }
+
+    /// Forgets one routed-message receipt so a failed delivery retries.
+    pub(crate) async fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .unmark_channel_inbound(connection, message_id)
+            .await
+    }
+
+    /// Removes the routed-message records of one connection.
+    pub(crate) async fn delete_channel_inbound(&self, connection: Id) -> Result<(), StoreError> {
+        self.backend.delete_channel_inbound(connection).await
+    }
+
+    /// Returns the connection that started one Run, when a channel did.
+    pub(crate) async fn channel_run_origin(&self, run: Id) -> Result<Option<Id>, StoreError> {
+        self.backend.channel_run_origin(run).await
+    }
+
+    /// Records the connection that started one Run, idempotently.
+    pub(crate) async fn record_channel_run_origin(
+        &self,
+        run: Id,
+        connection: Id,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .record_channel_run_origin(run, connection)
+            .await
+    }
+
+    /// Removes every Run origin of one connection.
+    pub(crate) async fn delete_channel_run_origins(
+        &self,
+        connection: Id,
+    ) -> Result<u64, StoreError> {
+        self.backend.delete_channel_run_origins(connection).await
+    }
+
+    /// Disables every connection of one User and returns their identifiers.
+    pub(crate) async fn disable_channel_connections_for_user(
+        &self,
+        user: Id,
+    ) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .disable_channel_connections_for_user(user)
+            .await
     }
 
     /// Returns every stored Web Push subscription.
@@ -2029,10 +2510,7 @@ impl Store {
     }
 
     /// Records one immutable Hosted Compute ledger row.
-    pub async fn record_compute_usage(
-        &self,
-        row: crate::billing::ComputeUsageRecordRow,
-    ) -> Result<(), StoreError> {
+    pub async fn record_compute_usage(&self, row: ComputeUsageRecordRow) -> Result<(), StoreError> {
         self.backend.record_compute_usage(row).await
     }
 
@@ -2041,14 +2519,12 @@ impl Store {
         &self,
         since: Option<i64>,
         owner: Option<Id>,
-    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+    ) -> Result<Vec<ComputeUsageRecordRow>, StoreError> {
         self.backend.compute_usage_records(since, owner).await
     }
 
     /// Lists Hosted Compute ledger rows whose Control Plane debit has not yet confirmed.
-    pub async fn unsynced_compute_usage(
-        &self,
-    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+    pub async fn unsynced_compute_usage(&self) -> Result<Vec<ComputeUsageRecordRow>, StoreError> {
         self.backend.unsynced_compute_usage().await
     }
 
@@ -2084,131 +2560,6 @@ impl Store {
     #[allow(dead_code)]
     pub(crate) fn enforce_projection_marker_guard_for_test(&self) {
         self.backend.enforce_projection_marker_guard_for_test();
-    }
-}
-
-/// Decodes one `compute_usage_records` row for a backend whose integer width
-/// and synced-flag type differ.
-macro_rules! impl_compute_usage_row_decoder {
-    ($name:ident, $row:ty, $flag:ty, $int:ty) => {
-        pub(crate) fn $name(
-            row: &$row,
-        ) -> Result<crate::billing::ComputeUsageRecordRow, StoreError> {
-            use sqlx::Row as _;
-            let unsigned = |value: $int, what: &'static str| {
-                u64::try_from(value)
-                    .map_err(|_| StoreError::Corrupt(format!("compute usage {what} is negative")))
-            };
-            Ok(crate::billing::ComputeUsageRecordRow {
-                id: row
-                    .try_get::<String, _>("id")?
-                    .parse()
-                    .map_err(|_| StoreError::Corrupt("compute usage id".to_owned()))?,
-                idempotency_key: row.try_get("idempotency_key")?,
-                created_at: row.try_get("created_at")?,
-                month_key: row.try_get("month_key")?,
-                day_key: row.try_get("day_key")?,
-                owner_user_id: row
-                    .try_get::<String, _>("owner_user_id")?
-                    .parse()
-                    .map_err(|_| StoreError::Corrupt("compute usage owner_user_id".to_owned()))?,
-                computer_id: row
-                    .try_get::<String, _>("computer_id")?
-                    .parse()
-                    .map_err(|_| StoreError::Corrupt("compute usage computer_id".to_owned()))?,
-                computer_name: row.try_get("computer_name")?,
-                is_default: row.try_get::<$flag, _>("is_default")? != 0,
-                session_id: row.try_get("session_id")?,
-                slice_index: unsigned(row.try_get("slice_index")?, "slice index")?,
-                duration_seconds: unsigned(row.try_get("duration_seconds")?, "duration")?,
-                billing_scope: {
-                    let scope: String = row.try_get("billing_scope")?;
-                    crate::billing::ComputeBillingScope::parse(&scope).ok_or_else(|| {
-                        StoreError::Corrupt("compute usage billing_scope".to_owned())
-                    })?
-                },
-                rate_micro_usd_per_hour: unsigned(row.try_get("rate_micro_usd_per_hour")?, "rate")?,
-                cost_micro_usd: unsigned(row.try_get("cost_micro_usd")?, "cost")?,
-                deployment_synced: row.try_get::<$flag, _>("deployment_synced")? != 0,
-            })
-        }
-    };
-}
-
-impl_compute_usage_row_decoder!(
-    decode_sqlite_compute_usage_row,
-    sqlx::sqlite::SqliteRow,
-    i64,
-    i64
-);
-#[cfg(feature = "postgres")]
-impl_compute_usage_row_decoder!(
-    decode_postgres_compute_usage_row,
-    sqlx::postgres::PgRow,
-    i32,
-    i64
-);
-
-/// The record cannot be read or written.
-#[derive(Debug, Error)]
-pub enum StoreError {
-    /// SQLite failed.
-    #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
-    /// The home could not be used.
-    #[error("home error: {0}")]
-    Home(#[from] crate::home::HomeError),
-    /// A command identifier was reused with different parameters.
-    #[error("command {0} was reused with different parameters")]
-    IdempotencyConflict(Id),
-    /// The record holds an authority event this version does not know.
-    #[error("this version must understand the recorded event kind {kind}")]
-    UpgradeRequired {
-        /// The unknown kind.
-        kind: String,
-    },
-    /// A stored value does not decode.
-    #[error("record is corrupt: {0}")]
-    Corrupt(String),
-    /// The writer task is gone.
-    #[error("record writer is gone")]
-    WriterGone,
-    /// Another process owns this PostgreSQL Space.
-    #[error("another process owns this Space")]
-    AlreadyOwned,
-    /// A command wrote no events.
-    #[error("a command must write at least one event")]
-    EmptyCommand,
-    /// A command was not claimed before its result was settled.
-    #[error("command {0} was not claimed")]
-    UnclaimedCommand(Id),
-    /// An event does not fit its kind's schema.
-    #[error("invalid event: {0}")]
-    InvalidEvent(String),
-    /// The commit plan refused the batch before anything was written.
-    #[error("the event batch was refused before commit: {0}")]
-    ProjectionRejected(String),
-    /// The committed batch could not be applied to the live projection.
-    #[error("the committed event batch could not be applied: {0}")]
-    FatalProjection(String),
-    /// COMMIT failed and the database outcome is unknown.
-    #[error("the commit outcome is unknown: {0}")]
-    CommitUnknown(String),
-    /// The Space no longer accepts appends.
-    #[error("this Space is closed")]
-    Closed,
-    /// The database schema cannot be created or is newer than this build.
-    #[error("schema error: {0}")]
-    Schema(#[from] SchemaError),
-}
-
-impl StoreError {
-    /// Whether callers must not compensate external effects for this failure.
-    pub(crate) const fn is_fatal(&self) -> bool {
-        matches!(
-            self,
-            Self::FatalProjection(_) | Self::CommitUnknown(_) | Self::Closed
-        )
     }
 }
 

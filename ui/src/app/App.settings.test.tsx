@@ -232,6 +232,7 @@ describe("the Settings dialog", () => {
       ["Preferences", "preferences"],
       ["Usage", "usage"],
       ["Notifications", "notifications"],
+      ["Channels", "channels"],
       ["Vault", "vault"],
       ["Personal Computers", "computers"],
       ["Account", "account"],
@@ -270,6 +271,7 @@ describe("the Settings dialog", () => {
           "Preferences",
           "Usage",
           "Notifications",
+          "Channels",
           "Vault",
           "Personal Computers",
           "Account",
@@ -333,7 +335,7 @@ describe("the Settings dialog", () => {
     const spaceGroup = groups.find(
       (group) => group.querySelector(".settings__group-title")?.textContent === "Space",
     );
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(
       Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
@@ -578,7 +580,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(11);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(12);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
     const inventoryReads = () =>
@@ -595,7 +597,7 @@ describe("the Settings dialog", () => {
 
     await waitFor(() => expect(panelText(view, "Preferences")).toBeTruthy());
     expect(settingsSection(view, "Preferences").getAttribute("aria-current")).toBe("page");
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
     expect(view.container.querySelector(".admin-computers")).toBeNull();
     expect(inventoryReads()).toBe(before);

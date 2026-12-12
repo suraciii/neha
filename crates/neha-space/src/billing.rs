@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use neha::id::Id;
 use neha::record::RunOrigin;
@@ -28,160 +28,15 @@ use neha::usage::{
 use crate::seam::{DelegatedModels, HostedComputePricing};
 use crate::state::State;
 use crate::store::Store;
+use crate::workers::WorkerRuntime;
 
 /// Boxed `Send` future used by the async usage meter seam.
 pub type BoxMeterFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// One persisted row of the immutable Space `usage_records` ledger.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsageRecordRow {
-    /// Row identifier.
-    pub id: Id,
-    /// Deterministic idempotency key (`{run}:{step}:{kind}:{seq}`).
-    pub idempotency_key: String,
-    /// UTC timestamp in microseconds since the Unix epoch.
-    pub created_at: i64,
-    /// UTC calendar month key (`YYYY-MM`).
-    pub month_key: String,
-    /// UTC calendar day key (`YYYY-MM-DD`).
-    pub day_key: String,
-    /// Acting User attributed for this Model call.
-    pub acting_user_id: Id,
-    /// Bot that made the call, if any.
-    pub bot_id: Option<Id>,
-    /// Snapshot of the Bot's name at call time.
-    pub bot_name: Option<String>,
-    /// Run identifier, if any.
-    pub run_id: Option<Id>,
-    /// Call kind (`chat`, `group`, `automation`, `board_task`, `subagent`, `compaction`).
-    pub call_kind: UsageCallKind,
-    /// Provider ownership scope (`personal`, `space`, `deployment`).
-    pub provider_scope: ProviderScope,
-    /// Provider identifier.
-    pub provider_id: Id,
-    /// Snapshot of the Provider's label at call time.
-    pub provider_name: String,
-    /// Snapshot of the Model's API name at call time.
-    pub model_name: String,
-    /// Normalized token usage.
-    pub usage: Usage,
-    /// Authoritative or estimated cost in integer micro-USD.
-    pub cost_micro_usd: u64,
-    /// Estimated prompt cache savings in integer micro-USD.
-    pub cache_savings_micro_usd: u64,
-    /// How `cost_micro_usd` was determined.
-    pub pricing_status: PricingStatus,
-    /// Whether a Deployment call's Control Plane debit has been confirmed.
-    pub deployment_synced: bool,
-}
-
-/// Which credit pool one Hosted Compute ledger row was charged to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ComputeBillingScope {
-    /// Charged to the Deployment's Space credit through the Control Plane.
-    Deployment,
-    /// Recorded by a deployment with no credit balance (Local or single-Space).
-    Space,
-}
-
-impl ComputeBillingScope {
-    /// Stable lowercase database name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Deployment => "deployment",
-            Self::Space => "space",
-        }
-    }
-
-    /// Parses a stored billing-scope string.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "deployment" => Some(Self::Deployment),
-            "space" => Some(Self::Space),
-            _ => None,
-        }
-    }
-}
-
-/// One persisted row of the immutable Space `compute_usage_records` ledger.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ComputeUsageRecordRow {
-    /// Row identifier.
-    pub id: Id,
-    /// Deterministic idempotency key (`compute:{space}:{session}:{slice}`).
-    pub idempotency_key: String,
-    /// UTC timestamp in microseconds since the Unix epoch.
-    pub created_at: i64,
-    /// UTC calendar month key (`YYYY-MM`).
-    pub month_key: String,
-    /// UTC calendar day key (`YYYY-MM-DD`).
-    pub day_key: String,
-    /// Owner of the Hosted Computer the session billed to.
-    pub owner_user_id: Id,
-    /// Hosted Computer identifier.
-    pub computer_id: Id,
-    /// Snapshot of the Computer's name at billing time.
-    pub computer_name: String,
-    /// Whether the Computer was its owner's Default Computer.
-    pub is_default: bool,
-    /// One live Worker control-channel session.
-    pub session_id: String,
-    /// Zero-based slice index inside the session.
-    pub slice_index: u64,
-    /// Billed seconds in this slice.
-    pub duration_seconds: u64,
-    /// Credit pool this row was charged to.
-    pub billing_scope: ComputeBillingScope,
-    /// Hourly rate the slice was billed at in micro-USD.
-    pub rate_micro_usd_per_hour: u64,
-    /// Authoritative charge in micro-USD.
-    pub cost_micro_usd: u64,
-    /// Whether the Control Plane debit for a Deployment row is confirmed.
-    pub deployment_synced: bool,
-}
-
-/// Stored Space-level monthly quota policy and optional Deployment default Model.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StoredQuotaPolicy {
-    /// Default monthly Member limit on Space-provided Models (`None` = unlimited).
-    pub default_monthly_limit_micro_usd: Option<u64>,
-    /// Explicit Deployment hosted Model chosen as the Space default, if any.
-    pub default_deployment_model: Option<Id>,
-    /// Last update timestamp in microseconds.
-    pub updated_at: i64,
-    /// Account that last updated the policy.
-    pub updated_by: Option<Id>,
-}
-
-/// Stored per-Member monthly quota override.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredMemberQuota {
-    /// Target Space Member.
-    pub user_id: Id,
-    /// Override mode (`unlimited` or `custom`).
-    pub mode: MemberQuotaMode,
-    /// Explicit monthly cap when `mode == MemberQuotaMode::Custom`.
-    pub monthly_limit_micro_usd: Option<u64>,
-    /// Last update timestamp in microseconds.
-    pub updated_at: i64,
-    /// Account that last updated the override.
-    pub updated_by: Id,
-}
-
-/// Aggregated ledger cost summary for one Run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RunCostTotals {
-    /// Sum of recorded call costs in micro-USD.
-    pub cost_micro_usd: u64,
-    /// Sum of recorded cache savings in micro-USD.
-    pub cache_savings_micro_usd: u64,
-    /// Number of unpriced calls in the Run.
-    pub unpriced_calls: u64,
-    /// Provider scope of the Run's calls, when recorded.
-    pub provider_scope: Option<ProviderScope>,
-}
+pub use crate::store::rows::{
+    ComputeBillingScope, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota,
+    StoredQuotaPolicy, UsageRecordRow,
+};
 
 /// Generic user-facing message for upstream Deployment Model failures.
 pub const DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE: &str = "the Deployment's hosted Model service is temporarily unavailable; ask your Deployment Operator to check upstream status";
@@ -789,6 +644,9 @@ pub struct QuotaCheckContext<'a> {
     pub space_id: Option<Id>,
     /// Per-Space in-flight reservation tracker, when enforced.
     pub reservations: Option<&'a Arc<QuotaReservations>>,
+    /// Direct handle to this Space's Worker manager, woken when replaying
+    /// deferred Deployment debits may exhaust credit for running Computers.
+    pub worker_runtime: Option<&'a WorkerRuntime>,
     /// Ownership scope of the target Model.
     pub scope: ProviderScope,
     /// API name of the target Model, surfaced in unpriced-model refusals.
@@ -843,7 +701,13 @@ async fn evaluate_quota(
                 QuotaRefusal::StoreUnavailable
             })?;
         if pending || has_space_unsynced(space_id) {
-            reconcile_all_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
+            reconcile_all_unsynced_deployment_usage(
+                ctx.store,
+                delegated,
+                space_id,
+                ctx.worker_runtime,
+            )
+            .await;
         }
         let unsynced = ctx
             .store
@@ -983,6 +847,9 @@ pub struct ComputeCheckContext<'a> {
     /// same `host_deployment_config` as a delegated deployment but has no credit
     /// balance seam.
     pub pricing: Option<&'a dyn HostedComputePricing>,
+    /// Direct handle to this Space's Worker manager, woken when replaying
+    /// deferred Deployment debits may exhaust credit for running Computers.
+    pub worker_runtime: Option<&'a WorkerRuntime>,
 }
 
 /// Checks whether a worker-backed Hosted Computer may wake or keep running.
@@ -1129,7 +996,8 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
             ComputeRefusal::StoreUnavailable
         })?;
     if pending || has_space_unsynced(space_id) {
-        reconcile_all_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
+        reconcile_all_unsynced_deployment_usage(ctx.store, delegated, space_id, ctx.worker_runtime)
+            .await;
     }
     let unsynced = ctx
         .store
@@ -1842,6 +1710,7 @@ pub struct RunUsageMeter {
     delegated_models: Option<Arc<dyn DelegatedModels>>,
     space_id: Option<Id>,
     reservations: Option<Arc<QuotaReservations>>,
+    worker_runtime: Option<Weak<WorkerRuntime>>,
     acting_user_id: Id,
     bot_id: Id,
     bot_name: String,
@@ -1883,6 +1752,7 @@ impl RunUsageMeter {
             delegated_models,
             space_id,
             reservations: None,
+            worker_runtime: None,
             acting_user_id,
             bot_id,
             bot_name,
@@ -1905,6 +1775,18 @@ impl RunUsageMeter {
         self
     }
 
+    /// Attaches this Space's Worker manager so Model debits wake running
+    /// Hosted Computers directly without a global registry.
+    #[must_use]
+    pub fn with_worker_runtime(mut self, worker_runtime: Weak<WorkerRuntime>) -> Self {
+        self.worker_runtime = Some(worker_runtime);
+        self
+    }
+
+    fn worker_runtime(&self) -> Option<Arc<WorkerRuntime>> {
+        self.worker_runtime.as_ref().and_then(Weak::upgrade)
+    }
+
     /// Clones this meter for one Auto review call, priced as the reviewer
     /// Model and Provider rather than the Run's own.
     #[must_use]
@@ -1923,6 +1805,7 @@ impl RunUsageMeter {
             delegated_models: self.delegated_models.clone(),
             space_id: self.space_id,
             reservations: self.reservations.clone(),
+            worker_runtime: self.worker_runtime.clone(),
             acting_user_id: self.acting_user_id,
             bot_id: self.bot_id,
             bot_name: self.bot_name.clone(),
@@ -1947,6 +1830,7 @@ impl RunUsageMeter {
             delegated_models: self.delegated_models.clone(),
             space_id: self.space_id,
             reservations: self.reservations.clone(),
+            worker_runtime: self.worker_runtime.clone(),
             acting_user_id: self.acting_user_id,
             bot_id: self.bot_id,
             bot_name: self.bot_name.clone(),
@@ -1974,12 +1858,14 @@ impl UsageMeter for RunUsageMeter {
     ) -> BoxMeterFuture<'_, Result<Option<ReservationGuard>, String>> {
         Box::pin(async move {
             let reserve = estimate_call_reservation_micro_usd(self.pricing.as_ref(), estimate);
+            let worker = self.worker_runtime();
             check_and_reserve_quota(
                 QuotaCheckContext {
                     store: &self.store,
                     delegated_models: self.delegated_models.as_ref(),
                     space_id: self.space_id,
                     reservations: self.reservations.as_ref(),
+                    worker_runtime: worker.as_deref(),
                     scope: self.scope,
                     model_name: &self.model_name,
                     model_priced: self.pricing.is_some(),
@@ -2082,9 +1968,9 @@ impl UsageMeter for RunUsageMeter {
             // leaves the shared credit untouched.
             if persisted
                 && self.scope == ProviderScope::Space
-                && let Some(space_id) = self.space_id
+                && let Some(worker) = self.worker_runtime()
             {
-                crate::workers::notify_owner_demand_for_space(space_id, self.acting_user_id);
+                worker.notify_owner_billing_change(self.acting_user_id);
             }
             if is_deployment
                 && let (Some(delegated), Some(space_id)) =
@@ -2120,15 +2006,23 @@ impl UsageMeter for RunUsageMeter {
                                 "Control Plane debit committed, but marking local row synced failed"
                             );
                         }
+                        let worker = self.worker_runtime();
                         if has_space_unsynced(space_id) {
-                            reconcile_unsynced_deployment_usage(&self.store, delegated, space_id)
-                                .await;
+                            reconcile_unsynced_deployment_usage(
+                                &self.store,
+                                delegated,
+                                space_id,
+                                worker.as_deref(),
+                            )
+                            .await;
                         }
                         // A Model debit can exhaust the shared Deployment credit
                         // or the owner's monthly limit; wake the worker manager so
                         // running Hosted Computers re-check without waiting for
                         // their next 60-second slice.
-                        crate::workers::notify_demand_for_space(space_id);
+                        if let Some(worker) = worker {
+                            worker.notify_billing_change();
+                        }
                     }
                     Err(error) => {
                         mark_space_unsynced(space_id);
@@ -2136,8 +2030,8 @@ impl UsageMeter for RunUsageMeter {
                         // monthly limit and the shared credit, so every
                         // running Hosted Computer re-checks rather than waiting
                         // for its next slice.
-                        if persisted {
-                            crate::workers::notify_demand_for_space(space_id);
+                        if persisted && let Some(worker) = self.worker_runtime() {
+                            worker.notify_billing_change();
                         }
                         tracing::warn!(
                             target: "neha::billing",
@@ -2165,8 +2059,9 @@ pub async fn reconcile_all_unsynced_deployment_usage(
     store: &Store,
     delegated: &Arc<dyn DelegatedModels>,
     space_id: Id,
+    worker_runtime: Option<&WorkerRuntime>,
 ) {
-    reconcile_unsynced_deployment_usage(store, delegated, space_id).await;
+    reconcile_unsynced_deployment_usage(store, delegated, space_id, worker_runtime).await;
     reconcile_unsynced_compute_usage(store, delegated, space_id).await;
 }
 
@@ -2175,6 +2070,7 @@ pub async fn reconcile_unsynced_deployment_usage(
     store: &Store,
     delegated: &Arc<dyn DelegatedModels>,
     space_id: Id,
+    worker_runtime: Option<&WorkerRuntime>,
 ) {
     let rows = match store.unsynced_deployment_usage().await {
         Ok(rows) => rows,
@@ -2229,7 +2125,9 @@ pub async fn reconcile_unsynced_deployment_usage(
             }
             // The replay may be the debit that exhausts the Space credit, so
             // the running Hosted Computers must re-check immediately.
-            crate::workers::notify_demand_for_space(space_id);
+            if let Some(worker) = worker_runtime {
+                worker.notify_billing_change();
+            }
         } else {
             all_synced = false;
         }
@@ -2782,6 +2680,7 @@ mod tests {
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             reservations: None,
+            worker_runtime: None,
             scope: ProviderScope::Deployment,
             model_name: "hosted-pro",
             model_priced: true,
@@ -2805,6 +2704,7 @@ mod tests {
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             reservations: None,
+            worker_runtime: None,
             scope: ProviderScope::Deployment,
             model_name: "hosted-pro",
             model_priced: true,
@@ -2818,7 +2718,7 @@ mod tests {
         // Once Host DB recovers, reconciliation replays the debit with model_id resolved
         // from the catalog and clears unsynced local spend to zero.
         *stub.debit_ok.lock().unwrap() = true;
-        reconcile_unsynced_deployment_usage(store.as_ref(), &delegated, space_id).await;
+        reconcile_unsynced_deployment_usage(store.as_ref(), &delegated, space_id, None).await;
         assert_eq!(
             store.unsynced_deployment_spend_micro_usd().await.unwrap(),
             0
@@ -2888,6 +2788,7 @@ mod tests {
             now,
             fixed_policy: ComputePolicy::free(),
             pricing: None,
+            worker_runtime: None,
         };
         let refusal = check_compute_allowed(compute_ctx()).await.unwrap_err();
         assert_eq!(
@@ -2917,6 +2818,7 @@ mod tests {
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             reservations: None,
+            worker_runtime: None,
             scope: ProviderScope::Deployment,
             model_name: "hosted-pro",
             model_priced: true,
@@ -3034,6 +2936,7 @@ mod tests {
             delegated_models: None,
             space_id: None,
             reservations: Some(&reservations),
+            worker_runtime: None,
             scope: ProviderScope::Space,
             model_name: "priced-model",
             model_priced: true,
@@ -3088,6 +2991,7 @@ mod tests {
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             reservations: Some(&reservations),
+            worker_runtime: None,
             scope: ProviderScope::Deployment,
             model_name: "hosted-pro",
             model_priced: true,
@@ -3124,6 +3028,7 @@ mod tests {
                 delegated_models: None,
                 space_id: None,
                 reservations: None,
+                worker_runtime: None,
                 scope: ProviderScope::Space,
                 model_name: "custom-llm",
                 model_priced,
@@ -3446,5 +3351,130 @@ mod tests {
         assert_eq!(member.compute_seconds, 60);
         assert_eq!(member.compute_sessions, 2);
         assert_eq!(member.period_spent_micro_usd, 700);
+    }
+
+    #[tokio::test]
+    async fn usage_meter_and_reconciliation_wake_worker_runtime_directly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = crate::home::Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            crate::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+        let worker = WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(60),
+        ))
+        .expect("worker runtime");
+        let space_id = Id::new();
+        let user_id = Id::new();
+        let pricing = ModelPricing {
+            input: 1_000_000,
+            output: 1_000_000,
+            ..ModelPricing::free()
+        };
+        let call_usage = Usage {
+            uncached_input: 1_000,
+            ..Usage::default()
+        };
+
+        // Space-scoped Model calls wake only the acting owner on the attached WorkerRuntime.
+        let space_meter = RunUsageMeter::new(
+            Arc::clone(&store),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            Id::new(),
+            "Bot".to_owned(),
+            Id::new(),
+            UsageCallKind::Chat,
+            ProviderScope::Space,
+            Id::new(),
+            "Space Provider".to_owned(),
+            Id::new(),
+            "space-model".to_owned(),
+            Some(pricing.clone()),
+        )
+        .with_worker_runtime(Arc::downgrade(&worker));
+        space_meter.record_attempt(0, call_usage, None).await;
+        let recheck = worker.take_billing_recheck();
+        assert!(!recheck.all);
+        assert_eq!(recheck.owners, HashSet::from([user_id]));
+
+        // Compaction and review meters inherit the weak WorkerRuntime handle.
+        space_meter
+            .for_compaction()
+            .record_attempt(0, call_usage, None)
+            .await;
+        assert_eq!(
+            worker.take_billing_recheck().owners,
+            HashSet::from([user_id])
+        );
+        space_meter
+            .for_review(
+                ProviderScope::Space,
+                Id::new(),
+                "Review Provider".to_owned(),
+                Id::new(),
+                "review-model".to_owned(),
+                Some(pricing.clone()),
+            )
+            .record_attempt(0, call_usage, None)
+            .await;
+        assert_eq!(
+            worker.take_billing_recheck().owners,
+            HashSet::from([user_id])
+        );
+
+        // Deployment-scoped calls and deferred debit replays wake every running Computer.
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(app_credit(1_000_000, 0)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(crate::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let deployment_meter = RunUsageMeter::new(
+            Arc::clone(&store),
+            clock,
+            Some(Arc::clone(&delegated)),
+            Some(space_id),
+            user_id,
+            Id::new(),
+            "Bot".to_owned(),
+            Id::new(),
+            UsageCallKind::Chat,
+            ProviderScope::Deployment,
+            Id::new(),
+            "Hosted".to_owned(),
+            Id::new(),
+            "hosted-model".to_owned(),
+            Some(pricing),
+        )
+        .with_worker_runtime(Arc::downgrade(&worker));
+        deployment_meter.record_attempt(0, call_usage, None).await;
+        assert!(worker.take_billing_recheck().all);
+
+        // Deferred debits still wake on local persistence, and replay wakes again on sync.
+        *stub.debit_ok.lock().unwrap() = false;
+        deployment_meter.record_attempt(1, call_usage, None).await;
+        assert!(worker.take_billing_recheck().all);
+
+        *stub.debit_ok.lock().unwrap() = true;
+        reconcile_unsynced_deployment_usage(store.as_ref(), &delegated, space_id, Some(&worker))
+            .await;
+        assert!(worker.take_billing_recheck().all);
+
+        // Dropping the WorkerRuntime leaves the weak handle inert.
+        drop(worker);
+        deployment_meter.record_attempt(2, call_usage, None).await;
     }
 }

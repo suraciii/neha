@@ -2,7 +2,10 @@ package ai.neha.android;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The Spaces saved on this device, in the order they were added.
@@ -20,6 +23,7 @@ final class SpaceList {
         "A Space with that hostname is already saved at a different address. Remove it before adding another.";
 
     private final List<String> origins = new ArrayList<>();
+    private final Map<String, SpaceBootstrap> metadata = new HashMap<>();
     private String active;
 
     static SpaceList fromLegacy(String origin) {
@@ -41,6 +45,7 @@ final class SpaceList {
         json.expect('{');
         List<String> saved = new ArrayList<>();
         String savedActive = null;
+        Map<String, String[]> savedMetadata = new LinkedHashMap<>();
         json.whitespace();
         if (!json.consume('}')) {
             do {
@@ -50,6 +55,8 @@ final class SpaceList {
                     saved.addAll(json.stringArray());
                 } else if ("active".equals(key)) {
                     savedActive = json.nullableString();
+                } else if ("metadata".equals(key)) {
+                    json.metadataMap(savedMetadata);
                 } else {
                     throw json.invalid();
                 }
@@ -64,6 +71,17 @@ final class SpaceList {
                 list.add(origin);
             } catch (IllegalArgumentException ignored) {
                 // Ignore a damaged entry rather than losing every valid Space.
+            }
+        }
+        for (Map.Entry<String, String[]> entry : savedMetadata.entrySet()) {
+            try {
+                String origin = normalize(entry.getKey());
+                if (!list.origins.contains(origin)) continue;
+                String[] fields = entry.getValue();
+                SpaceBootstrap info = SpaceBootstrap.of(origin, fields[0], fields[1]);
+                if (info != null) list.metadata.put(origin, info);
+            } catch (IllegalArgumentException ignored) {
+                // Ignore damaged or invalid metadata rather than losing the Space.
             }
         }
         list.active = null;
@@ -104,6 +122,7 @@ final class SpaceList {
     boolean forget(String address) {
         String origin = normalize(address);
         if (!origins.remove(origin)) return false;
+        metadata.remove(origin);
         if (origin.equals(active)) active = null;
         return true;
     }
@@ -125,11 +144,29 @@ final class SpaceList {
         int targetIndex = origins.indexOf(to);
         if (targetIndex >= 0) {
             origins.remove(index);
+            SpaceBootstrap previousMetadata = metadata.remove(from);
+            if (previousMetadata != null && !metadata.containsKey(to)) {
+                SpaceBootstrap migrated = SpaceBootstrap.of(
+                    to,
+                    previousMetadata.addressMode(),
+                    previousMetadata.rootOrigin()
+                );
+                if (migrated != null) metadata.put(to, migrated);
+            }
             if (wasActive) active = to;
             return true;
         }
         if (indexOfHost(to) >= 0) return false;
         origins.set(index, to);
+        SpaceBootstrap previousMetadata = metadata.remove(from);
+        if (previousMetadata != null) {
+            SpaceBootstrap migrated = SpaceBootstrap.of(
+                to,
+                previousMetadata.addressMode(),
+                previousMetadata.rootOrigin()
+            );
+            if (migrated != null) metadata.put(to, migrated);
+        }
         if (wasActive) active = to;
         return true;
     }
@@ -157,6 +194,57 @@ final class SpaceList {
         return active;
     }
 
+    SpaceBootstrap bootstrapOf(String address) {
+        if (address == null) return null;
+        String origin;
+        try {
+            origin = normalize(address);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+        return metadata.get(origin);
+    }
+
+    String addressModeOf(String address) {
+        SpaceBootstrap info = bootstrapOf(address);
+        return info == null ? null : info.addressMode();
+    }
+
+    String rootOriginOf(String address) {
+        SpaceBootstrap info = bootstrapOf(address);
+        return info == null ? null : info.rootOrigin();
+    }
+
+    boolean setBootstrap(String address, SpaceBootstrap bootstrap) {
+        String origin = normalize(address);
+        if (!origins.contains(origin)) return false;
+        if (bootstrap == null) {
+            metadata.remove(origin);
+            return true;
+        }
+        SpaceBootstrap validated = SpaceBootstrap.of(
+            origin,
+            bootstrap.addressMode(),
+            bootstrap.rootOrigin()
+        );
+        if (validated == null) return false;
+        metadata.put(origin, validated);
+        return true;
+    }
+
+    boolean setMetadata(String address, String addressMode, String rootOrigin) {
+        String origin = normalize(address);
+        if (!origins.contains(origin)) return false;
+        if (addressMode == null && rootOrigin == null) {
+            metadata.remove(origin);
+            return true;
+        }
+        SpaceBootstrap validated = SpaceBootstrap.of(origin, addressMode, rootOrigin);
+        if (validated == null) return false;
+        metadata.put(origin, validated);
+        return true;
+    }
+
     String toJson() {
         StringBuilder json = new StringBuilder();
         json.append("{\"origins\":[");
@@ -169,6 +257,27 @@ final class SpaceList {
             json.append("null");
         } else {
             quote(json, active);
+        }
+        if (!metadata.isEmpty()) {
+            json.append(",\"metadata\":{");
+            boolean first = true;
+            for (String origin : origins) {
+                SpaceBootstrap info = metadata.get(origin);
+                if (info == null) continue;
+                if (!first) json.append(',');
+                first = false;
+                quote(json, origin);
+                json.append(":{\"address_mode\":");
+                quote(json, info.addressMode());
+                json.append(",\"root_origin\":");
+                if (info.rootOrigin() == null) {
+                    json.append("null");
+                } else {
+                    quote(json, info.rootOrigin());
+                }
+                json.append('}');
+            }
+            json.append('}');
         }
         return json.append('}').toString();
     }
@@ -333,6 +442,119 @@ final class SpaceList {
                 return null;
             }
             return string();
+        }
+
+        void metadataMap(Map<String, String[]> target) {
+            whitespace();
+            if (offset + 4 <= source.length() && source.startsWith("null", offset)) {
+                offset += 4;
+                return;
+            }
+            expect('{');
+            whitespace();
+            if (consume('}')) return;
+            do {
+                String origin = string();
+                expect(':');
+                String[] fields = metadataEntry();
+                if (fields != null) target.put(origin, fields);
+            } while (consume(','));
+            expect('}');
+        }
+
+        private String[] metadataEntry() {
+            whitespace();
+            if (offset + 4 <= source.length() && source.startsWith("null", offset)) {
+                offset += 4;
+                return null;
+            }
+            expect('{');
+            String addressMode = null;
+            String rootOrigin = null;
+            whitespace();
+            if (!consume('}')) {
+                do {
+                    String key = string();
+                    expect(':');
+                    if ("address_mode".equals(key)) {
+                        addressMode = nullableString();
+                    } else if ("root_origin".equals(key)) {
+                        rootOrigin = nullableString();
+                    } else {
+                        skipValue(0);
+                    }
+                } while (consume(','));
+                expect('}');
+            }
+            return new String[] { addressMode, rootOrigin };
+        }
+
+        private void skipValue(int depth) {
+            if (depth > 16) throw invalid();
+            whitespace();
+            if (offset >= source.length()) throw invalid();
+            char current = source.charAt(offset);
+            if (current == '"') {
+                string();
+            } else if (current == '{') {
+                offset++;
+                whitespace();
+                if (!consume('}')) {
+                    do {
+                        string();
+                        expect(':');
+                        skipValue(depth + 1);
+                    } while (consume(','));
+                    expect('}');
+                }
+            } else if (current == '[') {
+                offset++;
+                whitespace();
+                if (!consume(']')) {
+                    do {
+                        skipValue(depth + 1);
+                    } while (consume(','));
+                    expect(']');
+                }
+            } else if (source.startsWith("true", offset)) {
+                offset += 4;
+            } else if (source.startsWith("false", offset)) {
+                offset += 5;
+            } else if (source.startsWith("null", offset)) {
+                offset += 4;
+            } else if (current == '-' || (current >= '0' && current <= '9')) {
+                if (current == '-') offset++;
+                if (offset >= source.length()) throw invalid();
+                char first = source.charAt(offset);
+                if (first == '0') {
+                    offset++;
+                } else if (first >= '1' && first <= '9') {
+                    do {
+                        offset++;
+                    } while (offset < source.length() && isDigit(source.charAt(offset)));
+                } else {
+                    throw invalid();
+                }
+                if (offset < source.length() && source.charAt(offset) == '.') {
+                    offset++;
+                    if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
+                    while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+                }
+                if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
+                    offset++;
+                    if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) {
+                        offset++;
+                    }
+                    if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
+                    while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+                }
+            } else {
+                throw invalid();
+            }
+        }
+
+        private static boolean isDigit(char character) {
+            return character >= '0' && character <= '9';
         }
 
         void finish() {

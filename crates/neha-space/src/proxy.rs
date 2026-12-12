@@ -63,9 +63,12 @@ impl GatewayAuth {
         Some(self.signature.sign(method.as_str(), &target, host))
     }
 
-    /// Reads `NEHA_GATEWAY_SECRET`; absent keeps the existing proxy behavior.
-    pub(crate) fn from_env() -> Result<Option<Self>, String> {
-        let Some(value) = std::env::var_os("NEHA_GATEWAY_SECRET") else {
+    /// Reads `NEHA_GATEWAY_SECRET` from a caller-supplied environment lookup;
+    /// absent keeps the existing proxy behavior.
+    pub(crate) fn from_env_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Option<Self>, String> {
+        let Some(value) = lookup("NEHA_GATEWAY_SECRET") else {
             return Ok(None);
         };
         let value = value
@@ -129,6 +132,17 @@ impl ProxyConfig {
         }
     }
 
+    /// Builds a direct Standalone proxy policy without process-wide environment state.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn standalone_for_test() -> Self {
+        Self {
+            deployment: DeploymentMode::Standalone,
+            trusted: None,
+            gateway: None,
+        }
+    }
+
     /// Builds the loopback-only policy with a Gateway secret, for wake tests
     /// that must not switch the deployment to Cluster.
     #[cfg(feature = "test-support")]
@@ -177,8 +191,17 @@ impl ProxyConfig {
     /// Reads the proxy and Gateway settings for one deployment mode.
     #[doc(hidden)]
     pub fn from_env(deployment: DeploymentMode) -> Result<Self, String> {
-        let trusted = TrustedProxies::from_env_for(deployment)?;
-        let gateway = GatewayAuth::from_env()?;
+        Self::from_env_lookup(deployment, |name| std::env::var_os(name))
+    }
+
+    /// Reads the proxy and Gateway settings for one deployment mode from a
+    /// caller-supplied environment lookup.
+    pub(crate) fn from_env_lookup(
+        deployment: DeploymentMode,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, String> {
+        let trusted = TrustedProxies::from_env_lookup(deployment, &mut lookup)?;
+        let gateway = GatewayAuth::from_env_lookup(&mut lookup)?;
         if deployment.is_cluster() && gateway.is_none() {
             return Err("Cluster deployments require NEHA_GATEWAY_SECRET".to_owned());
         }
@@ -198,19 +221,11 @@ impl ProxyConfig {
 
     /// Returns the policy for a delegated Space listener.
     ///
-    /// Without Gateway authentication, delegated Spaces keep their historical
-    /// empty proxy list. A signed deployment shares the root listener's ranges.
+    /// Delegated Spaces sit behind the same reverse proxy or signed Gateway as
+    /// the root listener, so they share its trusted-proxy configuration.
     #[doc(hidden)]
     pub fn for_delegated_space(&self) -> Self {
-        if self.gateway.is_some() {
-            self.clone()
-        } else {
-            Self {
-                deployment: self.deployment,
-                trusted: None,
-                gateway: None,
-            }
-        }
+        self.clone()
     }
 
     /// Returns the client address, trusting forwarded values only from a
@@ -287,14 +302,18 @@ fn is_worker_path(path: &str) -> bool {
 }
 
 impl TrustedProxies {
-    /// Reads the proxies from `NEHA_TRUSTED_PROXIES`.
+    /// Reads the proxies from `NEHA_TRUSTED_PROXIES` through a caller-supplied
+    /// environment lookup.
     ///
     /// The value is a comma-separated list of addresses, CIDR ranges, or
     /// hostnames. A hostname is resolved once, at start. An unset or empty
     /// value trusts no proxy; anything else refuses the start when it cannot
     /// be used.
-    pub(crate) fn from_env_for(deployment: DeploymentMode) -> Result<Option<Self>, String> {
-        let Some(value) = std::env::var_os("NEHA_TRUSTED_PROXIES") else {
+    pub(crate) fn from_env_lookup(
+        deployment: DeploymentMode,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Option<Self>, String> {
+        let Some(value) = lookup("NEHA_TRUSTED_PROXIES") else {
             return Ok(None);
         };
         let value = value
@@ -476,12 +495,7 @@ fn parse_entry(
 /// and an X-Forwarded-For value can spell either form. One peer must land in
 /// one bucket, or the same client would count twice.
 fn canonical(address: IpAddr) -> IpAddr {
-    match address {
-        IpAddr::V6(address) => address
-            .to_ipv4_mapped()
-            .map_or(IpAddr::V6(address), IpAddr::V4),
-        IpAddr::V4(address) => IpAddr::V4(address),
-    }
+    neha::cluster::canonical_ip(address)
 }
 
 /// Zeroes the host bits of an address, so a range names one network.
@@ -674,14 +688,14 @@ mod tests {
     }
 
     #[test]
-    fn delegated_spaces_without_a_gateway_keep_an_empty_proxy_list() {
+    fn delegated_spaces_inherit_the_root_listeners_proxy_policy() {
         let root = ProxyConfig {
             deployment: DeploymentMode::Standalone,
             trusted: Some(trusted("10.0.0.0/8")),
             gateway: None,
         };
         let delegated = root.for_delegated_space();
-        assert!(delegated.trusted.is_none());
+        assert!(delegated.trusted.is_some());
         assert_eq!(
             delegated.client_ip(
                 ip([10, 1, 2, 3]),
@@ -689,7 +703,17 @@ mod tests {
                 &Uri::from_static("/api/computers/pair"),
                 &headers("203.0.113.7"),
             ),
-            ip([10, 1, 2, 3])
+            ip([203, 0, 113, 7])
+        );
+        // Untrusted peers still cannot spoof X-Forwarded-For on delegated Spaces.
+        assert_eq!(
+            delegated.client_ip(
+                ip([198, 51, 100, 9]),
+                &Method::GET,
+                &Uri::from_static("/api/computers/pair"),
+                &headers("203.0.113.7"),
+            ),
+            ip([198, 51, 100, 9])
         );
 
         let signed_root = ProxyConfig {

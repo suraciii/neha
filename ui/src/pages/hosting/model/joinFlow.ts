@@ -53,8 +53,8 @@ export function createJoinFlow(deps: JoinFlowDeps) {
         default_space_id: null,
         root_origin: window.location.origin,
         domain: "",
-        origin: window.location.origin,
-        email_verification: false,
+        password_login: true,
+        external_providers: [],
         account: null,
       }),
       initialized: true,
@@ -145,7 +145,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
         email: email().trim(),
         display_name: displayName().trim(),
         password: password(),
-        ...(deps.config()?.email_verification === true ? { code: inviteCode().trim() } : {}),
+        ...(deps.config()?.email_delivery === true ? { code: inviteCode().trim() } : {}),
       });
       finishInvite(account);
       deps.setNotice(t("host.join.redeemed"));

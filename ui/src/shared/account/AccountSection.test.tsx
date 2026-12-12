@@ -7,10 +7,13 @@ import {
   type AuthenticatorSetup,
   api,
   type DeploymentConfig,
+  type ExternalProviderView,
   type HostMe,
+  type LinkedIdentityView,
   type User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 
 const deployment: DeploymentConfig = {
   initialized: true,
@@ -26,8 +29,8 @@ const deployment: DeploymentConfig = {
   default_space_id: null,
   root_origin: "http://neha.test",
   domain: "neha.test",
-  origin: "http://neha.test",
-  email_verification: true,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 
@@ -107,15 +110,21 @@ async function openEmailChange(
 }
 
 let hostMe: MockInstance<typeof api.hostMe>;
+let identitiesSpy: MockInstance<typeof api.identities>;
 
 beforeEach(() => {
   setLocale("en-US");
   hostMe = vi.spyOn(api, "hostMe").mockResolvedValue(identity);
+  identitiesSpy = vi.spyOn(api, "identities").mockResolvedValue({ identities: [] });
+  // The Account section also reads passkeys; leaving that read pending would
+  // keep an unrelated loading status in the view.
+  vi.spyOn(api, "passkeys").mockResolvedValue([]);
 });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  history.replaceState(null, "", "/");
 });
 
 describe("AccountSection email verification", () => {
@@ -186,6 +195,232 @@ describe("AccountSection email verification", () => {
   });
 });
 
+describe("AccountSection external sign-in", () => {
+  const google: ExternalProviderView = { id: "google", kind: "google", display_name: "Google" };
+  const github: ExternalProviderView = { id: "github", kind: "github", display_name: "GitHub" };
+  const linkedGoogle = (overrides: Partial<LinkedIdentityView> = {}): LinkedIdentityView => ({
+    id: "link-1",
+    provider_id: "google",
+    kind: "google",
+    display_name: "Google",
+    email: "ada@gmail.test",
+    created_at: 0,
+    ...overrides,
+  });
+  // The one-time value a link callback leaves for the page to spend.
+  const LINK_TOKEN = "a".repeat(43);
+
+  it("shows nothing when the Deployment configures no provider", async () => {
+    const view = renderSection();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+
+    expect(view.queryByText("External sign-in")).toBeNull();
+    expect(view.queryByRole("button", { name: /^Link/ })).toBeNull();
+    expect(identitiesSpy).not.toHaveBeenCalled();
+  });
+
+  it("offers one Link button for each provider that is not linked yet", async () => {
+    const view = renderSection({ external_providers: [google, github] });
+
+    expect(await view.findByRole("button", { name: "Link Google" })).toBeTruthy();
+    expect(await view.findByRole("button", { name: "Link GitHub" })).toBeTruthy();
+    expect(view.getAllByRole("button", { name: /^Link / })).toHaveLength(2);
+  });
+
+  it("shows a linked provider's address and its unlink action", async () => {
+    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+    const view = renderSection({ external_providers: [google, github] });
+
+    expect(await view.findByText("ada@gmail.test")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Unlink Google" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Link Google" })).toBeNull();
+    expect(view.getByRole("button", { name: "Link GitHub" })).toBeTruthy();
+  });
+
+  it("arms an unlink on the first press and deletes on the second", async () => {
+    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+    const unlink = vi.spyOn(api, "unlinkIdentity").mockResolvedValue(undefined);
+    const view = renderSection({ external_providers: [google] });
+
+    const trigger = await view.findByRole("button", { name: "Unlink Google" });
+    flush(() => fireEvent.click(trigger));
+    expect(unlink).not.toHaveBeenCalled();
+    expect(view.getByRole("button", { name: "Cancel" })).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Unlink" })));
+    await waitFor(() => expect(unlink).toHaveBeenCalledWith("link-1"));
+    await waitFor(() => expect(view.getByRole("status").textContent).toBe("Unlinked Google."));
+    expect(view.queryByText("ada@gmail.test")).toBeNull();
+    // The provider is still configured, so its row stays and offers Link again.
+    expect(view.getByRole("button", { name: "Link Google" })).toBeTruthy();
+  });
+
+  it("keeps the last sign-in method and names the step that replaces it", async () => {
+    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+    vi.spyOn(api, "unlinkIdentity").mockRejectedValue(
+      new ApiError(400, "last_sign_in_method", "that is the only way this Account can sign in"),
+    );
+    const view = renderSection({ external_providers: [google] });
+
+    const trigger = await view.findByRole("button", { name: "Unlink Google" });
+    flush(() => fireEvent.click(trigger));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Unlink" })));
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "This is the only way this Account can sign in. Set a password first, then unlink.",
+      ),
+    );
+    // The refusal changed nothing: the provider is still linked.
+    expect(view.getByRole("button", { name: "Unlink Google" })).toBeTruthy();
+    expect(view.getByText("ada@gmail.test")).toBeTruthy();
+  });
+
+  const lastSignInCases: Array<[string, Partial<DeploymentConfig>, string]> = [
+    ["a passkey is offered", { password_login: false, passkey_enabled: true }, "Add a passkey"],
+    [
+      "no other way is offered",
+      { password_login: false, passkey_enabled: false },
+      "Link another external identity",
+    ],
+  ];
+
+  for (const [when, overrides, next] of lastSignInCases) {
+    it(`names how to replace the last sign-in method when ${when}`, async () => {
+      identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+      vi.spyOn(api, "unlinkIdentity").mockRejectedValue(
+        new ApiError(400, "last_sign_in_method", "that is the only way this Account can sign in"),
+      );
+      const view = renderSection({ external_providers: [google], ...overrides });
+
+      const trigger = await view.findByRole("button", { name: "Unlink Google" });
+      flush(() => fireEvent.click(trigger));
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Unlink" })));
+
+      await waitFor(() =>
+        expect(view.getByRole("alert").textContent).toBe(
+          `This is the only way this Account can sign in. ${next} first, then unlink.`,
+        ),
+      );
+    });
+  }
+
+  it("hands the browser to the provider to link it", async () => {
+    const link = vi.spyOn(api, "linkIdentity").mockResolvedValue({
+      url: "https://accounts.google.com/o/oauth2/v2/auth?state=abc",
+    });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = renderSection({ external_providers: [google] });
+
+    const button = await view.findByRole("button", { name: "Link Google" });
+    flush(() => fireEvent.click(button));
+
+    await waitFor(() => expect(link).toHaveBeenCalledWith("google"));
+    expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?state=abc");
+  });
+
+  it("reports a refused link request in place", async () => {
+    vi.spyOn(api, "linkIdentity").mockRejectedValue(
+      new ApiError(403, "external_sign_in_refused", "the provider refused the sign-in"),
+    );
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = renderSection({ external_providers: [google] });
+
+    const button = await view.findByRole("button", { name: "Link Google" });
+    flush(() => fireEvent.click(button));
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe("Could not link Google. Try again."),
+    );
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("says the linked accounts are loading before they arrive", async () => {
+    let resolveLoad!: (answer: Awaited<ReturnType<typeof api.identities>>) => void;
+    identitiesSpy.mockReturnValue(
+      new Promise((done) => {
+        resolveLoad = done;
+      }),
+    );
+    const view = renderSection({ external_providers: [google] });
+
+    expect(await view.findByText("Loading linked accounts…")).toBeTruthy();
+    resolveLoad({ identities: [] });
+    await waitFor(() => expect(view.queryByText("Loading linked accounts…")).toBeNull());
+    expect(view.getByRole("button", { name: "Link Google" })).toBeTruthy();
+  });
+
+  it("announces the link the callback returned and drops the address value", async () => {
+    history.replaceState(null, "", "/account?oauth_linked=google&keep=1");
+    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+    const view = renderSection({ external_providers: [google] });
+
+    const status = await view.findByText("Linked Google.");
+    expect(status.getAttribute("role")).toBe("status");
+    // The block re-reads the Account's links, so the new one is listed.
+    expect(await view.findByText("ada@gmail.test")).toBeTruthy();
+    expect(window.location.search).toBe("?keep=1");
+  });
+
+  it("explains the callback failure with the sign-in page's copy and drops the address value", async () => {
+    history.replaceState(null, "", "/account?oauth_error=taken&keep=1");
+    const view = renderSection({ external_providers: [google] });
+
+    const alert = await view.findByText(
+      "This external account is already linked to another Account. Sign in with that Account, or unlink it there first.",
+    );
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(window.location.search).toBe("?keep=1");
+  });
+
+  it("finishes the link the callback left and re-reads the list", async () => {
+    history.replaceState(null, "", `/account?oauth_pending=${LINK_TOKEN}&keep=1`);
+    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+    const complete = vi
+      .spyOn(api, "completeIdentityLink")
+      .mockResolvedValue({ provider_id: "google" });
+    const view = renderSection({ external_providers: [google] });
+
+    const status = await view.findByText("Linked Google.");
+    expect(status.getAttribute("role")).toBe("status");
+    // The same-origin finish carries the token the callback could not spend.
+    expect(complete).toHaveBeenCalledWith(LINK_TOKEN);
+    // The list is read again, so the link that just landed is on screen.
+    expect(await view.findByText("ada@gmail.test")).toBeTruthy();
+    expect(identitiesSpy).toHaveBeenCalledOnce();
+    expect(window.location.search).toBe("?keep=1");
+  });
+
+  it("names an external account another Account already linked", async () => {
+    history.replaceState(null, "", `/account?oauth_pending=${LINK_TOKEN}`);
+    const complete = vi
+      .spyOn(api, "completeIdentityLink")
+      .mockRejectedValue(new ApiError(409, "identity_taken", "already linked elsewhere"));
+    const view = renderSection({ external_providers: [google] });
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "This external account is already linked to another Account. Sign in with that Account, or unlink it there first.",
+      ),
+    );
+    expect(complete).toHaveBeenCalledWith(LINK_TOKEN);
+    expect(window.location.search).toBe("");
+  });
+
+  it("says a spent link has to start over", async () => {
+    history.replaceState(null, "", `/account?oauth_pending=${LINK_TOKEN}`);
+    vi.spyOn(api, "completeIdentityLink").mockRejectedValue(
+      new ApiError(403, "external_sign_in_refused", "the link expired; start again"),
+    );
+    const view = renderSection({ external_providers: [google] });
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe("The link expired. Start again."),
+    );
+    expect(window.location.search).toBe("");
+  });
+});
+
 describe("AccountSection email change", () => {
   it("stays hidden on a deployment without email", async () => {
     const withoutEmail = renderSection({ require_email: false });
@@ -193,7 +428,7 @@ describe("AccountSection email change", () => {
     expect(withoutEmail.queryByText("Change email")).toBeNull();
 
     cleanup();
-    const local = renderSection({ require_email: true, mode: "local" });
+    const local = renderSection({ require_email: true, deployment_mode: "local" });
     await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
     expect(local.queryByText("Change email")).toBeNull();
   });
@@ -475,5 +710,35 @@ describe("AccountSection email change", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("AccountSection host-root surface", () => {
+  it("renders inline security on host-root while preserving real subdomain address_mode", async () => {
+    vi.spyOn(api, "passkeys").mockResolvedValue([]);
+    const view = renderSection(
+      {
+        ux_mode: "multi",
+        address_mode: "subdomain",
+        deployment_mode: "local",
+        connect_enabled: false,
+      },
+      {
+        surface: "host-root",
+        yourSpacesUrl: "http://neha.test/your-spaces",
+        accountUrl: "http://neha.test/account",
+      },
+    );
+
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    // Host-root renders inline account security and suppresses subdomain redirect links.
+    expect(view.getByText("Sessions")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Add a passkey" })).toBeTruthy();
+    expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
+    expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
+    // Because deployment.address_mode stays "subdomain" (never spoofed to
+    // "single_origin"), PhoneConnectSection does not misclassify it as a
+    // SingleOrigin Local deployment with remote access off.
+    expect(view.queryByText(/Remote access is off/)).toBeNull();
   });
 });

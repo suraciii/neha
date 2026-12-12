@@ -1516,3 +1516,401 @@ async fn a_start_without_a_configuration_directory_has_nothing_to_overlap() {
     );
     assert!(stdout.contains("NO_CONFIG_UI_CHILD_OK"), "{stdout}");
 }
+
+struct StubRootAuthority {
+    root_origin: Result<Option<String>, String>,
+}
+
+impl neha_space::server::SessionAuthority for StubRootAuthority {
+    fn session_cookie_name(&self, _space_id: &str) -> String {
+        "neha_space".to_owned()
+    }
+
+    fn resolve_token<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _token: &'a str,
+    ) -> neha_space::server::BoxFuture<
+        'a,
+        Result<Option<neha_space::server::DelegatedIdentity>, String>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn exchange_handoff<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _code: &'a str,
+    ) -> neha_space::server::BoxFuture<
+        'a,
+        Result<Option<neha_space::server::DelegatedSignIn>, String>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn live_sessions<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+    ) -> neha_space::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn all_live_sessions<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> neha_space::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn space_session_active<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+        _host_session_id: Id,
+        _source: neha_space::server::DelegatedCredentialSource,
+    ) -> neha_space::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn member_active<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+    ) -> neha_space::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn touch_session<'a>(
+        &'a self,
+        _session: Id,
+    ) -> neha_space::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn root_origin<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> neha_space::server::BoxFuture<'a, Result<Option<String>, String>> {
+        let result = self.root_origin.clone();
+        Box::pin(async move { result })
+    }
+
+    fn space_name<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> neha_space::server::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn revoke_session<'a>(
+        &'a self,
+        _session: Id,
+    ) -> neha_space::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revoke_space_session<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _host_session_id: Id,
+    ) -> neha_space::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revoke_all<'a>(
+        &'a self,
+        _subject: &'a str,
+        _caller: Id,
+    ) -> neha_space::server::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+async fn send_bootstrap(
+    router: axum::Router,
+    host: &str,
+    origin: Option<&str>,
+) -> axum::response::Response {
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri("/api/space/bootstrap")
+        .header(axum::http::header::HOST, host);
+    if let Some(origin) = origin {
+        builder = builder.header(axum::http::header::ORIGIN, origin);
+    }
+    let mut request = builder.body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    router.oneshot(request).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_subdomain() {
+    // 1. Local SingleOrigin over a real TCP listener: works unauthenticated,
+    // sets Cache-Control: no-store, emits zero tenant fields, and enforces Host/Origin guard.
+    let (_dir, running, _) = running().await;
+    let client = reqwest::Client::new();
+    let expected_origin = running.browser_url();
+    let browser_host = expected_origin
+        .strip_prefix("http://")
+        .expect("local browser origin");
+
+    let response = client
+        .get(format!("{}/api/space/bootstrap", running.url()))
+        .header(reqwest::header::HOST, browser_host)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "ux_mode": "single",
+            "address_mode": "single_origin",
+            "deployment_mode": "local",
+            "root_origin": expected_origin,
+        })
+    );
+
+    let bad_host = client
+        .get(format!("{}/api/space/bootstrap", running.url()))
+        .header(reqwest::header::HOST, "evil.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+
+    let bad_origin = client
+        .get(format!("{}/api/space/bootstrap", running.url()))
+        .header(reqwest::header::HOST, browser_host)
+        .header(reqwest::header::ORIGIN, "https://evil.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+    running.shutdown().await;
+
+    // 2. Dual-Origin Local SingleOrigin: external HTTPS request returns the external
+    // root_origin (never loopback) with HSTS and no-store; loopback request keeps local origin.
+    let dual_dir = tempfile::tempdir().unwrap();
+    let dual_policy = neha_space::DeploymentPolicy::resolve(
+        neha_space::DeploymentMode::Local,
+        false,
+        None,
+        false,
+        false,
+        Some(1),
+    )
+    .unwrap();
+    let dual_space = neha_space::OpeningSpace::open(neha_space::server::SpaceOptions {
+        home: test_home(dual_dir.path()),
+        ui: None,
+        tool_timeout: neha_space::server::DEFAULT_TOOL_TIMEOUT,
+        public_url: Some("http://neha-dual.localhost:7337".to_owned()),
+        external_origin: Some("https://remote.neha.test".to_owned()),
+        workers: neha_space::WorkerPlan::LocalOnly,
+        proxy: neha_space::proxy::ProxyConfig::local_for_test(),
+        kek: None,
+        containerized: false,
+        database_plan: None,
+        clock: Arc::new(neha_space::clock::SystemClock),
+        presence_clock: Box::new(neha_space::presence::SystemClock),
+        private_roots: neha_space::PrivateRoots::default(),
+        delegated: Some(neha_space::server::DelegatedSpaceOptions {
+            authority: Arc::new(StubRootAuthority {
+                root_origin: Ok(None),
+            }),
+            directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
+            space_id: Some(Id::new().to_string()),
+            policy: dual_policy,
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            hosted_compute: None,
+        }),
+    })
+    .await
+    .unwrap();
+    let dual_router = dual_space.server().router();
+
+    let external_resp = send_bootstrap(dual_router.clone(), "remote.neha.test", None).await;
+    assert_eq!(external_resp.status(), StatusCode::OK);
+    assert_eq!(
+        external_resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(
+        external_resp
+            .headers()
+            .contains_key(axum::http::header::STRICT_TRANSPORT_SECURITY)
+    );
+    let external_bytes = axum::body::to_bytes(external_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let external_json: serde_json::Value = serde_json::from_slice(&external_bytes).unwrap();
+    assert_eq!(
+        external_json,
+        json!({
+            "ux_mode": "single",
+            "address_mode": "single_origin",
+            "deployment_mode": "local",
+            "root_origin": "https://remote.neha.test",
+        })
+    );
+
+    let local_resp = send_bootstrap(dual_router, "neha-dual.localhost:7337", None).await;
+    assert_eq!(local_resp.status(), StatusCode::OK);
+    let local_bytes = axum::body::to_bytes(local_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let local_json: serde_json::Value = serde_json::from_slice(&local_bytes).unwrap();
+    assert_eq!(
+        local_json,
+        json!({
+            "ux_mode": "single",
+            "address_mode": "single_origin",
+            "deployment_mode": "local",
+            "root_origin": "http://neha-dual.localhost:7337",
+        })
+    );
+    drop(dual_space);
+
+    // 3. Subdomain Standalone: returns authoritative root_origin from SessionAuthority,
+    // and answers 503 Service Unavailable when the authority cannot resolve it.
+    let sub_policy = neha_space::DeploymentPolicy::resolve(
+        neha_space::DeploymentMode::Standalone,
+        true,
+        Some("neha.example.com"),
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    let sub_dir = tempfile::tempdir().unwrap();
+    let sub_space = neha_space::OpeningSpace::open(neha_space::server::SpaceOptions {
+        home: test_home(sub_dir.path()),
+        ui: None,
+        tool_timeout: neha_space::server::DEFAULT_TOOL_TIMEOUT,
+        public_url: Some("https://team.neha.example.com".to_owned()),
+        external_origin: None,
+        workers: neha_space::WorkerPlan::LocalOnly,
+        proxy: neha_space::proxy::ProxyConfig::standalone_for_test(),
+        kek: None,
+        containerized: false,
+        database_plan: None,
+        clock: Arc::new(neha_space::clock::SystemClock),
+        presence_clock: Box::new(neha_space::presence::SystemClock),
+        private_roots: neha_space::PrivateRoots::default(),
+        delegated: Some(neha_space::server::DelegatedSpaceOptions {
+            authority: Arc::new(StubRootAuthority {
+                root_origin: Ok(Some("https://neha.example.com".to_owned())),
+            }),
+            directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
+            space_id: Some(Id::new().to_string()),
+            policy: sub_policy.clone(),
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            hosted_compute: None,
+        }),
+    })
+    .await
+    .unwrap();
+    let sub_resp = send_bootstrap(
+        sub_space.server().router(),
+        "team.neha.example.com",
+        Some("https://team.neha.example.com"),
+    )
+    .await;
+    assert_eq!(sub_resp.status(), StatusCode::OK);
+    assert_eq!(
+        sub_resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let sub_bytes = axum::body::to_bytes(sub_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let sub_json: serde_json::Value = serde_json::from_slice(&sub_bytes).unwrap();
+    assert_eq!(
+        sub_json,
+        json!({
+            "ux_mode": "multi",
+            "address_mode": "subdomain",
+            "deployment_mode": "standalone",
+            "root_origin": "https://neha.example.com",
+        })
+    );
+    drop(sub_space);
+
+    for missing in [Ok(None), Err("authority down".to_owned())] {
+        let missing_dir = tempfile::tempdir().unwrap();
+        let missing_space = neha_space::OpeningSpace::open(neha_space::server::SpaceOptions {
+            home: test_home(missing_dir.path()),
+            ui: None,
+            tool_timeout: neha_space::server::DEFAULT_TOOL_TIMEOUT,
+            public_url: Some("https://team.neha.example.com".to_owned()),
+            external_origin: None,
+            workers: neha_space::WorkerPlan::LocalOnly,
+            proxy: neha_space::proxy::ProxyConfig::standalone_for_test(),
+            kek: None,
+            containerized: false,
+            database_plan: None,
+            clock: Arc::new(neha_space::clock::SystemClock),
+            presence_clock: Box::new(neha_space::presence::SystemClock),
+            private_roots: neha_space::PrivateRoots::default(),
+            delegated: Some(neha_space::server::DelegatedSpaceOptions {
+                authority: Arc::new(StubRootAuthority {
+                    root_origin: missing,
+                }),
+                directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
+                space_id: Some(Id::new().to_string()),
+                policy: sub_policy.clone(),
+                cluster_node: None,
+                database: None,
+                space_id_override: None,
+                storage: None,
+                shared: None,
+                models: None,
+                hosted_compute: None,
+            }),
+        })
+        .await
+        .unwrap();
+        let resp = send_bootstrap(
+            missing_space.server().router(),
+            "team.neha.example.com",
+            None,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
+        drop(missing_space);
+    }
+}

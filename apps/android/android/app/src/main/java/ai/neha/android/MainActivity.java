@@ -42,8 +42,10 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * The activity around the Space's page.
@@ -80,6 +82,9 @@ public class MainActivity extends BridgeActivity {
     private AppUpdater updater;
     private FrameLayout authLayer;
     private WebView auth;
+    private FrameLayout rootLayer;
+    private WebView rootView;
+    private int openGeneration;
     private boolean spaceCommitted;
     private String committedSpaceUrl;
     private boolean spaceRequested;
@@ -138,14 +143,18 @@ public class MainActivity extends BridgeActivity {
         CookieManager.getInstance().flush();
         if (space != null && space.getVisibility() != View.GONE) space.onPause();
         if (auth != null) auth.onPause();
+        if (rootView != null) rootView.onPause();
         if (updater != null) updater.onPause();
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        if (space != null && spaceRequested && space.getVisibility() != View.GONE) space.onResume();
+        if (space != null && spaceRequested && space.getVisibility() != View.GONE && rootView == null) {
+            space.onResume();
+        }
         if (auth != null) auth.onResume();
+        if (rootView != null) rootView.onResume();
         if (updater != null) updater.onResume();
     }
 
@@ -157,11 +166,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
-        if (auth != null) {
-            auth.destroy();
-            auth = null;
-            authLayer = null;
-        }
+        openGeneration++;
+        closeRoot();
+        closeAuth();
         if (space != null) {
             space.destroy();
             space = null;
@@ -304,41 +311,101 @@ public class MainActivity extends BridgeActivity {
 
     /** Shows the Space. Only the Space WebView ever receives this address. */
     void openSpace(String url) {
+        openSpace(url, true);
+    }
+
+    void openSpace(String url, boolean discoverBootstrap) {
         runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
             lastRequested = url;
             if (space == null || local == null) return;
             closeAuth();
-            String committedOrigin = SpaceAddress.originOf(committedSpaceUrl);
+            closeRoot();
+            int generation = ++openGeneration;
             String nextOrigin = SpaceAddress.originOf(url);
-            boolean sameSpace = nextOrigin != null && nextOrigin.equals(committedOrigin);
-            if (!sameSpace) {
-                // A new origin must not inherit the previous Space's committed
-                // page or handoff state. History is cleared only after the new
-                // origin commits. Cookies and DOM storage stay in Android's
-                // jar, so each Space keeps its own session.
-                space.stopLoading();
-                committedSpaceUrl = null;
-                lastSpaceUrl = null;
-                spaceCommitted = false;
+            if (discoverBootstrap && nextOrigin != null) {
+                SpaceList list = new SpaceStore(this).spaces();
+                if (list.savedOrigin(nextOrigin) != null && list.addressModeOf(nextOrigin) == null) {
+                    prepareSpaceLoad(url);
+                    new Thread(
+                        () -> {
+                            SpaceBootstrap bootstrap = NehaSpacePlugin.fetchBootstrap(nextOrigin);
+                            if (bootstrap != null) {
+                                new SpaceStore(MainActivity.this).setBootstrap(nextOrigin, bootstrap);
+                            }
+                            runOnUiThread(() -> {
+                                if (generation != openGeneration || isFinishing() || isDestroyed() || !spaceRequested) {
+                                    return;
+                                }
+                                loadSpaceInWebView(url, null);
+                            });
+                        },
+                        "neha-space-bootstrap"
+                    ).start();
+                    return;
+                }
             }
-            spaceRequested = true;
-            pendingSpaceUrl = url;
-            // Keep the address or previous page visible until the Space has a
-            // committed first frame. Showing an empty WebView first is the
-            // white flash the user sees when entering a Space.
-            boolean sameDocument = sameSpace && SpaceAddress.sameDocument(committedSpaceUrl, url);
-            if (spaceCommitted || sameDocument) {
-                local.setVisibility(View.GONE);
-                space.setVisibility(View.VISIBLE);
-                spaceCommitted = true;
-            } else {
-                local.setVisibility(View.VISIBLE);
-                space.setVisibility(View.INVISIBLE);
-            }
-            if (updater != null) updater.setSpaceVisible(space.getVisibility() == View.VISIBLE);
-            space.onResume();
-            space.loadUrl(url);
+            loadSpaceInWebView(url, null);
         });
+    }
+
+    private void prepareSpaceLoad(String url) {
+        String committedOrigin = SpaceAddress.originOf(committedSpaceUrl);
+        String nextOrigin = SpaceAddress.originOf(url);
+        boolean sameSpace = nextOrigin != null && nextOrigin.equals(committedOrigin);
+        if (!sameSpace) {
+            space.stopLoading();
+            committedSpaceUrl = null;
+            lastSpaceUrl = null;
+            spaceCommitted = false;
+        }
+        spaceRequested = true;
+        pendingSpaceUrl = url;
+        if (!spaceCommitted) {
+            local.setVisibility(View.VISIBLE);
+            space.setVisibility(View.INVISIBLE);
+            if (updater != null) updater.setSpaceVisible(false);
+        }
+    }
+
+    private void loadSpaceInWebView(String url, Map<String, String> headers) {
+        if (space == null || local == null) return;
+        String committedOrigin = SpaceAddress.originOf(committedSpaceUrl);
+        String nextOrigin = SpaceAddress.originOf(url);
+        boolean sameSpace = nextOrigin != null && nextOrigin.equals(committedOrigin);
+        if (!sameSpace) {
+            // A new origin must not inherit the previous Space's committed
+            // page or handoff state. History is cleared only after the new
+            // origin commits. Cookies and DOM storage stay in Android's
+            // jar, so each Space keeps its own session.
+            space.stopLoading();
+            committedSpaceUrl = null;
+            lastSpaceUrl = null;
+            spaceCommitted = false;
+        }
+        spaceRequested = true;
+        pendingSpaceUrl = url;
+        // Keep the address or previous page visible until the Space has a
+        // committed first frame. Showing an empty WebView first is the
+        // white flash the user sees when entering a Space.
+        boolean sameDocument = headers == null
+            && sameSpace
+            && SpaceAddress.sameDocument(committedSpaceUrl, url);
+        if (spaceCommitted || sameDocument) {
+            local.setVisibility(View.GONE);
+            space.setVisibility(View.VISIBLE);
+            spaceCommitted = true;
+        } else {
+            local.setVisibility(View.VISIBLE);
+            space.setVisibility(View.INVISIBLE);
+        }
+        if (updater != null) updater.setSpaceVisible(space.getVisibility() == View.VISIBLE);
+        space.onResume();
+        if (headers != null) {
+            space.loadUrl(url, headers);
+        } else {
+            space.loadUrl(url);
+        }
     }
 
     /** Shows the bundled chooser; the Space stays loaded but hidden. */
@@ -349,7 +416,9 @@ public class MainActivity extends BridgeActivity {
     /** Shows the chooser with an optional one-shot native notice. */
     void showChooser(String query) {
         runOnUiThread(() -> {
+            openGeneration++;
             closeAuth();
+            closeRoot();
             lastRequested = null;
             lastSpaceUrl = null;
             leaveSpace();
@@ -365,7 +434,9 @@ public class MainActivity extends BridgeActivity {
     /** Shows the bundled retry screen after the Space failed to load. */
     void showError() {
         runOnUiThread(() -> {
+            openGeneration++;
             closeAuth();
+            closeRoot();
             leaveSpace();
             committedSpaceUrl = null;
             lastSpaceUrl = null;
@@ -396,6 +467,8 @@ public class MainActivity extends BridgeActivity {
     void openInSpace(String url) {
         runOnUiThread(() -> {
             if (space == null) return;
+            openGeneration++;
+            closeRoot();
             spaceRequested = true;
             pendingSpaceUrl = url;
             spaceCommitted = true;
@@ -405,6 +478,178 @@ public class MainActivity extends BridgeActivity {
             if (local != null) local.setVisibility(View.GONE);
             if (updater != null) updater.setSpaceVisible(true);
         });
+    }
+
+    /** Returns the active Space's validated deployment root origin, or null. */
+    String activeRootOrigin() {
+        SpaceList list = new SpaceStore(this).spaces();
+        String active = list.activeOrigin();
+        if (active == null) return null;
+        SpaceBootstrap bootstrap = list.bootstrapOf(active);
+        if (bootstrap == null || !bootstrap.isSubdomain()) return null;
+        String rootOrigin = bootstrap.rootOrigin();
+        return SpaceBootstrap.isDirectSubdomainOf(active, rootOrigin) ? rootOrigin : null;
+    }
+
+    /**
+     * Opens a validated deployment root page in a dedicated overlay WebView
+     * without Capacitor's bridge, keeping the Space WebView locked to its own
+     * origin while sharing Android's CookieManager.
+     */
+    void openRoot(String rootOrigin, String url) {
+        String normalizedRoot = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
+        if (normalizedRoot == null || !SpaceBootstrap.isRootOriginUrl(normalizedRoot, url)) return;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            closeAuth();
+            closeRoot();
+            if (space != null && space.getVisibility() != View.GONE) space.onPause();
+            if (updater != null) updater.setSpaceVisible(false);
+
+            FrameLayout layer = new FrameLayout(this);
+            layer.setBackgroundColor(Color.WHITE);
+            WebView view = new WebView(this);
+            WebSettings settings = view.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+            settings.setDatabaseEnabled(true);
+            settings.setAllowFileAccess(false);
+            settings.setAllowContentAccess(false);
+            settings.setAllowFileAccessFromFileURLs(false);
+            settings.setAllowUniversalAccessFromFileURLs(false);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            settings.setSupportMultipleWindows(false);
+            settings.setJavaScriptCanOpenWindowsAutomatically(false);
+            settings.setMediaPlaybackRequiresUserGesture(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
+            view.setBackgroundColor(Color.WHITE);
+            view.setWebViewClient(new RootWebViewClient(this, normalizedRoot));
+            view.setWebChromeClient(
+                new WebChromeClient() {
+                    @Override
+                    public void onCloseWindow(WebView window) {
+                        closeRootWindow(window);
+                    }
+                }
+            );
+
+            layer.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            ViewCompat.setOnApplyWindowInsetsListener(
+                layer,
+                (container, insets) -> {
+                    Insets bars = insets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                    );
+                    container.setPadding(bars.left, bars.top, bars.right, 0);
+                    return new WindowInsetsCompat.Builder(insets)
+                        .setInsets(
+                            WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
+                            Insets.of(0, 0, 0, bars.bottom)
+                        )
+                        .build();
+                }
+            );
+
+            ViewGroup content = findViewById(android.R.id.content);
+            if (content == null) {
+                view.destroy();
+                return;
+            }
+            content.addView(layer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            ViewCompat.requestApplyInsets(layer);
+            rootLayer = layer;
+            rootView = view;
+            view.loadUrl(url);
+        });
+    }
+
+    /**
+     * Completes a validated one-time {@code /__auth?code=…} handoff from the
+     * deployment root in the Space WebView with the required root Referer.
+     */
+    void openRootHandoff(String rootOrigin, SpaceBootstrap.Handoff handoff) {
+        if (handoff == null) return;
+        String normalizedRoot = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
+        if (normalizedRoot == null) return;
+        SpaceBootstrap metadata = SpaceBootstrap.of(
+            handoff.origin(),
+            SpaceBootstrap.MODE_SUBDOMAIN,
+            normalizedRoot
+        );
+        if (metadata == null) return;
+
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || space == null || local == null) return;
+            closeRoot();
+            closeAuth();
+            CookieManager.getInstance().flush();
+
+            SpaceStore store = new SpaceStore(this);
+            String activeOrigin = store.spaces().activeOrigin();
+            String handoffOrigin = handoff.origin();
+            if (!handoffOrigin.equals(activeOrigin)) {
+                try {
+                    if (!store.saveSpaceWithBootstrap(handoffOrigin, metadata)) {
+                        showChooser();
+                        return;
+                    }
+                } catch (IllegalArgumentException conflict) {
+                    showError();
+                    return;
+                }
+            } else {
+                store.setBootstrap(handoffOrigin, metadata);
+            }
+
+            openGeneration++;
+            // Never retain the one-time /__auth?code=... URL in lastRequested.
+            lastRequested = handoffOrigin + "/";
+            loadSpaceInWebView(
+                handoff.url(),
+                Collections.singletonMap("Referer", normalizedRoot + "/")
+            );
+        });
+    }
+
+    boolean isRoot(WebView view) {
+        return view != null && view == rootView;
+    }
+
+    void closeRootWindow(WebView window) {
+        runOnUiThread(() -> {
+            if (window != null && window == rootView) closeRootAndReturn();
+        });
+    }
+
+    void closeRoot() {
+        WebView view = rootView;
+        FrameLayout layer = rootLayer;
+        rootView = null;
+        rootLayer = null;
+        if (view != null) view.stopLoading();
+        if (layer != null && layer.getParent() instanceof ViewGroup) {
+            ((ViewGroup) layer.getParent()).removeView(layer);
+        }
+        if (view != null) view.destroy();
+    }
+
+    private void closeRootAndReturn() {
+        closeRoot();
+        if (spaceCommitted && space != null && spaceRequested) {
+            if (local != null) local.setVisibility(View.GONE);
+            space.setVisibility(View.VISIBLE);
+            space.onResume();
+            if (updater != null) updater.setSpaceVisible(true);
+        } else {
+            showChooser();
+        }
     }
 
     boolean isSpaceAddress(String url) {
@@ -460,10 +705,11 @@ public class MainActivity extends BridgeActivity {
         if (!spaceRequested || url == null || !isSpaceAddress(url)) return;
         pendingSpaceUrl = url;
         String origin = new SpaceStore(this).spaces().activeOrigin();
-        if (origin != null && SpaceAddress.sameOrigin(url, origin)) {
+        if (origin != null && SpaceAddress.sameOrigin(url, origin) && !SpaceBootstrap.isHandoffPath(url)) {
             // Keep the address the load was asked for until it succeeds: an
             // initial invitation that fails must be retried with its path and
-            // fragment intact, not replaced by the Space root.
+            // fragment intact, not replaced by the Space root. Never retain a
+            // one-time /__auth handoff URL.
             lastSpaceUrl = url;
         }
     }
@@ -475,7 +721,7 @@ public class MainActivity extends BridgeActivity {
         if (origin == null) return;
         if (SpaceAddress.sameOrigin(url, origin)) {
             lastRequested = origin;
-            lastSpaceUrl = url;
+            lastSpaceUrl = SpaceBootstrap.isHandoffPath(url) ? origin + "/" : url;
             return;
         }
         if (SpaceAddress.canonicalLocalRedirect(origin, url)) {
@@ -494,7 +740,10 @@ public class MainActivity extends BridgeActivity {
             if (space == null || local == null) return;
             boolean changedSpace = !SpaceAddress.sameOrigin(committedSpaceUrl, url);
             spaceCommitted = true;
-            committedSpaceUrl = url;
+            String origin = SpaceAddress.originOf(url);
+            committedSpaceUrl = SpaceBootstrap.isHandoffPath(url) && origin != null
+                ? origin + "/"
+                : url;
             if (changedSpace) {
                 // The new document is now the current history entry, so this
                 // removes the previous Space without clearing the one we show.
@@ -638,6 +887,14 @@ public class MainActivity extends BridgeActivity {
                 public void handleOnBackPressed() {
                     if (auth != null) {
                         closeAuth();
+                        return;
+                    }
+                    if (rootView != null) {
+                        if (rootView.canGoBack()) {
+                            rootView.goBack();
+                        } else {
+                            closeRootAndReturn();
+                        }
                         return;
                     }
                     if (local != null && local.getVisibility() == View.VISIBLE) {

@@ -6,8 +6,8 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::{RunStatus, RunView, State};
 use crate::store::read::{SubagentQuery, SubagentRun};
 
@@ -317,6 +317,7 @@ pub(crate) fn stop_drafts(
             None,
             state.run_usage(run.id),
             None,
+            run.tainted,
         ));
     }
     let ids: Vec<Id> = runs.iter().map(|run| run.id).collect();

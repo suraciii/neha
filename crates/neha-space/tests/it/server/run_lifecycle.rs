@@ -447,16 +447,19 @@ async fn a_message_that_finds_a_queued_run_joins_the_queue() {
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let mut device = connect_computer(&running, &machine, computer).await;
     wait_online(&mut socket, computer).await;
 
-    // An offline Computer holds its Bot's queue in front of the run: the pump
-    // stops there instead of skipping it, so the record keeps the order.
-    device.close(None).await.unwrap();
-    wait_offline(&mut socket, computer).await;
+    // Hold the Bot's pump before it takes the admit lock, so the first
+    // request stays queued and the Chat can receive another one behind it.
+    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
     let first_run = run_of(&first);
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches its pre-admission pause");
     assert_eq!(first["status"], "queued");
     assert_eq!(show_run(&mut socket, first_run).await["status"], "queued");
 
@@ -476,10 +479,9 @@ async fn a_message_that_finds_a_queued_run_joins_the_queue() {
         json!(first_run)
     );
 
-    // The Computer returns: the queue drains in the record's order, and each
+    // The pump resumes: the queue drains in the record's order, and each
     // request asks the Provider once.
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
+    release.notify_one();
     assert_eq!(
         wait_run(&mut socket, first_run).await["status"],
         "succeeded"
@@ -503,16 +505,19 @@ async fn a_stop_refuses_a_run_that_only_waits_in_the_queue() {
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let mut device = connect_computer(&running, &machine, computer).await;
     wait_online(&mut socket, computer).await;
 
-    // The Computer leaves before the request, so its Run only waits in the
-    // queue: it has not started, and a stop has nothing to end.
-    device.close(None).await.unwrap();
-    wait_offline(&mut socket, computer).await;
+    // The pump is held before it takes the admit lock, so the Run only waits
+    // in the queue: it has not started, and a stop has nothing to end.
+    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
     let queued = submit(&mut socket, chat, "first", None).await;
     let run = run_of(&queued);
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches its pre-admission pause");
     assert_eq!(queued["status"], "queued");
     let refused = try_command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
     assert!(
@@ -529,9 +534,8 @@ async fn a_stop_refuses_a_run_that_only_waits_in_the_queue() {
         "a refused stop leaves the queued run queued"
     );
 
-    // The Computer returns, and the Run the stop refused starts and answers.
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
+    // The pump resumes, and the Run the stop refused starts and answers.
+    release.notify_one();
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     device.close(None).await.unwrap();

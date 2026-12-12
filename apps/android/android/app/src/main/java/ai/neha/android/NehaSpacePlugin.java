@@ -18,7 +18,9 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -40,7 +42,8 @@ import org.json.JSONObject;
 )
 public class NehaSpacePlugin extends Plugin {
 
-    private static final int SIGNOUT_TIMEOUT_MS = 5000;
+    private static final int NETWORK_TIMEOUT_MS = 5000;
+    private static final int MAX_BOOTSTRAP_BYTES = 64 * 1024;
     private static final String CAMERA_PERMISSION_DENIED = "CAMERA_PERMISSION_DENIED";
     private static final String CAMERA_PERMISSION_MESSAGE =
         "Camera access is needed to scan a QR code. You can still type the address.";
@@ -110,8 +113,29 @@ public class NehaSpacePlugin extends Plugin {
             call.reject(refused.getMessage());
             return;
         }
-        call.resolve();
-        activity.openSpace(address.page());
+        call.setKeepAlive(true);
+        new Thread(
+            () -> {
+                SpaceBootstrap bootstrap = fetchBootstrap(address.origin());
+                if (bootstrap != null) store.setBootstrap(address.origin(), bootstrap);
+                MainActivity current = shell();
+                if (current == null) {
+                    call.setKeepAlive(false);
+                    call.reject("The Android shell is not available.");
+                    return;
+                }
+                current.runOnUiThread(
+                    () -> {
+                        call.setKeepAlive(false);
+                        call.resolve();
+                        if (address.origin().equals(store.spaces().activeOrigin())) {
+                            current.openSpace(address.page(), false);
+                        }
+                    }
+                );
+            },
+            "neha-space-bootstrap"
+        ).start();
     }
 
     /**
@@ -220,17 +244,20 @@ public class NehaSpacePlugin extends Plugin {
             call.reject(refused.getMessage());
             return;
         }
-        String saved = store.savedOrigin(origin);
+        SpaceList snapshot = store.spaces();
+        String saved = snapshot.savedOrigin(origin);
         if (saved == null) {
             call.reject("That Space is not saved on this device.");
             return;
         }
+        String savedAddressMode = snapshot.addressModeOf(saved);
         call.setKeepAlive(true);
         new Thread(
             () -> {
-                boolean logoutConfirmed = signOut(saved);
+                boolean logoutConfirmed = signOut(saved, savedAddressMode);
                 MainActivity current = shell();
                 if (current == null) {
+                    call.setKeepAlive(false);
                     call.reject("The Android shell is not available.");
                     return;
                 }
@@ -240,11 +267,13 @@ public class NehaSpacePlugin extends Plugin {
                         String active = list.activeOrigin();
                         boolean removedActive = saved.equals(active);
                         if (!store.forget(saved)) {
+                            call.setKeepAlive(false);
                             call.reject("That Space is not saved on this device.");
                             return;
                         }
                         JSObject result = new JSObject();
                         result.put("logoutConfirmed", logoutConfirmed);
+                        call.setKeepAlive(false);
                         call.resolve(result);
                         if (removedActive) {
                             current.showChooser(logoutConfirmed ? null : "?notice=logout-unconfirmed");
@@ -461,28 +490,156 @@ public class NehaSpacePlugin extends Plugin {
         return SpaceAddress.labelOf(origin);
     }
 
+    private enum SingleOriginCheck {
+        SINGLE_ORIGIN,
+        SUBDOMAIN,
+        UNKNOWN
+    }
+
+    private static final class FetchResult {
+        final int status;
+        final String body;
+        final boolean networkError;
+
+        FetchResult(int status, String body, boolean networkError) {
+            this.status = status;
+            this.body = body;
+            this.networkError = networkError;
+        }
+    }
+
+    /** Discovers and validates a Space's address mode and optional root origin. */
+    static SpaceBootstrap fetchBootstrap(String origin) {
+        if (origin == null) return null;
+        FetchResult result = fetchJson(origin, "/api/space/bootstrap");
+        if (result.networkError || result.status < 200 || result.status >= 300 || result.body == null) {
+            return null;
+        }
+        return SpaceBootstrap.parse(origin, result.body);
+    }
+
     /** Best-effort desktop-equivalent sign-out; local removal always follows. */
-    private static boolean signOut(String origin) {
-        String cookieHeader = null;
+    private static boolean signOut(String origin, String savedAddressMode) {
+        String allCookies;
         try {
-            cookieHeader = spaceCookies(CookieManager.getInstance().getCookie(origin));
+            allCookies = CookieManager.getInstance().getCookie(origin);
         } catch (RuntimeException ignored) {
             // A missing or unreadable jar must not prevent local removal.
             return false;
         }
-        if (cookieHeader == null || cookieHeader.isEmpty()) return true;
 
-        boolean confirmed = false;
+        String spaceCookieHeader = SpaceBootstrap.spaceCookies(allCookies);
+        if (spaceCookieHeader != null) {
+            boolean confirmed = postLogout(origin, "/api/logout/space", spaceCookieHeader);
+            expireCookies(origin, spaceCookieHeader, false);
+            return confirmed;
+        }
+
+        String hostCookieHeader = SpaceBootstrap.hostCookies(allCookies);
+        if (hostCookieHeader == null) return true;
+
+        SingleOriginCheck mode = confirmSingleOriginForSignOut(origin, savedAddressMode);
+        if (mode == SingleOriginCheck.SINGLE_ORIGIN) {
+            boolean confirmed = postLogout(origin, "/api/host/logout", hostCookieHeader);
+            expireCookies(origin, hostCookieHeader, true);
+            return confirmed;
+        }
+        if (mode == SingleOriginCheck.SUBDOMAIN) {
+            // Never touch the deployment root's neha_host cookie for a Subdomain Space.
+            return true;
+        }
+        return false;
+    }
+
+    private static SingleOriginCheck confirmSingleOriginForSignOut(
+        String origin,
+        String savedAddressMode
+    ) {
+        FetchResult bootstrap = fetchJson(origin, "/api/space/bootstrap");
+        if (bootstrap.networkError) {
+            return SpaceBootstrap.MODE_SINGLE_ORIGIN.equals(savedAddressMode)
+                ? SingleOriginCheck.SINGLE_ORIGIN
+                : SingleOriginCheck.UNKNOWN;
+        }
+        if (bootstrap.status >= 200 && bootstrap.status < 300) {
+            return classifyBootstrap(origin, bootstrap.body);
+        }
+        if (bootstrap.status == 404 || bootstrap.status == 503) {
+            FetchResult config = fetchJson(origin, "/api/host/config");
+            if (config.networkError || config.status == 503) {
+                return SpaceBootstrap.MODE_SINGLE_ORIGIN.equals(savedAddressMode)
+                    ? SingleOriginCheck.SINGLE_ORIGIN
+                    : SingleOriginCheck.UNKNOWN;
+            }
+            if (config.status >= 200 && config.status < 300) {
+                return classifyBootstrap(origin, config.body);
+            }
+            if (config.status == 404 && SpaceBootstrap.MODE_SUBDOMAIN.equals(savedAddressMode)) {
+                return SingleOriginCheck.SUBDOMAIN;
+            }
+        }
+        return SingleOriginCheck.UNKNOWN;
+    }
+
+    private static SingleOriginCheck classifyBootstrap(String origin, String body) {
+        if (body == null) return SingleOriginCheck.UNKNOWN;
+        SpaceBootstrap parsed = SpaceBootstrap.parse(origin, body);
+        if (parsed == null) return SingleOriginCheck.UNKNOWN;
+        return parsed.isSingleOrigin()
+            ? SingleOriginCheck.SINGLE_ORIGIN
+            : SingleOriginCheck.SUBDOMAIN;
+    }
+
+    private static FetchResult fetchJson(String origin, String path) {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(origin + path);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("GET");
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(NETWORK_TIMEOUT_MS);
+            connection.setReadTimeout(NETWORK_TIMEOUT_MS);
+            connection.setRequestProperty("Accept", "application/json");
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                return new FetchResult(status, null, false);
+            }
+            try (InputStream input = connection.getInputStream()) {
+                String body = readBounded(input, MAX_BOOTSTRAP_BYTES);
+                return new FetchResult(status, body, false);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return new FetchResult(-1, null, true);
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private static String readBounded(InputStream input, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int total = 0;
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) return null;
+            out.write(buffer, 0, read);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static boolean postLogout(String origin, String path, String cookieHeader) {
         HttpURLConnection connection = null;
         try {
             byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
-            URL url = new URL(origin + "/api/logout/space");
+            URL url = new URL(origin + path);
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("POST");
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(SIGNOUT_TIMEOUT_MS);
-            connection.setReadTimeout(SIGNOUT_TIMEOUT_MS);
+            connection.setConnectTimeout(NETWORK_TIMEOUT_MS);
+            connection.setReadTimeout(NETWORK_TIMEOUT_MS);
             connection.setRequestProperty("Cookie", cookieHeader);
+            connection.setRequestProperty("Origin", origin);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Content-Type", "application/json");
             connection.setDoOutput(true);
@@ -491,49 +648,31 @@ public class NehaSpacePlugin extends Plugin {
                 output.write(body);
             }
             int status = connection.getResponseCode();
-            confirmed = (status >= 200 && status < 300) || status == 401;
+            return (status >= 200 && status < 300) || status == 401;
         } catch (IOException | RuntimeException ignored) {
             // Offline or refused Spaces are still removed from this device.
+            return false;
         } finally {
             if (connection != null) connection.disconnect();
         }
-        expireCookies(origin, cookieHeader);
-        return confirmed;
     }
 
-    /** Only the Space's own credentials; the deployment root cookie stays. */
-    private static String spaceCookies(String header) {
-        if (header == null || header.isEmpty()) return null;
-        StringBuilder kept = new StringBuilder();
-        for (String part : header.split(";")) {
-            int equals = part.indexOf('=');
-            if (equals <= 0) continue;
-            String name = part.substring(0, equals).trim();
-            if (!isSpaceCookieName(name)) continue;
-            if (kept.length() > 0) kept.append("; ");
-            kept.append(part.trim());
-        }
-        return kept.length() == 0 ? null : kept.toString();
-    }
-
-    private static boolean isSpaceCookieName(String name) {
-        return name.startsWith("neha_session_")
-            || name.startsWith("neha_space_")
-            || name.startsWith("__Host-neha_space_");
-    }
-
-    private static void expireCookies(String origin, String cookieHeader) {
+    private static void expireCookies(String origin, String cookieHeader, boolean hostCookies) {
         if (cookieHeader == null || cookieHeader.isEmpty()) return;
         try {
             CookieManager cookies = CookieManager.getInstance();
-            String secure = origin.startsWith("https://") ? "; Secure" : "";
             for (String part : cookieHeader.split(";")) {
                 int equals = part.indexOf('=');
                 if (equals <= 0) continue;
                 String name = part.substring(0, equals).trim();
-                if (!isSpaceCookieName(name)) continue;
-                cookies.setCookie(origin, name + "=; Max-Age=0; Path=/" + secure);
+                boolean allowed = hostCookies
+                    ? SpaceBootstrap.isHostCookieName(name)
+                    : SpaceBootstrap.isSpaceCookieName(name);
+                if (!allowed) continue;
+                String expired = SpaceBootstrap.expireCookieHeader(origin, name);
+                if (expired != null) cookies.setCookie(origin, expired);
             }
+            cookies.flush();
         } catch (RuntimeException ignored) {
             // Cookie eviction is best-effort too.
         }

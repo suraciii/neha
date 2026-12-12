@@ -92,7 +92,9 @@ One resolved `DeploymentPolicy` supplies each Deployment's `UxMode`, `AddressMod
 | `address_mode` | `AddressMode::SingleOrigin { default_address }` or `AddressMode::Subdomain { domain }` |
 | `security.require_email` | True for every Hosted Deployment and false for Local |
 | `security.allow_stdio_mcp` | Controls whether a Space starts a `stdio` MCP server |
-| `security.allow_private_endpoints` | Controls whether endpoint requests MAY reach private addresses; defaults to true for Local and single-Space, false for multi-Space, and MAY be overridden by `NEHA_ALLOW_PRIVATE_ENDPOINTS` |
+| `security.allow_private_endpoints` | Controls whether tenant endpoint requests MAY reach private addresses; defaults to true for Local and single-Space, false for multi-Space, and MAY be overridden by `NEHA_ALLOW_PRIVATE_ENDPOINTS` |
+| `security.outbound_proxy` | Optional HTTP(S) proxy (`NEHA_OUTBOUND_PROXY`) dedicated to tenant outbound requests; when set, tenant requests route through this proxy and delegate egress filtering to it while Operator Deployment Providers and system-internal pools stay direct |
+| `security.outbound_allowlist` | Optional CIDRs, IPs, and hostnames (`NEHA_OUTBOUND_ALLOWLIST`) admitted when `security.outbound_proxy` is unset; setting a non-empty allowlist narrows `security.allow_private_endpoints` to false unless `NEHA_ALLOW_PRIVATE_ENDPOINTS` explicitly overrides it |
 | `security.allow_process_master_key` | Always false; every Space owns one master key |
 | `max_spaces` | The Deployment's Space limit; single mode permits only its default Space |
 
@@ -105,6 +107,10 @@ A containerized Space (`NEHA_CONTAINERIZED=1`, which the Space image sets) refus
 The Command surface is the set of commands a Space accepts and the Events it sends. Every browser client, CLI, and Bot's loop reaches a Space through it for Space work. One definition produces the Space's types and the clients' types.
 
 The Control Plane owns Account, passkey, Authenticator, Session, password, invitation, and device-code operations over `/api/host/*`. A Space delegates its Members and Invitations operations through `/api/space/*`; it holds no second Account or Session authority and exposes no Space-local sign-in route.
+
+Every Space also serves unauthenticated `GET /api/space/bootstrap` behind its `Host` and `Origin` guard with `Cache-Control: no-store`. The answer carries only `ux_mode`, `address_mode`, `deployment_mode`, and `root_origin`, and MUST NOT reveal `space_id`, `space_name`, or Account or Member data.
+
+In `SingleOrigin`, `root_origin` is the request's resolved origin, so an external client never learns a loopback listener. In `Subdomain`, `root_origin` comes from the Control Plane session authority, and the Space answers `503 Service Unavailable` when that authority cannot resolve it.
 
 A command carries an identifier from its caller, the scope it acts in, and its parameters. A caller that sends a command again receives the result of the first one, or a conflict.
 
@@ -139,7 +145,7 @@ Version 28 added closed-enum values a 27 reader cannot decode: `ApprovalMode::Au
 
 A Space MUST answer `hello` in the caller's version: `ServerFrame::Hello.version` echoes the version the caller sent. A caller inside the window that asserts its own version therefore still reads the connection. Server-to-client payloads MAY gain fields, and a reader MUST ignore a field it does not know.
 
-A new variant of a closed enum the Space sends (`ServerFrame`, `ErrorCode`, `EventKind`, `DispatchTarget`, `HostFrame`) MUST be gated by a capability the caller declared, because a reader without that capability cannot decode an unknown variant.
+A new variant of a closed enum the Space sends MUST be gated by a new capability the caller declared. This covers envelope enums (`ServerFrame`, `ErrorCode`, `EventKind`, `DispatchTarget`, `HostFrame`) and response enums (`ApprovalMode`, `ApprovalReason`, `RunStatus`, `UsageCallKind`), because an older reader cannot decode an unknown variant.
 
 Removing a field or changing its meaning MUST keep the old form for one release before its removal advances `MIN_PROTOCOL_VERSION`.
 
@@ -258,6 +264,7 @@ Durable per-Space and Cluster auxiliary state lives in the database or File stor
 | --- | --- |
 | Web Push subscriptions | Database table `push_subscriptions` |
 | Sealed Provider, MCP, VAPID, and Worker secrets | Database table `space_secrets` |
+| External chat connections, routed message ids, Approval tags, and Run origins | Database tables `channel_connections`, `channel_inbound_messages`, `channel_approval_tags`, and `channel_run_origins` ([Chat channel](../channel/design.md#storage)) |
 | Multi-Space pairwise subject key (`host.key`) | Encrypted `host_config` table or cluster Secret |
 | Transient Cluster auth challenges, handoffs, and sign-in rate limits | Database tables ([Identity](../identity/design.md#cluster-deployments)) |
 | Installed Plugin archives | File store ([Plugin](../plugin/design.md#plugin-archive)) |
@@ -336,7 +343,7 @@ One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in
 5. The Gateway refreshes node membership every 1 to 2 seconds (or via `LISTEN/NOTIFY`) and enforces a 500ms to 1s backend connect timeout so dead nodes fail fast.
 6. A Pod that no longer owns the requested Space answers `421 Misdirected Request`. The answer carries `X-Neha-Owner-Addr` when a new owner is known, and is a bare `421` when the Space was just released or is still cold.
 7. The Gateway MUST validate `X-Neha-Owner-Addr` against active `cluster_nodes` before caching it. A validated owner needs no directory read: the Gateway caches it and replays a replayable request once.
-8. A headerless or unknown-owner `421` MUST clear the cached owner and trigger one directory refresh, shared by concurrent `421` answers and limited to one per cooldown. The Gateway then routes to the refreshed owner, or falls back to HRW on a non-draining Pod and wakes it.
+8. A headerless or unknown-owner `421` MUST clear the cached owner and trigger a directory refresh, single-flight across concurrent callers and cooldown-limited per `(space_id, pod)` (with failed directory reads sharing a global cooldown). The Gateway then routes to the refreshed owner, or falls back to HRW on a non-draining Pod and wakes it.
 9. On `421`, the Gateway retries once only for replayable requests (WebSocket upgrades, bodyless requests, or requests using `Expect: 100-continue` before body transmission). Once body streaming has started, the Gateway returns `421` to the caller.
 10. On upstream connection failure before request writes, the Gateway refreshes once and retries replayable requests once: same Owner returns `502`, changed Owner receives it, cold Space uses HRW/single-wake; HTTP responses alone trigger neither. A later valid `421` MAY still retry once, for at most three sends total.
 11. The connection-failure refresh and the `421` refresh are each bounded to one and never repeat. One request that first fails to connect and then receives a `421` MAY therefore perform two refreshes, one per cause.
@@ -366,13 +373,17 @@ Space schema 39 retires and drops the 7 unused Space-local identity tables (`tok
 
 Space schema 40 adds `compute_usage_records` and its indexes, including the partial index over unsynced deployment rows.
 
+Space schema 42 adds `channel_connections`, `channel_inbound_messages`, `channel_approval_tags`, and `channel_run_origins` for the [Chat channel](../channel/design.md#storage), with the poll index and one User-and-kind uniqueness index.
+
 The Space keeps `schema_version` (highest applied migration) and `min_reader_version` (oldest compatible build) inside the record's database, and each build writes the versions it knows.
 
 In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. A SQLite migration from schema 38 to 39 MUST drop the 7 retired Space-local identity tables and set both `user_version` and `min_reader_version` to 39.
 
 A SQLite migration from schema 39 to 40 MUST create `compute_usage_records` and its indexes and set both `user_version` and `min_reader_version` to 40.
 
-PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 40` and `min_reader_version = 40` and MUST NOT create the retired Space-local identity tables or `space_snapshots`.
+A SQLite migration from schema 41 to 42 MUST create `channel_connections`, `channel_inbound_messages`, `channel_approval_tags`, and `channel_run_origins` and their indexes and set both versions to 42.
+
+PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 42` and `min_reader_version = 42` and MUST NOT create the retired Space-local identity tables or `space_snapshots`.
 
 SQLite start applies two gates in order. A Space MUST first refuse `user_version` newer than the build's `SCHEMA_VERSION`, because every reader MUST understand the physical schema.
 
@@ -382,7 +393,20 @@ A Cluster deployment MUST NOT run implicit destructive migrations on Pod boot. A
 
 A contract-ready upgrade MUST then run contract and raise `min_reader_version` after the rollout completes.
 
-On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true`, then checkpoint, close, and release its owned Spaces at a bounded rate to avoid thundering herds.
+On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true` and drain its owned Spaces concurrently up to bounded concurrency (16 at a time).
+
+Each draining Space waits up to 120 seconds for active Runs to finish the current single Model attempt or single Action without starting a new step or attempt. While held, the Space keeps serving requests. For each Space, the Pod MUST execute in strict order:
+
+1. Flush pending work and commit the drain checkpoint, due-now wakeup (when unfinished work remains), and `lease.release` in one fenced transaction (settling the due-now wakeup and lease release if the checkpoint fails).
+2. Remove the Space from the Pod's owned-Space map so subsequent requests for that Space answer bare `421 Misdirected Request`.
+3. Close client, Computer, and Viewer WebSockets for that Space with standard close code `1012` (`Service Restart`).
+4. Send a fire-and-forget internal wake through the Gateway when unfinished work remains so a new Owner resumes unattended Runs without waiting for a client or wakeup scan.
+
+After every owned Space is released, the Space Pod stops accepting new HTTP connections and lets short in-flight HTTP requests finish before exiting.
+
+On `SIGTERM`, Gateway and Host Pods mark themselves draining so `/readyz` answers `503` while `/healthz` stays `200`, stop accepting new HTTP connections, and let short in-flight HTTP requests finish.
+
+The Gateway then closes every upgraded WebSocket tunnel with a `1012` (`Service Restart`) close frame at a frame boundary before exiting, without appending a duplicate close frame if the Space already sent one.
 
 A Space refuses to start when `min_reader_version` is newer than its build's version, and the refusal names both versions. An older build refuses a record whose `min_reader_version` moved past it, so a downgrade needs the Operator's own backup.
 

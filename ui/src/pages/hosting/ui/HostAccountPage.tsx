@@ -154,11 +154,12 @@ export default function HostAccountPage(props: {
       <AccountSection
         shown
         hideTitle
+        surface="host-root"
         state={state}
         account={account()}
         identity={identity().email ?? identity().username}
         operator={identity().is_operator}
-        deployment={{ ...props.config, address_mode: "single_origin" }}
+        deployment={props.config}
         yourSpacesUrl={null}
         accountUrl={null}
         users={users()}

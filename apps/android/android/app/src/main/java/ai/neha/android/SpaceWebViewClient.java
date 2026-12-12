@@ -31,8 +31,16 @@ final class SpaceWebViewClient extends WebViewClient {
         Uri url = request.getUrl();
         String scheme = lower(url.getScheme());
         if (scheme.equals("http") || scheme.equals("https")) {
-            if (activity.isSpaceAddress(url.toString())) return false;
-            if (activity.isBlockedCanonical(url.toString())) {
+            String target = url.toString();
+            if (activity.isSpaceAddress(target)) return false;
+            if (request.isForMainFrame()) {
+                String rootOrigin = activity.activeRootOrigin();
+                if (rootOrigin != null && SpaceBootstrap.isSpaceToRootTarget(rootOrigin, target)) {
+                    activity.openRoot(rootOrigin, target);
+                    return true;
+                }
+            }
+            if (activity.isBlockedCanonical(target)) {
                 activity.showError();
                 return true;
             }
@@ -56,6 +64,12 @@ final class SpaceWebViewClient extends WebViewClient {
             return;
         }
         if ((scheme.equals("http") || scheme.equals("https")) && !activity.isSpaceAddress(url)) {
+            String rootOrigin = activity.activeRootOrigin();
+            if (rootOrigin != null && SpaceBootstrap.isSpaceToRootTarget(rootOrigin, url)) {
+                view.stopLoading();
+                activity.openRoot(rootOrigin, url);
+                return;
+            }
             // Android does not deliver a main-frame POST to
             // shouldOverrideUrlLoading. Stop the page before its content can
             // replace the client, hand the address to the system, and put the

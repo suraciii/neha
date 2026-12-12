@@ -265,10 +265,15 @@ function mockHostApi(options: {
     if (path === "/api/host/config") {
       return answer({
         initialized: true,
+        ux_mode: "multi",
+        address_mode: "subdomain",
+        require_email: true,
         domain: "example.test",
-        origin: "http://localhost:3000",
-        email_verification: options.emailVerification ?? false,
+        root_origin: "http://localhost:3000",
+        email_delivery: options.emailVerification ?? false,
         initial_credit_enabled: options.initialCredit ?? false,
+        password_login: true,
+        external_providers: [],
         account,
       });
     }

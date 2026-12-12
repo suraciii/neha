@@ -14,17 +14,16 @@ use crate::bot::run::RunQueue;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
+use crate::error::{ApiError, identity_error};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::oauth::OAuthClient;
 use crate::package_index::PackageIndexCache;
 use crate::presence::Presence;
 use crate::screens::Screens;
+use crate::seam::{DelegatedModels, HostedComputePricing, SessionAuthority, SpaceDirectory};
 use crate::secrets::Secrets;
-use crate::server::{
-    ApiError, DelegatedModels, FanoutRouter, HostedComputePricing, PairingAttempts,
-    SessionAuthority, SpaceDirectory, identity_error,
-};
+use crate::server::{FanoutRouter, PairingAttempts};
 use crate::ssh::SshPool;
 use crate::state::SharedRuntime;
 use crate::store::ProjectedStore;
@@ -183,6 +182,7 @@ impl CommandPlane {
             local_plugins: self.local_plugins.as_ref(),
             blobs: &self.blobs,
             secrets: &self.secrets,
+            channels: None,
             identity: &self.identity,
             links: &self.links,
             ssh: &self.ssh,

@@ -12,7 +12,7 @@ A User's identity is an Account in the Deployment's Control Plane: a display nam
 
 A Local Deployment opens one-step setup by itself, and its first User joins from that page. That User becomes its Space Owner and Operator.
 
-A Deployment signs a User in with a passkey, with a password, or with an external provider added as a Plugin.
+A Deployment signs a User in with a passkey, with a password, or with an external identity provider its Operator configured.
 
 An Admin invites a User with a link. The invited User sets what the Deployment requires as an identifier and a way to sign in, then joins.
 
@@ -22,28 +22,28 @@ A device joins by showing a code that a signed-in User enters in an app. A Local
 
 Accounts live in the Deployment's Control Plane because it is what the user owns locally; no outside service stands between a user and their Bots.
 
-A passkey is offered when the browser trusts the authentication origin: a domain over HTTPS, or the loopback address a Local Deployment serves. A password is always offered, because a Space on a home network at an address has neither and still has to be usable.
+A passkey is offered when the browser trusts the authentication origin: a domain over HTTPS, or the loopback address a Local Deployment serves. A Deployment offers a password unless its Operator disables it, because a Space on a home network at an address has no identity provider and still has to be usable.
 
 Space invitations are links because email is the one thing a Local Deployment does not configure; a Hosted Deployment identifies its Accounts by email.
 
 A device shows a code because a terminal or a headless machine cannot receive a sign-in, and a user already signed in can vouch for it. A Local Computer on another machine joins the same way; one on the Space's own machine needs no code because the User starts the pairing there.
 
-Sign-in methods are Plugins because a Space that already has an identity provider can use it, and one that does not sees nothing about it.
+The Operator decides whether an external identity provider signs Users in, because one Account enters every Space in the Deployment. A Deployment without one shows nothing about it.
 
 ## Principles
 
 - **Accounts live in the Deployment.** A User is known to a Deployment by an Account in its Control Plane, with a display name and a way to sign in.
 - **No outside service when alone.** A Local Deployment opens one-step setup by itself for its first User.
-- **Passkey when the origin can, password always.** A secure authentication origin offers a passkey; every Deployment offers a password.
+- **Passkey when the origin can, a password unless the Operator removes it.** A secure authentication origin offers a passkey; a Deployment offers a password until its Operator disables password sign-in.
 - **Invite by link.** An Admin makes a Space invitation; the invited User sets up their own Account.
 - **Devices join by code; a same-machine Computer by ticket.** A CLI shows a code, and a signed-in User enters it; a Local Computer on the Space's own machine joins through a local ticket.
-- **Sign-in methods are Plugins.** An external provider is added to a Space as a Plugin and shows up on its sign-in page.
+- **An external identity provider belongs to the Operator.** The Operator configures the provider the Deployment already runs, and a Deployment without one shows no external sign-in.
 
 ## What this enables
 
 - Using Neha alone, from the setup page the desktop app opens by itself.
 - A home server on a local network that anyone in the house can join.
-- A Space that reuses the identity provider a household or company already runs.
+- A Deployment that reuses the identity provider a household or company already runs.
 - A CLI and headless machines that never ask for a password.
 
 ## User stories

@@ -25,7 +25,8 @@ use tokio::task::JoinHandle;
 use crate::bot::expiry::Expiry;
 use crate::commands::apply;
 use crate::config::LimitsConfig;
-use crate::server::{ApiError, FanoutRouter, SpaceServer};
+use crate::error::ApiError;
+use crate::server::{FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::Store;
@@ -398,6 +399,7 @@ impl<'a> StandingOps<'a> {
                 Some(message),
                 neha::usage::Usage::default(),
                 Some("Standing Work was removed before the run started".to_owned()),
+                run.tainted,
             ));
         }
         drafts.push(
@@ -621,10 +623,12 @@ impl<'a> StandingOps<'a> {
                 .map_err(|_| ApiError::internal("state lock"))?;
             if let Some(server) = self.server {
                 server.runtime.lock().is_ok_and(|runtime| {
-                    crate::bot::run::bot_computer_online(&state, self.links, &runtime, work.bot)
+                    crate::bot::run::bot_standing_work_online(
+                        &state, self.links, &runtime, work.bot,
+                    )
                 })
             } else {
-                crate::bot::run::bot_computer_online(
+                crate::bot::run::bot_standing_work_online(
                     &state,
                     self.links,
                     &crate::state::runtime::RuntimeEphemeralState::default(),
@@ -721,6 +725,7 @@ impl<'a> StandingOps<'a> {
             None,
             neha::usage::Usage::default(),
             Some("superseded by a newer Standing Work occurrence".to_owned()),
+            run.tainted,
         );
         self.append(
             Id::from_deterministic(0, &[b"standing-supersede", run.id.as_uuid().as_bytes()]),
@@ -893,12 +898,18 @@ impl<'a> StandingOps<'a> {
                     None => (None, None),
                 };
                 let record = quota.store.record();
+                let meter_worker = quota.compute_meter.and_then(|meter| meter.worker_runtime());
+                let worker_runtime = self
+                    .server
+                    .and_then(|server| server.plane.worker_runtime.as_deref())
+                    .or(meter_worker.as_deref());
                 if let Err(refusal) =
                     crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
                         store: record.as_ref(),
                         delegated_models: delegated,
                         space_id,
                         reservations: Some(quota.reservations),
+                        worker_runtime,
                         scope,
                         model_name: &model_name,
                         model_priced,
@@ -912,40 +923,6 @@ impl<'a> StandingOps<'a> {
                         Some(crate::bot::run::quota_refusal_text(refusal, in_group)),
                     ));
                 }
-            }
-        }
-        // Hosted Compute is checked for every firing, including a Watcher's
-        // quiet check that skips the Model quota: the occurrence still wakes a
-        // billed Worker, and a paused policy or an exhausted credit must not
-        // start one. The Watcher is not paused by this skip; the next firing
-        // simply checks again.
-        if let Some(quota) = &self.quota
-            && let Some(meter) = quota.compute_meter
-        {
-            let target = {
-                let state = self
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                state
-                    .bots
-                    .get(&work.bot)
-                    .map(|bot| bot.computer)
-                    .and_then(|computer| {
-                        state
-                            .computers
-                            .get(&computer)
-                            .filter(|view| view.kind == "hosted")
-                            .map(|view| (computer, view.owner))
-                    })
-            };
-            if let Some((_, owner)) = target
-                && let Err(refusal) = meter.check_allowed(owner, work.creator).await
-            {
-                return Ok(Admission::Skip(
-                    StandingSkipReason::QuotaExceeded,
-                    Some(crate::bot::run::compute_refusal_text(refusal, in_group)),
-                ));
             }
         }
         Ok(Admission::Ready)
@@ -1480,9 +1457,10 @@ impl<'a> StandingOps<'a> {
 
     /// Ends queued Standing Work that never started within 24 hours.
     pub async fn scan_stale(&self) -> Result<(), ApiError> {
+        type StaleRun = (Id, Id, Id, Option<Timestamp>, bool, Option<bool>);
         let now = self.expiry.clock().now();
         let active_runs = self.active_runs_for(None).await?;
-        let stale: Vec<(Id, Id, Id, Option<Timestamp>, bool)> = {
+        let stale: Vec<StaleRun> = {
             let state = self
                 .state
                 .read()
@@ -1505,11 +1483,12 @@ impl<'a> StandingOps<'a> {
                         work.work,
                         run.standing_scheduled_at,
                         run.standing_manual,
+                        run.tainted,
                     ))
                 })
                 .collect()
         };
-        for (run, bot, work_id, scheduled_at, manual) in stale {
+        for (run, bot, work_id, scheduled_at, manual, tainted) in stale {
             let _gate = self.runs.gate(bot).await;
             // A start may have won while this scan waited for the Bot gate.
             if !self
@@ -1560,6 +1539,7 @@ impl<'a> StandingOps<'a> {
                 Some(message),
                 neha::usage::Usage::default(),
                 Some("Computer 离线超过 24 小时".to_owned()),
+                tainted,
             ));
             self.append(
                 Id::from_deterministic(0, &[b"standing-stale", run.as_uuid().as_bytes()]),
@@ -1691,6 +1671,16 @@ fn standing_run_id(work: Id, at: Timestamp, message: bool) -> Id {
 
 fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
     standing_command_id(b"standing-check-run", work, at)
+}
+
+/// Returns the command identifier a Watcher trigger Run records for one fire.
+///
+/// The trigger Run is queued with the command derived from its quiet check
+/// Run, so the Run's own `command` is the durable proof that its trigger text
+/// carries command output. Nothing is read from another row or from the
+/// prompt.
+pub(crate) fn watcher_trigger_command(work: Id, at: Timestamp) -> Id {
+    command_for_check(standing_check_run_id(work, at))
 }
 
 fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {
@@ -1853,9 +1843,9 @@ fn startup_space(server: &SpaceServer) -> Option<Id> {
     server.space_id.parse().ok()
 }
 
-/// Returns whether a startup scan must stop before enqueueing or waking.
+/// Returns whether a startup scan or watcher must stop before acting.
 fn startup_stopped(server: &SpaceServer, halt: Option<&StartupHalt>) -> bool {
-    server.is_closed() || halt.is_some_and(|halt| halt())
+    server.is_closed() || server.runs.draining() || halt.is_some_and(|halt| halt())
 }
 
 fn is_stale(now: Timestamp, scheduled_at: Timestamp) -> bool {
@@ -1977,11 +1967,11 @@ pub(crate) async fn spawn_with_halt(
                         std::future::pending::<()>().await;
                     }
                 } => {
-                    if server.is_closed() {
+                    if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
                     let _decision = server.standing.lock.lock().await;
-                    if server.is_closed() {
+                    if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
                     if let Err(error) =

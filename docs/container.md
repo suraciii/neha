@@ -116,7 +116,6 @@ Edit `.env`:
 | `NEHA_WORKER_PULL_MISSING` | `true` by default in `compose.yml`: the Supervisor pulls a missing Worker image when a Hosted Computer wakes. Set `false` only when every Worker image is pre-pulled |
 | `NEHA_DESKTOPS_PER_USER` | Default Hosted Computers per User, `3`; an Admin may override it |
 | `NEHA_DESKTOPS_PER_SPACE` | Default Hosted Computers per Space, `10`; an Admin may override it |
-| `NEHA_SINGLE_ORIGIN` | `1` when the bare `NEHA_DOMAIN` serves a single Space; `0` for a multi-Space subdomain deployment |
 | `NEHA_WORKER_CPUS` | vCPUs per Worker; `2.0` by default, sized for the Screen a Worker runs |
 | `NEHA_WORKER_MEMORY` | Memory per worker; `2g` by default |
 | `NEHA_WORKER_PIDS` | Processes and threads per worker; `2048` by default, because Chromium alone holds about a hundred threads and the cgroup `pids` counter counts threads |
@@ -211,15 +210,15 @@ The answer is `ok`. Caddy obtains the certificate on the first request for the d
 
 A new Bot starts on its owner's Default Computer, a shared Hosted Computer the Space creates on first use. The Space records the Computer and then asks the Supervisor to ensure its Workspace root and create a Worker. The Worker stays stopped until the Computer has work or `NEHA_WORKER_ALWAYS_ON=1` is set.
 
-Send a Message to a Bot and the first run wakes the Computer:
+Send a Message to a Bot and the Model turn starts without a Worker:
 
-1. The Space records the run as queued.
-2. The lifecycle manager starts the worker.
+1. The Space runs the Model; a purely textual turn never needs the Computer.
+2. The first Computer tool records Run demand and the lifecycle manager starts the worker.
 3. The worker connects to the Space on its private network.
-4. The queued run starts; its shell and file tools run in the worker.
-5. After `NEHA_WORKER_IDLE_SECONDS` with no queued, running, or waiting run, the manager stops the worker again.
+4. The tool and the rest of the turn run through the worker; the demand lasts until the turn ends.
+5. After `NEHA_WORKER_IDLE_SECONDS` with no Run demand, Watch, or Wake, the manager stops the worker again.
 
-A worker that has stopped starts again on the next Message. A run already in flight when its Computer goes offline is recorded as failed or unknown, as the Computer contract says.
+A worker that has stopped starts again when the next Computer tool needs it. A run already in flight when its Computer goes offline is recorded as failed or unknown, as the Computer contract says.
 
 The Space asks the Supervisor to reconcile a worker before every wake. The Supervisor reuses a container whose image and resources match the current configuration, and replaces a stopped one whose image or resources differ in place, on the same Workspace, so a rebuilt image or a changed default above reaches an existing Computer without touching its files. A running worker is never replaced under a Bot; it is replaced on a later wake, after the idle stop.
 
@@ -227,7 +226,7 @@ The worker's shell starts in the Bot's own directory under `/workspace`, and the
 
 Resetting a Hosted Computer clears every entry in its Workspace and keeps the root. Stop a running Worker before you reset it; the Supervisor rejects a reset while that container is running. The Supervisor accepts the reset with `202` and returns its generation. The Space waits until that generation reports complete. Deleting a Hosted Computer asks the Supervisor to remove both its worker and its Workspace.
 
-A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A Worker has no Vault credential yet.
+A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A Vault entry reaches a Bot's shell and skill scripts on a worker-backed Hosted Computer, and the file tools receive no Vault value.
 
 On this deployment every Hosted Computer is a worker-backed Hosted Computer. The browser client's Settings → Personal → Personal Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
 
@@ -674,6 +673,6 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 ## What this deployment does not do
 
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root while another Bot uses them; deleting the Computer asks the Supervisor to remove both after its Bots move off.
-- A worker has no Vault credential yet; its User can watch and take control of its screen ([screen](screen.md)).
+- A Vault entry reaches a Bot's shell and skill scripts on a worker-backed Hosted Computer; the file tools receive no Vault value. The Computer's User can watch and take control of its screen ([screen](screen.md)).
 - Worker egress in `auto` mode is a fixed allow/drop set, not a configurable per-destination policy; `open` does no filtering. Neither replaces a VM or gVisor boundary between mutually hostile users.
 - Kubernetes and multi-host scheduling are out of scope. Pairing a Local Computer on another machine uses the CLI flow in [Computer](computer.md); this guide covers the same-machine case.

@@ -55,8 +55,9 @@ use crate::model::ModelClient;
 #[cfg(feature = "test-support")]
 pub(crate) use crate::bot::run::memory_pause;
 
+use crate::error::ApiError;
 use crate::secrets::Secrets;
-use crate::server::{ApiError, PairingAttempts};
+use crate::server::PairingAttempts;
 use crate::state::{
     BotView, ComputerView, ModelView, ProviderView, RuleView, SharedRuntime, State,
 };
@@ -76,6 +77,7 @@ use neha_computer::LocalRuntime;
 mod accounts;
 mod admission;
 mod attention;
+pub(crate) mod authority;
 mod billing;
 mod board;
 mod chats;
@@ -373,6 +375,9 @@ pub struct CommandContext<'a> {
     pub blobs: &'a Blobs,
     /// The Provider keys.
     pub secrets: &'a Secrets,
+    /// The Space's external chat connections, when this command runs in a
+    /// Space server (tests and fixtures may not build the channel state).
+    pub(crate) channels: Option<&'a crate::channel::Channels>,
     /// Accounts, device tokens, and pairings.
     pub identity: &'a Identity,
     /// The live Computer channels.
@@ -432,14 +437,14 @@ pub struct CommandContext<'a> {
     /// The origin the browser client uses to reach this Space.
     pub browser_origin: String,
     /// The Control Plane authority every Space uses.
-    pub authority: &'a dyn crate::server::SessionAuthority,
+    pub authority: &'a dyn crate::seam::SessionAuthority,
     /// This Space's Control Plane directory seam.
-    pub(crate) directory: &'a dyn crate::server::SpaceDirectory,
+    pub(crate) directory: &'a dyn crate::seam::SpaceDirectory,
     /// The immutable identifier of this Space.
     pub(crate) space_id: &'a str,
     /// Deployment hosted Models and Space credit accounting, when this Space
     /// runs under a Control Plane that hosts Models.
-    pub(crate) models: Option<&'a Arc<dyn crate::server::DelegatedModels>>,
+    pub(crate) models: Option<&'a Arc<dyn crate::seam::DelegatedModels>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) quota_reservations: &'a Arc<crate::billing::QuotaReservations>,
 }
@@ -449,7 +454,7 @@ impl<'a> CommandContext<'a> {
     /// this Space runs under a Control Plane that hosts Models.
     pub(crate) fn delegated_models(
         &self,
-    ) -> Option<(Id, &'a Arc<dyn crate::server::DelegatedModels>)> {
+    ) -> Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)> {
         let models = self.models?;
         let space_id = self.space_id.parse::<Id>().ok()?;
         Some((space_id, models))
@@ -2909,7 +2914,7 @@ pub mod test_support {
     use neha::id::Id;
 
     use super::RunRuntime as InnerRunRuntime;
-    use crate::server::ApiError;
+    use crate::error::ApiError;
     use crate::state::ActionView;
     use crate::store::Store;
 

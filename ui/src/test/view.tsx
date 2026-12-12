@@ -4,7 +4,15 @@ import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 
 import App from "@/app/App";
-import type { Account, Author, Commands, EventKind, RecordEvent, User } from "@/shared/api";
+import type {
+  Account,
+  Author,
+  Commands,
+  DeploymentConfig,
+  EventKind,
+  RecordEvent,
+  User,
+} from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
@@ -53,12 +61,23 @@ export function anyPanelText(view: View, heading: string): string {
   return panel.textContent ?? "";
 }
 
-// Renders the client, signed in to the fake Space.
-export function renderApp(): View {
+// Renders the client, signed in to the fake Space. A test that needs the
+// deployment to answer differently from the harness's own passes the fields it
+// changes, such as the identity providers the Account page offers.
+export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = {}): View {
   const fake = new FakeCommands() as unknown as Commands;
   vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
   const hosted = space.hosted;
   const subdomain = hosted && space.yourSpacesUrl !== location.origin;
+  const rootOrigin = subdomain
+    ? (space.yourSpacesUrl ?? "https://neha.test")
+    : window.location.origin;
+  vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+    ux_mode: subdomain ? "multi" : "single",
+    address_mode: subdomain ? "subdomain" : "single_origin",
+    deployment_mode: "standalone",
+    root_origin: rootOrigin,
+  });
   vi.spyOn(api, "deploymentConfig").mockResolvedValue({
     initialized: true,
     ux_mode: subdomain ? "multi" : "single",
@@ -70,10 +89,10 @@ export function renderApp(): View {
     default_space_quota: 0,
     passkey_enabled: false,
     default_space_id: subdomain ? null : "s1",
-    root_origin: subdomain ? (space.yourSpacesUrl ?? "https://neha.test") : window.location.origin,
+    root_origin: rootOrigin,
     domain: "neha.test",
-    origin: window.location.origin,
-    email_verification: false,
+    password_login: true,
+    external_providers: [],
     account: {
       id: space.account.id,
       email: null,
@@ -85,7 +104,10 @@ export function renderApp(): View {
       status: "active",
       created_at: 0,
     },
+    ...options.deployment,
   });
+  // No WeChat channel is connected in the fake Space unless a test says so.
+  vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
   vi.spyOn(api, "spaceMembers").mockImplementation(async () => {
     const users = await fake.command("user_list");
     return users.map((user, index) => ({

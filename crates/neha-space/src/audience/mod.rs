@@ -334,6 +334,7 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         EventKind::McpServerAdded
         | EventKind::McpServerUpdated
         | EventKind::McpServerRemoved
+        | EventKind::McpServerAuthRequired
         | EventKind::McpOAuthClientSet
         | EventKind::McpOAuthClientCleared => Kind::McpScope,
         // Everything else belongs to its author and the User a Bot acts for,
@@ -741,7 +742,7 @@ impl Visibility {
 
         for board in boards {
             if let Some(board) = state.boards.get(&board)
-                && crate::board::readable(state, board, account, view.administers)
+                && state.board_readable(board, account, view.administers)
             {
                 view.readable_boards.insert(board.board);
             }

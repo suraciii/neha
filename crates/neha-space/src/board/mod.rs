@@ -22,11 +22,7 @@ pub(crate) use reactor::derive_task_transitions;
 /// A Board is readable by its owner, an Admin, or a reader of a Group it is
 /// attached to: the Group's Board view names it and its Tasks.
 pub(crate) fn readable(state: &State, board: &BoardView, account: Id, administers: bool) -> bool {
-    board.owner == account
-        || administers
-        || state.groups.values().any(|group| {
-            group.board_id == Some(board.board) && state.reads_group(group.id, account).is_some()
-        })
+    state.board_readable(board, account, administers)
 }
 
 #[cfg(test)]

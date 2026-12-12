@@ -21,6 +21,8 @@ pub mod credentials;
 #[doc(hidden)]
 pub mod crypto;
 #[doc(hidden)]
+pub mod db;
+#[doc(hidden)]
 pub mod deployment;
 pub mod diagnostics;
 pub(crate) mod entities;
@@ -52,6 +54,7 @@ pub mod space_backend;
 pub(crate) mod space_tasks;
 pub mod state;
 pub mod store;
+mod store_error;
 pub mod ticket;
 #[doc(hidden)]
 pub mod transport;
@@ -59,6 +62,7 @@ pub mod transport;
 // Tier 2 (upstream contexts): Messaging, Computer, Model access, Billing, Vault, and MCP/Plugins.
 pub mod billing;
 pub use neha_mcp::builtin_plugins;
+pub mod channel;
 pub mod compute_meter;
 pub(crate) mod computer;
 pub mod computer_link;
@@ -66,6 +70,8 @@ mod conversation;
 pub mod mcp {
     pub use neha_mcp::mcp::*;
 
+    mod auth;
+    pub(crate) use auth::anonymous_requires_sign_in;
     mod refresh;
     pub(crate) use refresh::{
         McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
@@ -125,8 +131,10 @@ mod plugin_index_alias_tests {
 
 pub use blobs::{Blobs, BlobsError};
 pub use config::{
-    AddressMode, Config, ConfigError, DeploymentMode, DeploymentPolicy, PrivateRoots, S3Storage,
-    SecurityPolicy, SpaceConfig, Storage, UxMode, default_space_quota_from_env,
+    AddressMode, AuthConfig, Config, ConfigError, DatabasePlan, DeploymentMode, DeploymentPlan,
+    DeploymentPolicy, ExternalProvider, ExternalProviderKind, PrivateRoots, S3Storage,
+    SecurityPolicy, SpaceConfig, Storage, UxMode, WorkerPlan, default_space_quota_from_env,
+    deployment_auth, outbound_allowlist_from_env, outbound_proxy_from_env,
     private_endpoints_override_from_env, validate_startup_config,
     validate_startup_config_with_resources,
 };
@@ -136,6 +144,7 @@ pub use home::{
 };
 pub use identity::{Account, Identity, IdentityError};
 pub use model::{ChatMessage, ChatReply, ChatRole, ModelClient, ModelError, Usage};
+pub use net::OutboundAllowEntry;
 pub use secrets::{Secrets, SecretsError};
 pub use server::{
     ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui, start_with_ui_prepared,
@@ -187,12 +196,14 @@ pub mod test_support {
     /// Returns whether a replayed projection still marks one Run tainted.
     ///
     /// The live flag is not part of the record; a restart test replays the
-    /// store into a fresh [`super::state::State`] and asks this rule.
-    pub fn run_tainted(state: &super::state::State, run: neha::id::Id) -> bool {
-        state
-            .runs
-            .get(&run)
-            .is_some_and(|view| super::bot::run::auto_review::run_tainted(state, view))
+    /// record into a fresh [`super::state::State`] and asks this rule. The
+    /// record is the second source a consumed child that left Hot needs.
+    pub async fn run_tainted(
+        store: &super::Store,
+        state: &super::state::State,
+        run: neha::id::Id,
+    ) -> bool {
+        super::bot::run::auto_review::run_tainted_with(&store.reader(), state, run).await
     }
 
     /// The clock and startup-gate seams used by expiry tests.

@@ -163,10 +163,10 @@ spec:
 
    ```bash
    kubectl apply -k deploy/k8s/overlays/cluster
-   kubectl -n neha-system rollout status deployment/neha-gateway
-   kubectl -n neha-system rollout status deployment/neha-host
-   kubectl -n neha-system rollout status deployment/neha-space
-   kubectl -n neha-system rollout status deployment/neha-supervisor
+   kubectl -n neha-system rollout status deployment/neha-gateway --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-host --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-space --timeout=600s
+   kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
    ```
 
 6. Complete setup at the root domain. A single-Space Cluster prints a one-time
@@ -178,6 +178,96 @@ spec:
 Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
+
+## External sign-in
+
+A Cluster Deployment can sign Users in with external identity providers. The
+`neha-host` Pod owns the flow and reads the `[auth]` table from the
+`neha-space-config` ConfigMap, which mounts at `/data/config.toml`:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neha-space-config
+  namespace: neha-system
+data:
+  config.toml: |
+    [storage]
+    backend = "s3"
+    bucket = "replace-neha-spaces"
+    region = "eu-central-1"
+    endpoint = "https://s3.eu-central-1.amazonaws.com"
+    prefix = "spaces"
+
+    [auth]
+    password_login = true
+
+    [[auth.providers]]
+    id = "corp-okta"
+    kind = "oidc"
+    display_name = "Acme SSO"
+    issuer = "https://acme.okta.com/oauth2/default"
+    client_id = "..."
+    client_secret_env = "NEHA_AUTH_OKTA_SECRET"
+```
+
+Add each client secret to the `neha-host` Deployment from a Secret:
+
+```bash
+kubectl -n neha-system create secret generic neha-auth \
+  --from-literal=okta-client-secret='...'
+```
+
+```yaml
+env:
+  - name: NEHA_AUTH_OKTA_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: neha-auth
+        key: okta-client-secret
+```
+
+Host Pods read `[auth]` at start, so restart them after the ConfigMap or Secret
+changes. Register `https://<domain>/api/host/oauth/<id>/callback` at each
+provider.
+
+`neha-host` must reach every configured provider over HTTPS to read its
+discovery document, signing keys, token endpoint, and user information. The
+default Cluster policies give the Host no internet egress: it reaches only
+PostgreSQL, the Gateway, and Space Pods, so add an allowance:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-identity-provider
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-host
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+```
+
+Narrow the destination to the provider's address ranges when they are stable; a
+NetworkPolicy names addresses, never host names. To run an internal provider on
+a private address, allow that address here and set
+`NEHA_ALLOW_PRIVATE_ENDPOINTS=1` on the `neha-host` Deployment. Set that
+variable only for a trusted internal network, because it lets a configured
+address reach private ranges.
+
+A Cluster Deployment can require SSO with `password_login = false` in the same
+table. [Host many Spaces](multi-space.md#require-single-sign-on) covers the
+setting and the offline recovery command. The single-Space Cluster overlay
+reads the same ConfigMap and Host Deployment.
 
 ## Single-Space Cluster
 
@@ -197,24 +287,20 @@ Roll out in the same expand-then-apply order:
 
 1. Apply the namespaces, Secrets, NetworkPolicies, and expand Job exactly as
    for the multi-Space overlay. The Host schema is unchanged by this mode.
-2. Apply the single-Space overlay and wait for every Deployment. The single
-   Origin couples the shell to the default Space Owner, so roll the Space before
-   the Supervisor and Host. Pause those three Deployments before the apply,
-   then resume them in order:
+2. Apply the single-Space overlay and wait for every Deployment:
 
    ```bash
-   kubectl -n neha-system rollout pause deployment/neha-supervisor
-   kubectl -n neha-system rollout pause deployment/neha-host
-   kubectl -n neha-system rollout pause deployment/neha-gateway
    kubectl apply -k deploy/k8s/overlays/cluster-single
-   kubectl -n neha-system rollout status deployment/neha-space --timeout=300s
-   kubectl -n neha-system rollout resume deployment/neha-supervisor
+   kubectl -n neha-system rollout status deployment/neha-space --timeout=600s
    kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
-   kubectl -n neha-system rollout resume deployment/neha-host
    kubectl -n neha-system rollout status deployment/neha-host --timeout=300s
-   kubectl -n neha-system rollout resume deployment/neha-gateway
    kubectl -n neha-system rollout status deployment/neha-gateway --timeout=300s
    ```
+
+   For later upgrades of an already running Single-Space Cluster, use the
+   pause-and-resume order in [Roll out a release](#roll-out-a-release) (with
+   `deploy/k8s/overlays/cluster-single`) so the Space rolls before the
+   Supervisor, Host, and Gateway.
 
 3. Read the one-time setup URL from a Host Pod's startup log, or read the
    `neha-operator-token` Secret and open `https://<domain>/setup#<token>`.
@@ -283,7 +369,7 @@ NEHA_CHAOS_DRY_RUN=1 NEHA_CHAOS_SINGLE_SPACE=1 deploy/k8s/chaos.sh
 The PostgreSQL/S3 process suite from `just test-chaos` separately proves that
 the real N-1 binary opens the database after expand.
 
-## PostgreSQL schema 40 and Host schema 12
+## PostgreSQL schema 40 and Host schema 13
 
 Space schema 39 retires and drops the 7 unused Space-local identity tables
 (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`,
@@ -316,7 +402,7 @@ schema 38 binary can still purge an expired Space by direct `DELETE`.
 After the expand Job, roll out the schema 40 Pods, wait for every N-1 Space Pod
 to exit, and run the contract Job to drop the 7 retired Space-local identity
 tables (and any lingering `space_snapshots` table) and advance the physical and
-minimum reader versions to Space 40 / Host 12.
+minimum reader versions to Space 40 / Host 13.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
@@ -330,21 +416,22 @@ schema 40 expand Job before you start schema 40 Pods. A Pod that starts without
 the owner URL refuses admission when required schema 37, 38, or 40 objects are
 missing and names `migrate-schema --expand` as the repair.
 
-The same expand Job prepares Host schema 12 without advancing an existing Host
-baseline. Host schema 12 adds `host_passkeys`, `host_authenticators`, and
+The same expand Job prepares Host schema 13 without advancing an existing Host
+baseline. Host schema 12 added `host_passkeys`, `host_authenticators`, and
 `host_device_logins`, plus the Hosted Compute billing columns on
 `host_deployment_config` and `host_space_credits` and the
-`host_deployment_compute_usage` table; `neha migrate-db` copies those three
-identity tables and the compute ledger from the SQLite Host database to their
-PostgreSQL targets.
+`host_deployment_compute_usage` table. Host schema 13 adds
+`host_account_identities`, the link table an external sign-in reads and writes;
+`neha migrate-db` copies those three identity tables, the compute ledger, and
+the identity links from the SQLite Host database to their PostgreSQL targets.
 
 | Host state after expand | Host `version` | Host `min_reader_version` |
 | --- | --- | --- |
-| Fresh baseline | 12 | 12 |
-| Existing Host schema 11 baseline | 11 | 11 |
-| Existing Host schema 10 baseline with schema 11 objects | 10 | 10 |
+| Fresh baseline | 13 | 13 |
+| Existing Host schema 12 baseline | 12 | 12 |
+| Existing Host schema 11 baseline with schema 12 objects | 11 | 11 |
 
-Expand accepts Space versions 38 through 40 and Host versions 10 through 12. It
+Expand accepts Space versions 38 through 40 and Host versions 11 through 13. It
 changes no physical version, global minimum reader version, or per-Space
 `meta.min_reader_version`.
 
@@ -360,22 +447,22 @@ Run the contract Job only after every N-1 Space and Host Pod has exited.
 `neha migrate-schema --contract` verifies all expanded objects are present and
 no active N-1 Space Pod heartbeats, drops the 7 retired Space-local identity
 tables and any lingering `space_snapshots` table, and advances `neha_schema` to
-40/40, `host_schema` to 12/12, and every Space's `meta.min_reader_version` to
+40/40, `host_schema` to 13/13, and every Space's `meta.min_reader_version` to
 40. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
 from then on the guard is the only event-deletion path. Both Jobs need
 `NEHA_PG_RUNTIME_ROLE` set to the runtime role whose grants they adjust; the
 contract Job refuses to run without it instead of reporting a finalized rollout
 whose runtime role can still mutate `events`.
 
-An N Pod also refuses an unexpanded Host schema 11 database and a Host schema
-10 database without its schema 11 objects. After expand, the Host 11/min11 or
-Host 10/min10 rows stay unchanged through repeated N Pod startups until the
-contract Job advances them to 12/12.
+An N Pod also refuses an unexpanded Host schema 12 database and a Host schema
+11 database without its schema 12 objects. After expand, the Host 12/min12 or
+Host 11/min11 rows stay unchanged through repeated N Pod startups until the
+contract Job advances them to 13/13.
 
 Authenticator enrollment stays fenced during that expanded window. Start and
 confirm return `schema_upgrade_required` until the physical Host baseline is
-12/12, so an older Host binary cannot bypass a seed created by the new build.
-A fresh Host 12 deployment, or a deployment whose contract has completed,
+13/13, so an older Host binary cannot bypass a seed created by the new build.
+A fresh Host 13 deployment, or a deployment whose contract has completed,
 permits enrollment.
 
 PostgreSQL has no `proj_messages_fts` table. Schema 37 does not install
@@ -420,7 +507,7 @@ start the new image before the expand Job commits.
    kubectl -n neha-system rollout pause deployment/neha-host
    kubectl -n neha-system rollout pause deployment/neha-gateway
    kubectl apply -k deploy/k8s/overlays/cluster
-   kubectl -n neha-system rollout status deployment/neha-space --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-space --timeout=600s
    kubectl -n neha-system rollout resume deployment/neha-supervisor
    kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
    kubectl -n neha-system rollout resume deployment/neha-host
@@ -503,8 +590,9 @@ resume from their cursor, and a queued or resumed Run wakes on the new Owner.
 The Kind exercise puts the Unattended Run in a second Space with no browser
 subscription and no HTTP sampler; that client-free Space is what exercises the
 fire-and-forget wake and the indexed wakeup fallback. Its Model harness records
-every request, so the gate can require two foreground and three unattended
-Model requests per round and reject a repeated answered request body.
+every request, so the gate enforces exact foreground, edge-rollout, and
+unattended Model request counts per round and rejects any repeated answered
+request body.
 The Space Pod template sets `terminationGracePeriodSeconds: 150` and a five
 second `preStop` sleep for that handover. The `maxUnavailable: 0` rolling update
 with `maxSurge: 100%` keeps a ready Owner throughout.
@@ -514,11 +602,12 @@ large cluster, lower `maxSurge` to `25%`-`50%` when the surge would exceed
 PostgreSQL `max_connections`: every Space replica holds a connection pool, so
 count the new Pods against the database limit. Keep `maxUnavailable: 0`.
 
-Gateway and Host answer `/readyz` with `503` while they drain, and their
-readiness probe polls every two seconds with one allowed failure, so a
-terminating Pod leaves Service endpoints before its listener closes. `/healthz`
-keeps answering while draining. Their five second `preStop` sleep lets the
-dataplane observe the endpoint change before shutdown starts.
+When Kubernetes terminates a Gateway or Host Pod, it marks the Pod `Terminating`
+and removes it from Service `EndpointSlice`s before sending `SIGTERM`; the
+five-second `preStop` sleep gives kube-proxy and ingress dataplanes time to
+observe that removal before shutdown starts. Once `SIGTERM` arrives, `/readyz`
+answers `503` while in-flight requests drain (polled every two seconds with one
+allowed failure), while `/healthz` keeps answering `200`.
 
 `cluster-single` serves the client shell from the Host and routes Space traffic
 to the default Owner. Roll the Space first, then the Supervisor (with the new
@@ -557,12 +646,12 @@ A graceful drain can release the lease before expiry. Reviewed Kind drains took
 about 0.8–2.0 seconds; a drain that cannot release the Owner still falls back
 to the killed-Owner path above. Committed Events and Files survive. A client
 replays from its last cursor. An interrupted Run resumes inside its Step at the
-last completed tool index (D-SR1), not at the next Step.
+last completed tool index, not at the next Step.
 
-Space readiness uses a TCP probe because the Space role has no global HTTP
-health route before a Space exists. The probe proves only that the listener is
-accepting connections; it does not prove that PostgreSQL, S3, or a particular
-Space is ready.
+Space Pods answer HTTP `/healthz` (liveness) and `/readyz` (readiness), so
+Kubernetes stops routing to a Pod as soon as graceful drain starts or the
+watchdog self-fences it. The probe reflects Pod liveness, draining, and fencing
+state rather than per-Space availability.
 
 ## Monitor
 
@@ -603,9 +692,13 @@ Also monitor pending Worker Pods and PVCs, reset Jobs, stale
 
 Read the Owner from `space_leases`, then confirm that Pod appears in
 `cluster_nodes` with a fresh heartbeat. A `421` names the current Owner in
-`X-Neha-Owner-Addr`. The Gateway validates that address against active nodes
-before it caches or retries it. Do not add the address to a static upstream
-list.
+`X-Neha-Owner-Addr` when another Pod already owns the Space, or omits that
+header (a bare `421`) when the Space was just released or is still cold. The
+Gateway validates a named address against active nodes before it caches or
+retries it; on a bare or unknown-owner `421`, it clears its cached owner,
+refreshes the routing directory once (cooldown-limited per Space and answering
+Pod, single-flight), and routes to the refreshed Owner or wakes a non-draining
+Pod via rendezvous hashing. Do not add Pod addresses to a static upstream list.
 
 ### A lease does not move
 
@@ -665,15 +758,15 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 40/min40 baseline with Host 12/min12,
+The target must be a fresh/current Space 40/min40 baseline with Host 13/min13,
 or an expanded Space 39/min39 baseline that already has the schema 37, schema
-38, and schema 40 objects. An expanded Host 11/min11 baseline, or an expanded Host
-10/min10 baseline that already has the Host schema 11 and 12 objects, is also
+38, and schema 40 objects. An expanded Host 12/min12 baseline, or an expanded Host
+11/min11 baseline that already has the Host schema 12 and 13 objects, is also
 accepted. Other version matrices are refused before any row moves. The
 per-Space `meta.min_reader_version` follows the target Space matrix.
 
-A source Host with a confirmed Authenticator requires a fresh Host 12/12
-target. Dry-run, migration, and resume refuse expanded Host 10/10 or 11/11
+A source Host with a confirmed Authenticator requires a fresh Host 13/13
+target. Dry-run, migration, and resume refuse expanded Host 11/11 or 12/12
 before any target write; otherwise an older Host binary could serve the copied
 seed with password-only sign-in.
 
@@ -718,8 +811,10 @@ pnpm --dir ui run build
 deploy/k8s/chaos.sh
 ```
 
-The exercise requires the built browser client because it samples the real
-`/assets/*` files; without `ui/dist` the script stops before the cluster work.
+The exercise builds `neha`, `neha-worker`, and `neha-supervisor-k8s` from the
+current checkout and requires the built browser client (`ui/dist`) because it
+samples the real `/assets/*` files; without `ui/dist` the script stops before
+the cluster work.
 The Kind script writes command output, a Pod timeline, WebSocket and HTTP
 samples, lease and Model-request evidence, and the measured takeover interval
 to the evidence directory. It filters session headers and other credentials

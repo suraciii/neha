@@ -28,11 +28,28 @@ pub(crate) use hydrate::verify_hot_state_parity;
 pub(crate) use materialize::EntityMaterializer;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use postgres::RUN_CHILDREN_DELETE_SQL;
-#[cfg(feature = "postgres")]
-pub(crate) use postgres::write_entities as write_postgres_entities;
-pub(crate) use sqlite::write_entities as write_sqlite_entities;
 
 use crate::projection::RunScope;
+
+/// Writes coalesced entity mutations inside the caller's active transaction.
+pub(crate) async fn write_entities(
+    exec: &mut crate::db::DbExec<'_>,
+    mutations: &[EntityMutation],
+) -> Result<(), crate::store_error::StoreError> {
+    if let Some(conn) = exec.sqlite_conn_mut() {
+        return sqlite::write_entities(conn, mutations).await;
+    }
+    #[cfg(feature = "postgres")]
+    if let Some((conn, space_id)) = exec.pg_conn_mut() {
+        let space_id = space_id.and_then(Id::from_uuid).ok_or_else(|| {
+            crate::store_error::StoreError::Corrupt(
+                "PostgreSQL entity writes require a Space-scoped transaction".to_owned(),
+            )
+        })?;
+        return postgres::write_entities(conn, space_id, mutations).await;
+    }
+    unreachable!("DbExec always holds either a SQLite or PostgreSQL connection")
+}
 
 /// One coalesced cache change. `kind` is always a catalog value, never
 /// caller-provided text.

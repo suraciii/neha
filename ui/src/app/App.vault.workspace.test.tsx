@@ -221,6 +221,18 @@ describe("App Vault workspace", () => {
     typed(dialog(), "vault_custom_title_2", "Endpoint");
     typed(dialog(), "vault-create-field-token", "s3cret-token");
     typed(dialog(), "vault-create-field-endpoint", "https://deploy.example.com");
+    // The live preview marks the required field before a save ever sends a
+    // schema: the builder derives the mark from the rows as they stand.
+    expect(
+      field(dialog(), "vault-create-field-token")
+        .closest(".vault-field")
+        ?.querySelector(".vault-field__required"),
+    ).toBeTruthy();
+    expect(
+      field(dialog(), "vault-create-field-endpoint")
+        .closest(".vault-field")
+        ?.querySelector(".vault-field__required"),
+    ).toBeNull();
 
     flush(() => fireEvent.click(dialogButton("Add credential")));
     await waitFor(() => expect(space.vaultSets).toHaveLength(1));
@@ -376,6 +388,56 @@ describe("App Vault workspace", () => {
     expect(space.vaultReplacements[0]).toEqual({
       entry: "e1",
       secrets: { private_key: "-----BEGIN NEW KEY-----", passphrase: "" },
+    });
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+  });
+
+  it("repairs an unreadable entry only once every required secret is filled", async () => {
+    const broken: VaultEntry = {
+      ...sshEntry,
+      entry: "e9",
+      name: "broken-key",
+      label: "Broken key",
+      template: "custom",
+      readable: false,
+      values: {},
+      variables: [],
+      schema: {
+        type: "object",
+        fields: [
+          { key: "private_key", title: "Private key", type: "string", "x-secret": true },
+          { key: "passphrase", title: "Passphrase", type: "string", "x-secret": true },
+        ],
+        required: ["private_key"],
+      },
+    };
+    space.vaultEntries = [broken];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+
+    flush(() => fireEvent.click(buttonIn(row(view, "Broken key"), "Replace value")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    // The value cannot be opened, so the form says how to repair it and offers
+    // no partial clear that would rotate a value it could not read.
+    expect(dialog().textContent).toContain("This entry cannot be read.");
+    expect(dialog().querySelector('[name="vault_replace_clear_passphrase"]')).toBeNull();
+
+    // The optional secret alone cannot repair the entry: the required one is
+    // still missing, so the write never leaves the page.
+    typed(dialog(), "vault-replace-field-passphrase", "only-the-optional");
+    flush(() => fireEvent.click(dialogButton("Replace")));
+    expect(space.vaultReplacements).toEqual([]);
+    expect(dialog()).toBeTruthy();
+
+    typed(dialog(), "vault-replace-field-private_key", "-----BEGIN REPAIRED KEY-----");
+    flush(() => fireEvent.click(dialogButton("Replace")));
+    await waitFor(() => expect(space.vaultReplacements).toHaveLength(1));
+    expect(space.vaultReplacements[0]).toEqual({
+      entry: "e9",
+      secrets: {
+        private_key: "-----BEGIN REPAIRED KEY-----",
+        passphrase: "only-the-optional",
+      },
     });
     await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
   });
@@ -612,6 +674,10 @@ describe("App Vault workspace", () => {
     expect(field(dialog(), "vault_edit_bot_b1").checked).toBe(false);
     expect(field(dialog(), "vault_edit_bot_b2").checked).toBe(false);
     expect(field(dialog(), "vault_edit_label").value).toBe("Prod bastion (new)");
+    // The refusal is answered: the error strip and the conflict card leave with
+    // the latest access the form adopted.
+    await waitFor(() => expect(dialog().querySelector(".vault-conflict")).toBeNull());
+    expect(dialog().querySelector('[role="alert"]')).toBeNull();
 
     flush(() => fireEvent.click(dialogButton("Save changes")));
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(2));
@@ -681,6 +747,8 @@ describe("App Vault workspace", () => {
     // The phone's workspace carries its own Back to the Chat list; the roster
     // is visible again and a Chat opens from it.
     const back = element(restored, ".vault__back");
+    expect(back.classList.contains("page__back")).toBe(true);
+    expect(back.classList.contains("icon-btn")).toBe(true);
     expect(back.getAttribute("aria-label")).toBe("Back");
     const stack = history.length;
     flush(() => fireEvent.click(back));

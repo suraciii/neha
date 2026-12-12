@@ -91,6 +91,7 @@ fn main() {
         neha::record::NotificationMuted,
         neha::record::NotificationScope,
         neha::record::McpScope,
+        neha::record::McpServerAuthRequired,
         neha::record::ModelData,
         neha::record::PageAccess,
         neha::record::PageAccessChanged,
@@ -195,6 +196,10 @@ fn main() {
         neha::record::VaultSaved,
         neha::record::VaultUpdated,
         neha::record::VaultUsed,
+        // The Deployment topology vocabulary.
+        neha::deployment::AddressMode,
+        neha::deployment::DeploymentMode,
+        neha::deployment::UxMode,
         // The identity vocabulary.
         neha::role::Role,
         // The memory vocabulary.
@@ -321,6 +326,7 @@ fn main() {
         neha::error::ErrorCode,
         neha::usage::Usage,
         // The Space's projections.
+        neha_space_api::bootstrap::SpaceBootstrap,
         neha_space_api::catalog::CatalogRefresh,
         neha_space_api::catalog::CatalogStatus,
         neha_space_api::plugins::PackageServerView,
@@ -367,6 +373,11 @@ fn main() {
         neha_space_api::state::ThreadSummary,
         neha_space_api::state::ThreadView,
         neha_space_api::state::UserView,
+        // The external chat channel's management DTOs.
+        neha_space_api::channel::ChannelAuthPoll,
+        neha_space_api::channel::ChannelAuthStarted,
+        neha_space_api::channel::ChannelSummary,
+        neha_space_api::channel::ChannelsResponse,
         // The Control Plane's host DTOs.
         neha_host_api::RegistrationMode,
         neha_space_api::directory::DepartureImpact,
@@ -413,6 +424,10 @@ fn main() {
         neha_host_api::CreatedSpaceResponse,
         neha_host_api::DeploymentConfig,
         neha_host_api::EmailChangeResponse,
+        neha_host_api::ExternalProviderView,
+        neha_host_api::IdentitiesResponse,
+        neha_host_api::LinkedIdentityResponse,
+        neha_host_api::LinkedIdentityView,
         neha_host_api::DeviceApprovalResponse,
         neha_host_api::HostAccount,
         neha_host_api::HostDeploymentConfig,

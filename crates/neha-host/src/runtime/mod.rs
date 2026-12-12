@@ -1,0 +1,1836 @@
+//! Deployment runtime: live Space lifecycle, startup/shutdown, directory
+//! reconciliation, routing, and Control Plane adapters.
+
+mod authority;
+pub(crate) mod control;
+mod delegated_models;
+mod directory;
+mod directory_sync;
+mod dispatch;
+mod lifecycle;
+mod membership;
+mod placement;
+mod space_routes;
+mod spaces;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::StatusCode;
+use neha::id::Id;
+use neha::time::Timestamp;
+use neha_space::blobs::Blobs;
+#[cfg(any(test, all(feature = "postgres", feature = "test-support")))]
+use neha_space::config::DeploymentPolicy;
+use neha_space::config::{AddressMode, Storage};
+#[allow(unused_imports)]
+pub(in crate::runtime) use neha_space::identity::SessionClient;
+#[cfg(any(test, all(feature = "postgres", feature = "test-support")))]
+use neha_space::proxy::ProxyConfig;
+use neha_space::server::ServerError;
+#[cfg(any(test, feature = "test-support"))]
+use neha_space::server::SpaceServer;
+use neha_space::space_backend::{SpaceBackend, SqliteSpaceBackend};
+use neha_space::transport::SharedTransport;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use crate::auth::state as auth_state;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use crate::control_plane::directory::{
+    has_directory_sync_failure, has_offline_directory_pause, take_directory_sync_failure,
+};
+pub(in crate::runtime) use crate::control_plane::{
+    ControlPlane, address, key, mail, routes, seam, security, security::HostLogin,
+};
+pub(in crate::runtime) use crate::store::{self, *};
+pub(in crate::runtime) use crate::types::*;
+pub(in crate::runtime) use placement::SpacePlacement;
+
+pub(crate) type SpaceRuntime = neha_space::HostedSpace;
+
+#[derive(Default)]
+pub(super) struct DirectoryDriftState {
+    pub(super) next_cursor: Option<Id>,
+    #[cfg(feature = "postgres")]
+    pub(super) last_cluster_run: Option<std::time::Instant>,
+}
+
+/// A running multi-Space deployment.
+pub struct RunningHosting {
+    /// The address the listener bound.
+    pub addr: SocketAddr,
+    pub(crate) hosting: Arc<DeploymentRuntime>,
+    task: JoinHandle<()>,
+    maintenance: JoinHandle<()>,
+    /// The one-time setup URL, before the first Account exists.
+    setup_url: Option<String>,
+    #[cfg(feature = "postgres")]
+    cluster_task: Option<JoinHandle<()>>,
+}
+
+/// One Deployment's live Space runtime state.
+///
+/// The runtime owns the Spaces it opens, their lifecycle and coordination
+/// locks, and the adapters that point into the Control Plane. The Control
+/// Plane owns every Account and directory fact; the runtime asks it through
+/// `self.cp` and never writes its tables directly.
+pub struct DeploymentRuntime {
+    /// The Control Plane this runtime serves.
+    pub(crate) cp: Arc<ControlPlane>,
+    /// Credential directories outside the deployment root that a `stdio`
+    /// sandbox must deny, resolved by the caller that knows them.
+    pub(crate) private_roots: neha_space::config::PrivateRoots,
+    /// Where Spaces execute and which request planes this process serves.
+    pub(crate) placement: SpacePlacement,
+    pub(crate) spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
+    pub(crate) opening: tokio::sync::Mutex<Opening>,
+    pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) member_cleanups: MemberCleanupLocks,
+    pub(crate) member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
+    pub(crate) restores: RestoreLocks,
+    pub(crate) control_retries:
+        tokio::sync::Mutex<std::collections::VecDeque<control::PendingControl>>,
+    pub(crate) directory_syncs: SpaceLocks,
+    pub(crate) transfer_locks: SpaceLocks,
+    pub(crate) pending_directory_syncs: std::sync::Mutex<BTreeSet<Id>>,
+    pub(crate) directory_drift: std::sync::Mutex<DirectoryDriftState>,
+    pub(crate) invitation_refreshes: std::sync::Mutex<HashSet<Id>>,
+    pub(crate) default_space_lock: tokio::sync::Mutex<()>,
+    pub(crate) shared_transport: Arc<SharedTransport>,
+    pub(crate) workers: neha_space::config::WorkerPlan,
+    pub(crate) kek: Option<Arc<dyn neha_space::kek::KekProvider>>,
+    pub(crate) containerized: bool,
+    pub(crate) database_plan: neha_space::DatabasePlan,
+    pub(crate) unfreeze_timeout: Duration,
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub(crate) passivation_idle: Duration,
+    pub(crate) gateway_url: std::sync::OnceLock<String>,
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    pub(crate) cluster_test_pool: Option<(sqlx::PgPool, sqlx::PgPool)>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) default_reservation_pause: std::sync::Mutex<Option<OpenPause>>,
+}
+
+/// The historical name of the Deployment runtime.
+pub type Hosting = DeploymentRuntime;
+
+/// Runs `f` with unique access to a test Deployment's runtime fields.
+///
+/// The installed SpaceControl seam holds a `Weak` to the runtime, and
+/// `Arc::get_mut` refuses to hand out a mutable reference while any weak
+/// reference exists. Detach the seam for the closure and reinstall it after.
+#[cfg(test)]
+pub(crate) fn with_runtime_mut<R>(
+    hosting: &mut Arc<DeploymentRuntime>,
+    f: impl FnOnce(&mut DeploymentRuntime) -> R,
+) -> R {
+    let had_seam = hosting
+        .cp
+        .space_control
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+        .is_some();
+    let result = f(Arc::get_mut(hosting).expect("the test Deployment is not shared yet"));
+    if had_seam {
+        hosting.install_space_control();
+    }
+    result
+}
+
+/// Runs `f` with unique access to a test Deployment's Control Plane fields.
+#[cfg(test)]
+pub(crate) fn with_control_plane_mut<R>(
+    hosting: &mut Arc<DeploymentRuntime>,
+    f: impl FnOnce(&mut ControlPlane) -> R,
+) -> R {
+    let had_seam = hosting
+        .cp
+        .space_control
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+        .is_some();
+    let runtime = Arc::get_mut(hosting).expect("the test Deployment is not shared yet");
+    let cp = Arc::get_mut(&mut runtime.cp).expect("the test Control Plane is not shared yet");
+    let result = f(cp);
+    if had_seam {
+        hosting.install_space_control();
+    }
+    result
+}
+
+pub(in crate::runtime) type OpeningCell =
+    Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
+type Opening = HashMap<Id, OpeningCell>;
+
+/// The deployment's hosting state.
+type MemberCleanupLock = Arc<tokio::sync::Mutex<()>>;
+type MemberCleanupLocks =
+    tokio::sync::Mutex<HashMap<(Id, Id), std::sync::Weak<tokio::sync::Mutex<()>>>>;
+type RestoreLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+type SpaceLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) type OpenPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(any(test, feature = "test-support"))]
+static OPEN_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> = std::sync::Mutex::new(None);
+#[cfg(any(test, feature = "test-support"))]
+static COLD_PROVISION_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> =
+    std::sync::Mutex::new(None);
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) type UnfreezePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(any(test, feature = "test-support"))]
+static UNFREEZE_PAUSES: std::sync::Mutex<Option<HashMap<Id, UnfreezePause>>> =
+    std::sync::Mutex::new(None);
+#[cfg(any(test, feature = "test-support"))]
+static UNFREEZE_DONE: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
+pub(crate) fn pause_open_for_test(id: Id) -> OpenPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut pauses = OPEN_PAUSES.lock().expect("open pause lock");
+    pauses
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_cold_provision_for_test(id: Id) -> OpenPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut pauses = COLD_PROVISION_PAUSES
+        .lock()
+        .expect("cold provision pause lock");
+    pauses
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn pause_cold_provision(id: Id) {
+    let pause = COLD_PROVISION_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Pauses the next synchronous unfreeze cleanup for integration assertions.
+#[cfg(any(test, feature = "test-support"))]
+pub fn pause_unfreeze_cleanup_for_test(id: Id) -> UnfreezePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut pauses = UNFREEZE_PAUSES.lock().expect("unfreeze pause lock");
+    pauses
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn pause_unfreeze_cleanup(id: Id) {
+    let pause = UNFREEZE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Returns a notification fired when one unfreeze handler leaves.
+#[cfg(any(test, feature = "test-support"))]
+pub fn unfreeze_done_for_test(id: Id) -> Arc<tokio::sync::Notify> {
+    let done = Arc::new(tokio::sync::Notify::new());
+    let mut completions = UNFREEZE_DONE.lock().expect("unfreeze completion lock");
+    completions
+        .get_or_insert_with(HashMap::new)
+        .insert(id, Arc::clone(&done));
+    done
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn take_unfreeze_done(id: Id) -> Option<Arc<tokio::sync::Notify>> {
+    UNFREEZE_DONE.lock().ok().and_then(|mut completions| {
+        completions
+            .as_mut()
+            .and_then(|completions| completions.remove(&id))
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) struct UnfreezeDoneGuard(Option<Arc<tokio::sync::Notify>>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for UnfreezeDoneGuard {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            done.notify_one();
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn pause_open(id: Id) {
+    let pause = OPEN_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    use std::sync::Arc;
+
+    use neha::id::Id;
+
+    /// Pauses the next runtime open for one Space before it activates.
+    /// The first notification is reached; the second releases it.
+    pub fn pause_open_for_test(
+        space_id: Id,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        super::pause_open_for_test(space_id)
+    }
+
+    /// Pauses the next MemberProvision control before the Owner rechecks its
+    /// lease. The first notification is reached; the second releases it.
+    pub fn pause_member_provision_for_test(
+        space_id: Id,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        super::control::pause_member_provision_for_test(space_id)
+    }
+
+    /// Pauses cold bootstrap after its Record is provisioned and before the
+    /// Host row is activated.
+    pub fn pause_cold_provision_for_test(space_id: Id) -> super::OpenPause {
+        super::pause_cold_provision_for_test(space_id)
+    }
+
+    /// Fails the next directory reconciliation for one Space.
+    pub fn fail_next_directory_sync_for_test(space_id: Id) {
+        crate::control_plane::directory::fail_next_directory_sync_for_test(space_id);
+    }
+
+    /// Pauses the next offline directory reconciliation after it takes the
+    /// in-process ordering lock. The first notification is reached; the second
+    /// releases it.
+    pub fn pause_offline_directory_for_test(space_id: Id) -> super::OpenPause {
+        crate::control_plane::directory::pause_offline_directory_for_test(space_id)
+    }
+
+    /// Seals a test Authenticator seed with the production Host-key format.
+    pub fn seal_authenticator_seed(key: &[u8; 32], account: Id, seed: &[u8]) -> Vec<u8> {
+        neha_space::crypto::seal(
+            key,
+            seed,
+            &crate::control_plane::security::authenticator_aad(account),
+        )
+        .expect("a test Authenticator seed seals")
+    }
+}
+
+/// How a stopping deployment releases the Spaces it still holds.
+#[derive(Clone, Copy, Debug)]
+pub struct DrainPolicy {
+    /// The longest one Space waits for its active Runs to reach a safe point.
+    /// `None` stops without waiting, as a Local desktop does.
+    budget: Option<Duration>,
+    /// Whether another Pod serves the Space after this one stops. A Cluster
+    /// handoff has a successor Owner; a Standalone stop does not.
+    handoff: bool,
+}
+
+impl DrainPolicy {
+    /// Hosted deployments wait one Model attempt for active work to settle.
+    ///
+    /// Neha does not stream replies, so a safe point is one finished attempt
+    /// or Action, and no complete Step can be bounded by anything shorter.
+    /// `handoff` marks a Cluster deployment whose successor Owner claims the
+    /// Space; without one, Hosted Workers must stop in this process.
+    pub fn graceful(handoff: bool) -> Self {
+        Self {
+            budget: Some(neha_space::model::MODEL_ATTEMPT_TIMEOUT),
+            handoff,
+        }
+    }
+
+    /// Local desktops stop at once: the process is the whole deployment.
+    pub fn immediate() -> Self {
+        Self {
+            budget: None,
+            handoff: false,
+        }
+    }
+
+    /// Returns how one Space unloads, when the deployment waits for a safe
+    /// point.
+    fn drain(&self) -> Option<SpaceDrain> {
+        self.budget.map(|budget| {
+            if self.handoff {
+                SpaceDrain::handoff(budget)
+            } else {
+                SpaceDrain::restart(budget)
+            }
+        })
+    }
+}
+
+/// How a stopping Pod unloads one Space.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpaceDrain {
+    /// The safe-point wait for active Runs.
+    budget: Duration,
+    /// Whether a successor Owner serves the Space after this Pod stops.
+    handoff: bool,
+}
+
+impl SpaceDrain {
+    /// A Cluster handoff: a successor Owner claims the Space.
+    pub(crate) fn handoff(budget: Duration) -> Self {
+        Self {
+            budget,
+            handoff: true,
+        }
+    }
+
+    /// A Standalone stop with no successor: Hosted Workers stop here.
+    pub(crate) fn restart(budget: Duration) -> Self {
+        Self {
+            budget,
+            handoff: false,
+        }
+    }
+}
+
+/// How many Spaces one stopping Pod releases at the same time.
+const DRAIN_CONCURRENCY: usize = 16;
+
+/// How long a stopping listener may take to finish short in-flight HTTP.
+const LISTENER_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a draining Space waits for accepted WebSocket handlers to finish
+/// flushing their `1012` close frame before the runtime drops.
+pub(in crate::runtime) const SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(3);
+
+/// How long shutdown waits for outbound handoff wake requests to finish.
+/// Each wake request carries a 2-second HTTP timeout, so this caps the batch.
+const HANDOFF_WAKE_GRACE: Duration = Duration::from_secs(3);
+
+/// Records the last steps of a handoff so tests can assert their order.
+#[cfg(test)]
+static DRAIN_STEPS: std::sync::Mutex<Vec<(Id, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+/// Records the pre-work steps of one Space open for drain-race tests.
+#[cfg(test)]
+static OPEN_STEPS: std::sync::Mutex<Vec<(Id, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+/// One installed pause: the first notification is reached, the second releases.
+#[cfg(test)]
+pub(crate) type OpenGatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+/// Pauses the next open after its lease is acquired and before recovery.
+#[cfg(test)]
+static OPEN_RECOVERY_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
+    std::sync::Mutex::new(None);
+
+/// Records one handoff step for `id`.
+#[cfg(test)]
+pub(crate) fn record_drain_step(id: Id, step: &'static str) {
+    DRAIN_STEPS
+        .lock()
+        .expect("the drain step trace")
+        .push((id, step));
+}
+
+/// Returns the handoff steps recorded for one Space, in order, and clears them.
+#[cfg(test)]
+pub(crate) fn drain_steps_for_test(id: Id) -> Vec<&'static str> {
+    let mut steps = DRAIN_STEPS.lock().expect("the drain step trace");
+    let taken = steps
+        .iter()
+        .filter(|(space, _)| *space == id)
+        .map(|(_, step)| *step)
+        .collect();
+    steps.retain(|(space, _)| *space != id);
+    taken
+}
+
+/// Records one pre-work open step for `id`.
+#[cfg(test)]
+pub(crate) fn record_open_step(id: Id, step: &'static str) {
+    OPEN_STEPS
+        .lock()
+        .expect("the open step trace")
+        .push((id, step));
+}
+
+/// Returns the pre-work open steps recorded for one Space, in order.
+#[cfg(test)]
+pub(crate) fn open_steps_for_test(id: Id) -> Vec<&'static str> {
+    let mut steps = OPEN_STEPS.lock().expect("the open step trace");
+    let taken = steps
+        .iter()
+        .filter(|(space, _)| *space == id)
+        .map(|(_, step)| *step)
+        .collect();
+    steps.retain(|(space, _)| *space != id);
+    taken
+}
+
+/// Pauses the next open after its lease is acquired and before recovery.
+#[cfg(test)]
+pub(crate) fn pause_before_recovery_for_test(id: Id) -> OpenGatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    OPEN_RECOVERY_PAUSES
+        .lock()
+        .expect("the recovery pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+/// Pauses the next admitted open before it registers in `opening`.
+#[cfg(test)]
+static OPENING_ADMISSION_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses the next admitted open before it registers in `opening`.
+#[cfg(test)]
+pub(crate) fn pause_opening_admission_for_test(id: Id) -> OpenGatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    OPENING_ADMISSION_PAUSES
+        .lock()
+        .expect("the admission pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+/// Pauses the next open after platform startup and before the queue wake.
+#[cfg(test)]
+static OPEN_PUBLISH_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses the next open after platform startup and before the queue wake.
+#[cfg(test)]
+pub(crate) fn pause_before_publish_for_test(id: Id) -> OpenGatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    OPEN_PUBLISH_PAUSES
+        .lock()
+        .expect("the publish pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+/// Pauses the next open after platform startup and before the queue wake.
+#[cfg(test)]
+pub(crate) async fn pause_before_publish(id: Id) {
+    let pause = OPEN_PUBLISH_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Pauses the next admitted open before its `opening` registration.
+#[cfg(test)]
+pub(crate) async fn pause_opening_admission(id: Id) {
+    let pause = OPENING_ADMISSION_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Pauses the next open before its recovery starts, when a test asked to.
+#[cfg(test)]
+pub(crate) async fn pause_before_recovery(id: Id) {
+    let pause = OPEN_RECOVERY_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Returns the `host[:port]` authority of one public origin.
+pub(crate) fn public_authority(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+/// Returns the stable loopback hostname a Local deployment derives from its
+/// canonical home path.
+#[must_use]
+pub fn local_domain(root: &Path) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    neha_space::server::local_browser_host(&root)
+}
+
+/// Validates the external HTTPS origin a Local Space additionally serves.
+///
+/// Only a Local deployment may have one, it must be a canonical HTTPS origin
+/// with no path, query, fragment, or credentials, and it must name a public
+/// host rather than a loopback or unspecified address.
+fn normalize_external_origin(
+    external: Option<String>,
+    deployment: neha_space::config::DeploymentMode,
+    multi_space: bool,
+    local_origin: &str,
+) -> Result<Option<String>, HostingError> {
+    let Some(value) = external else {
+        return Ok(None);
+    };
+    if deployment != neha_space::config::DeploymentMode::Local || multi_space {
+        return Err(HostingError::Message(
+            "an external origin is available only to a Local single-Space deployment".to_owned(),
+        ));
+    }
+    let origin = neha_space::server::normalize_public_url(Some(value))
+        .map_err(|error| HostingError::Message(error.to_string()))?
+        .expect("a supplied external origin normalizes to one origin");
+    // A Local Space's loopback listener is plain HTTP, so an external HTTPS
+    // origin can never literally equal it. What must be refused is a public
+    // URL that names the same machine anyway: a proxy pointing at
+    // `localhost`/`*.localhost`/a loopback or unspecified address would make
+    // the deployment treat its own plaintext loopback traffic as the TLS
+    // origin, pin HSTS there, and cut off the local computer ticket.
+    let parsed = reqwest::Url::parse(&origin)
+        .map_err(|error| HostingError::Message(format!("the external origin: {error}")))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let local_host = reqwest::Url::parse(local_origin)
+        .ok()
+        .and_then(|local| local.host_str().map(str::to_owned));
+    let same_local_host = local_host
+        .as_deref()
+        .is_some_and(|local| bare_host(host).eq_ignore_ascii_case(bare_host(local)));
+    if local_http_host(host) || unspecified_host(host) || same_local_host {
+        return Err(HostingError::Message(
+            "the external origin must name a public host, not a loopback or unspecified address \
+             or the Local origin's host"
+                .to_owned(),
+        ));
+    }
+    Ok(Some(origin))
+}
+
+/// Returns a host with its optional trailing DNS dot and IPv6 brackets removed.
+pub(crate) fn bare_host(host: &str) -> &str {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// Returns whether an HTTP origin names this loopback listener safely.
+fn local_http_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let host = bare_host(&host);
+    host == "localhost"
+        || host
+            .strip_suffix(".localhost")
+            .is_some_and(|name| !name.is_empty())
+        || host.parse::<std::net::IpAddr>().is_ok_and(loopback_address)
+}
+
+/// Returns whether one host names an unspecified address such as `0.0.0.0`.
+fn unspecified_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    bare_host(&host)
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(neha::cluster::is_unspecified_ip)
+}
+
+/// Returns whether one address is loopback, including an IPv4-mapped IPv6
+/// address such as `::ffff:127.0.0.1` that reaches the same interface.
+fn loopback_address(address: std::net::IpAddr) -> bool {
+    neha::cluster::canonical_ip(address).is_loopback()
+}
+
+/// Returns whether a Host authority names the SingleOrigin listener's origin.
+pub(crate) fn single_origin_host(host: &str, origin: &reqwest::Url) -> bool {
+    let Some((scheme, _)) = origin.as_str().split_once("://") else {
+        return false;
+    };
+    let Some(origin_host) = origin.host_str() else {
+        return false;
+    };
+    let authority = match origin.port() {
+        Some(port) => format!("{origin_host}:{port}"),
+        None => origin_host.to_owned(),
+    };
+    neha_space::server::canonical_authority(&authority, scheme)
+        .zip(neha_space::server::canonical_authority(host, scheme))
+        .is_some_and(|(expected, actual)| expected == actual)
+}
+
+/// Refuses the Local-only origin shapes from a Cluster SingleOrigin listener.
+pub fn validate_cluster_single_origin_origin(
+    deployment: neha_space::config::DeploymentMode,
+    multi_space: bool,
+    origin: &reqwest::Url,
+) -> Result<(), HostingError> {
+    if !deployment.is_cluster() || multi_space {
+        return Ok(());
+    }
+    let host = origin.host_str().unwrap_or_default();
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    if origin.scheme() != "https" || host.is_empty() || local {
+        return Err(HostingError::Message(
+            "a Cluster SingleOrigin deployment needs a public domain and HTTPS, not a Local origin"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+impl RunningHosting {
+    /// Returns the one-time setup URL for an uninitialized SingleOrigin deployment.
+    #[must_use]
+    pub fn setup_url(&self) -> Option<&str> {
+        self.setup_url.as_deref()
+    }
+
+    /// Returns the File store configuration shared by this deployment's Spaces.
+    #[must_use]
+    pub fn storage(&self) -> &Storage {
+        &self.hosting.cp.storage
+    }
+
+    /// Returns the base domain the deployment serves.
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        self.hosting.cp.domain()
+    }
+
+    /// Returns the external HTTPS origin this deployment also serves.
+    #[must_use]
+    pub fn external_origin(&self) -> Option<&str> {
+        self.hosting.cp.external_origin()
+    }
+
+    /// Returns one open Space runtime for integration assertions.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn space_server_for_test(&self, space_id: Id) -> Option<Arc<SpaceServer>> {
+        self.hosting.spaces.try_lock().ok().and_then(|spaces| {
+            spaces
+                .get(&space_id)
+                .map(|runtime| Arc::clone(&runtime.server))
+        })
+    }
+
+    /// Opens one Space through the Hosting claim path for failover tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn open_runtime_for_test(
+        &self,
+        address: &str,
+    ) -> Result<Arc<SpaceServer>, StatusCode> {
+        self.hosting
+            .open_runtime(address)
+            .await
+            .map(|runtime| runtime.server.clone())
+    }
+
+    /// Sets the Gateway used by wake and retry paths in integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_gateway_url_for_test(&self, url: String) {
+        let _ = self.hosting.gateway_url.set(url);
+    }
+
+    /// Stops one local runtime so a failover test can reacquire its lease.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn stop_runtime_for_test(&self, space_id: Id) {
+        self.hosting.stop_space_runtime(space_id).await;
+    }
+
+    /// Runs one expired-Space purge round for integration assertions.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn purge_expired_spaces_for_test(&self) -> Result<Vec<(Id, String)>, HostingError> {
+        self.hosting.purge_expired_spaces().await
+    }
+
+    /// Runs one maintenance round for durable-cleanup integration assertions.
+    /// Returns `true` when this Pod acquired the maintenance lock and ran the round.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn maintenance_round_for_test(&self) -> Result<bool, HostingError> {
+        self.hosting.maintenance_round().await
+    }
+
+    /// Stops the listener and every Space this deployment opened.
+    pub async fn shutdown(self) {
+        // Readiness answers 503 from this instant and the scanners stop, before
+        // the first database await can delay the marker. The listener keeps
+        // serving the Spaces still held below until they are released.
+        self.hosting.cp.begin_shutdown();
+        self.maintenance.abort();
+        #[cfg(feature = "postgres")]
+        if let Some(node) = self.hosting.placement.cluster_node()
+            && let Err(error) = node.drain().await
+        {
+            tracing::warn!(
+                target: "neha::cluster",
+                event = "cluster.drain_failed",
+                error = %error,
+                "the Pod could not persist its draining marker"
+            );
+        }
+        let policy = match self.hosting.cp.proxy.deployment() {
+            neha_space::config::DeploymentMode::Local => DrainPolicy::immediate(),
+            // A Cluster handoff leaves the Space to a successor Owner; a
+            // Standalone stop has none and must stop its Hosted Workers.
+            neha_space::config::DeploymentMode::Cluster => DrainPolicy::graceful(true),
+            neha_space::config::DeploymentMode::Standalone => DrainPolicy::graceful(false),
+        };
+        // No new Space opens once `begin_shutdown` ran, so at most the opens
+        // already in flight remain. Drain until both maps are empty so the
+        // listener never stops while a Space could still be inserted behind
+        // it; a round that makes no progress is reported and bounded.
+        let mut previous: Vec<Id> = Vec::new();
+        let mut handoff_wakes: Vec<JoinHandle<()>> = Vec::new();
+        loop {
+            let mut spaces = self
+                .hosting
+                .spaces
+                .lock()
+                .await
+                .keys()
+                .copied()
+                .collect::<Vec<_>>();
+            spaces.extend(self.hosting.opening.lock().await.keys().copied());
+            spaces.sort_unstable();
+            spaces.dedup();
+            if spaces.is_empty() {
+                break;
+            }
+            if spaces == previous {
+                tracing::warn!(
+                    target: "neha::cluster",
+                    event = "cluster.drain_incomplete",
+                    remaining = spaces.len(),
+                    "Spaces remain after a drain round; stopping the listener anyway"
+                );
+                break;
+            }
+            previous.clone_from(&spaces);
+            // Sixteen Spaces release at once: the per-Space safe-point wait is
+            // bounded by the drain policy, not by a rate limit.
+            let mut drains = tokio::task::JoinSet::new();
+            for id in spaces {
+                while drains.len() >= DRAIN_CONCURRENCY {
+                    if let Some(Ok(Some(wake))) = drains.join_next().await {
+                        handoff_wakes.push(wake);
+                    }
+                }
+                let hosting = Arc::clone(&self.hosting);
+                let drain = policy.drain();
+                drains.spawn(async move { hosting.drain_space(id, drain).await });
+            }
+            while let Some(joined) = drains.join_next().await {
+                if let Ok(Some(wake)) = joined {
+                    handoff_wakes.push(wake);
+                }
+            }
+        }
+        // Every Space released: stop accepting new HTTP and let the short
+        // in-flight requests finish. The WebSocket handlers already flushed
+        // their 1012 when each Space closed, so this wait is only HTTP's.
+        self.hosting.cp.stop_listener();
+        let mut listener = self.task;
+        if tokio::time::timeout(LISTENER_GRACE, &mut listener)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                target: "neha::cluster",
+                event = "cluster.listener_stop_timeout",
+                "the listener did not stop within its grace; aborting it"
+            );
+            listener.abort();
+        }
+        // Finish any outbound handoff wake requests before the process exits;
+        // each request carries a 2-second timeout, and this grace caps the
+        // batch so a wedged Gateway can never stall shutdown.
+        if !handoff_wakes.is_empty() {
+            let mut remaining = handoff_wakes;
+            let wait = async {
+                for wake in &mut remaining {
+                    let _ = wake.await;
+                }
+            };
+            if tokio::time::timeout(HANDOFF_WAKE_GRACE, wait)
+                .await
+                .is_err()
+            {
+                for wake in remaining {
+                    wake.abort();
+                }
+            }
+        }
+        // The fencing monitor ran through the drain; the scans stop last.
+        #[cfg(feature = "postgres")]
+        if let Some(task) = self.cluster_task {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+impl std::fmt::Debug for RunningHosting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RunningHosting")
+            .field("addr", &self.addr)
+            .finish()
+    }
+}
+
+impl DeploymentRuntime {
+    /// Builds hosting state without a listener for backend-boundary tests.
+    #[cfg(test)]
+    pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
+        let workers =
+            neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
+        let policy = DeploymentPolicy::resolve(
+            neha_space::config::DeploymentMode::Local,
+            config.multi_space,
+            Some(&config.domain),
+            workers.is_supervisor(),
+            false,
+            None,
+        )
+        .expect("a test deployment policy");
+        let proxy = ProxyConfig::from_env(neha_space::config::DeploymentMode::Local)
+            .expect("the local proxy policy");
+        let mail_http = mail::build_http_client().expect("a mail client");
+        let shared_transport =
+            Arc::new(SharedTransport::new(policy.security.clone()).expect("the shared HTTP pools"));
+        let auth_state = auth_state::local();
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
+        let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
+            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
+        });
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security.clone();
+        let env_default_space_quota = if matches!(policy.ux_mode, neha_space::config::UxMode::Multi)
+        {
+            1
+        } else {
+            0
+        };
+        let auth = neha_space::config::AuthConfig::default();
+        let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone());
+        let key = [7; 32];
+        store.set_subject_key(key);
+        let hosting = Arc::new(Self {
+            cp: Arc::new(ControlPlane {
+                policy,
+                storage: config.storage.clone(),
+                config,
+                host_schema_version: store.schema_version(),
+                store,
+                space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
+                key,
+                auth_state,
+                auth,
+                external: external_sign_in,
+                passkeys,
+                external_passkeys,
+                authenticators,
+                proxy,
+                password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                account_changes: tokio::sync::Mutex::new(()),
+                mail_http,
+                catalog: neha_space::model::catalog::CatalogStore::with_cache(
+                    &neha_space::config::CatalogConfig::default(),
+                    neha_space::model::catalog::CatalogCache::Memory,
+                    security,
+                ),
+                env_registration_mode: crate::RegistrationMode::InviteOnly,
+                env_default_space_quota,
+                #[cfg(feature = "postgres")]
+                cluster_pool: None,
+                space_control: std::sync::Mutex::new(None),
+                draining: std::sync::atomic::AtomicBool::new(false),
+                shutdown: std::sync::Mutex::new(None),
+            }),
+            private_roots: neha_space::config::PrivateRoots::default(),
+            placement: SpacePlacement::in_process(),
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
+            invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
+            default_space_lock: tokio::sync::Mutex::new(()),
+            shared_transport,
+            workers,
+            kek: None,
+            containerized: false,
+            database_plan: neha_space::DatabasePlan::Sqlite,
+            unfreeze_timeout: Duration::from_secs(10),
+            passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
+            gateway_url: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+            cluster_test_pool: None,
+            #[cfg(any(test, feature = "test-support"))]
+            default_reservation_pause: std::sync::Mutex::new(None),
+        });
+        hosting.install_space_control();
+        hosting
+    }
+
+    /// Opens the hosting state and serves it on `listener`.
+    pub async fn start(
+        config: Config,
+        listener: TcpListener,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role(config, listener, Role::All).await
+    }
+
+    /// Opens hosting state for one request plane.
+    pub async fn start_with_role(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role_and_private_roots(
+            config,
+            listener,
+            role,
+            neha_space::config::PrivateRoots::default(),
+        )
+        .await
+    }
+
+    /// Opens hosting state for one request plane and adds the credential
+    /// directories a local `stdio` sandbox must deny.
+    ///
+    /// The deployment root is always denied. A caller that knows where this
+    /// machine's Computer and CLI credentials live adds those roots here, so a
+    /// host-native `stdio` server in a Standalone Space cannot read them.
+    pub async fn start_with_role_and_private_roots(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+        private_roots: neha_space::config::PrivateRoots,
+    ) -> Result<RunningHosting, HostingError> {
+        let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
+        let domain = (!normalized_domain.is_empty()).then_some(normalized_domain.as_str());
+        let mut plan = neha_space::DeploymentPlan::from_env(
+            config.storage.clone(),
+            config.multi_space,
+            domain,
+            role != Role::Host,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        if let Some(worker_config) = config.worker_config.clone() {
+            if plan.workers.is_disabled() {
+                return Err(HostingError::Message(
+                    "the Worker subsystem cannot be both enabled and disabled".to_owned(),
+                ));
+            }
+            let was_supervisor = plan.workers.is_supervisor();
+            plan.workers = neha_space::config::WorkerPlan::Supervisor(Box::new(worker_config));
+            if !was_supervisor
+                && !config.multi_space
+                && plan.deployment != neha_space::config::DeploymentMode::Local
+            {
+                plan.policy.security.allow_stdio_mcp = false;
+            }
+        }
+        Self::start_with_plan(config, plan, listener, role, private_roots).await
+    }
+
+    /// Starts a real Hosting listener with an explicit policy for tests.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner(config, listener, deployment, None).await
+    }
+
+    /// Starts a real Hosting listener that offers the given external sign-in
+    /// providers instead of reading them from the deployment root.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test_with_auth(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        auth: neha_space::config::AuthConfig,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner(config, listener, deployment, Some(auth)).await
+    }
+
+    #[cfg(test)]
+    async fn start_for_test_inner(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        auth: Option<neha_space::config::AuthConfig>,
+    ) -> Result<RunningHosting, HostingError> {
+        let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
+        let workers =
+            neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
+        let policy = DeploymentPolicy::resolve(
+            deployment,
+            config.multi_space,
+            Some(&normalized_domain),
+            workers.is_supervisor(),
+            false,
+            None,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
+        let plan = neha_space::DeploymentPlan {
+            deployment,
+            policy,
+            proxy,
+            storage: config.storage.clone(),
+            database: neha_space::DatabasePlan::Sqlite,
+            kek: None,
+            workers,
+            containerized: false,
+            passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
+            gateway_url: None,
+        };
+        Self::start_with_plan_and_auth(
+            config,
+            plan,
+            listener,
+            Role::All,
+            neha_space::config::PrivateRoots::default(),
+            auth,
+        )
+        .await
+    }
+
+    /// Opens hosting state using an already-parsed [`neha_space::DeploymentPlan`],
+    /// without re-reading deployment environment variables.
+    pub async fn start_with_plan(
+        config: Config,
+        plan: neha_space::DeploymentPlan,
+        listener: TcpListener,
+        role: Role,
+        private_roots: neha_space::config::PrivateRoots,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_plan_and_auth(config, plan, listener, role, private_roots, None).await
+    }
+
+    async fn start_with_plan_and_auth(
+        mut config: Config,
+        mut plan: neha_space::DeploymentPlan,
+        listener: TcpListener,
+        role: Role,
+        private_roots: neha_space::config::PrivateRoots,
+        auth: Option<neha_space::config::AuthConfig>,
+    ) -> Result<RunningHosting, HostingError> {
+        let deployment = plan.deployment;
+        if !deployment.is_cluster() && role != Role::All {
+            return Err(HostingError::Message(
+                "split Host and Space roles require a Cluster deployment".to_owned(),
+            ));
+        }
+        if config.multi_space != matches!(plan.policy.ux_mode, neha_space::config::UxMode::Multi) {
+            return Err(HostingError::Message(
+                "the deployment plan does not match the multi-Space setting".to_owned(),
+            ));
+        }
+        reject_legacy_home(&config.root)?;
+        let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
+            .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
+        // A Local Space never listens beyond this machine: its external origin
+        // is reached through a proxy the User runs, not by binding the public
+        // network in plaintext.
+        if deployment == neha_space::config::DeploymentMode::Local
+            && !listener.local_addr()?.ip().is_loopback()
+        {
+            return Err(HostingError::Message(
+                "a Local Space is a loopback development listener; NEHA_BIND must name a \
+                 loopback address"
+                    .to_owned(),
+            ));
+        }
+        config.external_origin = normalize_external_origin(
+            config.external_origin,
+            deployment,
+            config.multi_space,
+            &config.origin,
+        )?;
+        if !matches!(origin.scheme(), "http" | "https")
+            || origin.path() != "/"
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+        {
+            return Err(HostingError::Message(
+                "the deployment origin is one http or https origin with no path".to_owned(),
+            ));
+        }
+        if config.domain.is_empty()
+            || config.domain.contains('/')
+            || config.domain.contains(':')
+            || config.domain.contains(' ')
+        {
+            return Err(HostingError::Message(
+                "the deployment domain is a bare host".to_owned(),
+            ));
+        }
+        config.domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
+        if config.domain.is_empty() {
+            return Err(HostingError::Message(
+                "the deployment domain is a bare host".to_owned(),
+            ));
+        }
+        if let AddressMode::Subdomain { domain } = &mut plan.policy.address_mode {
+            *domain = config.domain.clone();
+        }
+        if let Some(mailer) = &mut config.mailer {
+            if let MailTransport::Http { url, token } = &mut mailer.transport {
+                let parsed = reqwest::Url::parse(url.trim()).map_err(|error| {
+                    HostingError::Message(format!("the email gateway URL: {error}"))
+                })?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    return Err(HostingError::Message(
+                        "the email gateway URL must be an http or https URL".to_owned(),
+                    ));
+                }
+                *url = parsed.to_string();
+                if let Some(token) = token {
+                    *token = token.trim().to_owned();
+                }
+            }
+            mailer.from = mailer.from.trim().to_owned();
+            // The HTTP gateway takes the From value as it is; SMTP needs one
+            // parseable mailbox, so an unusable value is refused before the
+            // listener serves anything.
+            mailer.validate().map_err(HostingError::Message)?;
+        }
+        config.origin = origin.origin().ascii_serialization();
+        let addr = listener.local_addr()?;
+        let origin_host = origin.host_str().unwrap_or_default();
+        if !origin_host.eq_ignore_ascii_case(&config.domain) {
+            return Err(HostingError::Message(
+                "the deployment origin's host must be the deployment domain".to_owned(),
+            ));
+        }
+        if origin.scheme() == "http" && (!addr.ip().is_loopback() || !local_http_host(origin_host))
+        {
+            return Err(HostingError::Message(
+                "an http deployment origin is only for a loopback development listener".to_owned(),
+            ));
+        }
+        validate_cluster_single_origin_origin(deployment, config.multi_space, &origin)?;
+        let env_registration_mode = crate::registration_mode_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let env_default_space_quota = neha_space::config::default_space_quota_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?
+            .unwrap_or(if config.multi_space { 1 } else { 0 });
+        let neha_space::DeploymentPlan {
+            deployment,
+            policy,
+            proxy,
+            storage,
+            database: database_plan,
+            kek,
+            workers,
+            containerized,
+            passivation_idle,
+            gateway_url: plan_gateway_url,
+        } = plan;
+        // A Local deployment never offers external sign-in, and a Hosted one
+        // reads its providers once at start, so a malformed entry fails here
+        // rather than on the first sign-in attempt.
+        // A Space Pod serves no root sign-in page and is never given the
+        // identity-provider secrets, so it reads no `[auth]` section at all.
+        let auth = if role == Role::Space {
+            neha_space::config::AuthConfig::default()
+        } else {
+            match auth {
+                Some(auth) => auth,
+                None => neha_space::config::deployment_auth(&config.root)
+                    .map_err(|error| HostingError::Message(error.to_string()))?,
+            }
+        };
+        auth.validate_for(deployment)
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let external_sign_in = if role == Role::Space {
+            None
+        } else {
+            crate::oauth::ExternalSignIn::new(&auth, policy.security.clone())
+        };
+        config.storage = storage.clone();
+        config.worker_config = workers.supervisor().cloned();
+        let hosts_spaces = role != Role::Host;
+        if hosts_spaces {
+            Self::check_deployment_storage(&storage).await?;
+        }
+        #[cfg(feature = "postgres")]
+        let database = crate::postgres::startup_database_with_plan(&database_plan)
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        #[cfg(not(feature = "postgres"))]
+        if deployment.is_cluster() || database_plan.is_postgres() {
+            return Err(HostingError::Message(
+                "this build has no PostgreSQL backend; rebuild with the postgres feature"
+                    .to_owned(),
+            ));
+        }
+        let key = key::HostKeyStore::from_env(&config.root, deployment)?.load_or_create()?;
+        #[cfg(feature = "postgres")]
+        let mut cluster_node = None;
+        #[cfg(feature = "postgres")]
+        let mut cluster_pool = None;
+        #[cfg(feature = "postgres")]
+        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
+            neha_space::postgres::Database::Postgres(pools) => {
+                if hosts_spaces {
+                    cluster_node = Some(
+                        neha_space::postgres::cluster::ClusterNode::start(
+                            (*pools.control).clone(),
+                            addr.to_string(),
+                        )
+                        .await
+                        .map_err(|error| HostingError::Message(error.to_string()))?,
+                    );
+                }
+                cluster_pool = Some((*pools.business).clone());
+                let store = HostStore::open_postgres_with_control(
+                    (*pools.business).clone(),
+                    (*pools.control).clone(),
+                )
+                .await?;
+                let space_backend: Arc<dyn SpaceBackend> =
+                    Arc::new(neha_space::space_backend::postgres::PgSpaceBackend::new(
+                        (*pools.business).clone(),
+                        (*pools.control).clone(),
+                    ));
+                (store, space_backend)
+            }
+            neha_space::postgres::Database::Sqlite => {
+                let store = HostStore::open(&config.root).await?;
+                let space_backend: Arc<dyn SpaceBackend> =
+                    Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
+                (store, space_backend)
+            }
+        };
+        #[cfg(not(feature = "postgres"))]
+        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = {
+            let store = HostStore::open(&config.root).await?;
+            let space_backend: Arc<dyn SpaceBackend> =
+                Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
+            (store, space_backend)
+        };
+        store.set_subject_key(key);
+        #[cfg(feature = "postgres")]
+        let auth_state = match &cluster_pool {
+            Some(pool) if deployment.is_cluster() => auth_state::postgres(pool.clone()),
+            _ => auth_state::local(),
+        };
+        #[cfg(not(feature = "postgres"))]
+        let auth_state = auth_state::local();
+        let mail_http = mail::build_http_client()
+            .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let shared_transport = Arc::new(SharedTransport::new(policy.security.clone()).map_err(
+            |error| {
+                HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
+            },
+        )?);
+        let gateway_url = std::sync::OnceLock::new();
+        if let Some(url) = plan_gateway_url {
+            let _ = gateway_url.set(url);
+        }
+        #[cfg(feature = "postgres")]
+        let placement = if deployment.is_cluster() {
+            SpacePlacement::cluster(role, cluster_node)
+        } else if let Some(node) = cluster_node {
+            SpacePlacement::in_process_with_node(node)
+        } else {
+            SpacePlacement::in_process()
+        };
+        #[cfg(not(feature = "postgres"))]
+        let placement = SpacePlacement::in_process();
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
+        let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
+            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
+        });
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security.clone();
+        let hosting = Arc::new(Self {
+            cp: Arc::new(ControlPlane {
+                policy,
+                storage,
+                config,
+                host_schema_version: store.schema_version(),
+                store,
+                space_backend,
+                key,
+                auth_state,
+                auth,
+                external: external_sign_in,
+                passkeys,
+                external_passkeys,
+                authenticators,
+                proxy,
+                password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                account_changes: tokio::sync::Mutex::new(()),
+                mail_http,
+                catalog: neha_space::model::catalog::CatalogStore::with_cache(
+                    &neha_space::config::CatalogConfig::default(),
+                    neha_space::model::catalog::CatalogCache::Memory,
+                    security,
+                ),
+                env_registration_mode,
+                env_default_space_quota,
+                #[cfg(feature = "postgres")]
+                cluster_pool,
+                space_control: std::sync::Mutex::new(None),
+                draining: std::sync::atomic::AtomicBool::new(false),
+                shutdown: std::sync::Mutex::new(None),
+            }),
+            private_roots,
+            placement,
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
+            invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
+            default_space_lock: tokio::sync::Mutex::new(()),
+            shared_transport,
+            workers,
+            kek,
+            containerized,
+            database_plan,
+            unfreeze_timeout: Duration::from_secs(10),
+            passivation_idle,
+            gateway_url,
+            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+            cluster_test_pool: None,
+            #[cfg(any(test, feature = "test-support"))]
+            default_reservation_pause: std::sync::Mutex::new(None),
+        });
+        hosting.install_space_control();
+        hosting.serve(listener, addr).await
+    }
+
+    /// Refuses a permanent File store failure but tolerates a temporary outage.
+    pub(crate) async fn check_deployment_storage(storage: &Storage) -> Result<(), HostingError> {
+        if matches!(storage, Storage::Local) {
+            return Ok(());
+        }
+        match Blobs::check_storage(storage).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_unavailable() => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.storage.unavailable",
+                    storage_kind = neha_space::diagnostics::storage_kind(storage),
+                    error_kind = error.kind(),
+                    "the File store is temporarily unavailable; the deployment will start"
+                );
+                Ok(())
+            }
+            Err(source) => Err(ServerError::FileStore {
+                storage: Box::new(storage.clone()),
+                kind: source.kind(),
+            }
+            .into()),
+        }
+    }
+
+    /// Starts the listener and maintenance tasks for prepared hosting state.
+    async fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        addr: SocketAddr,
+    ) -> Result<RunningHosting, HostingError> {
+        self.validate_single_origin_layout(false).await?;
+        let setup_url = if self.placement.serves_host_plane() {
+            self.prepare_operator_token().await?
+        } else {
+            None
+        };
+        self.recover_single_origin_space().await?;
+        if self.placement.hosts_spaces() {
+            self.reconcile_spaces().await?;
+        }
+        let initialized = self.cp.store.has_accounts().await?;
+        self.validate_single_origin_layout(initialized).await?;
+        if let Err(error) = self.maintenance_round().await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.maintenance_failed",
+                error = %error,
+                "Hosting maintenance will be retried"
+            );
+        }
+        let router = self.deployment_router();
+        // A stop ends the listener gracefully: short in-flight HTTP finishes
+        // instead of being reset by an abort.
+        let mut shutdown = self.cp.install_shutdown_signal();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown.changed().await;
+            })
+            .await;
+        });
+        let maintenance_hosting = Arc::downgrade(&self);
+        let maintenance = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(SPACE_PURGE_INTERVAL).await;
+                let Some(hosting) = maintenance_hosting.upgrade() else {
+                    break;
+                };
+                if let Err(error) = hosting.maintenance_round().await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.maintenance_failed",
+                        error = %error,
+                        "Hosting maintenance will be retried"
+                    );
+                }
+            }
+        });
+        #[cfg(feature = "postgres")]
+        let cluster_task = if self.placement.needs_cluster_task() {
+            let cluster_hosting = Arc::downgrade(&self);
+            Some(tokio::spawn(async move {
+                let mut ticks = 0_u8;
+                loop {
+                    let Some(hosting) = cluster_hosting.upgrade() else {
+                        break;
+                    };
+                    if let Err(error) = hosting.cluster_round(ticks.is_multiple_of(5)).await {
+                        tracing::warn!(
+                            target: "neha::cluster",
+                            event = "cluster.maintenance_failed",
+                            error = %error,
+                            "Cluster maintenance will be retried"
+                        );
+                    }
+                    drop(hosting);
+                    ticks = ticks.wrapping_add(1);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }))
+        } else {
+            None
+        };
+
+        // The channel manager polls this deployment's Spaces from one process
+        // task. It holds only a Weak runtime and is deliberately detached.
+        drop(crate::channel::spawn(Arc::downgrade(&self)));
+
+        Ok(RunningHosting {
+            addr,
+            hosting: Arc::clone(&self),
+            task,
+            maintenance,
+            setup_url,
+            #[cfg(feature = "postgres")]
+            cluster_task,
+        })
+    }
+
+    /// Starts a real PostgreSQL Cluster Hosting listener for integration tests.
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_postgres_for_test(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        host_key: [u8; 32],
+        gateway_secret: &str,
+        trusted_proxies: &str,
+    ) -> Result<RunningHosting, HostingError> {
+        let workers =
+            neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
+        let policy = DeploymentPolicy::resolve(
+            neha_space::config::DeploymentMode::Cluster,
+            config.multi_space,
+            Some(&config.domain),
+            workers.is_supervisor(),
+            false,
+            None,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        let origin = reqwest::Url::parse(&config.origin)
+            .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
+        validate_cluster_single_origin_origin(
+            neha_space::config::DeploymentMode::Cluster,
+            config.multi_space,
+            &origin,
+        )?;
+        let addr = listener.local_addr()?;
+        if role != Role::Host {
+            Self::check_deployment_storage(&config.storage).await?;
+        }
+        let proxy = ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
+            .map_err(HostingError::Message)?;
+        let node = if role == Role::Host {
+            None
+        } else {
+            Some(
+                neha_space::postgres::cluster::ClusterNode::start(
+                    control.clone(),
+                    addr.to_string(),
+                )
+                .await?,
+            )
+        };
+        let store = HostStore::open_postgres_with_control(pool.clone(), control.clone()).await?;
+        store.set_subject_key(host_key);
+        let space_backend: Arc<dyn SpaceBackend> = Arc::new(
+            neha_space::space_backend::postgres::PgSpaceBackend::new(pool.clone(), control.clone()),
+        );
+        let mail_http = mail::build_http_client()
+            .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let shared_transport = Arc::new(SharedTransport::new(policy.security.clone()).map_err(
+            |error| {
+                HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
+            },
+        )?);
+        let auth = neha_space::config::AuthConfig::default();
+        let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone());
+        let auth_state = auth_state::postgres(pool.clone());
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
+        let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
+            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
+        });
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security.clone();
+        let env_default_space_quota = if matches!(policy.ux_mode, neha_space::config::UxMode::Multi)
+        {
+            1
+        } else {
+            0
+        };
+        let hosting = Arc::new(Self {
+            cp: Arc::new(ControlPlane {
+                policy,
+                storage: config.storage.clone(),
+                config,
+                host_schema_version: store.schema_version(),
+                store,
+                space_backend,
+                key: host_key,
+                auth_state,
+                auth,
+                external: external_sign_in,
+                passkeys,
+                external_passkeys,
+                authenticators,
+                proxy,
+                password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                account_changes: tokio::sync::Mutex::new(()),
+                mail_http,
+                catalog: neha_space::model::catalog::CatalogStore::with_cache(
+                    &neha_space::config::CatalogConfig::default(),
+                    neha_space::model::catalog::CatalogCache::Memory,
+                    security,
+                ),
+                env_registration_mode: crate::RegistrationMode::InviteOnly,
+                env_default_space_quota,
+                cluster_pool: Some(pool.clone()),
+                space_control: std::sync::Mutex::new(None),
+                draining: std::sync::atomic::AtomicBool::new(false),
+                shutdown: std::sync::Mutex::new(None),
+            }),
+            private_roots: neha_space::config::PrivateRoots::default(),
+            placement: SpacePlacement::cluster(role, node),
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
+            invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
+            default_space_lock: tokio::sync::Mutex::new(()),
+            shared_transport,
+            workers,
+            kek: None,
+            containerized: false,
+            database_plan: neha_space::DatabasePlan::Sqlite,
+            unfreeze_timeout: Duration::from_secs(2),
+            passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
+            gateway_url: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+            cluster_test_pool: Some((pool, control)),
+            #[cfg(any(test, feature = "test-support"))]
+            default_reservation_pause: std::sync::Mutex::new(None),
+        });
+        hosting.install_space_control();
+        hosting.serve(listener, addr).await
+    }
+
+    async fn prepare_operator_token(&self) -> Result<Option<String>, HostingError> {
+        if self.cp.store.has_accounts().await? {
+            return Ok(None);
+        }
+        let token = match std::env::var("NEHA_OPERATOR_TOKEN") {
+            Ok(token) if !token.trim().is_empty() => token.trim().to_owned(),
+            _ => store::random_token(),
+        };
+        let hash = store::hash_token(&token);
+        let expires = Timestamp::now().as_microseconds()
+            + i64::try_from(OPERATOR_TOKEN_TTL.as_micros()).unwrap_or(86_400_000_000);
+        self.cp.store.create_operator_token(&hash, expires).await?;
+        if matches!(
+            self.cp.policy.address_mode,
+            AddressMode::SingleOrigin { .. }
+        ) {
+            return Ok(Some(format!("{}/setup#{token}", self.cp.config.origin)));
+        }
+        let path = self.cp.config.root.join("host").join(OPERATOR_TOKEN_FILE);
+        let _ = std::fs::remove_file(&path);
+        key::write_private(&path, token.as_bytes())?;
+        println!(
+            "Operator setup: open {}/setup and use the one-time token in {}",
+            self.cp.public_origin(),
+            path.display()
+        );
+
+        Ok(None)
+    }
+
+    /// Pauses this instance's next default-Space reservation after its row commits.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code)]
+    pub(crate) fn pause_default_reservation_for_test(&self) -> OpenPause {
+        let pause = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *self
+            .default_reservation_pause
+            .lock()
+            .expect("default reservation pause lock") = Some(pause.clone());
+        pause
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) async fn pause_default_reservation(&self) {
+        let pause = self
+            .default_reservation_pause
+            .lock()
+            .ok()
+            .and_then(|mut pause| pause.take());
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            tokio::time::timeout(Duration::from_secs(10), release.notified())
+                .await
+                .expect("the default-Space reservation pause was not released");
+        }
+    }
+
+    /// Refuses a SingleOrigin Host directory that does not describe its one
+    /// default Space, while allowing the empty and reserved bootstrap states.
+    async fn validate_single_origin_layout(&self, initialized: bool) -> Result<(), HostingError> {
+        if !self.cp.single_origin() {
+            return Ok(());
+        }
+        let rows = self.cp.store.all_space_rows().await?;
+        if rows.is_empty() && !initialized {
+            return Ok(());
+        }
+        let valid = rows.len() == 1
+            && rows[0].address == neha_space::config::DEFAULT_SPACE_ADDRESS
+            && rows[0].deleted_at.is_none()
+            && (rows[0].status == "active" || (!initialized && rows[0].status == "creating"));
+        if valid {
+            return Ok(());
+        }
+        let found = rows
+            .iter()
+            .map(|space| format!("{} ({})", space.address, space.status))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(HostingError::Message(format!(
+            "invalid single-Space layout: expected exactly one active default Space; found {found}"
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests;

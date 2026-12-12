@@ -20,8 +20,8 @@ const baseConfig: DeploymentConfig = {
   email_otp_enabled: false,
   initial_credit_enabled: false,
   domain: "neha.test",
-  origin: "https://neha.test",
-  email_verification: false,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 
@@ -30,6 +30,7 @@ beforeEach(() => setLocale("en-US"));
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  history.replaceState(null, "", "/");
 });
 
 describe("LoginView device code", () => {
@@ -300,5 +301,216 @@ describe("LoginView email-code entry", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("LoginView external sign-in", () => {
+  const providers = [
+    { id: "google", kind: "google", display_name: "Google" },
+    { id: "acme", kind: "oidc", display_name: "Acme SSO" },
+  ];
+  const externalConfig: DeploymentConfig = { ...baseConfig, external_providers: providers };
+
+  it("lists the configured providers in order under the password form", () => {
+    const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
+
+    const labels = Array.from(view.container.querySelectorAll("form button")).map((button) =>
+      button.textContent?.trim(),
+    );
+    expect(labels).toEqual(["Sign in", "Continue with Google", "Sign in with Acme SSO"]);
+  });
+
+  it("shows no provider button when the Deployment configures none", () => {
+    const view = render(() => <LoginView config={baseConfig} onAuthed={() => {}} />);
+
+    expect(view.queryByRole("button", { name: /Continue with|Sign in with Acme/ })).toBeNull();
+    expect(view.container.querySelectorAll(".auth__provider").length).toBe(0);
+  });
+
+  it("keeps Email OTP and the providers when password sign-in is off", async () => {
+    const config: DeploymentConfig = {
+      ...externalConfig,
+      password_login: false,
+      registration_mode: "open",
+      email_delivery: true,
+      email_otp_enabled: true,
+    };
+    const requestCode = vi.spyOn(api, "requestLoginCode").mockResolvedValue({ sent: true });
+    const view = render(() => <LoginView config={config} onAuthed={() => {}} />);
+
+    expect(view.queryByLabelText("Password")).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Create an account" })).toBeNull();
+    expect(view.queryByText("Forgot password?")).toBeNull();
+    expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy();
+    expect(
+      view.getByText("This Deployment signs people in with an identity provider."),
+    ).toBeTruthy();
+
+    // The emailed code keeps working: it is a sign-in method of its own, not
+    // part of the password form the Deployment left off.
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Sign in with email code" }),
+      ),
+    );
+    expect(view.getByRole("heading", { name: "Sign in with email code" })).toBeTruthy();
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Send code" })),
+    );
+
+    await waitFor(() => expect(requestCode).toHaveBeenCalledWith("ada@example.test"));
+    await waitFor(() =>
+      expect(
+        view.getByText("A 6-digit code has been sent if this email can sign in."),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("shows only the providers when password sign-in is off and no code is offered", () => {
+    const view = render(() => (
+      <LoginView
+        config={{
+          ...externalConfig,
+          password_login: false,
+          email_delivery: true,
+          email_otp_enabled: false,
+        }}
+        onAuthed={() => {}}
+      />
+    ));
+
+    expect(view.queryByLabelText("Password")).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign in with email code" })).toBeNull();
+    expect(view.queryByText("Forgot password?")).toBeNull();
+    expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy();
+  });
+
+  it("does not claim there is no sign-in method while an emailed code is available", () => {
+    const view = render(() => (
+      <LoginView
+        config={{
+          ...baseConfig,
+          password_login: false,
+          email_delivery: true,
+          email_otp_enabled: true,
+        }}
+        onAuthed={() => {}}
+      />
+    ));
+
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.getByRole("button", { name: "Sign in with email code" })).toBeTruthy();
+  });
+
+  it("says the Deployment offers no sign-in method when nothing can sign in", () => {
+    const view = render(() => (
+      <LoginView config={{ ...baseConfig, password_login: false }} onAuthed={() => {}} />
+    ));
+
+    expect(view.getByRole("heading", { name: "Sign in to Neha" })).toBeTruthy();
+    expect(view.getByRole("alert").textContent).toContain("no sign-in method available");
+    expect(view.queryByLabelText("Password")).toBeNull();
+  });
+
+  it("explains a callback failure in the active language", () => {
+    setLocale("zh-CN");
+    history.replaceState(null, "", "/login?oauth_error=verify_first");
+
+    const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
+
+    expect(view.getByRole("alert").textContent).toContain("尚未验证");
+  });
+
+  const oauthCases: [string, string][] = [
+    ["cancelled", "Sign-in was cancelled before it finished. Try again."],
+    ["expired", "Sign-in timed out. Try again — another tab may have finished this sign-in."],
+    [
+      "refused",
+      "The identity provider refused this sign-in. Use another account, or another way to sign in.",
+    ],
+    ["unavailable", "The identity provider cannot be reached right now. Try again in a moment."],
+    [
+      "unverified",
+      "The identity provider has not confirmed your email address. Confirm it with the provider, then try again.",
+    ],
+    [
+      "verify_first",
+      "That email already belongs to an Account that has not verified it. Sign in the way you did before, verify the email, then link this provider from Account.",
+    ],
+    [
+      "domain",
+      "That email domain is not allowed for this provider. Use your work account, or ask the Operator to add the domain.",
+    ],
+    [
+      "taken",
+      "This external account is already linked to another Account. Sign in with that Account, or unlink it there first.",
+    ],
+    [
+      "invitation",
+      "The invitation is no longer valid or was already used. Ask for a new invitation link.",
+    ],
+    [
+      "allows_no_sign_up",
+      "This Deployment does not offer self sign-up. Ask its Operator for an invitation, or sign in with an existing Account.",
+    ],
+    [
+      "setup_required",
+      "This Deployment has not finished setup. Open its setup page to create the first Operator.",
+    ],
+    ["failed", "Sign-in did not finish. Try again, or use another way to sign in."],
+    ["something_new", "Sign-in did not finish. Try again, or use another way to sign in."],
+  ];
+
+  for (const [code, message] of oauthCases) {
+    it(`explains the ${code} callback result and drops it from the address`, () => {
+      history.replaceState(null, "", `/login?oauth_error=${code}&return_to=%2Fyour-spaces`);
+
+      const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
+
+      expect(view.getByRole("alert").textContent).toBe(message);
+      expect(window.location.search).toBe("?return_to=%2Fyour-spaces");
+    });
+  }
+
+  it("carries the page's return and invitation values into the provider start", () => {
+    history.replaceState(
+      null,
+      "",
+      "/login?return_to=%2Fdevice%3Fcode%3DABCD&invite=invite-1&space_invite=space-1",
+    );
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
+
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    expect(assign).toHaveBeenCalledWith(
+      `${window.location.origin}/api/host/oauth/google/start?return_to=%2Fdevice%3Fcode%3DABCD&invite=invite-1&space_invite=space-1`,
+    );
+  });
+
+  it("carries an invitation held by the view into the provider start", () => {
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => (
+      <LoginView config={externalConfig} invitationToken="space-secret" onAuthed={() => {}} />
+    ));
+
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    expect(assign).toHaveBeenCalledWith(
+      `${window.location.origin}/api/host/oauth/google/start?space_invite=space-secret`,
+    );
   });
 });

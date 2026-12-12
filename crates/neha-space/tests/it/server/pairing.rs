@@ -1361,7 +1361,7 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_previous_version_computer_is_accepted_without_cancel_frames() {
+async fn a_previous_version_computer_is_accepted_and_receives_cancel() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _account_token) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
@@ -1401,34 +1401,46 @@ async fn a_previous_version_computer_is_accepted_without_cancel_frames() {
     let (screen, permissions) = links.screen(computer, "local");
     assert!(
         screen,
-        "a v11 Computer keeps its declared screen capability"
+        "the previous-version Computer keeps its declared screen capability"
     );
-    assert_eq!(permissions.len(), 2, "v11 permissions are preserved");
+    assert_eq!(
+        permissions.len(),
+        2,
+        "the previous-version permissions are preserved"
+    );
     assert!(links.app_control(computer, "local"));
 
-    // Queue a v12-only Cancel frame followed by a Ping: the writer must drop
-    // Cancel for the v11 Computer and deliver Ping without closing the link.
-    let link = links.link(computer).expect("the v11 link is registered");
+    // Queue a Cancel frame followed by a Ping: version 12 introduced Cancel,
+    // so the previous-version writer must deliver both without closing the
+    // link.
+    let link = links.link(computer).expect("the v12 link is registered");
     assert!(link.notify(HostFrame::Cancel { id: 42 }));
     assert!(link.notify(HostFrame::Ping));
-    let next = tokio::time::timeout(Duration::from_secs(5), async {
+    let cancelled = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut cancelled = false;
         loop {
             let Message::Text(text) = device.next().await.unwrap().unwrap() else {
                 continue;
             };
             let frame: HostFrame = serde_json::from_str(&text).unwrap();
-            assert!(
-                !matches!(frame, HostFrame::Cancel { .. }),
-                "a v11 Computer must never receive a v12 Cancel frame"
-            );
-            if matches!(frame, HostFrame::Ping) {
-                return frame;
+            match frame {
+                HostFrame::Cancel { id } => {
+                    assert_eq!(id, 42, "the cancellation names the request");
+                    cancelled = true;
+                }
+                HostFrame::Ping => return cancelled,
+                // Screen notices and permission queries may share the channel;
+                // only Cancel before Ping decides this test.
+                _ => {}
             }
         }
     })
     .await
-    .expect("Ping must arrive after the dropped Cancel frame");
-    assert_eq!(next, HostFrame::Ping);
+    .expect("Cancel and Ping must arrive on the previous-version channel");
+    assert!(
+        cancelled,
+        "a version 12 Computer receives the Cancel it was introduced with"
+    );
 
     device.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
