@@ -94,7 +94,7 @@ pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: Path
         (Some(prefix), _) => ask
             .command_prefix
             .as_deref()
-            .is_some_and(|ask| ask.starts_with(prefix)),
+            .is_some_and(|ask| command_prefix_matches(ask, prefix)),
         (None, Some(prefix)) => ask
             .path_prefix
             .as_deref()
@@ -219,6 +219,21 @@ pub(crate) fn recorded_derived_rule(
             script: None,
         });
     }
+    if view.tool == neha_loop::tools::SHELL {
+        return match view.lasting_scope.as_ref() {
+            Some(ApprovalScope::Shell { prefix }) => Ok(DerivedRule {
+                tool: view.tool.clone(),
+                command_prefix: Some(prefix.clone()),
+                path_prefix: None,
+                server: None,
+                skill: None,
+                script: None,
+            }),
+            _ => Err(ApiError::invalid_argument(
+                "this approval cannot make a lasting rule",
+            )),
+        };
+    }
     if matches!(
         view.tool.as_str(),
         neha_loop::tools::READ_FILE | neha_loop::tools::WRITE_FILE | neha_loop::tools::LIST_FILES
@@ -338,6 +353,23 @@ fn ambiguous_shell(command: &str) -> bool {
             ';' | '|' | '&' | '\n' | '\r' | '`' | '$' | '>' | '<' | '(' | ')'
         )
     })
+}
+
+/// Returns whether an SSH-guarded shell call uses a form no prefix can judge.
+///
+/// The SSH guard makes every execution and write ask by itself, so no Ask rule
+/// is needed for the form to matter: a lasting Allow rule for one command
+/// (`ls`) must never cover a compound command (`ls; rm -rf /`) on a host with
+/// no sandbox. Matching still reads the command's first word; this answer is
+/// the guard authority that decides whether the form itself is judgeable.
+#[must_use]
+pub(crate) fn ambiguous_ssh_shell(call: &LoopCall) -> bool {
+    call.tool == neha_loop::tools::SHELL
+        && call
+            .arguments
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(ambiguous_shell)
 }
 
 /// Returns whether a path is ambiguous for the rules that exist.
@@ -795,9 +827,7 @@ pub(crate) fn rule_matches_at_for(
             return false;
         };
 
-        // A half-typed command line often starts with whitespace; the rule is
-        // about the first word's prefix either way.
-        return command.trim_start().starts_with(prefix.as_str());
+        return command_prefix_matches(command, prefix);
     }
     if let Some(prefix) = &rule.path_prefix {
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -808,6 +838,31 @@ pub(crate) fn rule_matches_at_for(
     }
 
     true
+}
+
+/// Returns whether a shell command starts with a rule's prefix at a word
+/// boundary.
+///
+/// A lasting prefix names a command word (`ls`, `git status`), not a string
+/// fragment: `ls` must not cover `lsof` or `lsblk`. A half-typed command line
+/// often starts with whitespace, so leading whitespace is ignored. A prefix
+/// that itself contains whitespace keeps its meaning, and one that ends in
+/// whitespace already carries the boundary. A record written before rule
+/// validation could name an empty shell prefix, which always meant every
+/// command on its Computer; it keeps that meaning, and no current command can
+/// write one. This is the one command-prefix rule both matching and ask-rule
+/// coverage read.
+fn command_prefix_matches(command: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let command = command.trim_start();
+    let Some(rest) = command.strip_prefix(prefix) else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.starts_with(char::is_whitespace)
+        || prefix.ends_with(char::is_whitespace)
 }
 
 #[cfg(test)]
@@ -1436,7 +1491,10 @@ mod tests {
 
     use crate::state::RuleView;
 
-    use super::{DerivedRule, ambiguous_rule_at, mcp_tool_is_read_only, rule_covers};
+    use super::{
+        DerivedRule, ambiguous_rule_at, ambiguous_ssh_shell, mcp_tool_is_read_only, rule_covers,
+        rule_matches,
+    };
 
     fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
         LoopCall {
@@ -1534,8 +1592,10 @@ mod tests {
             None,
             &ask("shell", Some("git"), None)
         ));
-        // Command prefixes are raw `starts_with`, so `git` covers `github`.
-        assert!(covers(
+        // Command prefixes match at a word boundary, so `git` does not cover
+        // the asks of `github`: a command starting with `github` would never
+        // match an allow rule for `git`.
+        assert!(!covers(
             "shell",
             Some("git"),
             None,
@@ -1637,6 +1697,67 @@ mod tests {
             &script_rule(skill, "collect.sh"),
             &ask(neha_loop::tools::RUN_SKILL_SCRIPT, None, None)
         ));
+    }
+
+    #[test]
+    fn a_shell_prefix_matches_at_a_command_word_boundary() {
+        let allow = |prefix: &str| RuleView {
+            effect: RuleEffect::Allow,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some(prefix.to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        let matches = |prefix: &str, command: &str| {
+            rule_matches(
+                &allow(prefix),
+                &call(neha_loop::tools::SHELL, json!({"command": command})),
+            )
+        };
+
+        assert!(matches("ls", "ls"));
+        assert!(matches("ls", "ls /var/log"));
+        assert!(
+            matches("ls", "  ls /var/log"),
+            "leading whitespace stays ignored"
+        );
+        assert!(!matches("ls", "lsof"));
+        assert!(!matches("ls", "lsblk"));
+        // A prefix that itself contains whitespace keeps its own meaning.
+        assert!(matches("git status", "git status --short"));
+        assert!(matches("ls ", "ls /var/log"));
+        // The prefix still judges the first word of a compound command; the
+        // SSH guard, not the match, is what turns that command into a card.
+        assert!(matches("ls", "ls /var/log && id"));
+    }
+
+    #[test]
+    fn every_compound_shell_form_is_ambiguous_for_the_ssh_guard() {
+        for command in [
+            "ls /var/log && id",
+            "ls; id",
+            "ls\nid",
+            "ls $(id)",
+            "ls /var/log > /tmp/out",
+            "`id`",
+        ] {
+            assert!(
+                ambiguous_ssh_shell(&call(neha_loop::tools::SHELL, json!({"command": command}))),
+                "{command:?} must ask on an SSH host"
+            );
+        }
+        for command in ["ls /var/log", "git status --short"] {
+            assert!(
+                !ambiguous_ssh_shell(&call(neha_loop::tools::SHELL, json!({"command": command}))),
+                "{command:?} is a form a prefix can judge"
+            );
+        }
+        assert!(
+            !ambiguous_ssh_shell(&call(
+                neha_loop::tools::WRITE_FILE,
+                json!({"command": "ls; id"})
+            )),
+            "only a shell call has a command form"
+        );
     }
 
     #[test]

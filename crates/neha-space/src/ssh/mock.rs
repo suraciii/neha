@@ -128,6 +128,7 @@ pub mod test_support {
         connections: Arc<AtomicU64>,
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
+        signals: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     impl MockSshServer {
@@ -157,11 +158,13 @@ pub mod test_support {
             let connections = Arc::new(AtomicU64::new(0));
             let authentications = Arc::new(AtomicU64::new(0));
             let passwords = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let signals = Arc::new(std::sync::Mutex::new(Vec::new()));
             let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
             let server_root = root_path.clone();
             let server_connections = Arc::clone(&connections);
             let server_authentications = Arc::clone(&authentications);
             let server_passwords = Arc::clone(&passwords);
+            let server_signals = Arc::clone(&signals);
             let server_password = password.clone();
             let join = tokio::spawn(async move {
                 let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -181,6 +184,7 @@ pub mod test_support {
                     connections: server_connections,
                     authentications: server_authentications,
                     passwords: server_passwords,
+                    signals: server_signals,
                     hooks,
                 };
                 let running = server.run_on_socket(Arc::new(config), &listener);
@@ -200,6 +204,7 @@ pub mod test_support {
                 connections,
                 authentications,
                 passwords,
+                signals,
             }
         }
 
@@ -253,6 +258,14 @@ pub mod test_support {
                 .unwrap_or_else(|error| error.into_inner())
                 .clone()
         }
+
+        /// The signals the server received, in arrival order.
+        pub async fn signals(&self) -> Vec<String> {
+            self.signals
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        }
     }
 
     impl Drop for MockSshServer {
@@ -269,6 +282,7 @@ pub mod test_support {
         connections: Arc<AtomicU64>,
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
+        signals: Arc<std::sync::Mutex<Vec<String>>>,
         hooks: MockHooks,
     }
 
@@ -284,6 +298,7 @@ pub mod test_support {
                 channels: Arc::new(Mutex::new(HashMap::new())),
                 authentications: Arc::clone(&self.authentications),
                 passwords: Arc::clone(&self.passwords),
+                signals: Arc::clone(&self.signals),
                 hooks: self.hooks.clone(),
             }
         }
@@ -298,6 +313,7 @@ pub mod test_support {
         /// Every password this server received, for tests that prove which
         /// credential reached which host.
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
+        signals: Arc<std::sync::Mutex<Vec<String>>>,
         hooks: MockHooks,
     }
 
@@ -439,10 +455,17 @@ pub mod test_support {
         async fn signal(
             &mut self,
             channel: ChannelId,
-            _signal: Sig,
+            signal: Sig,
             session: &mut Session,
         ) -> Result<(), Self::Error> {
-            session.close(channel)?;
+            if let Ok(mut signals) = self.signals.lock() {
+                signals.push(format!("{signal:?}"));
+            }
+            // A real host may close on TERM; keeping the channel alive proves
+            // the client still escalates to KILL after the grace period.
+            if matches!(signal, Sig::KILL) {
+                session.close(channel)?;
+            }
             Ok(())
         }
     }

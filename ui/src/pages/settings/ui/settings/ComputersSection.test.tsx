@@ -989,6 +989,16 @@ describe("ComputersSection Computer Grants", () => {
 // the kind and the last connection state, and the form confirms the host key
 // before any credential leaves the browser.
 describe("ComputersSection SSH Computers", () => {
+  it("says a hosted Space reaches only public SSH hosts", () => {
+    const view = renderSection({ isLocalDeployment: false });
+    press(view.getByRole("button", { name: "Connect a machine over SSH" }));
+    expect(
+      view.getByText(
+        "This hosted Space reaches public SSH hosts only. For an internal server, use a Local Computer that dials out.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("names the SSH kind and the last connection state on its row", () => {
     const view = renderSection({
       computers: [
@@ -1005,6 +1015,8 @@ describe("ComputersSection SSH Computers", () => {
     const rows = [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")];
     const meta = (index: number) => rows[index]?.querySelector(".row__meta")?.textContent;
     expect(meta(0)).toBe("SSH Computer · Exclusive · Ready");
+    expect(rows[0]?.textContent).toContain("deploy@build.example.com:2222");
+    expect(rows[0]?.textContent).toContain("Read-write");
     expect(meta(1)).toBe("SSH Computer · Exclusive · Connected");
     expect(meta(2)).toBe("SSH Computer · Exclusive · Unreachable · connection refused");
     expect(meta(3)).toBe("SSH Computer · Exclusive · State unknown");
@@ -1062,6 +1074,64 @@ describe("ComputersSection SSH Computers", () => {
     );
     expect(onProbeSsh).not.toHaveBeenCalled();
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.updated"));
+  });
+
+  it("tests an edited SSH Computer with its stored credential", async () => {
+    const onProbeSsh = vi.fn(async () => ({
+      reachable: true,
+      auth_ok: true,
+      sftp_ok: true,
+      host_key_fingerprint: "SHA256:recorded",
+      key_type: "ssh-ed25519",
+      methods: ["publickey"],
+    }));
+    const onNote = vi.fn();
+    const view = renderSection({
+      computers: [sshComputer()],
+      onProbeSsh,
+      onNote,
+    });
+    rowMenu(view, "Build");
+    press(menuItem(view, "Edit Build"));
+    press(view.getByRole("button", { name: "Test sign-in" }));
+    await waitFor(() =>
+      expect(onProbeSsh).toHaveBeenCalledWith({
+        computer: "c1",
+        host: "build.example.com",
+        port: 2222,
+        username: "deploy",
+        host_key_fingerprint: "SHA256:recorded",
+      }),
+    );
+    await waitFor(() => expect(view.getByText("Signed in to the host.")).toBeTruthy());
+  });
+
+  it("tests a saved SSH connection from its row menu", async () => {
+    const onProbeSsh = vi.fn(async () => ({
+      reachable: true,
+      auth_ok: true,
+      sftp_ok: true,
+      host_key_fingerprint: "SHA256:recorded",
+      key_type: "ssh-ed25519",
+      methods: ["publickey"],
+    }));
+    const onNote = vi.fn();
+    const view = renderSection({
+      computers: [sshComputer()],
+      onProbeSsh,
+      onNote,
+    });
+    rowMenu(view, "Build");
+    press(menuItem(view, "Test connection Build"));
+    await waitFor(() =>
+      expect(onProbeSsh).toHaveBeenCalledWith({
+        computer: "c1",
+        host: "build.example.com",
+        port: 2222,
+        username: "deploy",
+      }),
+    );
+    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.test.ok"));
   });
 
   it("reveals the host key then the sign-in step before Add SSH Computer is usable", async () => {

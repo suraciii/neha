@@ -1021,16 +1021,16 @@ async fn bot_mcp(command: BotMcpCommand) -> Result<()> {
     Ok(())
 }
 
-/// Parses the value of `--computer`: `local`, `hosted`, or a Computer id.
+/// Parses the value of `--computer`: `local`, `hosted`, `ssh`, or a Computer id.
 pub(super) fn parse_bot_computer(text: &str) -> Result<BotComputer> {
     let text = text.trim();
     match text {
-        "" => bail!("--computer needs local, hosted, or a Computer id"),
+        "" => bail!("--computer needs local, hosted, ssh, or a Computer id"),
         "local" => Ok(BotComputer::Local),
         "hosted" => Ok(BotComputer::Hosted),
         _ => match text.parse::<Id>() {
             Ok(computer) => Ok(BotComputer::Id(computer)),
-            Err(_) => bail!("--computer {text:?} is not local, hosted, or a Computer id"),
+            Err(_) => bail!("--computer {text:?} is not local, hosted, ssh, or a Computer id"),
         },
     }
 }
@@ -1040,6 +1040,7 @@ pub(super) fn computer_kind_label(kind: &str) -> &str {
     match kind {
         "local" => "Local",
         "hosted" => "Hosted",
+        "ssh" => "SSH",
         other => other,
     }
 }

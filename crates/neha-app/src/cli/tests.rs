@@ -709,7 +709,7 @@ fn the_bot_computer_choice_parses_local_hosted_and_an_id() {
     for value in ["", "managed", "real", "not-a-computer"] {
         let error = parse_bot_computer(value).unwrap_err().to_string();
         assert!(
-            error.contains("local, hosted, or a Computer id"),
+            error.contains("local, hosted, ssh, or a Computer id"),
             "{value:?}: {error}"
         );
     }

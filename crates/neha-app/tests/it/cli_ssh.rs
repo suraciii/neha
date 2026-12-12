@@ -18,11 +18,13 @@ const WRONG_FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 /// One Local Space, its signed-in owner, and one in-process SSH host.
 struct Fixture {
     /// The Space process; dropping it stops the Space.
-    _space: SpaceProcess,
+    _space: Option<SpaceProcess>,
     /// The mock SSH server; dropping it stops the server.
     server: MockSshServer,
     /// The runtime the mock SSH server runs on; it outlives the server.
     _runtime: tokio::runtime::Runtime,
+    /// The Space's first URL; a restart keeps its port.
+    url: String,
     /// The temporary directory that holds the home, credential, and key.
     directory: tempfile::TempDir,
     /// The CLI's home inside the temporary directory.
@@ -42,11 +44,12 @@ impl Fixture {
             .build()
             .expect("a runtime for the mock SSH server");
         let server = runtime.block_on(MockSshServer::start());
-        let (space, _url, invite) = cli::serve(&home);
+        let (space, url, invite) = cli::serve(&home);
         let invite = invite.expect("a fresh Space prints an invitation");
         cli::run(&home, &credential, &["join", &invite, "--name", "Ada"]);
         Self {
-            _space: space,
+            _space: Some(space),
+            url,
             server,
             _runtime: runtime,
             directory,
@@ -215,6 +218,30 @@ fn an_added_ssh_computer_signs_in_with_its_key_and_lists_ready() {
     assert!(row.contains(&fixture.target()), "{row}");
     assert!(row.contains("  Ready  "), "{row}");
     assert!(!row.contains("[read-only]"), "{row}");
+}
+
+#[test]
+fn an_ssh_computer_survives_a_space_restart() {
+    let mut fixture = Fixture::open();
+    let id = fixture.add("Build Box");
+    let port: u16 = fixture
+        .url
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .expect("the Space URL names its port");
+    // Restart the Space on the same origin so the CLI's saved credential still
+    // reaches it; the SSH Computer and its sealed key must survive.
+    drop(fixture._space.take());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    fixture._space = Some(cli::serve_on(&fixture.home, port).0);
+    let probe = fixture.run(&["computer", "ssh", "probe", "--computer", &id]);
+    assert!(probe.contains("Authentication: ok"), "{probe}");
+    assert!(
+        fixture.row(&id).contains("  Ready  "),
+        "{}",
+        fixture.row(&id)
+    );
 }
 
 #[test]

@@ -143,6 +143,8 @@ const app: Record<AppKey, string> = {
   "bot.computer.space.yes": "是",
   "bot.computer.sshNote":
     "这台 SSH 计算机上的权限来自远端账户本身；除非设为只读，每条命令和每次写入都会先征求你的同意。",
+  "bot.computer.sshAddress": "SSH 地址",
+  "bot.computer.access": "访问权限",
   "bot.computer.status": "状态",
   "bot.computer.what": "它可以做什么",
   "bot.computer.remoteDir": "远端目录",
@@ -1597,6 +1599,12 @@ const app: Record<AppKey, string> = {
   "settings.computers.ssh.readOnly.hint": "Bot 只能读取文件，不能执行命令或写入。",
   "settings.computers.ssh.test": "测试登录",
   "settings.computers.ssh.testing": "正在测试…",
+  "settings.computers.ssh.publicOnly":
+    "此托管空间仅支持公网可达的 SSH 主机；内网服务器请使用本地计算机出站接入。",
+  "settings.computers.ssh.readWrite": "读写",
+  "settings.computers.ssh.test.connection": "测试连接",
+  "settings.computers.ssh.test.ok": "SSH 连接正常",
+  "settings.computers.ssh.test.failed": "SSH 连接测试失败",
   "settings.computers.ssh.title": "通过 SSH 连接一台机器",
   "settings.computers.ssh.updated": "已更新 SSH 计算机",
   "settings.computers.ssh.username": "用户名",

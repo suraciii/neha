@@ -86,6 +86,8 @@ export interface SshComputerFormProps {
   onCreate: (input: ComputerSshCreate) => Promise<boolean>;
   onUpdate: (input: ComputerSshUpdate) => Promise<boolean>;
   onNote: (note: MessageKey | null) => void;
+  /** A Hosted Space that permits only public SSH endpoints. */
+  publicHostsOnly?: boolean;
 }
 
 /**
@@ -312,9 +314,10 @@ export default function SshComputerForm(props: SshComputerFormProps) {
   async function testSignIn() {
     if (props.busy || pending()) return;
     if (!validate("signin") || !trusted()) return;
-    // An empty field is a new Computer's missing credential, not a request to
-    // test the edited Computer's stored one.
-    if (!credentialProvided()) return;
+    // An edited Computer can test its stored credential while its endpoint is
+    // unchanged; a new Computer or a changed endpoint still needs the secret.
+    const stored = sshEditing() !== null && !credentialProvided();
+    if (!stored && !credentialProvided()) return;
     const confirmed = fingerprint();
     if (confirmed === "") return;
     const generation = ++probeGeneration;
@@ -322,10 +325,10 @@ export default function SshComputerForm(props: SshComputerFormProps) {
     setTesting(true);
     try {
       const result = await props.onProbe({
+        ...(stored ? { computer: sshEditing() ?? undefined } : { auth: authInput() }),
         host: sshHost().trim(),
         port: port(),
         username: sshUsername().trim(),
-        auth: authInput(),
         host_key_fingerprint: confirmed,
       });
       if (result === null || disposed || generation !== probeGeneration) return;
@@ -428,6 +431,9 @@ export default function SshComputerForm(props: SshComputerFormProps) {
       </button>
       <Show when={sshOpen()}>
         <p class="panel__note">{t("settings.computers.ssh.hint")}</p>
+        <Show when={props.publicHostsOnly}>
+          <p class="panel__note">{t("settings.computers.ssh.publicOnly")}</p>
+        </Show>
         <div class="field-row">
           <label class="field">
             <span class="field__label">{t("settings.computers.create.name")}</span>
@@ -710,7 +716,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             <button
               class="btn btn--quiet"
               type="button"
-              disabled={props.busy || pending() || (sshEditing() !== null && !credentialProvided())}
+              disabled={props.busy || pending()}
               onClick={() => void testSignIn()}
             >
               {testing() ? t("settings.computers.ssh.testing") : t("settings.computers.ssh.test")}

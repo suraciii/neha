@@ -58,7 +58,7 @@ describe("Computer kinds and labels", () => {
 
   it("names an SSH Computer by its endpoint and connection state", () => {
     expect(computerLabel(sshComputer)).toBe(
-      "SSH Computer ada@build.example.com:2222 · /srv/app · Ready",
+      "SSH Computer ada@build.example.com:2222 · Read-write · /srv/app · Ready",
     );
     expect(computerLabel({ ...sshComputer, ssh_status: "connected" })).toContain("Connected");
     const failed = computerLabel({

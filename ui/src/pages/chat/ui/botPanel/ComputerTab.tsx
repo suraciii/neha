@@ -9,6 +9,8 @@ import {
   computerIsOwnMachine,
   computerKind,
   computerSharing,
+  sshEndpoint,
+  sshReadOnly,
   sshState,
   sshStateWithReason,
 } from "../../model/computer";
@@ -218,6 +220,14 @@ export default function ComputerTab(props: ComputerTabProps) {
           <Row label={t("bot.computer.sharing")}>
             <span>{sharingLabel()}</span>
           </Row>
+          <Show when={sshEndpoint(props.computer()) !== null}>
+            <Row label={t("bot.computer.sshAddress")}>
+              <span class="mono">{sshEndpoint(props.computer())}</span>
+            </Row>
+            <Row label={t("bot.computer.access")}>
+              <span>{sshReadOnly(props.computer())}</span>
+            </Row>
+          </Show>
           <Row label={t("bot.computer.status")}>
             <span>{statusLabel()}</span>
           </Row>

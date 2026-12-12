@@ -10,7 +10,7 @@ import {
   type SshProbeResult,
 } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
-import { permissionSummary, t } from "@/shared/i18n";
+import { type MessageKey, permissionSummary, t } from "@/shared/i18n";
 import { sshStatusText } from "@/shared/lib/sshStatus";
 import {
   computeAwakeSeconds,
@@ -68,8 +68,47 @@ function workspaceOf(computer: Computer): string {
   return computer.workspace.trim() === "" ? "—" : computer.workspace;
 }
 
+// The account, host, and port an SSH Computer signs in to. The settings are
+// the owner's alone; the row that shows them is already owner-only.
+function sshAddress(computer: Computer): string {
+  const ssh = computer.ssh;
+  return ssh == null ? "" : `${ssh.username}@${ssh.host}:${ssh.port}`;
+}
+
+function sshAccess(computer: Computer): string {
+  return t(
+    computer.ssh?.read_only === true
+      ? "settings.computers.ssh.readOnly"
+      : "settings.computers.ssh.readWrite",
+  );
+}
+
 // Hosted and SSH Computers share the action; only the confirmation's wording
 // differs, because an SSH delete also removes the sealed key.
+async function testSshConnection(
+  props: {
+    onProbeSsh: (input: ComputerSshProbe) => Promise<SshProbeResult | null>;
+    onNote: (note: MessageKey | null) => void;
+  },
+  computer: Computer,
+): Promise<void> {
+  const ssh = computer.ssh;
+  if (ssh == null) return;
+  props.onNote(null);
+  const result = await props.onProbeSsh({
+    computer: computer.id,
+    host: ssh.host,
+    port: ssh.port,
+    username: ssh.username,
+  });
+  if (result === null) return;
+  props.onNote(
+    result.reachable && result.auth_ok && result.sftp_ok
+      ? "settings.computers.ssh.test.ok"
+      : "settings.computers.ssh.test.failed",
+  );
+}
+
 function deleteLabel(computer: Computer): string {
   return t(
     computer.kind === "ssh" ? "settings.computers.ssh.delete" : "settings.computers.desktop.delete",
@@ -665,6 +704,10 @@ export default function ComputersSection(
                     <span class="row__meta">
                       {kindOf(computer)} · {sharingOf(computer)} · {stateWithRuntime(computer)}
                     </span>
+                    <Show when={computer.kind === "ssh"}>
+                      <span class="row__meta">{sshAddress(computer)}</span>
+                      <span class="row__meta">{sshAccess(computer)}</span>
+                    </Show>
                     {/* A billed Hosted Computer shows its rate whether the
                         Space created it or its owner did. */}
                     <Show
@@ -976,6 +1019,15 @@ export default function ComputersSection(
                                 ),
                                 disabled: props.busy,
                                 onSelect: () => editSsh(computer),
+                              },
+                              {
+                                label: t("settings.computers.ssh.test.connection"),
+                                ariaLabel: rowActionLabel(
+                                  t("settings.computers.ssh.test.connection"),
+                                  displayName(computer),
+                                ),
+                                disabled: props.busy,
+                                onSelect: () => void testSshConnection(props, computer),
                               },
                             ]
                           : []),
@@ -1335,6 +1387,7 @@ export default function ComputersSection(
           computers={props.computers}
           busy={props.busy}
           onProbe={props.onProbeSsh}
+          publicHostsOnly={props.isLocalDeployment === false}
           onCreate={props.onCreateSsh}
           onUpdate={props.onUpdateSsh}
           onNote={props.onNote}

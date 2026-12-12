@@ -48,10 +48,15 @@ pub(super) async fn run(
         }
         Ok(Err(error)) => {
             let _ = channel.close().await;
-            return ActionResult::failed(format!(
+            let message = format!(
                 "cannot start the remote command: {}",
                 connection_failure_text(&error)
-            ));
+            );
+            return if matches!(error, russh::Error::RequestDenied) {
+                ActionResult::failed(message)
+            } else {
+                unknown(message)
+            };
         }
         Ok(Ok(())) => channel,
     };

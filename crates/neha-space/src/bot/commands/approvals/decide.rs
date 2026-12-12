@@ -623,7 +623,7 @@ fn check_lasting_grant(
         // one, so neither can turn an answer into a lasting folder grant.
         if computer.kind != "local" {
             return Err(ApiError::invalid_argument(
-                "a Hosted Computer serves no granted folders, so the approval cannot become a lasting grant",
+                "only a Local Computer serves granted folders, so the approval cannot become a lasting grant",
             ));
         }
         let access = context

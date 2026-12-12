@@ -57,6 +57,81 @@ fn ssh_settings(read_only: bool) -> SshComputerConfig {
 }
 
 #[test]
+fn an_exclusive_ssh_computer_counts_home_and_granted_bots() {
+    let owner = Id::new();
+    let ssh = Id::new();
+    let local = Id::new();
+    let home_bot = Id::new();
+    let granted_bot = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": ssh,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv/build",
+                "name": "Build Box",
+                "sharing": "shared",
+                "ssh": ssh_settings(false),
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/local",
+                "name": "Laptop",
+                "sharing": "shared",
+            }),
+            2,
+        ))
+        .unwrap();
+    for (bot, computer, seq) in [(home_bot, ssh, 3), (granted_bot, local, 4)] {
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Worker",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::ComputerGrantAdded,
+            Author::User(owner),
+            serde_json::json!({"computer": ssh, "bot": granted_bot}),
+            5,
+        ))
+        .unwrap();
+
+    let error = state
+        .apply(&event(
+            EventKind::ComputerUpdated,
+            Author::User(owner),
+            serde_json::json!({"computer": ssh, "sharing": "exclusive"}),
+            6,
+        ))
+        .unwrap_err();
+    assert_eq!(error, "an exclusive Computer cannot hold more than one Bot");
+}
+
+#[test]
 fn an_ssh_computer_replays_its_settings_and_accepts_an_update() {
     let owner = Id::new();
     let computer = Id::new();

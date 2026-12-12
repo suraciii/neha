@@ -934,6 +934,30 @@ async fn confirm_host_key(
     Ok(())
 }
 
+/// Normalizes one SSH Computer's default remote directory.
+///
+/// An empty value means the login directory. A non-empty value is a POSIX
+/// absolute path with no control characters, `..`, unsafe component, or
+/// unbounded length; the normalized spelling is what the record keeps.
+fn normalize_ssh_workspace(workspace: &str) -> Result<String, ApiError> {
+    let workspace = workspace.trim();
+    if workspace.is_empty() {
+        return Ok(String::new());
+    }
+    if workspace.len() > 4096 {
+        return Err(ApiError::invalid_argument(
+            "the default remote directory must be at most 4096 bytes",
+        ));
+    }
+    if workspace.chars().any(char::is_control) {
+        return Err(ApiError::invalid_argument(
+            "the default remote directory cannot contain control characters",
+        ));
+    }
+    neha::folder::normalize_folder_for(workspace, neha::folder::PathStyle::Posix).map_err(|error| {
+        ApiError::invalid_argument(format!("the default remote directory {}", error.reason()))
+    })
+}
 /// Creates an SSH Computer and seals its credential beside the Record.
 pub(crate) async fn computer_ssh_create(
     context: &CommandContext<'_>,
@@ -977,12 +1001,7 @@ pub(crate) async fn computer_ssh_create(
     }
     let host = host.trim().to_owned();
     let username = username.trim().to_owned();
-    let workspace = workspace.map_or_else(String::new, |workspace| workspace.trim().to_owned());
-    if !workspace.is_empty() && !workspace.starts_with('/') {
-        return Err(ApiError::invalid_argument(
-            "the default remote directory must be an absolute path",
-        ));
-    }
+    let workspace = normalize_ssh_workspace(&workspace.unwrap_or_default())?;
     crate::ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
         .map_err(ApiError::invalid_argument)?;
     let owned = {
@@ -1137,15 +1156,11 @@ pub(crate) async fn computer_ssh_update(
         .ok_or_else(|| ApiError::internal("an SSH Computer records its connection settings"))?;
     // The default directory is checked before the new endpoint is confirmed,
     // so a bad path never makes the Space dial a host.
-    let workspace = arguments
-        .workspace
-        .map(|workspace| workspace.trim().to_owned())
-        .unwrap_or_else(|| current.workspace.clone());
-    if !workspace.is_empty() && !workspace.starts_with('/') {
-        return Err(ApiError::invalid_argument(
-            "the default remote directory must be an absolute path",
-        ));
-    }
+    let workspace = normalize_ssh_workspace(
+        &arguments
+            .workspace
+            .unwrap_or_else(|| current.workspace.clone()),
+    )?;
     let name = match arguments.name {
         Some(name) => {
             let name = name.trim().to_owned();
@@ -2552,13 +2567,22 @@ async fn computer_delete_with_space(
                 "revoke the Bot's Computer Grant before deleting it",
             ));
         }
-        if state.runs.values().any(|run| {
+        let active_run = state.runs.values().any(|run| {
             run.status.is_active()
-                && run
-                    .actions
-                    .iter()
-                    .any(|action| action.computer == Some(computer))
-        }) {
+                && (run.computer == Some(computer)
+                    || run
+                        .actions
+                        .iter()
+                        .any(|action| action.computer == Some(computer)))
+        });
+        let pending_approval = state.approvals.iter().any(|approval| {
+            approval.computer == computer
+                && state
+                    .runs
+                    .get(&approval.run)
+                    .is_some_and(|run| run.status.is_active())
+        });
+        if active_run || pending_approval {
             let message = if kind == "ssh" {
                 "a Run is acting on this Computer; wait for it to finish and delete again"
             } else {
