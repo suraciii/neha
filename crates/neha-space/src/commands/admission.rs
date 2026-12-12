@@ -306,7 +306,6 @@ command_specs! {
         CommandCall::BoardCanvasSave { .. } => Spec::write(),
         CommandCall::BoardUpdate { .. } => Spec::write(),
         CommandCall::BoardDelete { .. } => Spec::write(),
-        CommandCall::GroupBoardSet { .. } => Spec::write(),
         CommandCall::GroupCanvasSave { .. } => Spec::write(),
         CommandCall::ChatOpen { .. } => Spec::write(),
         CommandCall::PageSharing { .. } => Spec::write(),

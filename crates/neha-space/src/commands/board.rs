@@ -1755,68 +1755,6 @@ pub(super) fn board_show(
     })
 }
 
-pub(super) async fn group_board_set(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
-    group: Id,
-    board: Option<Id>,
-) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
-    let _attachments = context.locks.board_attachments().await;
-    let _group_lock = context.locks.groups().lock_many(&[group]).await;
-    {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        if !state
-            .group_role(group, account.id)
-            .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
-        {
-            return Err(ApiError::forbidden("only a Group manager attaches a Board"));
-        }
-        if let Some(board) = board {
-            let view = state
-                .boards
-                .get(&board)
-                .ok_or_else(|| ApiError::not_found("no such Board"))?;
-            if view.standalone {
-                require_writable(managed_board(&state, board, account.id)?)?;
-            }
-        }
-    }
-    let result = json!({"group": group, "board": board});
-    let appended = append(
-        context.store,
-        command_id,
-        fingerprint,
-        vec![EventDraft::new(
-            EventKind::GroupBoardSet,
-            Author::User(account.id),
-            serde_json::to_value(GroupBoardSet { group, board }).map_err(json_error)?,
-        )],
-        Some(result.clone()),
-        None,
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-    drop(_group_lock);
-    let mut outcome = Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: Vec::new(),
-        events: appended.events,
-    };
-    outcome.queued = schedule_ready(context, group).await?;
-    Ok(outcome)
-}
-
 /// Claims ready Tasks for idle Bots and records each claim with its Run.
 async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<Id>, ApiError> {
     schedule_container(

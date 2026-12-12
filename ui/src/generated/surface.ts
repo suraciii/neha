@@ -518,7 +518,7 @@ bot: string,
  */
 subscription: GroupBotSubscription, } } | { "name": "group_threads_list", "args": { 
 /**
- * The Group.
+ * The Group or standalone Board.
  */
 group: string, } } | { "name": "group_member_add", "args": { 
 /**
@@ -546,7 +546,7 @@ group: string, } } | { "name": "group_delete", "args": {
  */
 group: string, } } | { "name": "task_create", "args": { 
 /**
- * The Group.
+ * The Group or standalone Board.
  */
 group: string, 
 /**
@@ -580,7 +580,11 @@ tags: Array<string>,
 /**
  * Tasks that must complete first.
  */
-needs: Array<string>, } } | { "name": "task_update", "args": { 
+needs: Array<string>, 
+/**
+ * The destination Board. Omit to keep the Task in the original Group.
+ */
+board?: string | null, } } | { "name": "task_update", "args": { 
 /**
  * The Task.
  */
@@ -602,7 +606,7 @@ tags?: Array<string> | null,
  */
 needs?: Array<string> | null, } } | { "name": "task_list", "args": { 
 /**
- * The Group, when the list is its Board.
+ * A threaded container, when listing its own Tasks.
  */
 group?: string | null, 
 /**
@@ -626,13 +630,81 @@ task: string, } } | { "name": "board_create", "args": {
  */
 name: string, 
 /**
+ * Users who may post.
+ */
+users: Array<string>, 
+/**
+ * Bots granted access to the Board.
+ */
+bots: Array<string>, 
+/**
  * The Bots that may claim its Tasks.
  */
 claimants: Array<string>, 
 /**
  * The labels its Tasks match.
  */
-tags: Array<string>, } } | { "name": "board_update", "args": { 
+tags: Array<string>, 
+/**
+ * Whether every User in the Space may read the Board.
+ */
+public: boolean, } } | { "name": "board_grant_set", "args": { 
+/**
+ * The Board.
+ */
+board: string, 
+/**
+ * The recipient.
+ */
+principal: GroupPrincipal, 
+/**
+ * The granted role.
+ */
+role: GroupRole, } } | { "name": "board_grant_revoke", "args": { 
+/**
+ * The Board.
+ */
+board: string, 
+/**
+ * The recipient.
+ */
+principal: GroupPrincipal, } } | { "name": "board_archive", "args": { 
+/**
+ * The Board.
+ */
+board: string, 
+/**
+ * True to archive, false to restore.
+ */
+archived: boolean, } } | { "name": "board_canvas_read", "args": { 
+/**
+ * The Board.
+ */
+board: string, 
+/**
+ * The document name. Omit for metadata only.
+ */
+doc?: string | null, } } | { "name": "board_canvas_save", "args": { 
+/**
+ * The Board.
+ */
+board: string, 
+/**
+ * The document name.
+ */
+doc: string, 
+/**
+ * The revision the caller read, or zero for a new document.
+ */
+expected_revision: number, 
+/**
+ * The new Markdown.
+ */
+content: string, } } | { "name": "board_outputs", "args": { 
+/**
+ * The Board.
+ */
+board: string, } } | { "name": "board_update", "args": { 
 /**
  * The Board.
  */
@@ -652,19 +724,15 @@ tags?: Array<string> | null, } } | { "name": "board_delete", "args": {
 /**
  * The Board.
  */
-board: string, } } | { "name": "board_list" } | { "name": "board_show", "args": { 
+board: string, } } | { "name": "board_list", "args": { 
+/**
+ * Select archived Boards instead of active Boards.
+ */
+archived: boolean, } } | { "name": "board_show", "args": { 
 /**
  * The Board.
  */
-board: string, } } | { "name": "group_board_set", "args": { 
-/**
- * The Group.
- */
-group: string, 
-/**
- * The Board, or none.
- */
-board?: string | null, } } | { "name": "group_canvas_save", "args": { 
+board: string, } } | { "name": "group_canvas_save", "args": { 
 /**
  * The Group.
  */
@@ -2770,7 +2838,7 @@ more: boolean, };
 /**
  * The kind of thing a search matched.
  */
-export type SearchKind = "message" | "file" | "bot" | "group" | "canvas";
+export type SearchKind = "message" | "file" | "bot" | "group" | "board" | "canvas";
 
 /**
  * One match, and the place to open it.
@@ -3339,4 +3407,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 30;
+export const PROTOCOL_VERSION = 31;

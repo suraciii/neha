@@ -321,6 +321,40 @@ expired?: boolean,
 seq: string, };
 
 /**
+ * A named Markdown document on a Board's Canvas.
+ */
+export type BoardCanvasDoc = { 
+/**
+ * The name as spelled on the first save.
+ */
+doc: string, 
+/**
+ * The document's revision, starting at one.
+ */
+revision: number, 
+/**
+ * The most recently saved Markdown.
+ */
+content: string, 
+/**
+ * When the document was saved.
+ */
+updated_at: string, 
+/**
+ * Who saved the document.
+ */
+updated_by: Author, };
+
+/**
+ * The documents on one Board's Canvas, in creation order.
+ */
+export type BoardCanvasView = { 
+/**
+ * Each document keeps its own revision history cursor.
+ */
+docs: Array<BoardCanvasDoc>, };
+
+/**
  * One Board's projected state.
  */
 export type BoardView = { 
@@ -363,7 +397,11 @@ everyone?: GroupRole,
 /**
  * Whether the Board is archived. Legacy Boards are never archived.
  */
-archived: boolean, };
+archived: boolean, 
+/**
+ * Whether the Board has Canvas documents. Their contents are read separately.
+ */
+canvas_present?: boolean, };
 
 /**
  * A deleted Bot whose Group Messages remain readable.
@@ -798,7 +836,7 @@ ssh_status?: SshStatus | null, };
 /**
  * A Conversation a client can open.
  */
-export type ConversationView = { "kind": "chat" } & ChatView | { "kind": "group" } & GroupView;
+export type ConversationView = { "kind": "chat" } & ChatView | { "kind": "group" } & GroupView | { "kind": "board" } & BoardView;
 
 /**
  * A User or Bot member of a Group.

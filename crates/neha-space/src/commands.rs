@@ -979,9 +979,6 @@ async fn execute_inner(
         }
         CommandCall::BoardList { archived } => board::board_list(context, account, archived),
         CommandCall::BoardShow { board } => board::board_show(context, account, board),
-        CommandCall::GroupBoardSet { group, board } => {
-            board::group_board_set(context, account, command_id, fingerprint, group, board).await
-        }
         CommandCall::GroupCanvasSave {
             group,
             expected_revision,

@@ -23,19 +23,19 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 30;
+pub const PROTOCOL_VERSION: u16 = 31;
 
 /// The oldest protocol version this build still accepts.
 ///
 /// It names the oldest reader whose decoder accepts everything this build
 /// sends. A release advances it when it removes a field, changes one's
 /// meaning, or adds a closed-enum value an earlier reader cannot decode;
-/// version 30 added the closed `SshAction` approval reason, so this build
-/// serves `30..=30`.
+/// version 31 adds standalone Board commands and closed Board event and
+/// view variants. This build serves `31..=31`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
-pub const MIN_PROTOCOL_VERSION: u16 = 30;
+pub const MIN_PROTOCOL_VERSION: u16 = 31;
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///
@@ -781,14 +781,6 @@ pub enum CommandCall {
     BoardShow {
         /// The Board.
         board: Id,
-    },
-    /// Chooses the Board a Group's Tasks use.
-    GroupBoardSet {
-        /// The Group.
-        group: Id,
-        /// The Board, or none.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        board: Option<Id>,
     },
     /// Saves a Group's shared Markdown Canvas.
     ///

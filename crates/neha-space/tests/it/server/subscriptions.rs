@@ -375,9 +375,8 @@ async fn the_socket_checks_the_protocol_window() {
         ServerFrame::ProtocolError { .. }
     ));
 
-    // Version 30 added the closed `SshAction` approval reason, so the shipped
-    // window is 30..=30: the previous version and a future one are both
-    // refused.
+    // Version 31 introduced closed Board variants. Both an older reader and
+    // a future reader are outside the supported window.
     for unsupported in [
         neha::surface::MIN_PROTOCOL_VERSION - 1,
         PROTOCOL_VERSION + 1,

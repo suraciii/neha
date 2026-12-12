@@ -137,7 +137,6 @@ macro_rules! with_command_results {
             "board_delete" => $crate::responses::BoardResult,
             "board_list" => ::std::vec::Vec<$crate::state::BoardView>,
             "board_show" => $crate::state::BoardView,
-            "group_board_set" => $crate::responses::GroupBoardSetResult,
             "group_canvas_save" => $crate::responses::GroupCanvasSaveResult,
             "chat_open" => $crate::responses::ChatOpenResult,
             "file_list" => ::std::vec::Vec<::neha::surface::FileSummary>,
@@ -774,16 +773,6 @@ pub enum BoardCanvasReadResult {
     Document(crate::state::BoardCanvasDoc),
     /// Metadata without document contents.
     Summaries(Vec<BoardCanvasSummary>),
-}
-
-/// The Board a Group now shows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "commands.ts")]
-pub struct GroupBoardSetResult {
-    /// The Group.
-    pub group: Id,
-    /// The Board it shows, or null when it shows none.
-    pub board: Option<Id>,
 }
 
 /// The Canvas a save recorded.
@@ -3616,10 +3605,6 @@ mod tests {
                 CommandCall::BoardShow { .. } => {
                     result_type("board_show").expect("the map answers board_show");
                     "board_show"
-                }
-                CommandCall::GroupBoardSet { .. } => {
-                    result_type("group_board_set").expect("the map answers group_board_set");
-                    "group_board_set"
                 }
                 CommandCall::GroupCanvasSave { .. } => {
                     result_type("group_canvas_save").expect("the map answers group_canvas_save");
