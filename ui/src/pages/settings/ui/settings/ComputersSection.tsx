@@ -2,8 +2,12 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   type Bot,
   type Computer,
+  type ComputerSshCreate,
+  type ComputerSshProbe,
+  type ComputerSshUpdate,
   computerComputeSupported,
   computerOffersScreen,
+  type SshProbeResult,
 } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { permissionSummary, t } from "@/shared/i18n";
@@ -20,11 +24,14 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
 import CommandSnippet from "../CommandSnippet";
 import type { SectionProps } from "./SectionProps";
+import SshComputerForm, { beginSshEdit } from "./SshComputerForm";
 import type { createComputersSectionState } from "./sectionState";
 
 // What a Computer is called in the User's words.
 function kindOf(computer: Computer): string {
-  return computer.kind === "local" ? t("chat.localComputer") : t("chat.hostedComputer");
+  if (computer.kind === "local") return t("chat.localComputer");
+  if (computer.kind === "ssh") return t("chat.sshComputer");
+  return t("chat.hostedComputer");
 }
 
 // Who may use a Computer, in the User's words.
@@ -34,15 +41,44 @@ function sharingOf(computer: Computer): string {
     : t("computer.sharing.shared");
 }
 
+// An SSH Computer is reached by the Space itself, so its state is what its last
+// connection attempt left: Ready before one, Connected while one is open, and
+// Unreachable with the server's reason after a failure.
+function sshStateOf(status: Computer["ssh_status"]): string {
+  if (status === null || status === undefined) return t("chat.offline");
+  if (status === "ready") return t("computer.state.sshReady");
+  if (status === "connected") return t("computer.state.sshConnected");
+  const reason = status.unreachable.trim();
+  return reason === ""
+    ? t("computer.state.sshUnreachable")
+    : t("computer.state.sshUnreachableWithReason", { reason });
+}
+
 // What a Computer is doing now: a Desktop has a worker phase, and a Computer
 // without a screen keeps the online/offline word.
 function stateOf(computer: Computer): string {
+  if (computer.kind === "ssh") return sshStateOf(computer.ssh_status);
   if (computerOffersScreen(computer)) {
     if (computer.starting) return t("computer.state.starting");
     if (computer.asleep) return t("computer.state.asleep");
     return t("computer.state.awake");
   }
   return computer.online ? t("chat.online") : t("chat.offline");
+}
+
+// An SSH Computer names its default remote directory; an empty one uses the
+// remote login directory, and the row says so rather than showing blank.
+function workspaceOf(computer: Computer): string {
+  if (computer.kind !== "ssh") return computer.workspace;
+  return computer.workspace.trim() === "" ? "—" : computer.workspace;
+}
+
+// Hosted and SSH Computers share the action; only the confirmation's wording
+// differs, because an SSH delete also removes the sealed key.
+function deleteLabel(computer: Computer): string {
+  return t(
+    computer.kind === "ssh" ? "settings.computers.ssh.delete" : "settings.computers.desktop.delete",
+  );
 }
 
 // A row repeats the same action for several Computers. The visible words stay
@@ -74,6 +110,10 @@ export default function ComputersSection(
     onRevoke: (computer: string) => Promise<boolean>;
     onGrantBot: (computer: string, bot: string) => Promise<boolean>;
     onRevokeBotGrant: (computer: string, bot: string) => Promise<boolean>;
+    /** Reads an SSH host key, then tests the credential the User names. */
+    onProbeSsh: (input: ComputerSshProbe) => Promise<SshProbeResult | null>;
+    onCreateSsh: (input: ComputerSshCreate) => Promise<boolean>;
+    onUpdateSsh: (input: ComputerSshUpdate) => Promise<boolean>;
   },
 ) {
   const {
@@ -95,6 +135,8 @@ export default function ComputersSection(
     setPairingCode,
     armedComputerRevoke,
     setArmedComputerRevoke,
+    armedSshDelete,
+    setArmedSshDelete,
   } = props.state;
   // A worker-backed Space bills its Default Computer by running time, so the
   // reader sees it first and can stop the charge. A Space that runs no worker
@@ -123,6 +165,7 @@ export default function ComputersSection(
   // The Default Computer is a worker-backed Hosted Computer even when it offers
   // no Screen, so its row names the worker phase and the time it has been awake.
   const stateWithRuntime = (computer: Computer): string => {
+    if (computer.kind === "ssh") return stateOf(computer);
     const workerBacked = computeSupported() && computer.kind === "hosted";
     if (!workerBacked && !computerOffersScreen(computer)) return stateOf(computer);
     if (computer.starting) return t("computer.state.starting");
@@ -410,6 +453,12 @@ export default function ComputersSection(
     focusRenameInput();
   }
 
+  // The SSH form owns the settings a row cannot edit in place; its host, port,
+  // credential, folder, and read-only change there.
+  function editSsh(computer: Computer) {
+    beginSshEdit(props.state, computer);
+  }
+
   function cancelRename(restoreFocus = true) {
     const computer = renaming();
     setRenaming(null);
@@ -421,17 +470,22 @@ export default function ComputersSection(
     const computer = renaming();
     const name = renameDraft().trim();
     if (computer === null || name === "" || props.busy || savingRename()) return;
+    // The Server accepts a new name from `computer_rename` for a Hosted
+    // Computer only; an SSH Computer's name changes through its own command.
+    const ssh = props.computers.find((known) => known.id === computer)?.kind === "ssh";
     props.onNote(null);
     setSavingRename(true);
     let saved = false;
     try {
-      saved = await props.onRename(computer, name);
+      saved = ssh
+        ? await props.onUpdateSsh({ computer, name })
+        : await props.onRename(computer, name);
     } finally {
       setSavingRename(false);
     }
     if (!renameForm?.isConnected) return;
     if (saved) {
-      props.onNote("settings.computers.rename.done");
+      props.onNote(ssh ? "settings.computers.ssh.updated" : "settings.computers.rename.done");
       if (renameDraft().trim() === name) cancelRename(renameEditorOwnsFocus());
       else if (document.activeElement === document.body) focusRenameInput();
     } else if (renameEditorOwnsFocus()) {
@@ -450,10 +504,14 @@ export default function ComputersSection(
 
   // An exclusive Computer refuses a second Bot, so making it shared is how its
   // owner lets another one use it.
-  async function shareComputer(computer: string) {
+  async function shareComputer(computer: Computer) {
     if (props.busy) return;
     props.onNote(null);
-    if (await props.onShare(computer)) props.onNote("settings.computers.share.done");
+    const shared =
+      computer.kind === "ssh"
+        ? await props.onUpdateSsh({ computer: computer.id, sharing: "shared" })
+        : await props.onShare(computer.id);
+    if (shared) props.onNote("settings.computers.share.done");
   }
 
   async function addComputer() {
@@ -527,6 +585,17 @@ export default function ComputersSection(
     if (await props.onDelete(computer)) {
       setArmedDesktopDelete(null);
       props.onNote("settings.computers.desktop.delete.done");
+    }
+  }
+
+  // The Space removes an SSH Computer's sealed credential in the same
+  // transaction that deletes the record.
+  async function deleteSsh(computer: string) {
+    if (props.busy) return;
+    props.onNote(null);
+    if (await props.onDelete(computer)) {
+      setArmedSshDelete(null);
+      props.onNote("settings.computers.ssh.delete.done");
     }
   }
 
@@ -634,7 +703,7 @@ export default function ComputersSection(
                         </span>
                       )}
                     </Show>
-                    <span class="row__meta mono">{computer.workspace}</span>
+                    <span class="row__meta mono">{workspaceOf(computer)}</span>
                     <Show when={computer.kind === "local"}>
                       <span class="row__meta">
                         {t("computer.appControl.title")} ·{" "}
@@ -721,9 +790,9 @@ export default function ComputersSection(
                           </For>
                         </div>
                       </Show>
-                      {/* Only a Local Computer takes a grant, and an exclusive one
-                          keeps its single Bot until it is made shared. */}
-                      <Show when={computer.kind === "local"}>
+                      {/* A Local or SSH Computer takes a grant, and an exclusive
+                          one keeps its single Bot until it is made shared. */}
+                      <Show when={computer.kind === "local" || computer.kind === "ssh"}>
                         <Show
                           when={grantComputer() === computer.id}
                           fallback={
@@ -872,11 +941,14 @@ export default function ComputersSection(
                       </div>
                     </fieldset>
                   </Show>
-                  {/* A Desktop's owner names it in the row itself. */}
+                  {/* A Desktop's owner names it in the row itself; an SSH
+                      Computer keeps its whole connection in the form below. */}
                   <div class="row__actions">
                     <Show
                       when={
-                        computer.kind === "hosted" && !computer.space && renaming() !== computer.id
+                        (computer.kind === "hosted" || computer.kind === "ssh") &&
+                        !computer.space &&
+                        renaming() !== computer.id
                       }
                     >
                       <button
@@ -899,7 +971,20 @@ export default function ComputersSection(
                       disabled={props.busy || renaming() === computer.id}
                       onTrigger={(element) => menuTriggers.set(computer.id, element)}
                       items={[
-                        ...(computer.kind === "hosted" &&
+                        ...(computer.kind === "ssh"
+                          ? [
+                              {
+                                label: t("settings.models.edit"),
+                                ariaLabel: rowActionLabel(
+                                  t("settings.models.edit"),
+                                  displayName(computer),
+                                ),
+                                disabled: props.busy,
+                                onSelect: () => editSsh(computer),
+                              },
+                            ]
+                          : []),
+                        ...((computer.kind === "hosted" || computer.kind === "ssh") &&
                         !computer.space &&
                         computer.sharing === "exclusive"
                           ? [
@@ -910,7 +995,7 @@ export default function ComputersSection(
                                   displayName(computer),
                                 ),
                                 disabled: props.busy,
-                                onSelect: () => void shareComputer(computer.id),
+                                onSelect: () => void shareComputer(computer),
                               },
                             ]
                           : []),
@@ -967,19 +1052,22 @@ export default function ComputersSection(
                               },
                             ]
                           : []),
-                        ...(computer.kind === "hosted" &&
+                        ...((computer.kind === "hosted" || computer.kind === "ssh") &&
                         !computer.space &&
                         botsOn(computer).length === 0
                           ? [
                               {
-                                label: t("settings.computers.desktop.delete"),
+                                label: deleteLabel(computer),
                                 ariaLabel: rowActionLabel(
-                                  t("settings.computers.desktop.delete"),
+                                  deleteLabel(computer),
                                   displayName(computer),
                                 ),
                                 disabled: props.busy,
                                 danger: true,
-                                onSelect: () => setArmedDesktopDelete(computer.id),
+                                onSelect: () =>
+                                  computer.kind === "ssh"
+                                    ? setArmedSshDelete(computer.id)
+                                    : setArmedDesktopDelete(computer.id),
                               },
                             ]
                           : []),
@@ -1020,24 +1108,47 @@ export default function ComputersSection(
                     </Show>
                     <Show
                       when={
-                        computer.kind === "hosted" &&
+                        (computer.kind === "hosted" || computer.kind === "ssh") &&
                         !computer.space &&
                         botsOn(computer).length === 0
                       }
                     >
                       <InlineConfirm
-                        armed={armedDesktopDelete() === computer.id}
-                        label={t("settings.computers.desktop.delete")}
-                        confirmLabel={t("settings.computers.desktop.delete.armed", {
-                          name: displayName(computer),
-                        })}
-                        hint={t("settings.computers.desktop.delete.hint")}
+                        armed={
+                          computer.kind === "ssh"
+                            ? armedSshDelete() === computer.id
+                            : armedDesktopDelete() === computer.id
+                        }
+                        label={deleteLabel(computer)}
+                        confirmLabel={t(
+                          computer.kind === "ssh"
+                            ? "settings.computers.ssh.delete.armed"
+                            : "settings.computers.desktop.delete.armed",
+                          { name: displayName(computer) },
+                        )}
+                        hint={t(
+                          computer.kind === "ssh"
+                            ? "settings.computers.ssh.delete.hint"
+                            : "settings.computers.desktop.delete.hint",
+                        )}
                         hiddenTrigger
                         disabled={props.busy}
                         fallback={() => menuTriggers.get(computer.id)}
-                        onArm={() => setArmedDesktopDelete(computer.id)}
-                        onCancel={() => setArmedDesktopDelete(null)}
-                        onConfirm={() => deleteDesktop(computer.id)}
+                        onArm={() =>
+                          computer.kind === "ssh"
+                            ? setArmedSshDelete(computer.id)
+                            : setArmedDesktopDelete(computer.id)
+                        }
+                        onCancel={() =>
+                          computer.kind === "ssh"
+                            ? setArmedSshDelete(null)
+                            : setArmedDesktopDelete(null)
+                        }
+                        onConfirm={() =>
+                          computer.kind === "ssh"
+                            ? deleteSsh(computer.id)
+                            : deleteDesktop(computer.id)
+                        }
                       />
                     </Show>
                     <Show when={resettable(computer)}>
@@ -1220,6 +1331,19 @@ export default function ComputersSection(
             </button>
           </div>
         </form>
+
+        {/* The SSH connection is its own form: it works on a Space that runs
+            no Hosted Computers, and the disclosure keeps it out of the way
+            until a User has a host to add. */}
+        <SshComputerForm
+          state={props.state}
+          computers={props.computers}
+          busy={props.busy}
+          onProbe={props.onProbeSsh}
+          onCreate={props.onCreateSsh}
+          onUpdate={props.onUpdateSsh}
+          onNote={props.onNote}
+        />
       </section>
     </Show>
   );

@@ -43,6 +43,7 @@ import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { MemorySave } from "../model/botPage";
 import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
+import { computerIsOwnMachine, sshState } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
 import type { StandingWorkState } from "../model/standing";
 import BotLibrary from "./BotLibrary";
@@ -316,7 +317,8 @@ export default function BotPanel(props: BotPanelProps) {
 
   const patch = (write: Partial<Draft>) => setDraft((current) => ({ ...current, ...write }));
   // A Hosted Computer works only in its own Workspace, so it takes no grant and
-  // no full access.
+  // no full access. An SSH Computer takes no full access either, but it does
+  // take Ask and Allow rules: the Space still answers its actions.
   const hosted = () => isHostedComputer(props.computer);
   const renamed = () => {
     const name = draft().name.trim();
@@ -470,11 +472,11 @@ export default function BotPanel(props: BotPanelProps) {
     return before.length !== after.length || before.some((id, at) => id !== after[at]);
   }
 
-  // Sharing a Bot on a Local Computer tells the owner the machine risk: the
-  // people who may use the Bot make it act on that machine and approve those
-  // actions themselves.
+  // Sharing a Bot on a Local or SSH Computer tells the owner the machine risk:
+  // the people who may use the Bot make it act on that machine and approve
+  // those actions themselves.
   const sharingRisk = () =>
-    isOwner() && props.computer?.kind === "local" && draft().access.kind !== "owner_only";
+    isOwner() && computerIsOwnMachine(props.computer) && draft().access.kind !== "owner_only";
 
   function setAccess(kind: BotAccess["kind"]) {
     if (kind === "named") {
@@ -717,7 +719,8 @@ export default function BotPanel(props: BotPanelProps) {
                         <span
                           class={computer().online ? "state-text state-text--online" : "state-text"}
                         >
-                          {computer().online ? t("chat.online") : t("chat.offline")}
+                          {sshState(computer()) ??
+                            (computer().online ? t("chat.online") : t("chat.offline"))}
                         </span>
                       </>
                     )}

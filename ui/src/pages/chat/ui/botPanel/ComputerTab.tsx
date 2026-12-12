@@ -5,7 +5,13 @@ import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { type Draft, targetLabel } from "../../model/botPanel";
-import { computerKind, computerSharing } from "../../model/computer";
+import {
+  computerIsOwnMachine,
+  computerKind,
+  computerSharing,
+  sshState,
+  sshStateWithReason,
+} from "../../model/computer";
 import Row from "./Row";
 
 interface ComputerTabProps {
@@ -54,9 +60,12 @@ interface ComputerTabProps {
 }
 
 // A Hosted Computer works only in its own Workspace, so it takes no grant and
-// no full access. A missing Computer keeps the original hosted-by-default branch.
+// no full access, and only its Workspace may be reset. An SSH Computer is a
+// machine the User holds, so it takes a grant and Ask/Allow rules but neither a
+// Workspace Reset nor full access. A missing Computer keeps the original
+// hosted-by-default branch while the panel reads.
 export function isHostedComputer(computer: Computer | null): boolean {
-  return computer?.kind !== "local";
+  return computer === null || computer.kind === "hosted";
 }
 
 // The Computer's kind in the reader's words, shared with the panel header.
@@ -66,14 +75,15 @@ export function computerKindLabel(computer: Computer | null): string {
 }
 
 // The other Computers this User owns, which is where a Bot may move. A move
-// works between Hosted and Local Computers in either direction, so the list
-// names every one of them.
+// works between Local, Hosted, and SSH Computers in either direction, so the
+// list names every one of them.
 export function moveTargets(computer: Computer | null, computers: Computer[]): Computer[] {
   return computers.filter((known) => known.id !== computer?.id);
 }
 
 export default function ComputerTab(props: ComputerTabProps) {
   const hosted = () => isHostedComputer(props.computer());
+  const ssh = () => props.computer()?.kind === "ssh";
   // What this Computer's daemon allows. A Space that names no capability leaves
   // the control off: an unnamed capability is one the panel does not offer, so a
   // Windows Computer never opens a grant it would refuse.
@@ -123,15 +133,15 @@ export default function ComputerTab(props: ComputerTabProps) {
   );
   const computerOf = (id: string) => props.computers().find((known) => known.id === id);
   const grantedRows = () => grantedIds().map((id) => ({ id, computer: computerOf(id) ?? null }));
-  // The owner's Local Computers the Bot can take on beside its Home: a Hosted
-  // Computer and the Home itself are never candidates, nor is one the Bot
-  // already holds.
+  // The owner's Local and SSH Computers the Bot can take on beside its Home: a
+  // Hosted Computer and the Home itself are never candidates, nor is one the
+  // Bot already holds.
   const candidates = () =>
     props
       .computers()
       .filter(
         (known) =>
-          known.kind === "local" &&
+          computerIsOwnMachine(known) &&
           known.id !== props.bot().computer &&
           !grantedIds().includes(known.id),
       );
@@ -185,6 +195,8 @@ export default function ComputerTab(props: ComputerTabProps) {
   const statusLabel = () => {
     const computer = props.computer();
     if (computer === null) return t("common.loading");
+    const sshWord = sshStateWithReason(computer);
+    if (sshWord !== null) return sshWord;
     return computer.online ? t("chat.online") : t("chat.offline");
   };
   function targetName(): string {
@@ -210,7 +222,13 @@ export default function ComputerTab(props: ComputerTabProps) {
             <span>{statusLabel()}</span>
           </Row>
           <Show when={(props.computer()?.workspace ?? "") !== ""}>
-            <Row label={t("bot.computer.workspace")}>
+            <Row
+              label={t(
+                props.computer()?.kind === "ssh"
+                  ? "bot.computer.remoteDir"
+                  : "bot.computer.workspace",
+              )}
+            >
               <span class="mono detail-row__path" title={props.computer()?.workspace}>
                 {props.computer()?.workspace}
               </span>
@@ -228,6 +246,9 @@ export default function ComputerTab(props: ComputerTabProps) {
 
         <Show when={hosted()}>
           <p class="bot-section__note">{t("bot.computer.hostedNote")}</p>
+        </Show>
+        <Show when={ssh()}>
+          <p class="bot-section__note">{t("bot.computer.sshNote")}</p>
         </Show>
 
         {/* Only the owner moves the Bot or resets its Computer. */}
@@ -273,7 +294,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                 <span class="field__hint">{t("bot.computer.move.none")}</span>
               </Show>
             </Row>
-            <Show when={hosted() && !props.computer()?.space}>
+            <Show when={props.computer()?.kind === "hosted" && !props.computer()?.space}>
               <Row label={t("bot.computer.reset")} note={t("bot.computer.reset.hint")}>
                 <InlineConfirm
                   armed={props.armedReset()}
@@ -306,6 +327,10 @@ export default function ComputerTab(props: ComputerTabProps) {
               const access = () => accessOf(granted.id);
               const name = () => granted.computer?.name ?? granted.id;
               const online = () => granted.computer?.online === true;
+              const kind = () =>
+                granted.computer?.kind === "ssh" ? t("botGrants.ssh") : t("botGrants.local");
+              const state = () =>
+                sshState(granted.computer) ?? (online() ? t("chat.online") : t("chat.offline"));
               return (
                 <>
                   <div class="rows">
@@ -313,9 +338,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                       <Icon name="monitor" size="sm" />
                       <span class="row__text">
                         <span class="row__name">{name()}</span>
-                        <span class="row__meta">
-                          {`${t("botGrants.local")} · ${online() ? t("chat.online") : t("chat.offline")}`}
-                        </span>
+                        <span class="row__meta">{`${kind()} · ${state()}`}</span>
                       </span>
                       <button
                         class="row__remove"
@@ -329,55 +352,62 @@ export default function ComputerTab(props: ComputerTabProps) {
                       </button>
                     </div>
                   </div>
-                  <div class="detail-list">
-                    <Row label={t("bot.folders.readWrite")}>
-                      <Show
-                        when={access().grants.length > 0}
-                        fallback={<span class="rows__empty">{t("botGrants.noExtra")}</span>}
-                      >
-                        <div class="rows">
-                          <For each={access().grants}>
-                            {(path) => (
-                              <div class="row">
-                                <Icon name="folder" size="sm" />
-                                <span class="row__text mono">{path}</span>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-                    </Row>
-                    <Row label={t("bot.folders.readOnly")}>
-                      <Show
-                        when={access().read_grants.length > 0}
-                        fallback={<span class="rows__empty">{t("botGrants.noExtra")}</span>}
-                      >
-                        <div class="rows">
-                          <For each={access().read_grants}>
-                            {(path) => (
-                              <div class="row">
-                                <Icon name="folder" size="sm" />
-                                <span class="row__text mono">{path}</span>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-                    </Row>
-                    <Row label={t("bot.fullAccess.label")} inline>
-                      <span>
-                        {access().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")}
-                      </span>
-                    </Row>
-                  </div>
+                  {/* An SSH Computer serves no folder grant and no full access:
+                      the remote account's own rights answer for it. */}
+                  <Show
+                    when={granted.computer?.kind !== "ssh"}
+                    fallback={<p class="bot-section__note">{t("bot.access.machine")}</p>}
+                  >
+                    <div class="detail-list">
+                      <Row label={t("bot.folders.readWrite")}>
+                        <Show
+                          when={access().grants.length > 0}
+                          fallback={<span class="rows__empty">{t("botGrants.noExtra")}</span>}
+                        >
+                          <div class="rows">
+                            <For each={access().grants}>
+                              {(path) => (
+                                <div class="row">
+                                  <Icon name="folder" size="sm" />
+                                  <span class="row__text mono">{path}</span>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </Row>
+                      <Row label={t("bot.folders.readOnly")}>
+                        <Show
+                          when={access().read_grants.length > 0}
+                          fallback={<span class="rows__empty">{t("botGrants.noExtra")}</span>}
+                        >
+                          <div class="rows">
+                            <For each={access().read_grants}>
+                              {(path) => (
+                                <div class="row">
+                                  <Icon name="folder" size="sm" />
+                                  <span class="row__text mono">{path}</span>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </Row>
+                      <Row label={t("bot.fullAccess.label")} inline>
+                        <span>
+                          {access().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")}
+                        </span>
+                      </Row>
+                    </div>
+                  </Show>
                 </>
               );
             }}
           </For>
 
-          {/* Who may join: the owner's Local Computers that are neither the
-              Bot's Home nor already granted. A Bot with no other candidate says
-              so rather than offering an empty choice. */}
+          {/* Who may join: the owner's Local and SSH Computers that are neither
+              the Bot's Home nor already granted. A Bot with no other candidate
+              says so rather than offering an empty choice. */}
           <Show
             when={candidates().length > 0}
             fallback={<p class="bot-section__note">{t("botGrants.add.none")}</p>}
@@ -430,8 +460,12 @@ export default function ComputerTab(props: ComputerTabProps) {
           <h2 class="bot-section__title">{t("bot.computer.what")}</h2>
 
           <Show
-            when={!hosted()}
-            fallback={<p class="bot-section__note">{t("bot.fullAccess.hosted")}</p>}
+            when={!hosted() && !ssh()}
+            fallback={
+              <p class="bot-section__note">
+                {ssh() ? t("bot.access.machine") : t("bot.fullAccess.hosted")}
+              </p>
+            }
           >
             <div class="detail-list">
               <Show when={fullOpen() || props.bot().full_access}>

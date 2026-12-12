@@ -55,6 +55,34 @@ describe("approvals", () => {
     });
   });
 
+  it("shows a live SSH and transfer card, which each carry their own reason", () => {
+    for (const [reason, tool, scope] of [
+      ["ssh_action", "shell", { shell: { prefix: "uname" } }],
+      ["cross_computer_pivot", "transfer_file", null],
+    ] as const) {
+      const event = {
+        seq: "9",
+        kind: "neha.approval.requested",
+        version: 1,
+        at: "2026-01-01T00:00:00.000Z",
+        author: { kind: "user", id: "u1" },
+        data: {
+          approval: "a9",
+          run: "r9",
+          bot: "b9",
+          chat: "h1",
+          action: "act9",
+          tool,
+          summary: "run it",
+          reason,
+          ...(scope ? { lasting_scope: scope } : {}),
+        },
+      } as unknown as RecordEvent;
+      // A reason this parser does not name is a Card the browser never shows.
+      expect(approvalRequested(event)).toMatchObject({ reason, tool });
+    }
+  });
+
   it("shows the cautions the Space names, and invents none", () => {
     expect(cautionsOf({ ...shell, cautions: ["not_undoable", "shares_data"] })).toEqual([
       "not_undoable",

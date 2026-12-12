@@ -6,6 +6,7 @@ import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "../model/approvals";
+import { computerKind } from "../model/computer";
 import "./ApprovalCard.css";
 
 interface ApprovalCardProps {
@@ -36,8 +37,9 @@ interface ApprovalCardProps {
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
   // The Computers the Chat knows, so the card names the machine the action
-  // would run on and whether it is Local or Hosted. A caller with only names
-  // still labels the machine; with neither, the card keeps its older shape.
+  // would run on and whether it is Local, Hosted, or SSH. A caller with only
+  // names still labels the machine; with neither, the card keeps its older
+  // shape.
   computers?: Computer[];
   computerNames?: Record<string, string>;
   // The Bot's Home Computer. A card on Home keeps its original wording.
@@ -160,7 +162,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const targetKind = () => {
     const known = targetComputer();
     if (!known) return null;
-    return known.kind === "local" ? t("chat.localComputer") : t("chat.hostedComputer");
+    return computerKind(known);
   };
 
   // The Cross-Computer Pivot guard: a Run that read outside its local machine
@@ -239,6 +241,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         approval.reason !== "first_mcp_call" &&
         approval.reason !== "first_screen_use" &&
         approval.reason !== "first_app_control" &&
+        approval.reason !== "ssh_action" &&
         approval.reason !== "space_management") ||
       shownScope === null
     )

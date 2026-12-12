@@ -5,6 +5,7 @@ import {
   ApiError,
   api,
   type Commands,
+  type ComputerSshCreate,
   type CreatedSpaceInvitation,
   type DeploymentConfig,
   type SpaceBootstrap,
@@ -90,19 +91,21 @@ function harness(
   const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue(deploymentConfig);
   const [state, setState] = createStore(emptySettingsState());
   const setComputers = vi.fn();
-  const command = vi.fn(async (name: string, args?: unknown): Promise<unknown> => {
-    const handled = answer?.(name, args);
-    if (handled !== undefined) return handled;
-    if (name === "space_settings") {
-      return {
-        your_spaces_url: null,
-        welcome_bot: true,
-        standing_work_paused: false,
-      };
-    }
-    if (name === "user_set_role" || name === "user_transfer") return { user: "u2", users: [] };
-    throw new Error(`unexpected command ${name}`);
-  });
+  const command = vi.fn(
+    async (name: string, args?: unknown, _timeoutMs?: number): Promise<unknown> => {
+      const handled = answer?.(name, args);
+      if (handled !== undefined) return handled;
+      if (name === "space_settings") {
+        return {
+          your_spaces_url: null,
+          welcome_bot: true,
+          standing_work_paused: false,
+        };
+      }
+      if (name === "user_set_role" || name === "user_transfer") return { user: "u2", users: [] };
+      throw new Error(`unexpected command ${name}`);
+    },
+  );
   const commands = { command, subscribe: vi.fn(async () => {}) } as unknown as Commands;
   const route: { open: boolean; section: SettingsSection | null } = { open: false, section: null };
   let settings!: ReturnType<typeof createSettings>;
@@ -409,6 +412,106 @@ describe("Computer Grants", () => {
     });
 
     expect(await settings.grantBot("c1", "b1")).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+});
+
+describe("SSH Computers", () => {
+  const create: ComputerSshCreate = {
+    name: "Build",
+    host: "build.example.com",
+    port: 2222,
+    username: "deploy",
+    auth: { private_key: { private_key: "PRIVATE KEY" } },
+    host_key_fingerprint: "SHA256:fresh",
+    workspace: "/srv/app",
+    sharing: "exclusive",
+    read_only: false,
+  };
+  const view = {
+    id: "s1",
+    owner: "u1",
+    kind: "ssh",
+    online: true,
+    workspace: "/srv/app",
+    name: "Build",
+    sharing: "exclusive",
+    space: false,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: false,
+    supports_full_access: false,
+    supports_cwd: true,
+    path_style: "posix",
+    sandboxed: false,
+    ssh: {
+      host: "build.example.com",
+      port: 2222,
+      username: "deploy",
+      host_key_fingerprint: "SHA256:fresh",
+      auth_kind: "private_key",
+      read_only: false,
+    },
+    ssh_status: "ready",
+  };
+
+  it("probes the host under the SSH deadline without marking the dialog busy", async () => {
+    const probe = {
+      reachable: true,
+      host_key_fingerprint: "SHA256:fresh",
+      key_type: "ssh-ed25519",
+      methods: ["publickey", "password"],
+      auth_ok: false,
+      sftp_ok: false,
+    };
+    const { settings, state, command } = harness(account, config, (name) =>
+      name === "computer_ssh_probe" ? probe : undefined,
+    );
+    const input = { host: "build.example.com", port: 2222, username: "deploy" };
+
+    expect(await settings.probeSshComputer(input)).toEqual(probe);
+    expect(command.mock.calls.find(([name]) => name === "computer_ssh_probe")).toEqual([
+      "computer_ssh_probe",
+      input,
+      30_000,
+    ]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("creates the Computer with the exact input and rereads the list", async () => {
+    const { settings, state, command, setComputers } = harness(account, config, (name) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_ssh_create") return view;
+      return undefined;
+    });
+
+    expect(await settings.createSshComputer(create)).toBe(true);
+    expect(command.mock.calls.find(([name]) => name === "computer_ssh_create")).toEqual([
+      "computer_ssh_create",
+      create,
+      30_000,
+    ]);
+    // The shell's shared list is the one Chat and the roster read, so a create
+    // leaves the open rows and every picker with the new Computer.
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(1);
+    expect(setComputers).toHaveBeenCalledWith([]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("keeps a refused create retryable", async () => {
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "computer_ssh_create") throw new Error("refused");
+      if (name === "computer_list") return [];
+      return undefined;
+    });
+
+    expect(await settings.createSshComputer(create)).toBe(false);
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeInstanceOf(Error);
   });

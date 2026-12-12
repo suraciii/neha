@@ -61,6 +61,34 @@ const computers: Computer[] = [
     supports_cwd: true,
     path_style: "posix",
   },
+  {
+    id: "c3",
+    owner: "u1",
+    kind: "ssh",
+    online: true,
+    workspace: "/srv/app",
+    name: "Build Server",
+    sharing: "exclusive",
+    space: false,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: false,
+    supports_full_access: false,
+    supports_cwd: true,
+    path_style: "posix",
+    ssh: {
+      host: "build.example.com",
+      port: 22,
+      username: "ada",
+      host_key_fingerprint: "SHA256:abc",
+      auth_kind: "private_key",
+      read_only: false,
+    },
+    ssh_status: "ready",
+  },
 ];
 
 // The cross-boundary guard's card: a Run that read outside its local machine
@@ -636,6 +664,30 @@ describe("ApprovalCard", () => {
     expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
       "Allow once",
       "Always allow on My MacBook",
+      "Deny",
+    ]);
+  });
+
+  it("names an SSH Computer and offers a lasting answer on it", () => {
+    // The Space sends a lasting scope for an SSH action, so the card must name
+    // the machine and offer to cover it there.
+    const screen = card(
+      {
+        ...byRule,
+        reason: "ssh_action",
+        computer: "c3",
+        lasting_scope: { shell: { prefix: "git" } },
+      },
+      false,
+      true,
+      computers,
+    );
+    expect(element(screen.container, ".approval__computer").textContent).toBe(
+      "Runs on Build Server · SSH Computer",
+    );
+    expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow on Build Server",
       "Deny",
     ]);
   });

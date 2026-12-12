@@ -10,7 +10,11 @@ A Bot on a Local Computer asks before its first action there, once for each Bot,
 
 A Bot asks before the first run of a skill's script on a Local Computer, once for each acting User, skill, and script; a Hosted Computer asks only for an Ask rule. [Skills](skills.md#scripts) covers that action.
 
-A Run that may use a granted Computer asks a one-time cross-machine card when it is about to execute or write on a granted Local Computer after it read from outside that machine: an MCP answer, a command or file on the Home Computer, or another Computer's action taints it. The card names the target machine, offers only Allow once and Deny, and cannot be skipped by Minimal prompts or Auto review. Reads and commands on the granted machine itself do not raise it, and a new message starts a clean run. [Computers](computer.md#let-a-bot-use-a-second-computer) covers granting the machine.
+A Bot on an SSH Computer asks before every action that executes or writes there: `shell`, `write_file`, `run_skill_script`, and a `transfer_file` that writes. There is no first-use or first-script card, because each action already asks. Minimal prompts and Auto review never skip that card.
+
+A read-only SSH Computer refuses those actions before a card is written and tells the Bot that it is read-only.
+
+A Run that may use a granted Computer asks a one-time cross-machine card when it is about to execute or write on a granted Local or SSH Computer after it read from outside that machine: an MCP answer, a command or file on the Home Computer, or another Computer's action taints it. The card names the target machine, offers only Allow once and Deny, and cannot be skipped by Minimal prompts or Auto review. Reads and commands on the granted machine itself do not raise it, and a new message starts a clean run. [Computers](computer.md#let-a-bot-use-a-second-computer) covers granting the machine.
 
 An MCP server's tool asks only when it writes. A tool the server declares read-only, whose name the Space also reads as a read, runs without asking; every other tool asks until you Always allow it. Always allow covers that server's tool for every Bot you own that has the server enabled. [MCP servers](mcp.md) covers the connection and the tools.
 
@@ -89,13 +93,18 @@ An Always allow covers the same tool and one of these:
 - every path at or below the approved action's directory;
 - the same skill and script for a `run_skill_script` action;
 - every Bot you own on the same Local Computer, for the owner's answer to its first use;
+- one SSH Computer, for a card raised there: the rule covers that Bot, the Acting User, and that Computer only;
 - every action of a tool with no command or path.
 
-An Always allow derives its Approval rule from the action itself: a command gives its first word, a path gives its parent directory, a skill's script gives its skill and script, an MCP server's tool gives that server and the tool, and only a Computer action with neither gives a tool-only Approval rule.
+An Always allow derives its Approval rule from the action itself: a command gives its first word, a path gives its parent directory, a skill's script gives its skill and script, an MCP server's tool gives that server and the tool, and only a Computer action with neither gives a tool-only Approval rule. On an SSH Computer the rule is also bound to that Computer.
 
 An Approval triggered by an Approval rule offers no Always allow, and `--always` is refused, when the action cannot make a lasting Approval rule: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path. A folder approval offers no Always allow when the folder no grant can store — a `..` climb, a relative form, or a NUL — and `--always` is refused for it; Allow still runs that one action. An ambiguous form that can still make a lasting Approval rule does offer Always allow, and that answer removes no Approval rule.
 
 For a file at the Workspace root, the covered directory is the Workspace root: relative paths are covered and absolute ones are not. When an Approval rule asks, the card names the scope: `shell commands starting with "printf"`, `files under "logs"`, `files in the Workspace root`, or `all <tool> actions`. The first use of a Local Computer never offers Always allow to a User who does not own the machine, and no lasting Approval rule covers it; the owner's Always allow covers every Bot they have there.
+
+An Always allow on an SSH Computer covers only that Bot, the Acting User, and that Computer. A rule for another Computer never covers it, and a rule that names no Computer never covers it either. A rule for an MCP server's tool never covers it.
+
+A path the Space cannot name matches no rule, so that card offers no Always allow. Such a path has a `..` component, or is relative with no recorded directory to resolve it.
 
 ## Lasting Approval rules
 

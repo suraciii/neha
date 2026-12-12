@@ -10,7 +10,7 @@ import type {
   RunActivity,
   ToolAction,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import ComputerPanel from "./ComputerPanel";
 import { preloadScreenPanel } from "./preloadScreenPanel";
@@ -79,6 +79,28 @@ const otherGrantedComputer: Computer = {
   name: "Lab Box",
   workspace: "/srv/work",
   online: true,
+};
+
+// The SSH Computer the Space signs in to itself: no Screen, and a connection
+// state of its own.
+const sshComputer: Computer = {
+  ...computer,
+  id: "p4",
+  kind: "ssh",
+  name: "Build Box",
+  workspace: "/srv/app",
+  supports_grants: false,
+  supports_full_access: false,
+  supports_cwd: true,
+  ssh: {
+    host: "build.example.com",
+    port: 2222,
+    username: "ada",
+    host_key_fingerprint: "SHA256:abc",
+    auth_kind: "private_key",
+    read_only: false,
+  },
+  ssh_status: "ready",
 };
 
 const grantedBot: Bot = { ...bot, granted_computers: ["p2", "p3"] };
@@ -862,6 +884,54 @@ describe("ComputerPanel Computer targets", () => {
     );
     expect(detail?.querySelector(".computer__note")?.textContent).toBe(
       "The Screen in this Chat belongs to the Bot's Home Computer, so this Computer's screen is not shown here.",
+    );
+  });
+});
+
+describe("ComputerPanel SSH Computers", () => {
+  function statusWord(container: HTMLElement): string | undefined {
+    return [...container.querySelectorAll(".computer__facts .computer__fact")]
+      .find((fact) => fact.querySelector("dt")?.textContent === t("bot.computer.status"))
+      ?.querySelector("dd")?.textContent;
+  }
+
+  it("names an SSH Computer's own state and never reads as loading", () => {
+    const panel = view(sshComputer);
+    expect(panel.container.textContent).not.toContain(t("chat.loading"));
+    // The compact frame says the SSH Computer has no Screen, and the note says
+    // what its lack of a folder fence means.
+    expect(panel.container.querySelector(".computer__screen--compact")?.textContent).toBe(
+      t("computer.panel.sshNoScreen"),
+    );
+    expect(panel.container.querySelector(".computer__note")?.textContent).toBe(
+      t("computer.panel.sshNoScreenNote"),
+    );
+    expect(statusWord(panel.container)).toBe(t("computer.state.sshReady"));
+    expect(panel.container.textContent).not.toContain(t("chat.offline"));
+  });
+
+  it("names a granted SSH Computer's kind and unreachable reason", () => {
+    const sshGranted: Computer = {
+      ...sshComputer,
+      id: "p5",
+      name: "Deploy Box",
+      online: false,
+      ssh_status: { unreachable: "connection refused" },
+    };
+    const grantedSsh = { ...bot, granted_computers: ["p5"] };
+    const panel = view({}, null, grantedSsh, { computers: [computer, sshGranted] });
+    const pill = targetPills(panel.container)[1];
+    expect(pill?.textContent).toContain(t("computer.state.sshUnreachable"));
+    flush(() => fireEvent.click(pill as HTMLButtonElement));
+    const detail = panel.container.querySelector(".computer__target-detail");
+    expect(detail?.textContent).toContain(t("chat.sshComputer"));
+    expect(detail?.textContent).toContain(
+      t("computer.state.sshUnreachableWithReason", { reason: "connection refused" }),
+    );
+    // The granted target says an SSH Computer has no Screen instead of reading
+    // as a Local Computer's unavailable local screen.
+    expect(detail?.querySelector(".computer__screen-text")?.textContent).toBe(
+      t("computer.panel.sshNoScreen"),
     );
   });
 });

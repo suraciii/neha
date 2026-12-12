@@ -9,6 +9,9 @@ import type {
   CatalogStatus,
   CatalogVendor,
   Computer,
+  ComputerSshCreate,
+  ComputerSshProbe,
+  ComputerSshUpdate,
   CreatedSpaceInvitation,
   DepartureImpact,
   DeploymentConfig,
@@ -26,6 +29,7 @@ import type {
   SpaceInvitation,
   SpaceMember,
   SpaceQuotaGetResult,
+  SshProbeResult,
   ThinkingLevel,
   UsagePeriod,
   UsageSummaryResult,
@@ -258,6 +262,12 @@ export interface SettingsDialogActions {
   onGrantBot: (computer: string, bot: string) => Promise<boolean>;
   /** From createSettings().revokeBotGrant. */
   onRevokeBotGrant: (computer: string, bot: string) => Promise<boolean>;
+  /** From createSettings().probeSshComputer; a refused probe answers null. */
+  onProbeSsh: (input: ComputerSshProbe) => Promise<SshProbeResult | null>;
+  /** From createSettings().createSshComputer. */
+  onCreateSsh: (input: ComputerSshCreate) => Promise<boolean>;
+  /** From createSettings().updateSshComputer. */
+  onUpdateSsh: (input: ComputerSshUpdate) => Promise<boolean>;
   /** From createSettings().connectVendor. */
   onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   /** From createSettings().connectProvider. */
@@ -843,6 +853,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onRevoke={props.actions.onRevoke}
                   onGrantBot={props.actions.onGrantBot}
                   onRevokeBotGrant={props.actions.onRevokeBotGrant}
+                  onProbeSsh={props.actions.onProbeSsh}
+                  onCreateSsh={props.actions.onCreateSsh}
+                  onUpdateSsh={props.actions.onUpdateSsh}
                   onNote={showNote}
                 />
 

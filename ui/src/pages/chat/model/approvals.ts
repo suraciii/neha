@@ -4,6 +4,7 @@
 import type {
   Approval,
   ApprovalAudienceView,
+  ApprovalReason,
   ApprovalScope,
   Caution,
   GroupApproval,
@@ -102,6 +103,25 @@ export function mergeApprovals(listed: Approval[], shown: Approval[]): Approval[
 
 // The approval a `neha.approval.requested` event carries, when it is whole.
 // The event's optional fields keep their three states: a string, null, or absent.
+/// Every Approval reason the Space sends to the Acting User.
+///
+/// A transfer and an SSH action each carry their own reason, and both arrive
+/// through this parser, so the list must name them or the Card disappears.
+const APPROVAL_REASONS = new Set<ApprovalReason>([
+  "first_use_local",
+  "first_screen_use",
+  "first_app_control",
+  "first_script_run",
+  "first_mcp_call",
+  "rule",
+  "grant",
+  "read_grant",
+  "space_management",
+  "review",
+  "cross_computer_pivot",
+  "ssh_action",
+]);
+
 export function approvalRequested(event: RecordEvent): Approval | null {
   if (event.kind !== "neha.approval.requested") return null;
   const data = event.data;
@@ -120,19 +140,9 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   const summary = text("summary");
   const reason = data.reason;
   if (!approval || !run || !bot || !chat || !action || !tool || !summary) return null;
-  if (
-    reason !== "first_use_local" &&
-    reason !== "first_screen_use" &&
-    reason !== "first_app_control" &&
-    reason !== "first_script_run" &&
-    reason !== "first_mcp_call" &&
-    reason !== "rule" &&
-    reason !== "grant" &&
-    reason !== "read_grant" &&
-    reason !== "space_management" &&
-    reason !== "review"
-  )
-    return null;
+  // Every reason the Space can send needs a Card: a reason left out here is an
+  // Approval the browser never shows and the User can never answer.
+  if (!APPROVAL_REASONS.has(reason as ApprovalReason)) return null;
   const card: Approval = {
     approval,
     run,

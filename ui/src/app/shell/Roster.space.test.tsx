@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Chat, Group } from "@/shared/api";
+import type { Account, Chat, Computer, Group } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
@@ -566,6 +566,60 @@ describe("the New menu", () => {
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
     await waitFor(() =>
       expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
+    );
+  });
+
+  it("offers an SSH Computer beside a Local one as the new Bot's Home", () => {
+    const sshConfig = {
+      host: "build.example.com",
+      port: 2222,
+      username: "ada",
+      host_key_fingerprint: "SHA256:abc",
+      auth_kind: "private_key" as const,
+      read_only: false,
+    };
+    const ssh: Computer = {
+      ...space.computer,
+      id: "s1",
+      kind: "ssh",
+      name: "Build Box",
+      workspace: "/srv/app",
+      online: true,
+      supports_grants: false,
+      supports_full_access: false,
+      supports_cwd: true,
+      ssh: sshConfig,
+      ssh_status: "ready",
+    };
+    const unreachable: Computer = {
+      ...ssh,
+      id: "s2",
+      name: "Old Box",
+      online: false,
+      ssh: { ...sshConfig, host: "old.example.com" },
+      ssh_status: { unreachable: "connection refused" },
+    };
+    const view = render(() => (
+      <Roster
+        {...base}
+        {...creating}
+        computers={[space.computer, space.hostedComputer, ssh, unreachable]}
+      />
+    ));
+    chooseNewBot(view);
+    const select = document.querySelector<HTMLSelectElement>('select[name="bot_computer"]');
+    const options = [...(select?.options ?? [])];
+    const byLabel = (label: string) =>
+      options.find((option) => option.textContent?.includes(label));
+    // A Local Computer and a reachable SSH Computer can take the new Bot; an
+    // unreachable SSH Computer stays disabled, and a Hosted Computer is never a
+    // Home choice.
+    expect(byLabel("Local Computer")).not.toBeUndefined();
+    expect(byLabel("SSH Computer ada@build.example.com:2222")?.disabled).toBe(false);
+    expect(byLabel("SSH Computer ada@old.example.com:2222")?.disabled).toBe(true);
+    expect(byLabel("Hosted Computer")).toBeUndefined();
+    expect(document.querySelector(".roster-create")?.textContent).toContain(
+      "An offline or unreachable Computer cannot take a new Bot yet.",
     );
   });
 });

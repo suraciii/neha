@@ -9,7 +9,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { computerLabel } from "@/pages/chat";
+import { computerIsOwnMachine, computerLabel } from "@/pages/chat";
 import type {
   Account,
   AttentionEntry,
@@ -200,7 +200,7 @@ function NewBotForm(props: {
   const [chosenColour, setChosenColour] = createSignal<BotColour | null>(null);
   const [roll, setRoll] = createSignal(rollD20());
   // A new Bot works on the owner's Space Computer unless the User gives it one
-  // they already paired.
+  // they already hold: a paired Local Computer or their own SSH Computer.
   const [computer, setComputer] = createSignal("");
   const [instructions, setInstructions] = createSignal("");
   const [sending, setSending] = createSignal(false);
@@ -222,7 +222,7 @@ function NewBotForm(props: {
   const previewColour = () =>
     chosenColour() ?? (trimmedName() === "" ? "violet" : botColour(trimmedName()));
   const previewValue = () => roll();
-  const locals = () => props.computers.filter((known) => known.kind === "local");
+  const machines = () => props.computers.filter(computerIsOwnMachine);
   const blank = () => name().trim() === "";
 
   function pickColour(colour: BotColour) {
@@ -346,7 +346,7 @@ function NewBotForm(props: {
         </button>
       </div>
       <BotColourPicker colour={previewColour()} disabled={sending()} onPick={pickColour} />
-      <Show when={locals().length > 0}>
+      <Show when={machines().length > 0}>
         <label class="field">
           <span class="field__label">{t("bots.new.computer")}</span>
           <select
@@ -356,7 +356,7 @@ function NewBotForm(props: {
             onChange={(event) => setComputer(event.currentTarget.value)}
           >
             <option value="">{t("computer.space")}</option>
-            <For each={locals()}>
+            <For each={machines()}>
               {(known) => (
                 <option value={known.id} disabled={!known.online}>
                   {computerLabel(known)}
@@ -365,7 +365,7 @@ function NewBotForm(props: {
             </For>
           </select>
         </label>
-        <Show when={locals().some((known) => !known.online)}>
+        <Show when={machines().some((known) => !known.online)}>
           <span class="field__hint">{t("bots.new.computer.offline")}</span>
         </Show>
       </Show>
