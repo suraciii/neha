@@ -598,4 +598,23 @@ describe("Plugins Added and Manual add", () => {
     await waitFor(() => expect(space.servers.some((server) => server.name === "Docs")).toBe(true));
     await waitFor(() => expect(view.container.querySelector("[data-sign-in-fallback]")).toBeNull());
   });
+
+  it("keeps the Added summary and offers a retry when a detail read fails", async () => {
+    const view = renderApp();
+    await openPlugins(view);
+    await waitFor(() => expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector("[data-browse-name]")).toBeTruthy());
+
+    space.refuse.plugin_detail = new Error("detail unavailable");
+    click(element(view, '[data-package="g1"] .plugin-row__action'));
+    await waitFor(() => expect(view.container.querySelector(".banner--error")).toBeTruthy());
+    // The known rows and the path to management stay put.
+    expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-plugins-tab-button="added"]')).toBeTruthy();
+
+    space.refuse.plugin_detail = undefined;
+    click(element(view, ".banner--error button"));
+    await waitFor(() => expect(view.container.querySelector(".banner--error")).toBeNull());
+    expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy();
+  });
 });

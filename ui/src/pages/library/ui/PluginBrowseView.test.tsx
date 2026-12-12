@@ -186,7 +186,7 @@ describe("PluginBrowseView", () => {
     }));
     const { view } = renderView({ data: browse(categorizedPackages()) });
 
-    expect(view.container.querySelector(".browse__filters > .browse__more")).toBeTruthy();
+    expect(view.container.querySelector(".browse__category-wrap > .browse__more")).toBeTruthy();
     expect(view.container.querySelectorAll(".browse__categories .chip--button")).toHaveLength(1);
     expect(
       view.container.querySelector<HTMLInputElement>('input[name="browse_search"]')?.placeholder,
@@ -224,5 +224,22 @@ describe("PluginBrowseView", () => {
 
     expect(view.container.querySelector(".browse__no-match")).toBeNull();
     expect(view.container.querySelector(".browse__section-head")).toBeNull();
+  });
+
+  it("keeps another index's same-name package in its own words", () => {
+    flush(() => setLocale("zh-CN"));
+    const { view } = renderView({
+      data: browse([
+        entry({
+          index: 1,
+          name: "gmail",
+          description: "A private mail bridge.",
+        }),
+      ]),
+    });
+    const row = view.container.querySelector('[data-browse-name="gmail"]');
+    if (row === null) throw new Error("no gmail row");
+    expect(row.querySelector(".browse__name")?.textContent).toBe("gmail");
+    expect(row.querySelector(".browse__description")?.textContent).toBe("A private mail bridge.");
   });
 });

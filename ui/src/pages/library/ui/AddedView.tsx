@@ -291,8 +291,7 @@ export default function AddedView(props: AddedViewProps) {
     const matched = overviewMatch();
     return matched.packages.length + matched.servers.length + matched.skills.length;
   };
-  const overviewVisible = () =>
-    !loading() && props.error === null && (overviewCount() > 0 || totalAdded() === 0);
+  const overviewVisible = () => !loading() && (overviewCount() > 0 || totalAdded() === 0);
 
   function clearFilters() {
     setQuery("");

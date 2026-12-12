@@ -82,13 +82,32 @@ export function browseBase(entry: IndexEntryView, browse: PackageBrowseView | nu
   return browse?.indexes[entry.index]?.url ?? null;
 }
 
+// The identity an installed record writes for the source of this entry. The
+// built-in index keeps its own name; every configured index is `index:<base>`.
+export function entrySourceIdentity(
+  entry: IndexEntryView,
+  browse: PackageBrowseView | null,
+): string | null {
+  const base = browseBase(entry, browse);
+  if (base === null) return null;
+  return base === "builtin://official" ? base : `index:${base}`;
+}
+
 // The directory entry an installed package can update from. A same-name entry
 // with an update wins; otherwise the installed entry is the one a refresh can
-// turn into an update later.
+// turn into an update later. A record written before source identities has no
+// identity to compare and keeps the name match it was written with.
 export function updateEntry(
   pkg: InstalledPackage,
   browse: PackageBrowseView | null,
 ): IndexEntryView | null {
-  const entries = browse?.packages.filter((entry) => entry.name === pkg.name) ?? [];
+  const recorded =
+    pkg.source_identity ?? (pkg.source === "builtin://official" ? "builtin://official" : null);
+  const entries =
+    browse?.packages.filter(
+      (entry) =>
+        entry.name === pkg.name &&
+        (recorded === null || entrySourceIdentity(entry, browse) === recorded),
+    ) ?? [];
   return entries.find((entry) => entry.update_available) ?? entries[0] ?? null;
 }

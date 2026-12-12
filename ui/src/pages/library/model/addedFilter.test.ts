@@ -103,6 +103,21 @@ describe("added filter", () => {
     ).toBe(true);
   });
 
+  it("keeps a same-name package on its own source instead of the official entry", () => {
+    const external = {
+      ...pkg("notion"),
+      source_identity: "repository:https://github.com/example/notion",
+    };
+    expect(browseEntryFor(external, browse)).toBeNull();
+
+    const official = {
+      ...pkg("notion"),
+      source: "builtin://official",
+      source_identity: "builtin://official",
+    };
+    expect(browseEntryFor(official, browse)?.name).toBe("notion");
+  });
+
   it("reports whether any matching Added item exists", () => {
     expect(
       hasAddedResults([], [server("Search")], [], browse, {

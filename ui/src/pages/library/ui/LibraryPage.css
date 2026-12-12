@@ -135,6 +135,18 @@
     margin-top: 14px;
   }
 
+  .library__error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .library__error > span {
+    flex: 1;
+    min-width: 0;
+  }
+
   /* A sign-in the browser would not open stays reachable as a link. */
 
   .library .banner a {

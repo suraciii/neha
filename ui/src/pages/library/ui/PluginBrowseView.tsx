@@ -1,4 +1,4 @@
-import { createEffect, createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { IndexEntryView, InstalledPackage, PackageBrowseView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createMediaQuery } from "@/shared/lib/viewport";
@@ -52,15 +52,17 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
   let searchInput: HTMLInputElement | undefined;
   let root: HTMLDivElement | undefined;
 
-  // The directory is two columns on the wide surface. On a phone the category
-  // row keeps its first choices and folds the rest behind More, so the row
-  // stays one line at 390px and narrower.
-  const phone = createMediaQuery("(max-width: 900px)");
+  // The directory is two columns on the wide surface. The category row keeps
+  // every whole chip its width holds and folds the rest behind More, so a long
+  // label is never clipped and no category hides outside reach.
   const compact = createMediaQuery("(max-width: 560px)");
-  const tiny = createMediaQuery("(max-width: 360px)");
-  const categoryLimit = () =>
-    !phone() ? Number.POSITIVE_INFINITY : tiny() ? 0 : compact() ? 2 : 3;
-  const searchPlaceholder = () => (tiny() ? t("browse.search") : t("browse.search.placeholder"));
+  // Show every chip until the first measurement lands, so an engine without
+  // layout still renders the full choice and the browser only shrinks to fit.
+  const [visibleCount, setVisibleCount] = createSignal(Number.POSITIVE_INFINITY);
+  const [measureTick, setMeasureTick] = createSignal(0);
+  let categoryWrap: HTMLDivElement | undefined;
+  let measureRow: HTMLDivElement | undefined;
+  const searchPlaceholder = () => (compact() ? t("browse.search") : t("browse.search.placeholder"));
 
   const query = () => props.filter.query;
   const source = () => props.filter.source;
@@ -95,19 +97,80 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
   }
 
   function visibleCategories(): CategoryChoice[] {
-    return categories().slice(0, categoryLimit());
+    return categories().slice(0, visibleCount());
   }
 
   function hiddenCategories(): CategoryChoice[] {
-    return categories().slice(categoryLimit());
+    return categories().slice(visibleCount());
   }
 
   function hiddenChoice(): CategoryChoice | undefined {
     return hiddenCategories().find((choice) => choice.value === category());
   }
 
+  // Measure the labels in the chip styles, then keep only the whole chips that
+  // fit beside All and, when some remain, More.
+  createEffect(
+    () => {
+      // Reading the labels and the tick keeps a locale or width change here.
+      const labels = categories().map((choice) => choice.label);
+      return { labels, tick: measureTick() };
+    },
+    () => {
+      const measure = () => {
+        if (categoryWrap === undefined || measureRow === undefined) return;
+        const measured = [...measureRow.querySelectorAll<HTMLElement>("[data-measure]")];
+        const more = measured.pop();
+        const all = measured.shift();
+        if (more === undefined || all === undefined) return;
+        const available = categoryWrap.clientWidth;
+        // A layout engine that cannot measure (the test DOM) follows the phone
+        // breakpoint; the browser measures at its real width.
+        if (typeof ResizeObserver === "undefined" || available === 0) {
+          setVisibleCount(compact() ? 0 : measured.length);
+          return;
+        }
+        const gap = 8;
+        const widthFor = (count: number) => {
+          let width = all.offsetWidth;
+          for (let index = 0; index < count; index += 1) {
+            width += gap + (measured[index]?.offsetWidth ?? 0);
+          }
+          return width;
+        };
+        let count = measured.length;
+        while (count > 0 && widthFor(count) > available) count -= 1;
+        if (count < measured.length) {
+          while (count > 0 && widthFor(count) + gap + more.offsetWidth > available) count -= 1;
+        }
+        setVisibleCount(count);
+      };
+      measure();
+      // Refs assigned after this effect get one more try before the browser's
+      // resize and font observers take over.
+      queueMicrotask(measure);
+    },
+  );
+
+  createEffect(
+    () => undefined,
+    () => {
+      if (categoryWrap === undefined || typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(() => setMeasureTick((tick) => tick + 1));
+      observer.observe(categoryWrap);
+      void document.fonts?.ready.then(() => setMeasureTick((tick) => tick + 1));
+      return () => observer.disconnect();
+    },
+  );
+
   function hasRemote(): boolean {
     return (props.data?.packages ?? []).some((entry) => !isBuiltinBrowseEntry(entry, props.data));
+  }
+
+  // Only the official index gets product branding. A same-name package from
+  // another index keeps the name and description its manifest states.
+  function displayName(entry: IndexEntryView): string {
+    return isBuiltinBrowseEntry(entry, props.data) ? packageName(entry.name) : entry.name;
   }
 
   function unavailable() {
@@ -170,7 +233,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             class="browse__action"
             type="button"
             data-browse-action="update"
-            aria-label={`${t("plugins.update")} ${packageName(entry.name)}`}
+            aria-label={`${t("plugins.update")} ${displayName(entry)}`}
             disabled={props.busy}
             onClick={() => run(() => props.onUpdate(entry))}
           >
@@ -189,7 +252,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
               class="browse__action"
               type="button"
               data-browse-action="add"
-              aria-label={`${t("plugins.add")} ${packageName(entry.name)}`}
+              aria-label={`${t("plugins.add")} ${displayName(entry)}`}
               disabled={props.busy}
               onClick={() => run(() => props.onInstall(entry))}
             >
@@ -208,7 +271,8 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
 
   function entryRow(entry: IndexEntryView) {
     const builtin = () => isBuiltinBrowseEntry(entry, props.data);
-    const description = () => packageDescription(entry.name, entry.description);
+    const description = () =>
+      builtin() ? packageDescription(entry.name, entry.description) : entry.description;
     return (
       <article
         class="browse__item"
@@ -234,7 +298,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             {(icon) => <img class="browse__icon" src={icon()} alt="" />}
           </Show>
           <span class="browse__copy">
-            <span class="browse__name">{packageName(entry.name)}</span>
+            <span class="browse__name">{displayName(entry)}</span>
             <Show when={description()}>
               {(text) => <span class="browse__description">{text()}</span>}
             </Show>
@@ -321,50 +385,78 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
       </div>
 
       <div class="browse__filters">
-        <Show when={categories().length > 0}>
-          {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+        <div
+          class="browse__category-wrap"
+          ref={(element) => {
+            categoryWrap = element;
+          }}
+        >
+          <Show when={categories().length > 0}>
+            {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+            <div
+              class="chips browse__categories"
+              role="group"
+              aria-label={t("plugins.filters.category")}
+            >
+              <FilterChip active={category() === "all"} onClick={() => change({ category: "all" })}>
+                <span class="browse__chip-label">{t("plugins.category.all")}</span>
+              </FilterChip>
+              <For each={visibleCategories()}>
+                {(choice) => (
+                  <FilterChip
+                    active={category() === choice.value}
+                    onClick={() => change({ category: choice.value })}
+                  >
+                    <span class="browse__chip-label">{choice.label}</span>
+                  </FilterChip>
+                )}
+              </For>
+            </div>
+          </Show>
+          <Show when={hiddenCategories().length > 0}>
+            <label
+              class={`browse__more${hiddenChoice() === undefined ? "" : " is-active"}`}
+              data-browse-more
+            >
+              <span>{hiddenChoice()?.label ?? t("browse.more")}</span>
+              <Icon name="chevron-down" size="sm" />
+              <select
+                class="browse__more-select"
+                aria-label={t("browse.moreCategories")}
+                value={hiddenChoice()?.value ?? ""}
+                onChange={(event) => change({ category: event.currentTarget.value })}
+              >
+                <option value="" disabled>
+                  {t("browse.more")}
+                </option>
+                <For each={hiddenCategories()}>
+                  {(choice) => <option value={choice.value}>{choice.label}</option>}
+                </For>
+              </select>
+            </label>
+          </Show>
           <div
-            class="chips browse__categories"
-            role="group"
-            aria-label={t("plugins.filters.category")}
+            class="browse__measure"
+            aria-hidden="true"
+            ref={(element) => {
+              measureRow = element;
+            }}
           >
-            <FilterChip active={category() === "all"} onClick={() => change({ category: "all" })}>
-              <span class="browse__chip-label">{t("plugins.category.all")}</span>
-            </FilterChip>
-            <For each={visibleCategories()}>
+            <span class="chip chip--button" data-measure>
+              {t("plugins.category.all")}
+            </span>
+            <For each={categories()}>
               {(choice) => (
-                <FilterChip
-                  active={category() === choice.value}
-                  onClick={() => change({ category: choice.value })}
-                >
-                  <span class="browse__chip-label">{choice.label}</span>
-                </FilterChip>
+                <span class="chip chip--button" data-measure>
+                  {choice.label}
+                </span>
               )}
             </For>
+            <span class="chip chip--button" data-measure>
+              {t("browse.more")}
+            </span>
           </div>
-        </Show>
-        <Show when={hiddenCategories().length > 0}>
-          <label
-            class={`browse__more${hiddenChoice() === undefined ? "" : " is-active"}`}
-            data-browse-more
-          >
-            <span>{hiddenChoice()?.label ?? t("browse.more")}</span>
-            <Icon name="chevron-down" size="sm" />
-            <select
-              class="browse__more-select"
-              aria-label={t("browse.moreCategories")}
-              value={hiddenChoice()?.value ?? ""}
-              onChange={(event) => change({ category: event.currentTarget.value })}
-            >
-              <option value="" disabled>
-                {t("browse.more")}
-              </option>
-              <For each={hiddenCategories()}>
-                {(choice) => <option value={choice.value}>{choice.label}</option>}
-              </For>
-            </select>
-          </label>
-        </Show>
+        </div>
         <IconButton
           icon="repeat"
           label={t("browse.refresh")}

@@ -421,6 +421,25 @@ export default function LibraryPage(props: LibraryPageProps) {
     const discover = () => props.tab() === "discover";
     return (
       <>
+        <Show when={discover() && !nested() ? library.libraryError() : null}>
+          {(error) => (
+            <div class="banner banner--error library__error" role="alert">
+              <Icon name="alert" size="sm" />
+              <span>{error()}</span>
+              <button
+                class="btn btn--quiet btn--sm"
+                type="button"
+                disabled={library.libraryBusy()}
+                onClick={() => {
+                  actions.clearError();
+                  void actions.reloadLibraries();
+                }}
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          )}
+        </Show>
         <Show when={discover()}>{directory()}</Show>
         <AddedView
           overview={discover() ? browseFilter() : undefined}

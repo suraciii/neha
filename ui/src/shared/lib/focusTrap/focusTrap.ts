@@ -4,7 +4,10 @@
 // outside it comes back to the control that takes a stray focus. The listeners
 // sit on the document in the capture phase: a click on the surface's words can
 // leave the focus on the page body, and the keys must still be the surface's.
-const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex]";
+// A details disclosure is a native focus stop too. Leaving it out wrapped Tab
+// before it, so the keyboard could not reach e.g. a Plugin's technical
+// details inside the modal.
+const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex], summary";
 
 function canTabTo(item: HTMLElement): boolean {
   if (item.tabIndex < 0 || item.matches(':disabled, input[type="hidden"]')) return false;
