@@ -340,7 +340,6 @@ struct Session {
     #[cfg(unix)]
     kill_asked: Mutex<Option<tokio::time::Instant>>,
     /// Whether the group sweep was skipped because the exit was not confirmed.
-    #[cfg(unix)]
     sweep_skipped: AtomicBool,
     /// Whether a kill is waiting for an identity the platform could not read.
     ///
@@ -662,8 +661,11 @@ impl Session {
                 // The leader is not reaped while its owner runs this, so the
                 // group is this session's on every Unix.
                 Identity::Live(()) => {
-                    super::process::signal_group(self.pid, signal);
-                    let _ = answer.send(Ok(()));
+                    // The caller hears the kernel's answer, not just that the
+                    // request reached the owner.
+                    let outcome = super::process::signal_group(self.pid, signal)
+                        .map_err(|error| error.to_string());
+                    let _ = answer.send(outcome);
                 }
                 // The platform could not name the leader just now: the request
                 // goes back with its answer, so the caller hears the truth.
@@ -683,15 +685,21 @@ impl Session {
             // A platform that will not name the leader cannot be waited on
             // forever: past the stop grace the owner still holds the unreaped
             // child, so the pid it was spawned with is still this session's.
-            let mut asked = self
-                .kill_asked
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let first = *asked.get_or_insert_with(tokio::time::Instant::now);
-            if self.kill_pending.load(Ordering::SeqCst)
-                && tokio::time::Instant::now() >= first + STOP_GRACE
-            {
-                super::process::kill_leader(self.pid);
+            let overdue = {
+                let mut asked = self
+                    .kill_asked
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let first = *asked.get_or_insert_with(tokio::time::Instant::now);
+                tokio::time::Instant::now() >= first + STOP_GRACE
+            };
+            if overdue && self.kill_pending.load(Ordering::SeqCst) {
+                // The platform would not name the leader, so the snapshot of
+                // its descendants could not be trusted either: the tree is
+                // ended as far as the group reaches and reported unconfirmed.
+                self.sweep_skipped.store(true, Ordering::SeqCst);
+                super::process::kill_descendants(Some(self.pid));
+                super::process::kill_group(Some(self.pid));
                 self.settle_kill();
                 self.kill_asked
                     .lock()
@@ -1537,7 +1545,6 @@ impl ProcessManager {
             signal_pending: Mutex::new(None),
             #[cfg(unix)]
             kill_asked: Mutex::new(None),
-            #[cfg(unix)]
             sweep_skipped: AtomicBool::new(false),
             ended: self.ended.clone(),
             state: Mutex::new(SessionState::default()),
@@ -2006,13 +2013,15 @@ impl ProcessManager {
         // The wait is not detached: every supervisor ends because a leader the
         // platform cannot name is force-stopped after the stop grace, so this
         // returns only once each tree has been reaped or its failure counted.
-        let mut unconfirmed = self.unconfirmed.load(Ordering::SeqCst);
+        let mut unconfirmed = 0;
         for supervisor in supervisors {
             if supervisor.await.is_err() {
                 unconfirmed += 1;
             }
         }
-        unconfirmed
+        // Read after the waits: a supervisor that counted its own skipped
+        // sweep while this was running must be part of the answer.
+        unconfirmed + self.unconfirmed.load(Ordering::SeqCst)
     }
 
     /// Returns one session after checking the caller owns it.

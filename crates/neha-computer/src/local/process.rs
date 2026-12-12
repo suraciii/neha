@@ -336,10 +336,13 @@ pub(super) fn kill_group(pid: Option<u32>) {
 /// still reserved, so the group it names is the session's and cannot belong to
 /// a reused process id.
 #[cfg(unix)]
-pub(super) fn signal_group(pid: u32, signal: i32) {
+pub(super) fn signal_group(pid: u32, signal: i32) -> std::io::Result<()> {
     // SAFETY: the caller owns the leader, so this group is the session's.
-    unsafe {
-        libc::kill(-(pid as i32), signal);
+    let outcome = unsafe { libc::kill(-(pid as i32), signal) };
+    if outcome == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -351,20 +354,6 @@ fn kill_group(_pid: Option<u32>) {
 
 #[cfg(all(not(unix), not(windows)))]
 fn kill_group(_pid: Option<u32>) {}
-
-/// Kills one leader by the pid it was spawned with.
-///
-/// Only the task that owns the unreaped `Child` calls this, and only after the
-/// platform failed to name the leader for longer than the stop grace: the pid
-/// cannot have been reused while the zombie is still ours, so this reaches the
-/// session and no one else.
-#[cfg(unix)]
-pub(super) fn kill_leader(pid: u32) {
-    // SAFETY: the caller owns the unreaped leader, so this pid is still it.
-    unsafe {
-        libc::kill(pid as i32, libc::SIGKILL);
-    }
-}
 
 /// Kills one shell and every process below it.
 ///

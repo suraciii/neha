@@ -548,9 +548,11 @@ pub(super) async fn serve_channel(
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
     let (answers, mut outgoing) = mpsc::channel::<(String, usize)>(CHANNEL_QUEUE);
+    let writer_failed = Arc::new(AtomicBool::new(false));
     let mut writer = tokio::spawn({
         let outbound_bytes = Arc::clone(&outbound_bytes);
         let stop = stop.clone();
+        let writer_failed = Arc::clone(&writer_failed);
         async move {
             let mut sink = sink;
             while let Some((text, size)) = outgoing.recv().await {
@@ -562,6 +564,7 @@ pub(super) async fn serve_channel(
                 )
                 .await;
                 if !matches!(sent, Ok(Ok(()))) {
+                    writer_failed.store(true, Ordering::SeqCst);
                     let _ = stop.send(true);
                     break;
                 }
@@ -641,6 +644,7 @@ pub(super) async fn serve_channel(
         let process_manager = Arc::clone(&processes);
         let stop = stop.clone();
         let mut stopped = stop.subscribe();
+        let writer_failed = Arc::clone(&writer_failed);
         async move {
             let mut stream = stream;
             let mut probe = None;
@@ -657,7 +661,14 @@ pub(super) async fn serve_channel(
             let result = loop {
                 let message = tokio::select! {
                     biased;
-                    _ = stopped.changed() => break Err(ChannelStopped.into()),
+                    _ = stopped.changed() => {
+                        // A writer that really failed ends the channel in
+                        // failure; only a stop this daemon asked for is normal.
+                        if writer_failed.load(Ordering::SeqCst) {
+                            break Err(anyhow::anyhow!("the channel writer failed"));
+                        }
+                        break Err(ChannelStopped.into());
+                    }
                     permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
                         probe = None;
                         if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
