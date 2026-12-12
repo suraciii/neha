@@ -56,7 +56,8 @@ it("labels a Board match as unsupported instead of a Group", async () => {
   type("launch");
   await vi.runAllTimersAsync();
 
-  const results = view.container.querySelector(".search__body") as HTMLElement;
+  // A dialog from the previous case may still be mounted through its portal.
+  const results = screen.getAllByRole("region").at(-1) as HTMLElement;
   expect(results.textContent).toContain("Boards (unsupported)");
   expect(results.textContent).not.toContain("Groups");
 });
