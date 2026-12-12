@@ -296,6 +296,10 @@ struct Session {
     _guards: Mutex<Option<super::shell::SessionGuards>>,
     #[cfg(windows)]
     job: Mutex<Option<crate::win32::JobObject>>,
+    /// The processes observed below the session's leader on a platform
+    /// without a subreaper. The exit kills whatever the group signal missed.
+    #[cfg(target_os = "macos")]
+    tree: Mutex<Option<super::darwin_process::Tree>>,
     _pumps: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pumps_done: AtomicUsize,
 }
@@ -572,11 +576,40 @@ async fn write_terminal(
 
 /// Waits for one session's command to end, then records its exit.
 async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: usize) {
+    // Darwin has no subreaper, so the tree is sampled while the session lives
+    // and killed when it ends. On Linux the wrapper around the session's
+    // leader owns that job, and a namespace ends with its last process.
+    #[cfg(target_os = "macos")]
+    let mut tree = session
+        .tree
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
     let status = match wait {
-        super::shell::SessionWait::Child(mut child) => child.wait().await,
+        super::shell::SessionWait::Child(mut child) => {
+            #[cfg(target_os = "macos")]
+            {
+                match tree.as_mut() {
+                    Some(tree) => tree.observe(child.wait()).await,
+                    None => child.wait().await,
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                child.wait().await
+            }
+        }
         #[cfg(windows)]
         super::shell::SessionWait::Boxed(wait) => wait.await,
     };
+    // A session that ended naturally must not leave a descendant behind: a
+    // process that moved to its own process group is no longer reached by the
+    // group signal, so the observed tree ends here before the exit is
+    // recorded.
+    #[cfg(target_os = "macos")]
+    if let Some(mut tree) = tree.take() {
+        tree.finish();
+    }
     // The command's exit does not always end its output: a descendant may keep
     // a pipe or the terminal open for a moment. A short grace lets the readers
     // deliver what the command wrote before the answer says it ended.
@@ -721,6 +754,8 @@ impl ProcessManager {
             _guards: Mutex::new(Some(spawned.guards)),
             #[cfg(windows)]
             job: Mutex::new(spawned.job),
+            #[cfg(target_os = "macos")]
+            tree: Mutex::new(spawned.tree),
             _pumps: Mutex::new(Vec::new()),
             pumps_done: AtomicUsize::new(0),
         });
@@ -1378,6 +1413,67 @@ mod tests {
         assert!(
             super::interrupt_note(false, false).is_none(),
             "a Unix pipe session's process group receives SIGINT"
+        );
+    }
+
+    /// A Worker session runs without bubblewrap, so a descendant that moves
+    /// to its own process group would outlive the session. The session's
+    /// leader is a subreaper wrapper: when the command ends, its exit trap
+    /// kills the orphans it adopted, so the leader's exit means the whole
+    /// tree ended.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_worker_session_that_exits_ends_its_reparented_tree() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let runtime = LocalRuntime::worker(directory.path()).expect("a worker runtime");
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("child.pid");
+        let command = format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 300' & while [ ! -s {} ]; do :; done; echo done",
+            pid_file.display(),
+            pid_file.display()
+        );
+        manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: &command,
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session's leader exits"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let child: u32 = std::fs::read_to_string(&pid_file)
+            .expect("the descendant named itself")
+            .trim()
+            .parse()
+            .expect("a process id");
+        let alive = std::path::Path::new(&format!("/proc/{child}")).exists();
+        if alive {
+            // SAFETY: the pid is the descendant this test started; it is
+            // killed so a failure leaves no test process behind.
+            unsafe { libc::kill(child as i32, libc::SIGKILL) };
+        }
+        assert!(
+            !alive,
+            "the leader's exit ended the reparented descendant {child}"
         );
     }
 

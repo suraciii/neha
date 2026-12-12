@@ -560,7 +560,23 @@ impl LocalRuntime {
                         temporary_script = script;
                         process
                     }
-                    #[cfg(not(windows))]
+                    #[cfg(all(unix, target_os = "linux"))]
+                    {
+                        if io.session {
+                            // A managed session runs without a namespace to
+                            // end its tree: the subreaper wrapper kills every
+                            // orphaned descendant when the session's leader
+                            // exits, and it stays the session's leader, so a
+                            // terminal session's controlling terminal belongs
+                            // to it.
+                            full_access_shell_command(command, self.base())
+                        } else {
+                            let mut process = Command::new("sh");
+                            process.arg("-c").arg(command).current_dir(self.base());
+                            process
+                        }
+                    }
+                    #[cfg(all(unix, not(target_os = "linux")))]
                     {
                         let mut process = Command::new("sh");
                         process.arg("-c").arg(command).current_dir(self.base());
@@ -1262,6 +1278,8 @@ impl LocalRuntime {
             stdout,
             stderr,
             guards,
+            #[cfg(target_os = "macos")]
+            tree: Some(crate::local::darwin_process::Tree::new(pid)),
         })
     }
 
@@ -1341,6 +1359,8 @@ impl LocalRuntime {
             stdin_pipe: running.stdin,
             job: Some(running.job),
             guards,
+            #[cfg(target_os = "macos")]
+            tree: None,
         })
     }
 
@@ -1521,6 +1541,13 @@ pub(super) struct SessionChild {
     /// The private files, seatbelt fence, and descriptors this session's
     /// command needs while it runs.
     pub(super) guards: SessionGuards,
+    /// The processes observed below the session's leader while it runs.
+    ///
+    /// Darwin has no subreaper: a descendant that leaves the process group is
+    /// reparented to launchd and would escape the group kill unless the tree
+    /// was tracked while the session lived.
+    #[cfg(target_os = "macos")]
+    pub(super) tree: Option<crate::local::darwin_process::Tree>,
 }
 
 /// What reports one session's exit.
