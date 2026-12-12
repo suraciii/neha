@@ -1251,17 +1251,18 @@ impl State {
     /// `board` says the Run carries a live Board Task's claim: it is the
     /// Task's `active_run`, including one that already ended but still holds
     /// the Task's settlement. Board stop authority belongs to the Task's
-    /// people (the Acting User, the Bot's owner, and a Group manager) for as
-    /// long as that binding exists, not only while the Run carries a Board
-    /// origin. A Subagent of the Task is not the binding: it stops through the
-    /// Task's cascade, not through Board authority.
+    /// people (the Acting User, the Bot's owner, and a Group manager) only
+    /// while the Run is that binding: a Board Task Run that released or lost
+    /// its Task keeps the ordinary rule like any Run of the Thread, whatever
+    /// origin it was queued with. A Subagent of the Task is not the binding:
+    /// it stops through the Task's cascade, not through Board authority.
     #[must_use]
     pub fn may_stop_run(
         &self,
         bot_id: Id,
         chat: Id,
         acting: Id,
-        origin: neha::record::RunOrigin,
+        _origin: neha::record::RunOrigin,
         board: bool,
         account: Id,
     ) -> bool {
@@ -1271,7 +1272,7 @@ impl State {
         let Some(bot) = self.bots.get(&bot_id) else {
             return false;
         };
-        if board || origin == neha::record::RunOrigin::BoardTask {
+        if board {
             if bot.owner == account {
                 return true;
             }
