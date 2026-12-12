@@ -115,6 +115,7 @@ static CONNECTION_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 fn spawn_exit_notice(
     answers: mpsc::Sender<(String, usize)>,
     outbound: Arc<AtomicUsize>,
+    stop: watch::Sender<bool>,
 ) -> (
     mpsc::UnboundedSender<crate::local::SessionEnded>,
     tokio::task::JoinHandle<()>,
@@ -129,8 +130,13 @@ fn spawn_exit_notice(
             };
             match queue_frame(&answers, &outbound, &frame).await {
                 Ok(()) => {}
-                Err(QueueError::TooLarge) => {}
-                Err(QueueError::Broken) => break,
+                // A notice the byte budget cannot take must not be dropped:
+                // closing the channel ends the sessions and makes the Space
+                // correct their count on disconnect.
+                Err(QueueError::TooLarge) | Err(QueueError::Broken) => {
+                    let _ = stop.send(true);
+                    break;
+                }
             }
         }
     });
@@ -175,6 +181,18 @@ impl CancelTracker {
         }
         drop(ids);
         self.notify.notify_waiters();
+    }
+
+    /// Whether one request was cancelled and not yet consumed.
+    pub(super) fn is_cancelled(&self, id: Option<u64>) -> bool {
+        let Some(id) = id else {
+            return false;
+        };
+        self.ids
+            .lock()
+            .expect("cancel tracker lock")
+            .iter()
+            .any(|queued| *queued == id)
     }
 
     pub(super) fn take(&self, id: u64) -> bool {
@@ -539,7 +557,11 @@ pub(super) async fn serve_channel(
     // One channel's session ids carry the Computer and this connection's
     // generation, so a reconnected daemon never reuses an id the Space still
     // remembers from the previous connection.
-    let (exit_notices, exit_task) = spawn_exit_notice(answers.clone(), Arc::clone(&outbound_bytes));
+    let (exit_notices, exit_task) =
+        spawn_exit_notice(answers.clone(), Arc::clone(&outbound_bytes), stop.clone());
+    let process_tasks: Arc<super::process::ProcessTasks> =
+        Arc::new(super::process::ProcessTasks::default());
+    let reader_process_tasks = Arc::clone(&process_tasks);
     let processes: Arc<crate::ProcessManager> = Arc::new(
         crate::ProcessManager::with_scope(format!(
             "{}-{}-{}",
@@ -734,6 +756,7 @@ pub(super) async fn serve_channel(
                                         outbound_bytes: Arc::clone(&outbound_bytes),
                                         stop: stop.clone(),
                                         cancels: Arc::clone(&cancels),
+                                        tasks: Arc::clone(&reader_process_tasks),
                                     },
                                     frame,
                                 );
@@ -926,6 +949,10 @@ pub(super) async fn serve_channel(
         }
     };
     let _ = stop.send(true);
+    // Every process-frame task ends now: a start still waiting for its first
+    // output must not outlive the channel it would answer, and its ticket
+    // then kills the process it made.
+    process_tasks.abort_and_join().await;
     let mut completed_result = Some(completed_result);
     let mut reader_result = if index == 0 {
         completed_result.take()

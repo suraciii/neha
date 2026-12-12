@@ -721,12 +721,32 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
     }
 }
 
+/// One start that has not become a running session yet.
+///
+/// The record exists before the command is spawned, so the Run's end, a
+/// cancellation, or the channel's end can stop a start that is still waiting
+/// for its first output. `cancelled` is the start task's flag; `session` is the
+/// process once it exists, so a cancellation that lands after the spawn can
+/// still kill the tree the Space has no id for.
+struct Starting {
+    bot: String,
+    run: String,
+    cancelled: Arc<AtomicBool>,
+    session: Arc<Mutex<Option<Arc<Session>>>>,
+}
+
+impl Starting {
+    fn owns(&self, owner: Owner<'_>) -> bool {
+        self.bot == owner.bot && self.run == owner.run
+    }
+}
+
 /// One Bot's and Run's sessions plus the starts in flight.
 #[derive(Default)]
 struct Registry {
     sessions: HashMap<String, Arc<Session>>,
-    /// Starts that have not inserted their session yet, by Bot.
-    starting: HashMap<String, usize>,
+    /// Starts that have not inserted their session yet, by session id.
+    starting: HashMap<String, Starting>,
 }
 
 impl Registry {
@@ -735,7 +755,11 @@ impl Registry {
             .values()
             .filter(|session| session.bot == bot)
             .count()
-            + self.starting.get(bot).copied().unwrap_or(0)
+            + self
+                .starting
+                .values()
+                .filter(|starting| starting.bot == bot)
+                .count()
     }
 }
 
@@ -754,6 +778,9 @@ pub struct ProcessManager {
     /// channel to the Space. A Computer the Space runs in its own process has
     /// none: its exit is recorded where the Space reads it.
     ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
+    /// Set by [`shutdown`](Self::shutdown): no start may commit after the
+    /// channel that would answer for it has ended.
+    closed: AtomicBool,
 }
 
 impl Default for ProcessManager {
@@ -781,6 +808,7 @@ impl ProcessManager {
             ids: AtomicU64::new(0),
             scope: scope.into(),
             ended: None,
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -797,47 +825,77 @@ impl ProcessManager {
         self
     }
 
-    /// Starts one session and returns its command's first output.
+    /// Reserves a start slot before the command exists.
+    ///
+    /// The record is in the same registry as the running sessions, so the
+    /// concurrent bound counts it and every cancellation path can see it. The
+    /// ticket removes the record and kills any process the start already made
+    /// when it is dropped without being committed.
+    pub fn reserve_start(&self, bot: &str, run: &str) -> Result<StartTicket<'_>, String> {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("this Computer's channel has ended".to_owned());
+        }
+        // Reclaim first: a session whose process ended and whose output the
+        // caller has already read in full must not hold a slot against the
+        // next start.
+        registry
+            .sessions
+            .retain(|_, session| !(session.bot == bot && session.exited() && session.fully_read()));
+        if registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT {
+            return Err(format!(
+                "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
+            ));
+        }
+        let id = format!(
+            "{}-{}",
+            self.scope,
+            self.ids.fetch_add(1, Ordering::SeqCst) + 1
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let session = Arc::new(Mutex::new(None));
+        registry.starting.insert(
+            id.clone(),
+            Starting {
+                bot: bot.to_owned(),
+                run: run.to_owned(),
+                cancelled: Arc::clone(&cancelled),
+                session: Arc::clone(&session),
+            },
+        );
+        Ok(StartTicket {
+            manager: self,
+            id,
+            bot: bot.to_owned(),
+            run: run.to_owned(),
+            cancelled,
+            session,
+            committed: false,
+        })
+    }
+
+    /// Starts one reserved session and returns its command's first output.
     ///
     /// The answer waits at most `request.wait` (capped at [`MAX_WAIT`]) for
-    /// output or the command's exit. A start whose caller stopped waiting kills
-    /// the session it just made: the Space has no id for it, and a session
-    /// nobody can name must not keep running.
+    /// output or the command's exit. The start's record is registered before
+    /// the command exists, so a cancellation that lands while it waits kills
+    /// the tree and the start never commits.
     pub async fn start(
         &self,
+        mut ticket: StartTicket<'_>,
         runtime: &LocalRuntime,
         request: StartRequest<'_>,
     ) -> Result<ProcessReply, String> {
+        debug_assert!(std::ptr::eq(ticket.manager, self));
         if request.command.trim().is_empty() {
             return Err("the command is empty".to_owned());
         }
-        let id = {
-            let mut registry = self
-                .registry
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            // Reclaim first: a session whose process ended and whose output
-            // the caller has already read in full must not hold a slot
-            // against the next start.
-            registry.sessions.retain(|_, session| {
-                !(session.bot == request.bot && session.exited() && session.fully_read())
-            });
-            if registry.sessions_for_bot(request.bot) >= MAX_SESSIONS_PER_BOT {
-                return Err(format!(
-                    "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
-                ));
-            }
-            *registry.starting.entry(request.bot.to_owned()).or_insert(0) += 1;
-            format!(
-                "{}-{}",
-                self.scope,
-                self.ids.fetch_add(1, Ordering::SeqCst) + 1
-            )
-        };
-        let _ticket = StartingTicket {
-            manager: self,
-            bot: request.bot,
-        };
+        if self.closed.load(Ordering::SeqCst) || ticket.cancelled.load(Ordering::SeqCst) {
+            return Err("the start was cancelled before it ran".to_owned());
+        }
         // A Windows sandbox has no terminal: its restricted token serves the
         // pipe mode, so the request falls back and the answer says so.
         #[cfg(windows)]
@@ -859,7 +917,7 @@ impl ProcessManager {
             .await
             .map_err(|result| result.error.unwrap_or(result.output.text))?;
         let session = Arc::new(Session {
-            id: id.clone(),
+            id: ticket.id.clone(),
             bot: request.bot.to_owned(),
             run: request.run.to_owned(),
             command: request.command.to_owned(),
@@ -882,6 +940,12 @@ impl ProcessManager {
             _pumps: Mutex::new(Vec::new()),
             pumps_done: AtomicUsize::new(0),
         });
+        // Publish the process before any await: a cancellation that is
+        // already waiting for this start can take and kill the tree now.
+        *ticket
+            .session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(&session));
         let mut pumps = Vec::new();
         let mut expected = 0usize;
         #[cfg(unix)]
@@ -930,26 +994,86 @@ impl ProcessManager {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = pumps;
         tokio::spawn(finish(Arc::clone(&session), spawned.wait, expected));
-        // Until the answer names this session, a start that stops waiting must
-        // end it: the Space has no id for it, so nothing else ever could.
-        let keeper = StartKeeper {
-            session: Arc::clone(&session),
-            armed: true,
-        };
-        let reply = self
+        let reply = match self
             .wait_for_output(&session, Cursors::default(), request.wait)
-            .await?;
+            .await
         {
-            let mut registry = self
-                .registry
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            registry.sessions.insert(id, Arc::clone(&session));
+            Ok(reply) => reply,
+            Err(error) => return Err(error),
+        };
+        // The last word on the transaction: under the registry lock, the
+        // start must still be reserved, uncancelled, and on a live channel.
+        // A Run that ended while the first output was awaited wins here.
+        if !self.commit_start(&mut ticket, Arc::clone(&session)) {
+            return Err("the start was cancelled while it waited for output".to_owned());
         }
-        keeper.finish();
         let mut reply = reply;
         reply.note = note;
         Ok(reply)
+    }
+
+    /// Reserves and starts one session in one step.
+    ///
+    /// A Computer the Space runs in its own process has no channel to cancel a
+    /// frame, so this convenience is all its runtime needs; the transaction is
+    /// still the same one the daemon drives.
+    pub async fn start_now(
+        &self,
+        runtime: &LocalRuntime,
+        request: StartRequest<'_>,
+    ) -> Result<ProcessReply, String> {
+        let ticket = self.reserve_start(request.bot, request.run)?;
+        self.start(ticket, runtime, request).await
+    }
+
+    /// Commits one reserved start as a running session, or refuses.
+    fn commit_start(&self, ticket: &mut StartTicket<'_>, session: Arc<Session>) -> bool {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(entry) = registry.starting.get(&ticket.id) else {
+            return false;
+        };
+        debug_assert!(Arc::ptr_eq(&entry.cancelled, &ticket.cancelled));
+        if self.closed.load(Ordering::SeqCst)
+            || ticket.cancelled.load(Ordering::SeqCst)
+            || !entry.owns(Owner {
+                bot: &ticket.bot,
+                run: &ticket.run,
+            })
+        {
+            registry.starting.remove(&ticket.id);
+            return false;
+        }
+        registry.starting.remove(&ticket.id);
+        registry.sessions.insert(ticket.id.clone(), session);
+        ticket.committed = true;
+        true
+    }
+
+    /// Whether one committed session is still the registered one for its Run.
+    ///
+    /// The answer may only name a session the manager still holds: a Run's end
+    /// that landed while the start was finishing removed it.
+    pub fn may_answer(&self, owner: Owner<'_>, session: &str) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        registry
+            .sessions
+            .get(session)
+            .is_some_and(|session| session.owns(owner))
+    }
+
+    /// Whether this manager's channel has ended.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Reads one session's output, waiting up to `wait` for some.
@@ -1105,7 +1229,7 @@ impl ProcessManager {
     /// removed here, because a cancelled Run's unread output, private files,
     /// and slots must not outlive it: its Model is never going to read them.
     pub fn cancel_run(&self, owner: Owner<'_>) {
-        let removed: Vec<Arc<Session>> = {
+        let (removed, started): (Vec<Arc<Session>>, Vec<Arc<Session>>) = {
             let mut registry = self
                 .registry
                 .lock()
@@ -1116,22 +1240,64 @@ impl ProcessManager {
                 .filter(|(_, session)| session.owns(owner))
                 .map(|(id, _)| id.clone())
                 .collect();
-            ids.into_iter()
+            let removed = ids
+                .into_iter()
                 .filter_map(|id| registry.sessions.remove(&id))
-                .collect()
+                .collect();
+            // A start whose answer has not named a session yet is cancelled
+            // here: if its process already exists, take it and kill it; if it
+            // does not, the flag makes the start refuse to spawn or commit.
+            let tokens: Vec<String> = registry
+                .starting
+                .iter()
+                .filter(|(_, starting)| starting.owns(owner))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut started = Vec::new();
+            for token in tokens {
+                if let Some(entry) = registry.starting.remove(&token) {
+                    entry.cancelled.store(true, Ordering::SeqCst);
+                    if let Some(session) = entry
+                        .session
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take()
+                    {
+                        started.push(session);
+                    }
+                }
+            }
+            (removed, started)
         };
-        for session in removed {
+        for session in removed.into_iter().chain(started) {
             session.kill();
         }
     }
 
-    /// Ends every session this manager owns.
+    /// Ends every session this manager owns, and refuses later starts.
     pub fn shutdown(&self) {
-        let registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for session in registry.sessions.values() {
+        self.closed.store(true, Ordering::SeqCst);
+        let (sessions, started): (Vec<Arc<Session>>, Vec<Arc<Session>>) = {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let sessions = registry.sessions.values().cloned().collect();
+            let mut started = Vec::new();
+            for (_, entry) in registry.starting.drain() {
+                entry.cancelled.store(true, Ordering::SeqCst);
+                if let Some(session) = entry
+                    .session
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take()
+                {
+                    started.push(session);
+                }
+            }
+            (sessions, started)
+        };
+        for session in sessions.into_iter().chain(started) {
             session.kill();
         }
     }
@@ -1195,41 +1361,64 @@ impl Drop for ProcessManager {
     }
 }
 
-/// Counts one start in flight, and gives the count back however it ends.
-struct StartingTicket<'a> {
+/// One reserved start, removed however the start ends.
+///
+/// A ticket that is dropped before [`ProcessManager::commit_start`] removes
+/// its record and kills the process it may already have made. That covers a
+/// start future the daemon drops on a stop or cancellation as well as one that
+/// fails after spawning.
+pub struct StartTicket<'a> {
     manager: &'a ProcessManager,
-    bot: &'a str,
+    id: String,
+    bot: String,
+    run: String,
+    cancelled: Arc<AtomicBool>,
+    /// The process this start made, once it exists.
+    session: Arc<Mutex<Option<Arc<Session>>>>,
+    /// Set by a successful commit: the start now owns a registered session.
+    committed: bool,
 }
 
-impl Drop for StartingTicket<'_> {
+impl StartTicket<'_> {
+    /// The session id this start reserved.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether every cancellation path has already refused this start.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for StartTicket<'_> {
     fn drop(&mut self) {
-        let mut registry = self
-            .manager
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(count) = registry.starting.get_mut(self.bot) {
-            *count = count.saturating_sub(1);
+        if self.committed {
+            return;
         }
-    }
-}
-
-/// Ends the session a start made, unless the start's answer names it.
-struct StartKeeper {
-    session: Arc<Session>,
-    armed: bool,
-}
-
-impl StartKeeper {
-    fn finish(mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for StartKeeper {
-    fn drop(&mut self) {
-        if self.armed {
-            self.session.kill();
+        self.cancelled.store(true, Ordering::SeqCst);
+        let (removed, started) = {
+            let mut registry = self
+                .manager
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let removed = registry.starting.remove(&self.id).is_some();
+            let started = self
+                .session
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            (removed, started)
+        };
+        // A cancellation may have removed the record and killed the process
+        // already; killing again through a spent session is harmless and the
+        // tree is idempotent.
+        let _ = removed;
+        if let Some(session) = started {
+            session.kill();
         }
     }
 }
@@ -1339,7 +1528,7 @@ mod tests {
             run: "run-1",
         };
         let reply = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1380,7 +1569,7 @@ mod tests {
             run: "run-1",
         };
         let started = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1422,7 +1611,7 @@ mod tests {
         let mut sessions = Vec::new();
         for _ in 0..8 {
             let reply = manager
-                .start(
+                .start_now(
                     &runtime,
                     StartRequest {
                         bot: owner.bot,
@@ -1439,7 +1628,7 @@ mod tests {
             sessions.push(reply.session);
         }
         let refused = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1469,7 +1658,7 @@ mod tests {
         let marker = _directory.path().join("alive");
         let ready = _directory.path().join("ready");
         let reply = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1518,7 +1707,7 @@ mod tests {
             run: "run-1",
         };
         let reply = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1598,8 +1787,14 @@ mod tests {
             env: &[],
             secret_files: &[],
         };
-        let a = first.start(&runtime, request()).await.expect("the start");
-        let b = second.start(&runtime, request()).await.expect("the start");
+        let a = first
+            .start_now(&runtime, request())
+            .await
+            .expect("the start");
+        let b = second
+            .start_now(&runtime, request())
+            .await
+            .expect("the start");
         assert!(a.session.starts_with("computer-a-"), "{a:?}");
         assert!(b.session.starts_with("computer-b-"), "{b:?}");
         assert_ne!(a.session, b.session, "two managers share an id");
@@ -1619,7 +1814,7 @@ mod tests {
         let mut started = Vec::new();
         for _ in 0..3 {
             let reply = manager
-                .start(
+                .start_now(
                     &runtime,
                     StartRequest {
                         bot: owner.bot,
@@ -1659,7 +1854,7 @@ mod tests {
         };
         for _ in 0..MAX_SESSIONS_PER_BOT {
             manager
-                .start(
+                .start_now(
                     &runtime,
                     StartRequest {
                         bot: owner.bot,
@@ -1687,7 +1882,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let next = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1717,7 +1912,7 @@ mod tests {
             run: "run-1",
         };
         let reply = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1765,7 +1960,7 @@ mod tests {
             run: "run-1",
         };
         let started = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1826,7 +2021,7 @@ mod tests {
             pid_file.display()
         );
         manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1879,7 +2074,7 @@ mod tests {
             run: "run-1",
         };
         let started = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1942,7 +2137,7 @@ mod tests {
             run: "run-1",
         };
         let started = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
@@ -1984,7 +2179,7 @@ mod tests {
             run: "run-1",
         };
         let reply = manager
-            .start(
+            .start_now(
                 &runtime,
                 StartRequest {
                     bot: owner.bot,
