@@ -174,6 +174,7 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            cli_bridges: None,
             bot: bot_id,
             name: None,
             full_access: None,
@@ -253,6 +254,7 @@ async fn a_bot_can_create_and_switch_between_cat_engines() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            cli_bridges: None,
             bot: bot_id,
             name: None,
             full_access: None,
@@ -330,6 +332,7 @@ async fn a_bot_can_create_and_update_a_pixel_guild_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            cli_bridges: None,
             bot: bot_id,
             name: None,
             full_access: None,

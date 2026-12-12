@@ -20,6 +20,7 @@ Owned by computer. Depends on [Space](../space/design.md) for connections, stora
 ## The channel
 
 - **Versions and processes**: Spaces accept current and `N-1` channel versions, cancel stopped actions, and run managed processes beside serial actions (buffering tails across reads for scrubbing). Disconnects keep the last declared access statement (unknown allows none) and MUST clear live screen, app-control, and permission observations.
+- **Bridge version gate**: a version 14 Computer receives no CLI login bridge (v15+). The Space strips the field after stamping the owner's current set and logs the drop.
 
 ## The workspace
 
@@ -34,6 +35,23 @@ An Authority Event commits the move; active Runs stay on their starting Computer
 - **Pairing and revocation**: Local pairing commits its token before publishing the Computer (reconciling crashes on start). Revocation deletes credentials, closes the channel, and serializes against racing handshakes; later pairings create a new Computer.
 - **Grant boundary**: Authority Events scope Grants to `(Computer, Bot)` and clear on deletion or move (Hosted refused). Access and Approval rules scope per Computer (pre-Grant -> Home) under one predicate gating prompt, offer, Approval, and dispatch.
 - **Taint boundary**: Outside taint (MCP, another Computer, Subagents, Watchers) triggers one-time `cross_computer_pivot` on Home SSH and granted Local/SSH Computers (not Home Local). `transfer_file` ALWAYS asks regardless of taint.
+
+## CLI login bridges
+
+An owner MAY let one Bot drive a coding-agent CLI the machine's user already signed in to, without granting full access. `AccessFrame::cli_bridges` (channel v15+) carries only `codex`, `pi`, or `claude-code`, and the Record holds the same presets on the Computer's `BotUpdated` entry and the Run's pinned `RunComputerAccess`.
+
+- **Source files**: `codex` reads `~/.codex/auth.json`, `pi` reads `~/.pi/agent/auth.json`, and `claude-code` reads `~/.claude/.credentials.json`. The daemon reads at most 1 MiB, refuses non-regular files, and never lists or opens the login directory.
+- **Refusals**: a missing, oversized, unreadable, or non-regular login fails closed. The refusal names the preset and the reason only, never a host path.
+- **Staging**: the daemon copies the file into a process-private `0700` directory for one shell action or managed session, and makes the copy read-only. It sets `CODEX_HOME`, `PI_CODING_AGENT_DIR`, or `CLAUDE_CONFIG_DIR` to that directory.
+- **Sandbox delivery**: a Linux bubblewrap shell mounts a sealed in-memory copy at `/tmp/neha-cli/<cli>/auth.json`. A macOS Seatbelt shell stages it in the fence's scratch directory, and any other shell gets a host directory the guard removes.
+- **Nothing else**: the login directory, hooks, extensions, sessions, and projects are never copied or mounted.
+- **Lifetime and revocation**: the copy and its guard live with the command. A bridge revoked mid-Run stops staging on the next frame because the Space stamps current owner configuration.
+- **Redaction**: values extracted from the auth file (credential-named keys and opaque token-shaped values) join the command's redaction set. Action text, errors, structured stdout, and managed-session chunks are scrubbed before truncation or leaving the daemon.
+- **Split matches**: a token split across reads is withheld until the whole match is known. The marker is `[redacted]`.
+- **Read cursors**: a managed-session read continues from the boundary the daemon answered. A cursor inside retained output is refused rather than answered from the middle of a token.
+- **macOS Keychain**: a Seatbelt shell denies `securityd`, so a Keychain-only login cannot be read. The action or session start fails with guidance to switch the CLI to file storage or to save an API key in the Vault.
+- **Capability**: the greeting derives `cli_bridges` from channel version 15+ on a POSIX Computer. A Windows Computer declares none, and `ComputerView.supports_cli_bridges` is false until the daemon greets.
+- **Control**: `bot_update` needs the newer channel only to add a preset; removing or clearing one is always allowed. A Hosted or SSH Computer refuses a bridge, and only the Bot's owner changes the set.
 
 ## SSH Computers
 
@@ -51,6 +69,7 @@ A Computer is the isolation boundary; process-local Hosted shells isolate PID na
 
 - **Protected paths**: `system_hidden` (Computer config, probed by Neha) stays distinct from `protected_paths` (`~/.ssh`, credentials, keyrings, browser profiles), never created, probed, ACL-marked, or granted. Pure toolchain roots exclude mixed credential parents; standing grants containing protected paths fail, while one-off answers serve file tools only and refuse protected children.
 - **Grants and paths**: Spaces pass standing owner grant snapshots beside pinned Run access; Approval Cards store normalized scope and path style separately from display text (legacy Cards allow once). Granted Bot dirs reject hard links, symlinks, reparse points, and special files.
+- **Granted shell PATH**: a granted shell's `PATH` keeps only daemon entries the read allowlist accepts, plus every `bin` directory up to three levels below a toolchain root. It never adds home, protected stores, or unrelated entries, and no fence widens to find an installed CLI.
 - **Linux and macOS fences**: Linux mounts minimal RO rootfs with private namespaces and writable Bot, RW-grant, and run dirs only (excluding home and `/run`). macOS denies home, protected paths, keychains, AppleEvents, and external signaling via a startup-probed sandbox failing closed on error.
 - **Windows fence (`Experimental`)**: Runs Low-integrity restricted tokens requiring PowerShell 7 (no unrestricted fallback) with non-reparse, ambient-write, and bounded-tree checks. Setup failures and one-off cleanups roll back descriptors (standing write grants keep ACEs/Low labels); DPAPI and Credential Manager stay unisolated.
 

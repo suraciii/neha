@@ -260,7 +260,17 @@ instructions?: string | null,
 /**
  * Whether it goes back to having no instructions.
  */
-clear_instructions?: boolean, };
+clear_instructions?: boolean, 
+/**
+ * The complete set of coding-agent CLI logins this Local Computer may
+ * bridge into the Bot's shells.
+ *
+ * The presets are symbolic: they name a CLI, never a host path, so the
+ * Space never learns where the machine keeps its login. `[]` removes every
+ * bridge; `None` leaves them unchanged. A daemon that speaks a channel
+ * version this build predates cannot receive one.
+ */
+cli_bridges?: Array<CliBridge> | null, };
 
 /**
  * The eight illustrated cats of Neha Cats Series B (`cat_coats`).
@@ -271,6 +281,17 @@ export type CatCoatsId = "calico" | "tuxedo" | "marmalade" | "siamese" | "silver
  * The eight silhouette cats of Neha Cats Series A (`cat_ears`).
  */
 export type CatEarsId = "listen" | "side" | "grin" | "wink" | "perch" | "hello" | "nap" | "wonder";
+
+/**
+ * One installed coding-agent CLI whose existing login a Local Computer may
+ * bridge into a Bot's shells.
+ *
+ * The preset names the CLI, never a host path: the daemon reads the one
+ * minimal auth file below the machine user's home and stages a copy in a
+ * process-private directory, so no login directory is mounted and the Space
+ * never learns where the machine keeps it.
+ */
+export type CliBridge = "codex" | "pi" | "claude-code";
 
 /**
  * A frame a client sends.

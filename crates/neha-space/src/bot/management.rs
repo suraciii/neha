@@ -84,6 +84,7 @@ async fn serve(
                 command,
                 fingerprint,
                 BotUpdate {
+                    cli_bridges: None,
                     picture: None,
                     bot: arguments.bot,
                     computer: None,

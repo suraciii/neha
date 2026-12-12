@@ -75,10 +75,21 @@ Worker-backed Hosted Computers give each Bot a Screen and browser profile; Local
 - **Processes and credentials**: Computers run managed processes and PTYs under the `shell` fence, ending on drain, disconnect, stop, or Run end. Local Computers use machine logins, Vault injects permitted secrets, and Take control supports interactive sign-in.
 - **Revocation**: Revoking a Local Computer deletes its credential and disconnects it while keeping its offline record until a new pairing.
 
+## CLI login bridges
+
+An owner MAY let one Bot drive a coding-agent CLI (`codex`, `pi`, or `claude-code`) the machine's user already signed in to, without granting full access. The bridge stores only the preset on the Bot's Local Computer, never a host path.
+
+- **One minimal file**: the daemon reads only that CLI's minimal auth file (`~/.codex/auth.json`, `~/.pi/agent/auth.json`, or `~/.claude/.credentials.json`). It copies the file into a process-private `0700` directory, makes the copy read-only, and points `CODEX_HOME`, `PI_CODING_AGENT_DIR`, or `CLAUDE_CONFIG_DIR` at it.
+- **Never the directory**: the daemon MUST NOT copy or mount the login directory, `settings.json`, `config.toml`, `extensions/`, `sessions/`, or `projects/`; the copy lasts no longer than the command that reads it.
+- **No token or host path in output**: the copied credentials MUST be scrubbed from the whole output before truncation, including managed-process reads. A refusal names only the preset and reason, so printing a staged file carries no token or machine path into the Record or the Model.
+- **Keychain-only logins fail closed**: on macOS, a login kept only in the Keychain cannot be read by a sandboxed shell. The daemon refuses with guidance to switch that CLI to file storage or to save an API key in the Vault.
+- **Read cursors**: a managed-session read continues from the boundary the daemon answered. A cursor inside retained output is refused rather than answered from the middle of a token.
+- **Always revocable**: the owner MAY remove a bridge in the Bot's Computer details or with `neha bot bridge remove`, and the next command runs without it. Removing or reducing the set never needs the newer daemon; adding one does.
+- **Windows**: a Windows Computer declares no bridge capability, so the Space offers no switch and a bridge request is refused with a readable reason.
+
 ## Gaps
 
 - A background process lifecycle that outlives its Run is not yet implemented; every managed process session ends with its Run.
-- Explicit Local Computer bridging for existing CLI login directories (such as `~/.codex` or `~/.pi`) under granted folders is not yet implemented.
 - A process-local Hosted Computer has no on-demand stop and remains always awake.
 - Removing the last Bot from a Hosted Computer does not remove its Worker or Workspace root.
 - Saving and restoring a Workspace, multiple displays, and revoking a Hosted Computer credential are not yet specified.

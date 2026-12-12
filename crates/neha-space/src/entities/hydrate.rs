@@ -86,6 +86,9 @@ pub(crate) fn recorded_computer(
         // SSH Computer, whose host has no Neha to fence a folder.
         supports_grants: local,
         supports_full_access: local,
+        // A Local Computer declares bridges at its handshake; the record does
+        // not know whether its daemon speaks the bridge channel version.
+        supports_cli_bridges: false,
         // An SSH Computer names a default remote directory, so a Run may pick
         // one there; a Hosted Computer works only in its Workspace.
         supports_cwd: local || ssh_kind,
@@ -388,6 +391,7 @@ pub(crate) fn hydrate_hot_state_checked(
                     once_read_grant: dto.once_read_grant,
                     computer: dto.computer,
                     access: dto.access.map(|access| AccessView {
+                        cli_bridges: Default::default(),
                         full_access: access.full_access,
                         grants: access.grants,
                         read_grants: access.read_grants,

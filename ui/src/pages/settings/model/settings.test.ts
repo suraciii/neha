@@ -444,6 +444,7 @@ describe("SSH Computers", () => {
     starting: false,
     supports_grants: false,
     supports_full_access: false,
+    supports_cli_bridges: false,
     supports_cwd: true,
     path_style: "posix",
     sandboxed: false,

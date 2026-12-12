@@ -38,6 +38,7 @@ mod question_expiry;
 mod run_lifecycle;
 mod run_limits;
 mod runs;
+mod s7;
 mod screen_control;
 mod screen_input;
 mod screen_local;
@@ -3211,6 +3212,7 @@ fn windows_access(grants: bool, cwd: bool) -> AccessCapabilities {
     AccessCapabilities {
         grants,
         full_access: false,
+        cli_bridges: false,
         supports_cwd: cwd,
         path_style: neha::folder::PathStyle::Windows,
         sandboxed: true,
@@ -3472,6 +3474,7 @@ fn bot_update(
     grant_remove: Option<&str>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        cli_bridges: None,
         picture: None,
         bot,
         name: None,

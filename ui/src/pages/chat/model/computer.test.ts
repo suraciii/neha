@@ -36,6 +36,7 @@ const sshComputer: Computer = {
   supports_local_control: false,
   supports_grants: false,
   supports_full_access: false,
+  supports_cli_bridges: false,
   ssh: {
     host: "build.example.com",
     port: 2222,

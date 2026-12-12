@@ -136,6 +136,10 @@ fn machine(
             access.current_read_grants.as_deref(),
         )
         .map_err(|error| error.to_string())?;
+    // The bridge set travels with the frame, like the grants: a Bot whose
+    // owner changed it runs the next action under the new set, and the
+    // daemon stages only the presets the frame names.
+    let runtime = runtime.with_cli_bridges(access.cli_bridges.clone());
 
     Ok(Arc::new(runtime))
 }

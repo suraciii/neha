@@ -578,6 +578,7 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
+            cli_bridges: Default::default(),
             // Every Local Action carries the Bot's current lists: the owner
             // cleared the grants while this run waited.
             current_grants: Some(Vec::new()),
@@ -601,6 +602,7 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
+            cli_bridges: Default::default(),
             current_grants: Some(Vec::new()),
             current_read_grants: Some(Vec::new()),
             full_access: true,
@@ -695,6 +697,7 @@ async fn a_restored_run_replays_its_pinned_access() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
+            cli_bridges: Default::default(),
             current_grants: Some(vec!["/data/shared".to_owned()]),
             current_read_grants: Some(Vec::new()),
             full_access: false,
@@ -1530,6 +1533,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let command_id = Id::new();
     let update = CommandCall::BotUpdate(neha::surface::BotUpdate {
+        cli_bridges: None,
         picture: None,
         bot,
         name: None,
@@ -1587,6 +1591,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: None,
@@ -1656,6 +1661,7 @@ async fn turning_full_access_on_needs_the_current_answer() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let request = |consent: Option<u16>| {
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: None,
@@ -1756,6 +1762,7 @@ async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
                   read_add: Option<String>,
                   read_remove: Option<String>| {
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot: local.bot,
             name: None,
@@ -1793,6 +1800,7 @@ async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
     // The same folder cannot be both writable and read-only, in either
     // direction, so a client cannot silently widen a read grant.
     let write_add = CommandCall::BotUpdate(BotUpdate {
+        cli_bridges: None,
         picture: None,
         bot: local.bot,
         name: None,
@@ -1844,6 +1852,7 @@ async fn a_bot_owner_renames_its_bot() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let update = |name: Option<String>| {
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name,
@@ -1930,6 +1939,7 @@ async fn a_bot_owner_renames_its_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: Some("Pathfinder II".to_owned()),
@@ -2016,6 +2026,7 @@ async fn only_a_bots_owner_renames_it() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: Some("Hijacked".to_owned()),
@@ -2058,6 +2069,7 @@ async fn only_a_bots_owner_renames_it() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot: helper,
             name: Some("Reader".to_owned()),

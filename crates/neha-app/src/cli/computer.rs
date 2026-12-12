@@ -625,6 +625,7 @@ mod tests {
     /// One Computer with every field a row reads, in the given state.
     fn computer(kind: &str, name: &str) -> ComputerView {
         ComputerView {
+            supports_cli_bridges: false,
             id: Id::new(),
             owner: Id::new(),
             kind: kind.to_owned(),

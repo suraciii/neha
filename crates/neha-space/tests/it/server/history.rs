@@ -134,6 +134,7 @@ fn scripted_tool_with_usage(
 /// Returns the Bot-update command that points a Bot at another Model.
 fn bot_model_update(bot: Id, model: Id) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        cli_bridges: None,
         picture: None,
         bot,
         name: None,

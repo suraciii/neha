@@ -2,7 +2,7 @@
 import type { PathStyle } from "./folder";
 import type { Role } from "./identity";
 import type { ActionStatus, AppContextEntry, ApprovalReason, ApprovalScope, Author, AutomationRef, BotAccess, CardData, Caution, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole, Handoff, MemoryKind, MemoryScope, MemorySourceKind, PlanEntry, QuestionDecision, QuestionInput, RuleEffect, RunOrigin, RunStatus, RunWaitReason, SshComputerConfig, StandingOutcome, StandingTrigger, TakeoverAnswer, TaskState } from "./record";
-import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, RunSummary, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, CliBridge, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, RunSummary, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
 /**
@@ -702,7 +702,15 @@ grants: Array<string>,
 /**
  * Extra folders outside its Workspace it may read but not write there.
  */
-read_grants: Array<string>, };
+read_grants: Array<string>, 
+/**
+ * The coding-agent CLI logins the owner lets this Computer bridge into the
+ * Bot's shells there.
+ *
+ * The presets are symbolic and carry no host path. A record written before
+ * bridges existed reads with none.
+ */
+cli_bridges?: Array<CliBridge>, };
 
 /**
  * A Computer.
@@ -793,6 +801,15 @@ supports_grants: boolean,
  * Whether its owner may turn a Bot's full access on.
  */
 supports_full_access: boolean,
+/**
+ * Whether its owner may bridge a coding-agent CLI login into a Bot's
+ * shells there.
+ *
+ * Only a connected daemon that speaks the bridge channel version says
+ * yes; a recorded Computer that has not greeted this process reads no,
+ * so a control is never offered for a promise the machine cannot keep.
+ */
+supports_cli_bridges: boolean, 
 /**
  * Whether its owner may name a run's working directory.
  */

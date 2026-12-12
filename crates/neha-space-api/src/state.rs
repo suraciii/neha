@@ -1,6 +1,6 @@
 //! Projected Space views exported on the command surface and WebSocket stream.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
@@ -290,6 +290,13 @@ pub struct ComputerAccess {
     /// Extra folders outside its Workspace it may read but not write there.
     #[serde(default)]
     pub read_grants: Vec<String>,
+    /// The coding-agent CLI logins the owner lets this Computer bridge into the
+    /// Bot's shells there.
+    ///
+    /// The presets are symbolic and carry no host path. A record written before
+    /// bridges existed reads with none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cli_bridges: BTreeSet<neha::surface::CliBridge>,
 }
 
 /// A Bot's Model usage across retained Runs.
@@ -394,6 +401,14 @@ pub struct ComputerView {
     /// Whether its owner may turn a Bot's full access on.
     #[serde(default = "true_capability")]
     pub supports_full_access: bool,
+    /// Whether its owner may bridge a coding-agent CLI login into a Bot's
+    /// shells there.
+    ///
+    /// Only a connected daemon that speaks the bridge channel version says
+    /// yes; a recorded Computer that has not greeted this process reads no,
+    /// so a control is never offered for a promise the machine cannot keep.
+    #[serde(default)]
+    pub supports_cli_bridges: bool,
     /// Whether its owner may name a run's working directory.
     #[serde(default = "true_capability")]
     pub supports_cwd: bool,
@@ -1040,6 +1055,13 @@ pub struct AccessView {
     /// started.
     #[serde(default)]
     pub read_grants: Vec<String>,
+    /// The coding-agent CLI logins the Home Computer bridged when the run
+    /// started.
+    ///
+    /// A record written before bridges existed reads with none, so an older
+    /// run never claims a login it did not carry.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cli_bridges: BTreeSet<neha::surface::CliBridge>,
     /// Whether the run's directory was recorded as a write root for it.
     ///
     /// A record written before the marker existed has it false: the directory
@@ -1079,6 +1101,7 @@ impl AccessView {
                 full_access: self.full_access,
                 grants: self.grants.clone(),
                 read_grants: self.read_grants.clone(),
+                cli_bridges: self.cli_bridges.clone(),
                 cwd_writable: self.cwd_writable,
             }
         } else {
@@ -1087,6 +1110,7 @@ impl AccessView {
                 full_access: false,
                 grants: Vec::new(),
                 read_grants: Vec::new(),
+                cli_bridges: BTreeSet::new(),
                 cwd_writable: false,
             }
         }
@@ -1103,6 +1127,7 @@ impl AccessView {
             full_access: entry.full_access,
             grants: entry.grants.clone(),
             read_grants: entry.read_grants.clone(),
+            cli_bridges: entry.cli_bridges.clone(),
             cwd_writable: entry.cwd_writable,
             computers: vec![entry],
         }

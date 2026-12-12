@@ -187,6 +187,7 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     let b = neha::id::Id::new().to_string();
     let roots = vec![shared.to_str().unwrap().into()];
     let granted = AccessFrame {
+        cli_bridges: Default::default(),
         full_access: false,
         write_roots: roots.clone(),
         read_roots: Vec::new(),
@@ -254,6 +255,7 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
         open(
             &a,
             &AccessFrame {
+                cli_bridges: Default::default(),
                 current_grants: Some(vec![alias.to_str().unwrap().into()]),
                 ..Default::default()
             },
@@ -267,6 +269,7 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     open(
         &a,
         &AccessFrame {
+            cli_bridges: Default::default(),
             current_grants: Some(vec![]),
             ..Default::default()
         },

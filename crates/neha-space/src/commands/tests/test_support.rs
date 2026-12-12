@@ -217,6 +217,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         standing_command: None,
         cwd: None,
         access: AccessView {
+            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),

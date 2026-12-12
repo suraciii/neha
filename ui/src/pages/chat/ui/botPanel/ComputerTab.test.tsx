@@ -22,6 +22,7 @@ const home: Computer = {
   starting: false,
   supports_grants: true,
   supports_full_access: true,
+  supports_cli_bridges: true,
   supports_cwd: false,
   path_style: "posix",
 };
@@ -36,7 +37,14 @@ const laptop: Computer = {
 
 const travel: Computer = { ...home, id: "p3", name: "Travel Laptop" };
 
-const hosted: Computer = { ...home, id: "h1", kind: "hosted", name: "Hosted One", space: true };
+const hosted: Computer = {
+  ...home,
+  id: "h1",
+  kind: "hosted",
+  name: "Hosted One",
+  space: true,
+  supports_cli_bridges: false,
+};
 
 // The SSH Computers the Space signs in to itself: one Ready to take work and
 // one whose last attempt failed.
@@ -48,6 +56,7 @@ const sshHome: Computer = {
   name: "Build Box",
   supports_grants: false,
   supports_full_access: false,
+  supports_cli_bridges: false,
   ssh: {
     host: "build.example.com",
     port: 2222,
@@ -97,8 +106,13 @@ const grantedBot: Bot = {
   ...bot,
   granted_computers: ["p2"],
   computer_access: {
-    p1: { full_access: false, grants: [], read_grants: [] },
-    p2: { full_access: true, grants: ["/Volumes/Work"], read_grants: ["/Volumes/Notes"] },
+    p1: { full_access: false, grants: [], read_grants: [], cli_bridges: [] },
+    p2: {
+      full_access: true,
+      grants: ["/Volumes/Work"],
+      read_grants: ["/Volumes/Notes"],
+      cli_bridges: [],
+    },
   },
 };
 
@@ -224,8 +238,8 @@ describe("ComputerTab Computer kinds", () => {
       computer: "p1",
       granted_computers: ["s2"],
       computer_access: {
-        p1: { full_access: false, grants: [], read_grants: [] },
-        s2: { full_access: false, grants: [], read_grants: [] },
+        p1: { full_access: false, grants: [], read_grants: [], cli_bridges: [] },
+        s2: { full_access: false, grants: [], read_grants: [], cli_bridges: [] },
       },
     };
     const { view, command } = renderTab(granted, [home, sshGranted, sshHome, hosted]);
@@ -245,5 +259,31 @@ describe("ComputerTab Computer kinds", () => {
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith("computer_grant_add", { computer: "s1", bot: "b1" }),
     );
+  });
+});
+
+describe("ComputerTab CLI login bridges", () => {
+  it("turns one CLI login on through a complete bot update", async () => {
+    const { view, command } = renderTab(bot, [home]);
+    expect(view.container.textContent).toContain(t("bot.bridges.section"));
+    // The owner reads the risk and the temporary-copy rule next to the switch.
+    expect(view.container.textContent).toContain(t("bot.bridges.note"));
+
+    fireEvent.click(view.getByLabelText("Codex"));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("bot_update", {
+        bot: "b1",
+        cli_bridges: ["codex"],
+      }),
+    );
+    // The switch stays where the owner put it while the write is on its way.
+    expect((view.getByLabelText("Codex") as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("says so instead of offering a switch an older daemon would drop", () => {
+    const old: Computer = { ...home, supports_cli_bridges: false };
+    const { view } = renderTab(bot, [old]);
+    expect(view.container.textContent).toContain(t("bot.bridges.unsupported"));
+    expect(view.queryByLabelText("Codex")).toBeNull();
   });
 });

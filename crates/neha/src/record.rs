@@ -1566,6 +1566,14 @@ pub struct BotUpdated {
     /// Whether it goes back to having no instructions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_instructions: bool,
+    /// The complete set of coding-agent CLI logins this Local Computer may
+    /// bridge into the Bot's shells.
+    ///
+    /// The presets are symbolic and carry no host path. `Some(empty)` removes
+    /// every bridge; `None` leaves them unchanged, and a record written before
+    /// the field existed replays with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_bridges: Option<Vec<crate::surface::CliBridge>>,
 }
 
 impl BotCreated {

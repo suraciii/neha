@@ -17,6 +17,8 @@ Owned by plugin; [design.md](design.md) states technical boundaries. [Bot](../bo
 
 A **Plugin index** is a read-only directory (`builtin://official` or an Operator HTTPS index). Operators MAY disable built-in discovery (`[plugins] builtin_index = false`) without affecting installed Plugins; failing indexes never block others, and official names and icons belong to `builtin://official` alone.
 
+The built-in index ships first-party Streamable HTTP servers and the Skill-only coding-agent packages `codex` and `pi`, which carry one Skill and no MCP server.
+
 Bots use only owner-enabled servers and Skills; User-scoped servers appear only for that User.
 
 | Action | Permitted actor |

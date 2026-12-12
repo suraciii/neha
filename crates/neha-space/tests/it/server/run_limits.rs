@@ -965,6 +965,7 @@ async fn bot_update_and_move_return_the_same_fresh_usage_windows_as_bot_show() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot: fixture.bot,
             name: Some("Renamed".to_owned()),

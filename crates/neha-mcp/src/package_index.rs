@@ -728,7 +728,9 @@ pub async fn browse(
                     .map(|word| (*word).to_owned())
                     .collect(),
                 installed: held.is_some(),
-                icon: Some(package.icon.to_owned()),
+                // A Skill-only package carries no icon; Browse shows none
+                // rather than an empty data URL.
+                icon: (!package.icon.is_empty()).then(|| package.icon.to_owned()),
                 installed_version: held.and_then(|held| held.version.clone()),
                 update_available,
             });

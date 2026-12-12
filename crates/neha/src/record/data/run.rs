@@ -524,6 +524,13 @@ pub struct RunComputerAccess {
     /// Whether the run's directory was recorded as a write root for it.
     #[serde(default)]
     pub cwd_writable: bool,
+    /// The coding-agent CLI logins this Computer bridges into the Run's
+    /// shells, as the owner had them when the Run started.
+    ///
+    /// A record written before bridges existed replays with none, so an older
+    /// Run never claims a login it did not carry.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub cli_bridges: std::collections::BTreeSet<crate::surface::CliBridge>,
 }
 
 /// The data of `neha.run.finished`.

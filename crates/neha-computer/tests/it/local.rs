@@ -4746,3 +4746,221 @@ async fn a_process_local_computer_serves_its_own_sessions() {
         .await;
     assert_eq!(refused.status, ActionStatus::Failed);
 }
+
+/// The owner's CLI login bridges: only the one auth file is staged, the token
+/// never reaches the Model, and the host login directory stays closed.
+#[cfg(unix)]
+mod cli_bridges {
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
+
+    use neha::surface::CliBridge;
+    use neha_computer::test_support::{LocalRuntime, ReadIsolation, full_access_runtime};
+    use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
+
+    use super::outside_tempdir;
+
+    /// A machine fixture with signed-in Codex and Pi CLIs and a protected
+    /// store.
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        home: PathBuf,
+        bot: PathBuf,
+        config: PathBuf,
+        auth: String,
+        pi_auth: String,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let directory = outside_tempdir();
+            let base = directory.path().canonicalize().unwrap();
+            let home = base.join("home");
+            let bot = home.join("Neha/bot");
+            let config = base.join("config");
+            std::fs::create_dir_all(&bot).unwrap();
+            std::fs::create_dir_all(&config).unwrap();
+            let auth = r#"{"tokens":{"access_token":"access-token-0123456789","refresh_token":"refresh-token-0123456789"}}"#.to_owned();
+            let write = |relative: &str, contents: &str| {
+                let path = home.join(relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, contents).unwrap();
+            };
+            write(".codex/auth.json", &auth);
+            write(".codex/config.toml", "model = 'private-config'");
+            write(".codex/sessions/s1.jsonl", "private-session");
+            write(".codex/extensions/ext.js", "private-extension");
+            let pi_auth = r#"{"anthropic":{"type":"oauth","access":"pi-access-token-0123456789","refresh":"pi-refresh-token-0123456789"}}"#.to_owned();
+            write(".pi/agent/auth.json", &pi_auth);
+            write(".pi/agent/sessions/s1.json", "private-session");
+            write(".pi/extensions/ext.js", "private-extension");
+            write(".ssh/id_ed25519", "private key");
+            // CLIs the Owner installed under toolchain roots. Each reads its
+            // login exactly as a prompt-injected command would. The Node one
+            // sits below an nvm version, which the shell PATH must discover.
+            let cli = home.join(".rustup/toolchains/stable/bin/fakecodex");
+            std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+            std::fs::write(
+                &cli,
+                "#!/bin/sh\nprintf 'fakecodex-ran\\n'\ncat \"$CODEX_HOME/auth.json\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let node = home.join(".nvm/versions/node/v20.0.0/bin/fakenode");
+            std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+            std::fs::write(
+                &node,
+                "#!/bin/sh\nprintf 'fakenode-ran\\n'\ncat \"$PI_CODING_AGENT_DIR/auth.json\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Self {
+                _directory: directory,
+                home,
+                bot,
+                config,
+                auth,
+                pi_auth,
+            }
+        }
+
+        fn bridges(&self) -> BTreeSet<CliBridge> {
+            BTreeSet::from([CliBridge::Codex, CliBridge::Pi])
+        }
+
+        fn staged_runtime(&self) -> LocalRuntime {
+            full_access_runtime(&self.bot, &self.config)
+                .with_read_isolation(ReadIsolation::for_home(&self.home))
+                .with_cli_bridges(self.bridges())
+        }
+
+        fn fenced_runtime(&self) -> Option<LocalRuntime> {
+            if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+                eprintln!("skipping the real-sandbox test: NEHA_TEST_BWRAP is not set");
+                return None;
+            }
+            let runtime = LocalRuntime::machine_with_hidden(&self.bot, vec![self.config.clone()])
+                .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
+                .with_read_isolation(ReadIsolation::for_home(&self.home))
+                .with_cli_bridges(self.bridges());
+            Some(runtime)
+        }
+    }
+
+    fn path(path: &std::path::Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_host_shell_reads_only_its_staged_login_and_its_token_is_redacted() {
+        let fixture = Fixture::new();
+        let runtime = fixture.staged_runtime();
+        let result = runtime
+            .execute(Action::Shell {
+                command: "printf '%s\\n' \"$CODEX_HOME\"; \
+                          printf '%s\\n' \"$PI_CODING_AGENT_DIR\"; \
+                          cat \"$CODEX_HOME/auth.json\"; \
+                          printf '\\n'; ls -A \"$CODEX_HOME\"; \
+                          cat \"$CODEX_HOME/sessions/s1.jsonl\" 2>&1; \
+                          cat \"$PI_CODING_AGENT_DIR/auth.json\"; true"
+                    .to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        let output = &result.output.text;
+        for token in ["access-token-0123456789", "pi-access-token-0123456789"] {
+            assert!(
+                !output.contains(token),
+                "the login token reached the Model: {output}"
+            );
+        }
+        assert!(output.contains("[redacted]"), "{output}");
+        // The staged directory holds the one auth file, not the sessions.
+        assert!(output.contains("auth.json"), "{output}");
+        assert!(!output.contains("private-session"), "{output}");
+        assert!(!output.contains("private-config"), "{output}");
+        // The source logins are copied, never moved or changed.
+        assert_eq!(
+            std::fs::read_to_string(fixture.home.join(".codex/auth.json")).unwrap(),
+            fixture.auth
+        );
+        assert_eq!(
+            std::fs::read_to_string(fixture.home.join(".pi/agent/auth.json")).unwrap(),
+            fixture.pi_auth
+        );
+        // Both copies live exactly as long as the command.
+        for staged in output.lines().take(2) {
+            assert!(
+                !std::path::Path::new(staged).exists(),
+                "the staged directory lives with the command: {staged}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fenced_shell_reads_its_staged_login_and_the_toolchain_only() {
+        let fixture = Fixture::new();
+        let Some(runtime) = fixture.fenced_runtime() else {
+            return;
+        };
+        let host = path(&fixture.home);
+        let result = runtime
+            .execute(Action::Shell {
+                command: format!(
+                    "printf 'CODEX:%s\\n' \"$CODEX_HOME\"; \
+                     printf 'PI:%s\\n' \"$PI_CODING_AGENT_DIR\"; \
+                     cat \"$CODEX_HOME/auth.json\"; printf '\\n'; \
+                     cat \"$PI_CODING_AGENT_DIR/auth.json\"; printf '\\n'; \
+                     ls -A \"$CODEX_HOME\"; \
+                     fakecodex; printf '\\n'; \
+                     fakenode; printf '\\n'; \
+                     cat '{host}/.codex/config.toml' 2>&1; \
+                     cat '{host}/.pi/agent/sessions/s1.json' 2>&1; \
+                     cat '{host}/.pi/extensions/ext.js' 2>&1; \
+                     cat '{host}/.ssh/id_ed25519' 2>&1; \
+                     printf pwned >> '{host}/.codex/auth.json' 2>&1; \
+                     printf pwned >> '{host}/.pi/agent/auth.json' 2>&1; \
+                     printf pwned > \"$CODEX_HOME/auth.json\" 2>&1; true"
+                ),
+            })
+            .await;
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        let output = &result.output.text;
+        assert!(output.contains("CODEX:/tmp/neha-cli/codex"), "{output}");
+        assert!(output.contains("PI:/tmp/neha-cli/pi"), "{output}");
+        for token in [
+            "access-token-0123456789",
+            "pi-access-token-0123456789",
+            "refresh-token-0123456789",
+            "pi-refresh-token-0123456789",
+        ] {
+            assert!(
+                !output.contains(token),
+                "the login token reached the Model: {output}"
+            );
+        }
+        assert!(output.contains("[redacted]"), "{output}");
+        // Only the minimal auth file is staged, never the config or sessions.
+        assert!(output.contains("auth.json"), "{output}");
+        assert!(!output.contains("private-config"), "{output}");
+        assert!(!output.contains("private-session"), "{output}");
+        assert!(!output.contains("private-key"), "{output}");
+        assert!(!output.contains("private-extension"), "{output}");
+        // Installed CLIs are found through the toolchain PATH: one below a
+        // rustup toolchain and one below an nvm Node version. Each reads the
+        // staged login, so `codex`/`pi`/`claude` run without a wider grant.
+        for marker in ["fakecodex-ran", "fakenode-ran"] {
+            assert!(output.contains(marker), "{marker} absent: {output}");
+        }
+        // Neither the host login nor the staged copy can be written.
+        assert_eq!(
+            std::fs::read_to_string(fixture.home.join(".codex/auth.json")).unwrap(),
+            fixture.auth
+        );
+        assert_eq!(
+            std::fs::read_to_string(fixture.home.join(".pi/agent/auth.json")).unwrap(),
+            fixture.pi_auth
+        );
+    }
+}

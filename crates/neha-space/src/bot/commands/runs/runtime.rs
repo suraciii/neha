@@ -1907,6 +1907,7 @@ impl RedactingRuntime<'_> {
             read_roots: access.read_grants,
             current_grants: None,
             current_read_grants: None,
+            cli_bridges: Default::default(),
         })
         .with_env(self.system_env.clone())
         .write_bytes(path, bytes)

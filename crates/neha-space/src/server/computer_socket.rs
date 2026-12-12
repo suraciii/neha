@@ -334,6 +334,20 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
             .map(|bot| bot.read_grants.clone())
             .unwrap_or_default(),
     );
+    // A bridge is an owner decision, not a snapshot: a bridge the owner
+    // removed while the Run works must stop being staged on the next frame.
+    // The config lives on the Computer's own access entry, and a Computer the
+    // Bot neither lives on nor holds a grant for gets none.
+    access.cli_bridges = if binding.is_some() || state.has_computer_grant(computer, bot) {
+        state
+            .bots
+            .get(&bot)
+            .and_then(|bot| bot.computer_access.get(&computer))
+            .map(|access| access.cli_bridges.clone())
+            .unwrap_or_default()
+    } else {
+        std::collections::BTreeSet::new()
+    };
     true
 }
 
@@ -365,6 +379,38 @@ fn strip_unsupported_secret_files(frame: &mut HostFrame, version: u32) {
         channel_version = version,
         files = count,
         "a Computer on channel version {version} cannot receive secret files, so this action runs without {count} file credential(s); update the Computer to version {SECRET_FILES_VERSION}"
+    );
+}
+
+/// Removes CLI login bridges an adjacent-version Computer cannot receive.
+///
+/// A version 14 Computer ignores the unknown field, so the shell would run
+/// without the login its Owner enabled. Stripping the field keeps the frame
+/// valid and the log says the bridge was dropped; no credential or path ever
+/// reaches a log.
+fn strip_unsupported_cli_bridges(frame: &mut HostFrame, version: u32) {
+    if version >= neha_computer::channel::CLI_BRIDGES_VERSION {
+        return;
+    }
+    let (id, access) = match frame {
+        HostFrame::Action { id, access, .. } | HostFrame::ProcessStart { id, access, .. } => {
+            (*id, access)
+        }
+        _ => return,
+    };
+    if access.cli_bridges.is_empty() {
+        return;
+    }
+    let count = access.cli_bridges.len();
+    access.cli_bridges.clear();
+    tracing::warn!(
+        target: "neha::computer",
+        event = "computer.cli_bridges_unsupported",
+        request_id = id,
+        channel_version = version,
+        bridges = count,
+        "a Computer on channel version {version} cannot receive CLI login bridges, so this action runs without {count} bridge(s); update the Computer to version {}",
+        neha_computer::channel::CLI_BRIDGES_VERSION
     );
 }
 
@@ -411,6 +457,7 @@ pub(super) fn allows_unsandboxed(value: Option<&str>) -> bool {
 /// unsandboxed machine (an opted-in Windows daemon) had none of it. The
 /// explicit fields win when a newer daemon sends them.
 pub(super) fn hello_access(
+    version: u32,
     sandbox: bool,
     supports_grants: Option<bool>,
     supports_full_access: Option<bool>,
@@ -420,6 +467,10 @@ pub(super) fn hello_access(
     AccessCapabilities {
         grants: supports_grants.unwrap_or(sandbox),
         full_access: supports_full_access.unwrap_or(sandbox),
+        // The bridge arrived with channel version 15; a daemon that greets as
+        // an older version ignores the field, so the Space offers no control
+        // it would silently drop.
+        cli_bridges: version >= neha_computer::channel::CLI_BRIDGES_VERSION,
         supports_cwd: supports_cwd.unwrap_or_else(|| supports_grants.unwrap_or(sandbox)),
         path_style: path_style.unwrap_or_default(),
         sandboxed: sandbox,
@@ -508,6 +559,7 @@ async fn handle_computer_socket(
                             named,
                             sandbox,
                             hello_access(
+                                version,
                                 sandbox,
                                 supports_grants,
                                 supports_full_access,
@@ -817,6 +869,9 @@ async fn handle_computer_socket(
                         // field and run without the credential, so drop it and
                         // say so instead of pretending it arrived.
                         strip_unsupported_secret_files(&mut frame, version);
+                        // The same rule for a bridge: the older daemon would
+                        // ignore it and run the CLI without its login.
+                        strip_unsupported_cli_bridges(&mut frame, version);
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;
@@ -1409,8 +1464,11 @@ mod tests {
 
 #[cfg(test)]
 mod version_tests {
-    use super::{SECRET_FILES_VERSION, cancel_reaches, strip_unsupported_secret_files};
-    use neha_computer::channel::{CANCEL_VERSION, HostFrame, WireAction};
+    use super::{
+        SECRET_FILES_VERSION, cancel_reaches, strip_unsupported_cli_bridges,
+        strip_unsupported_secret_files,
+    };
+    use neha_computer::channel::{CANCEL_VERSION, CLI_BRIDGES_VERSION, HostFrame, WireAction};
 
     fn action(secret_files: Vec<(String, String)>) -> HostFrame {
         HostFrame::Action {
@@ -1477,5 +1535,45 @@ mod version_tests {
             panic!("the frame stayed an action");
         };
         assert_eq!(secret_files, &files);
+    }
+
+    #[test]
+    fn a_version_fourteen_computer_gets_no_cli_bridges() {
+        let mut frame = action(Vec::new());
+        {
+            let HostFrame::Action { access, .. } = &mut frame else {
+                panic!("the frame stayed an action");
+            };
+            access.cli_bridges =
+                std::collections::BTreeSet::from([neha::surface::CliBridge::Codex]);
+        }
+        strip_unsupported_cli_bridges(&mut frame, CLI_BRIDGES_VERSION - 1);
+        let HostFrame::Action { access, .. } = &frame else {
+            panic!("the frame stayed an action");
+        };
+        assert!(
+            access.cli_bridges.is_empty(),
+            "a version 14 Computer receives no bridge it would ignore"
+        );
+    }
+
+    #[test]
+    fn a_current_computer_keeps_its_cli_bridges() {
+        let mut frame = action(Vec::new());
+        let bridges = std::collections::BTreeSet::from([
+            neha::surface::CliBridge::Codex,
+            neha::surface::CliBridge::Pi,
+        ]);
+        {
+            let HostFrame::Action { access, .. } = &mut frame else {
+                panic!("the frame stayed an action");
+            };
+            access.cli_bridges = bridges.clone();
+        }
+        strip_unsupported_cli_bridges(&mut frame, CLI_BRIDGES_VERSION);
+        let HostFrame::Action { access, .. } = &frame else {
+            panic!("the frame stayed an action");
+        };
+        assert_eq!(access.cli_bridges, bridges);
     }
 }

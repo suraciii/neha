@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex",
+  "version": "1.0.0",
+  "description": "Build and verify a small app end to end by driving the installed OpenAI Codex CLI in an isolated worktree.",
+  "author": { "name": "Neha" },
+  "homepage": "https://github.com/openai/codex",
+  "keywords": ["codex", "coding-agent", "worktree", "build", "verify"],
+  "extensions": {
+    "ai.neha": {
+      "engines": { "neha": ">=2026.12.0" }
+    }
+  }
+}

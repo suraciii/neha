@@ -317,6 +317,8 @@ struct Session {
     run: String,
     command: String,
     pty: bool,
+    /// The bridged credentials this session's output must not carry.
+    redactor: super::cli_bridge::Redactor,
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]
     pid: u32,
@@ -466,9 +468,21 @@ impl Session {
     fn reply(&self, cursors: Cursors) -> Result<ProcessReply, String> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let mut budget = MAX_READ_BYTES;
-        let stdout = chunk(&state.stdout, cursors.stdout, budget, state.stdout_closed)?;
+        let stdout = chunk(
+            &state.stdout,
+            cursors.stdout,
+            budget,
+            state.stdout_closed,
+            &self.redactor,
+        )?;
         budget = budget.saturating_sub(stdout.text.len());
-        let stderr = chunk(&state.stderr, cursors.stderr, budget, state.stderr_closed)?;
+        let stderr = chunk(
+            &state.stderr,
+            cursors.stderr,
+            budget,
+            state.stderr_closed,
+            &self.redactor,
+        )?;
         Ok(ProcessReply {
             session: self.id.clone(),
             stdout,
@@ -1638,6 +1652,7 @@ impl ProcessManager {
             run: request.run.to_owned(),
             command: request.command.to_owned(),
             pty,
+            redactor: spawned.redactor,
             #[cfg(unix)]
             pid: spawned.pid,
             #[cfg(target_os = "linux")]
@@ -2355,10 +2370,31 @@ fn interrupt_note(windows: bool, pty: bool) -> Option<String> {
 /// of being replaced in the middle of the stream. A page the decoder leaves
 /// early, at an invalid byte, is not the end either: the bytes it left wait
 /// for the next page even though this one took in every remaining byte.
-fn chunk(ring: &Ring, cursor: u64, budget: usize, closed: bool) -> Result<Chunk, String> {
+fn chunk(
+    ring: &Ring,
+    cursor: u64,
+    budget: usize,
+    closed: bool,
+    redactor: &super::cli_bridge::Redactor,
+) -> Result<Chunk, String> {
     let (start, bytes, lost) = ring.read(cursor, budget)?;
     let reaches_last = start + bytes.len() as u64 == ring.total;
-    let (text, consumed) = decode(&bytes, closed && reaches_last);
+    let at_stream_end = closed && reaches_last;
+    let (decoded, consumed) = decode(&bytes, at_stream_end);
+    let decoded_len = decoded.len();
+    // A bridged credential never leaves this Computer. The scrubbed prefix
+    // covers fewer raw bytes when a token could still be completed by the
+    // next read, so the cursor stops where the answer stopped.
+    let (text, covered) = redactor.scrub_prefix(&decoded, at_stream_end);
+    // A replacement character costs three text bytes for one or more raw
+    // bytes, so a withheld prefix's text length is not its raw length. The
+    // whole decoded page is the ordinary case; only a withheld tail needs the
+    // raw position behind the answered text.
+    let consumed = if covered == decoded_len {
+        consumed
+    } else {
+        raw_prefix_len(&bytes, covered)
+    };
     let next_cursor = if bytes.is_empty() && lost > 0 {
         start
     } else {
@@ -2398,6 +2434,43 @@ fn decode(bytes: &[u8], at_end: bool) -> (String, usize) {
                 // unless the stream is over and it will never finish.
                 None if at_end => (String::from_utf8_lossy(bytes).into_owned(), bytes.len()),
                 None => (String::from_utf8_lossy(&bytes[..valid]).into_owned(), valid),
+            }
+        }
+    }
+}
+
+/// Returns the raw byte count behind the first `text_len` bytes of a decode.
+///
+/// [`decode`] answers one page at a time: a valid prefix, then at most one
+/// replacement character for an invalid sequence, and then it stops. The
+/// mapping is one-to-one except for that replacement, which costs three text
+/// bytes for one or more raw bytes. A redaction that withholds a tail answers
+/// fewer text bytes than the page holds, so the cursor needs this position.
+fn raw_prefix_len(bytes: &[u8], text_len: usize) -> usize {
+    if bytes.is_empty() || text_len == 0 {
+        return 0;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(_) => text_len.min(bytes.len()),
+        Err(error) => {
+            let valid = error.valid_up_to();
+            if text_len <= valid {
+                return text_len;
+            }
+            match error.error_len() {
+                Some(length) => {
+                    let end = (valid + length).min(bytes.len());
+                    let replacement_end = valid + '\u{fffd}'.len_utf8();
+                    // A caller only stops on a character boundary, so a length
+                    // inside the replacement cannot happen; answer the bytes
+                    // before it rather than past it.
+                    if text_len < replacement_end {
+                        valid
+                    } else {
+                        end
+                    }
+                }
+                None => valid,
             }
         }
     }
@@ -3044,6 +3117,70 @@ mod tests {
             !std::path::Path::new(&path).exists(),
             "the exit removes the private file: {path:?}"
         );
+    }
+
+    /// A bridged credential never reaches the Model through a session read.
+    ///
+    /// The shell reads the staged login file, which is exactly what a Bot
+    /// would do after a prompt injection; the answer must carry the marker,
+    /// not the token. The staged copy goes with the session.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_bridged_credential_is_redacted_from_a_session_read() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"access-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "cat \"$CODEX_HOME/auth.json\"; sleep 1",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        assert!(
+            !reply.stdout.text.contains("access-token-0123456789"),
+            "the token reached the Model: {:?}",
+            reply.stdout.text
+        );
+        assert!(
+            reply
+                .stdout
+                .text
+                .contains(super::super::cli_bridge::REDACTED),
+            "the answer names the redaction: {:?}",
+            reply.stdout.text
+        );
+        let _ = manager
+            .stop(owner, &reply.session, Cursors::default())
+            .await;
     }
 
     /// An interrupt sent after the leader was reaped must not signal a reused
@@ -4008,5 +4145,23 @@ mod tests {
         }
         assert!(exited, "the interrupt ends the session");
         let _ = manager.stop(owner, &reply.session, cursors).await;
+    }
+
+    #[test]
+    fn a_replacement_character_maps_to_the_raw_bytes_it_consumed() {
+        // `x`, one invalid byte, then `y`: the page decodes to `x`, one
+        // replacement character, and the read cursor stops after two bytes.
+        let bytes = b"x\xffy";
+        let (decoded, consumed) = super::decode(bytes, true);
+        assert_eq!(decoded, "x\u{fffd}");
+        assert_eq!(consumed, 2);
+        assert_eq!(super::raw_prefix_len(bytes, 0), 0);
+        assert_eq!(super::raw_prefix_len(bytes, 1), 1);
+        // A caller that answers the replacement character covers both bytes.
+        assert_eq!(super::raw_prefix_len(bytes, decoded.len()), 2);
+        // An incomplete sequence at a non-final read answers nothing.
+        let incomplete = b"\xe4\xb8";
+        assert_eq!(super::decode(incomplete, false).0, "");
+        assert_eq!(super::raw_prefix_len(incomplete, 0), 0);
     }
 }
