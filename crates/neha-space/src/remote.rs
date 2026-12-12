@@ -488,14 +488,6 @@ impl RemoteRuntime {
         }
     }
 
-    /// Binds the Computer now, without sending an action.
-    ///
-    /// A Vault-bearing action calls this before it records `neha.vault.used`
-    /// so the audit only names a use that can actually reach the Computer.
-    pub(crate) async fn ensure_connected(&self) -> Result<(), String> {
-        self.ensure_link().await.map(|_| ())
-    }
-
     /// Returns the live channel, binding it once when this runtime is lazy.
     async fn ensure_link(&self) -> Result<Arc<ComputerLink>, String> {
         let (link, _) = self
@@ -519,6 +511,16 @@ impl RemoteRuntime {
     #[must_use]
     pub fn channel_version(&self) -> Option<u32> {
         self.link.get().map(|(link, _)| link.channel_version())
+    }
+
+    /// Binds the live channel when this runtime is lazy and returns the channel
+    /// version it negotiated.
+    ///
+    /// An action that delivers Vault credentials binds before auditing use so
+    /// an offline Computer or a channel that predates file credentials refuses
+    /// without recording a `neha.vault.used` event that never reached it.
+    pub async fn bind_channel_version(&self) -> Result<u32, String> {
+        self.ensure_link().await.map(|link| link.channel_version())
     }
 
     /// Sets the directory this run's actions work in.

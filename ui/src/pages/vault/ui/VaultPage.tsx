@@ -263,7 +263,7 @@ export default function VaultPage(props: VaultPageProps) {
           {/* The roster is the phone's home surface, so the workspace carries
               its own Back there; the wide roster keeps the way out. */}
           <button
-            class="btn vault__back"
+            class="icon-btn page__back vault__back"
             type="button"
             title={t("common.back")}
             aria-label={t("common.back")}
