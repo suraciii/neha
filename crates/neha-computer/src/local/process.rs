@@ -474,7 +474,7 @@ pub(super) enum Identity<T> {
 impl<T> Identity<T> {
     /// Returns the same answer with the identity mapped.
     #[cfg(target_os = "macos")]
-    fn map<U>(self, change: impl FnOnce(T) -> U) -> Identity<U> {
+    pub(super) fn map<U>(self, change: impl FnOnce(T) -> U) -> Identity<U> {
         match self {
             Self::Live(value) => Identity::Live(change(value)),
             Self::Gone => Identity::Gone,

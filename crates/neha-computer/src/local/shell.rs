@@ -1577,8 +1577,11 @@ impl SessionWait {
         if let Some(pid) = child.id() {
             super::process::kill_tree(Some(pid));
             let _ = child.start_kill();
-            let _ = child.wait().await;
+            // The leader is unreaped here, so its process id is reserved and
+            // the group it names cannot be another process's: sweep before the
+            // wait frees the id.
             super::process::kill_group(Some(pid));
+            let _ = child.wait().await;
         }
     }
 }
