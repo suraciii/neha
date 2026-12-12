@@ -15,18 +15,22 @@ import { t } from "@/shared/i18n";
 function notificationScopeKey(scope: NotificationScope): string {
   if (scope.kind === "bot") return `bot:${scope.bot}`;
   if (scope.kind === "group") return `group:${scope.group}`;
+  if (scope.kind === "board") return `board:${scope.board}`;
   return "space";
 }
 
 function readScope(value: unknown): NotificationScope | null {
   if (typeof value !== "object" || value === null) return null;
-  const scope = value as { kind?: unknown; bot?: unknown; group?: unknown };
+  const scope = value as { kind?: unknown; bot?: unknown; group?: unknown; board?: unknown };
   if (scope.kind === "space") return { kind: "space" };
   if (scope.kind === "bot" && typeof scope.bot === "string") {
     return { kind: "bot", bot: scope.bot };
   }
   if (scope.kind === "group" && typeof scope.group === "string") {
     return { kind: "group", group: scope.group };
+  }
+  if (scope.kind === "board" && typeof scope.board === "string") {
+    return { kind: "board", board: scope.board };
   }
   return null;
 }

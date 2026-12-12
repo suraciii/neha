@@ -2010,7 +2010,7 @@ describe("ChatView Group Canvas", () => {
 
     expect(tab.getAttribute("aria-selected")).toBe("true");
     expect(element(screen.container, "section.chat").classList.contains("chat--canvas")).toBe(true);
-    // The composer is Board's behaviour too: the Canvas owns its surface.
+    // A narrow Canvas owns the whole surface, so the composer gives way.
     expect(screen.container.querySelector("form.composer")).toBeNull();
     await canvasBody(screen, "Plan");
     expect(show).toHaveBeenCalledWith({ group: "g1" });
@@ -2085,22 +2085,6 @@ describe("ChatView Group Canvas", () => {
     // composer: a wide reader can watch the Canvas and still post.
     expect(element(screen.container, "#group-stream-panel")).toBeTruthy();
     expect(screen.container.querySelector("form.composer")).toBeTruthy();
-  });
-
-  it("hides the composer when the Canvas opens beside the Board on a wide viewport", () => {
-    wideViewport();
-    localStorage.setItem("neha.group_view.g1", "board");
-    const group = { ...canvasGroup(canvasOf(1, "wide notes")), board_id: "b1" };
-    const screen = view({
-      group,
-      commands: canvasCommands(
-        () => ({}),
-        () => group,
-      ),
-    });
-    openCanvas(screen);
-    expect(element(screen.container, "#group-board-panel")).toBeTruthy();
-    expect(screen.container.querySelector("form.composer")).toBeNull();
   });
 
   it("shows a reader the Canvas without an Edit control", async () => {

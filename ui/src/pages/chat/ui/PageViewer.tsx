@@ -160,9 +160,12 @@ export default function PageViewer(props: PageViewerProps) {
     const current = view();
     return current !== null && current.owner === props.account.id;
   };
-  const shared = () => {
+  const accessLabel = () => {
     const current = view();
-    return current !== null && current.access.kind !== "owner_only";
+    if (current === null || current.access.kind === "owner_only") {
+      return t("page.access.owner_only");
+    }
+    return t(current.access.kind === "board" ? "page.access.board" : "page.access.shared");
   };
   // The people the owner may name: every User of the Space but the owner.
   const people = () => {
@@ -247,6 +250,9 @@ export default function PageViewer(props: PageViewerProps) {
     // A Group Page starts with Group access, which no choice here names: Save
     // keeps it rather than silently narrowing the Page to its owner.
     if (kind === "group") return { kind: "group" };
+    // A Board Page follows the Board's Grants, which this client cannot show:
+    // an unchanged Save keeps that sharing instead of narrowing it.
+    if (kind === "board") return { kind: "board" };
     return { kind: "owner_only" };
   }
 
@@ -360,7 +366,7 @@ export default function PageViewer(props: PageViewerProps) {
                     <span class="page-viewer__dot" aria-hidden="true">
                       ·
                     </span>
-                    <span>{t(shared() ? "page.access.shared" : "page.access.owner_only")}</span>
+                    <span>{accessLabel()}</span>
                   </>
                 )}
               </Show>
@@ -441,13 +447,20 @@ export default function PageViewer(props: PageViewerProps) {
               },
               confirm: {
                 label: savingShare() ? t("common.working") : t("common.save"),
-                disabled: savingShare() || !shareValid(),
+                disabled: savingShare() || !shareValid() || shareKind() === "board",
                 onClick: () => void saveSharing(),
               },
             }}
           >
             <div class="page-share__body">
               <div class="page-share__choices">
+                <Show when={shareKind() === "board"}>
+                  <label class="radio page-share__choice">
+                    <input type="radio" name="page_access" value="board" checked disabled />
+                    <span class="page-share__label">{t("page.share.board")}</span>
+                    <span class="page-share__hint">{t("page.share.board.hint")}</span>
+                  </label>
+                </Show>
                 <label class="radio page-share__choice">
                   <input
                     type="radio"

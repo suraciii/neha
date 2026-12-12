@@ -25,7 +25,6 @@ import type {
   RunProgress,
   RunWait,
   SendOutcome,
-  TaskView,
   ThinkingLevel,
   User,
   VaultEntry,
@@ -64,7 +63,7 @@ export interface ChatViewProps {
   // Moves when the record reports a Page change. Every Page Card, and the Page
   // viewer while it is open, reads its Page again when it moves.
   pageEvents: number;
-  // Moves when a Task, Board, or Group Board attachment changes.
+  // Moves when a Task or Board changes.
   taskEvents?: number;
   threadRequest?: { group: string; thread: string; request: number } | null;
   bot: Bot | null;
@@ -200,7 +199,6 @@ export interface ChatViewProps {
   // Opens the Plugins page where an app Card's server signs in. An app that
   // needs a sign-in offers the control only when the Chat was given one.
   onOpenPlugins?: () => void;
-  onOpenBoards?: () => void;
   // Opens Settings → Models. A Run that failed on a Model or Provider offers
   // this shortcut beside its reason.
   onOpenModelsSettings?: () => void;
@@ -212,7 +210,6 @@ export interface ChatViewProps {
   onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
   onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
   onTestProvider?: ProviderConnectFormProps["onTestProvider"];
-  onOpenTask?: (task: TaskView) => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;

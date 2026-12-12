@@ -14,7 +14,6 @@ export {
 } from "./modelMetadata";
 export {
   assignableBots,
-  boardMatchesTags,
   TASK_STATES,
   taskResultId,
   taskTags,

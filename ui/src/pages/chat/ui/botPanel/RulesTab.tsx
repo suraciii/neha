@@ -64,8 +64,9 @@ const TOOLS = ["shell", "read_file", "write_file", "list_files"];
 const KINDS: MemoryKind[] = ["rule", "note"];
 
 // The scopes a memory entry applies in, in the order the panel groups them: the
-// owner's Chats, one User's Chat, and the Group where it was learned.
-const SCOPES: MemoryScope[] = ["owner", "user", "group"];
+// owner's Chats, one User's Chat, the Group where it was learned, and the Board
+// a Task ran in.
+const SCOPES: MemoryScope[] = ["owner", "user", "group", "board"];
 
 export default function RulesTab(props: RulesTabProps) {
   // The entry being added: its kind, and the text on its way to the Space. The

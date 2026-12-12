@@ -1,8 +1,7 @@
 //! The Group slice of the fake Space: list/show, grants, Bot subscriptions,
-//! grant revocation, Board attachment and thread summaries.
+//! grant revocation, and thread summaries.
 
 import type {
-  BoardView,
   CommandResultMap,
   EventKind,
   Group,
@@ -21,7 +20,6 @@ export interface GroupState {
   }[];
   groupGrantRevokes: { group: string; principal: GroupPrincipal }[];
   groupThreads: ThreadSummary[];
-  groupBoardSets: { group: string; board?: string | null }[];
 }
 
 export function resetGroups(state: GroupState): void {
@@ -30,7 +28,6 @@ export function resetGroups(state: GroupState): void {
   state.groupSubscriptions = [];
   state.groupGrantRevokes = [];
   state.groupThreads = [];
-  state.groupBoardSets = [];
 }
 
 type GroupCommandName =
@@ -39,11 +36,10 @@ type GroupCommandName =
   | "group_grant_set"
   | "group_bot_subscribe"
   | "group_grant_revoke"
-  | "group_board_set"
   | "group_threads_list";
 
 export function groupCommand(
-  state: GroupState & { boards: BoardView[] },
+  state: GroupState,
   account: { id: string },
   emit: (kind: EventKind, data: Record<string, unknown>) => void,
   refuse: (code: string, message: string) => Error,
@@ -146,28 +142,6 @@ export function groupCommand(
         principal: asked.principal,
         user: account.id,
       } satisfies CommandResultMap["group_grant_revoke"];
-    }
-    case "group_board_set": {
-      const asked = args as { group: string; board?: string | null };
-      const group = state.groups.find((known) => known.id === asked.group);
-      if (!group) throw refuse("not_found", "no such Group");
-      if (groupRole(group) !== "manage") {
-        throw refuse("forbidden", "only a Group manager attaches a Board");
-      }
-      if (asked.board && !state.boards.some((board) => board.board === asked.board)) {
-        throw refuse("not_found", "no such Board");
-      }
-      state.groupBoardSets.push(asked);
-      if (asked.board) group.board_id = asked.board;
-      else delete group.board_id;
-      emit("neha.group.board_set", {
-        group: group.id,
-        ...(asked.board ? { board: asked.board } : {}),
-      });
-      return {
-        group: group.id,
-        board: asked.board ?? null,
-      } satisfies CommandResultMap["group_board_set"];
     }
     case "group_threads_list": {
       const asked = args as { group: string };

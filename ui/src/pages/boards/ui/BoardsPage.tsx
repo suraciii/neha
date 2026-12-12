@@ -10,7 +10,7 @@ import type {
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { canManageGroup, taskTags } from "@/shared/lib/domain";
+import { taskTags } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -75,8 +75,11 @@ function BoardFormSheet(props: {
           })
         : await props.commands.command("board_create", {
             name: name().trim(),
+            users: [],
+            bots: claimants(),
             claimants: claimants(),
             tags: taskTags(tags()),
+            public: false,
           });
       props.onSaved({ board: result.board });
     } catch (reason) {
@@ -157,9 +160,8 @@ function BoardFormSheet(props: {
   );
 }
 
-// The roster's Boards and All Tasks surfaces. Boards owns management and the
-// attached Group's one-Board rule; All Tasks reads every Task the Space says
-// this User can read. Both open the same Group ThreadView.
+// The roster's Boards and All Tasks surfaces. Boards owns Board management;
+// All Tasks reads every Task the Space says this User can read.
 export default function BoardsPage(props: BoardsPageProps) {
   const [boards, setBoards] = createSignal<BoardView[]>([]);
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
@@ -171,7 +173,6 @@ export default function BoardsPage(props: BoardsPageProps) {
   const [actionBusy, setActionBusy] = createSignal(false);
   const [form, setForm] = createSignal<{ board?: BoardView } | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal<string | null>(null);
-  const [attachGroup, setAttachGroup] = createSignal("");
   const [editFocus, setEditFocus] = createSignal<string | null>(null);
   let boardGeneration = 0;
   let taskGeneration = 0;
@@ -185,16 +186,6 @@ export default function BoardsPage(props: BoardsPageProps) {
   );
   const currentBoard = createMemo(
     () => boards().find((board) => board.board === selectedBoard()) ?? null,
-  );
-  const attachedGroups = createMemo(() =>
-    props.groups().filter((group) => group.board_id === selectedBoard()),
-  );
-  const attachableGroups = createMemo(() =>
-    props
-      .groups()
-      .filter(
-        (group) => canManageGroup(group, props.account()) && group.board_id !== selectedBoard(),
-      ),
   );
   const botName = (id: string) => props.bots().find((bot) => bot.id === id)?.name ?? id;
 
@@ -241,7 +232,7 @@ export default function BoardsPage(props: BoardsPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const answer = await props.commands.command("board_list");
+      const answer = await props.commands.command("board_list", { archived: false });
       if (current !== boardGeneration) return false;
       const rows = Array.isArray(answer) ? answer : [];
       setBoards(rows);
@@ -270,7 +261,6 @@ export default function BoardsPage(props: BoardsPageProps) {
     ([section]) => {
       setActionError(null);
       setConfirmDelete(null);
-      setAttachGroup("");
       if (section === "all-tasks") void loadTasks({});
       else if (section === "boards") void loadBoards();
     },
@@ -304,20 +294,6 @@ export default function BoardsPage(props: BoardsPageProps) {
       setEditFocus(null);
     },
   );
-
-  async function attach(group: string, board: string | null) {
-    if (actionBusy()) return;
-    setActionBusy(true);
-    setActionError(null);
-    try {
-      await props.commands.command("group_board_set", { group, board });
-      setAttachGroup("");
-    } catch (reason) {
-      setActionError(messageFor(reason));
-    } finally {
-      setActionBusy(false);
-    }
-  }
 
   async function removeBoard(board: string) {
     if (actionBusy()) return;
@@ -448,7 +424,6 @@ export default function BoardsPage(props: BoardsPageProps) {
                       aria-label={t("boards.choose")}
                       value={selectedBoard() ?? ""}
                       onChange={(event) => {
-                        setAttachGroup("");
                         setSelectedBoard(event.currentTarget.value);
                       }}
                     >
@@ -466,7 +441,6 @@ export default function BoardsPage(props: BoardsPageProps) {
                         type="button"
                         aria-pressed={selectedBoard() === board.board ? "true" : "false"}
                         onClick={() => {
-                          setAttachGroup("");
                           setSelectedBoard(board.board);
                         }}
                       >
@@ -526,56 +500,6 @@ export default function BoardsPage(props: BoardsPageProps) {
                           </p>
                         )}
                       </Show>
-                      <section class="boards-page__groups">
-                        <h3>{t("boards.attached")}</h3>
-                        <Show when={attachedGroups().length === 0}>
-                          <p class="field__hint">{t("task.group.noBoard.text")}</p>
-                        </Show>
-                        <For each={attachedGroups()}>
-                          {(group) => (
-                            <div class="boards-page__group-row">
-                              <span>{group.name}</span>
-                              <Show when={canManageGroup(group, props.account())}>
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
-                                  disabled={actionBusy()}
-                                  onClick={() => void attach(group.id, null)}
-                                >
-                                  {t("boards.detach")}
-                                </button>
-                              </Show>
-                            </div>
-                          )}
-                        </For>
-                        <Show when={attachableGroups().length > 0}>
-                          <div class="boards-page__attach">
-                            <span>{t("boards.attach")}</span>
-                            <label class="field">
-                              <span class="field__label">{t("boards.attach.group")}</span>
-                              <select
-                                class="input"
-                                value={attachGroup()}
-                                disabled={actionBusy()}
-                                onChange={(event) => setAttachGroup(event.currentTarget.value)}
-                              >
-                                <option value="">{t("boards.attach.choose")}</option>
-                                <For each={attachableGroups()}>
-                                  {(group) => <option value={group.id}>{group.name}</option>}
-                                </For>
-                              </select>
-                            </label>
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
-                              disabled={actionBusy() || attachGroup() === ""}
-                              onClick={() => void attach(attachGroup(), board().board)}
-                            >
-                              {t("boards.attach.action")}
-                            </button>
-                          </div>
-                        </Show>
-                      </section>
                       <section class="boards-page__tasks">
                         <h3>{t("boards.tasks")}</h3>
                         <Show

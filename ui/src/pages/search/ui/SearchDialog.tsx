@@ -43,6 +43,7 @@ const KIND_LABELS: Record<SearchKind, MessageKey> = {
   file: "search.kind.file",
   bot: "search.kind.bot",
   group: "search.kind.group",
+  board: "search.kind.board",
   canvas: "search.kind.canvas",
 };
 
@@ -240,6 +241,7 @@ export default function SearchDialog(props: SearchDialogProps) {
     // stays the neutral dot rather than borrowing another kind's icon.
     if (kind === "file") return "file";
     if (kind === "group") return "users";
+    if (kind === "board") return "columns";
     if (kind === "canvas") return "book";
     if (kind === "message" || kind === "bot") return "message";
     return "dot";

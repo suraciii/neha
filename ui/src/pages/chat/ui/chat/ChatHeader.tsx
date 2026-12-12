@@ -411,7 +411,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
       );
     },
   );
-  const groupViews: readonly GroupView[] = ["stream", "threads", "board", "canvas"];
+  const groupViews: readonly GroupView[] = ["stream", "threads", "canvas"];
   let groupTabList: HTMLDivElement | undefined;
   function onGroupTabKey(event: KeyboardEvent, index: number) {
     let next = -1;
@@ -602,19 +602,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             {t("group.view.threads")}
           </button>
           <button
-            id={tabId("board")}
-            class="segmented__item chat__group-view-button"
-            type="button"
-            role="tab"
-            tabindex={props.groupView === "board" ? 0 : -1}
-            aria-selected={props.groupView === "board" ? "true" : "false"}
-            aria-controls={panelIdFor("board")}
-            onKeyDown={(event) => onGroupTabKey(event, 2)}
-            onClick={() => props.onGroupView("board")}
-          >
-            {t("group.view.board")}
-          </button>
-          <button
             id={tabId("canvas")}
             class="segmented__item chat__group-view-button"
             type="button"
@@ -622,7 +609,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             tabindex={props.groupView === "canvas" ? 0 : -1}
             aria-selected={props.groupView === "canvas" ? "true" : "false"}
             aria-controls={panelIdFor("canvas")}
-            onKeyDown={(event) => onGroupTabKey(event, 3)}
+            onKeyDown={(event) => onGroupTabKey(event, 2)}
             onClick={() => props.onGroupView("canvas")}
           >
             {t("group.view.canvas")}

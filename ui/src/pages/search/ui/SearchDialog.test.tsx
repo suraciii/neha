@@ -48,6 +48,19 @@ it("removes previous matches on edit and restores the empty hint immediately on 
   expect(onSearch).toHaveBeenCalledTimes(1);
 });
 
+it("labels a Board match as unsupported instead of a Group", async () => {
+  const { view, type, onSearch } = openSearch();
+  onSearch.mockResolvedValueOnce({
+    groups: [{ kind: "board", more: false, results: [{ id: "b1", title: "Launch board" }] }],
+  });
+  type("launch");
+  await vi.runAllTimersAsync();
+
+  const results = view.container.querySelector(".search__body") as HTMLElement;
+  expect(results.textContent).toContain("Boards (unsupported)");
+  expect(results.textContent).not.toContain("Groups");
+});
+
 it.each(["match", "error"])("ignores a late %s during debounce", async (outcome) => {
   const { type, onSearch } = openSearch();
   let finish!: () => void;

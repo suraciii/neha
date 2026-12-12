@@ -35,6 +35,7 @@ describe("notification mute restoration", () => {
       mutes: [
         { scope: { kind: "bot", bot: "b1" }, muted: true },
         { scope: { kind: "group", group: "g1" }, muted: true },
+        { scope: { kind: "board", board: "bd1" }, muted: true },
         { scope: { kind: "space" }, muted: false },
       ],
     }));
@@ -43,6 +44,7 @@ describe("notification mute restoration", () => {
 
     expect(mutes.muted({ kind: "bot", bot: "b1" })).toBe(true);
     expect(mutes.muted({ kind: "group", group: "g1" })).toBe(true);
+    expect(mutes.muted({ kind: "board", board: "bd1" })).toBe(true);
     expect(mutes.muted({ kind: "space" })).toBe(false);
   });
 
