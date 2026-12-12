@@ -26,6 +26,9 @@ export type {
   GrokbotArtOptions,
   GrokbotPicture,
   GrokbotPoseArt,
+  PixelGuildArt,
+  PixelGuildArtOptions,
+  PixelGuildPicture,
 } from "./engines";
 export {
   AVATAR_ENGINES,
@@ -56,6 +59,13 @@ export {
   loadPreferredEngine,
   mixCatPose,
   nextGrokbotLook,
+  nextPixelGuildLook,
+  PIXEL_GUILD_COMPANIONS,
+  PIXEL_GUILD_VARIANTS,
+  pixelGuildArt,
+  pixelGuildCompanionForName,
+  pixelGuildEngine,
+  pixelGuildVariantForName,
   randomPicture,
   renderCatSvg,
   reshapeCatPath,

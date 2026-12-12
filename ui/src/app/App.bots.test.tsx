@@ -591,7 +591,7 @@ describe("App bots", () => {
 
     // The create dialog offers all built-in series (defaulting to dice) and
     // the eleven coat colours, opening on violet with the first roll.
-    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(4);
+    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(5);
     expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
     const preview = () => formRoot().querySelector(".create-bot__preview .bav");
     expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
@@ -699,6 +699,41 @@ describe("App bots", () => {
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Mochi",
       picture: { engine: "cat_coats", cat: "calico" },
+    });
+  });
+
+  it("can create a Bot with the Pixel Guild avatar series", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = await openBotsList();
+    chooseNewBot(view);
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
+
+    type(view, "bot_name", "Ember");
+    await readyToCreate(view);
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="pixel_guild"]')),
+    );
+    expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
+    expect(formRoot().querySelectorAll("[data-pixel-companion-option]")).toHaveLength(16);
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-pixel-companion-option="dragon"]')),
+    );
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-pixel-variant-option="b"]')),
+    );
+
+    const preview = formRoot().querySelector(".create-bot__preview .bav");
+    expect(preview?.getAttribute("data-avatar-engine")).toBe("pixel_guild");
+    expect(preview?.querySelector("svg")?.getAttribute("data-pixel-companion")).toBe("dragon");
+    expect(preview?.querySelector("svg")?.getAttribute("data-pixel-variant")).toBe("b");
+
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Ember",
+      picture: { engine: "pixel_guild", companion: "dragon", variant: "b" },
     });
   });
 

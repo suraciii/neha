@@ -224,6 +224,8 @@ fn main() {
         neha::surface::CatEarsId,
         neha::surface::GrokbotGaze,
         neha::surface::GrokbotShape,
+        neha::surface::PixelGuildCompanion,
+        neha::surface::PixelGuildVariant,
         neha::surface::BotResponseMode,
         neha::surface::BotSharing,
         neha::surface::BotUpdate,
