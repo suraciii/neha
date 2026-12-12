@@ -2319,10 +2319,9 @@ pub struct BotCreate {
     pub model: Option<Id>,
     /// The picture the User chose, if any.
     ///
-    /// An absent picture gets one from the Space, which persists a colour and
-    /// a d20 result with the Bot. A picture set here is kept with the Bot; a
-    /// picture recorded before the dice engine derives its result from the
-    /// name.
+    /// An absent picture gets a persisted default from the Space (currently
+    /// the d20 dice engine). A picture set here is validated and kept with the
+    /// Bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<BotPicture>,
     /// The lasting instructions its owner gives it.
@@ -2330,53 +2329,42 @@ pub struct BotCreate {
     pub instructions: Option<String>,
 }
 
-/// A Bot's picture: one of the product's shapes and colours, and the d20
-/// result it shows.
+/// The inclusive bounds of a d20 dice engine result.
+pub const DICE_MIN_VALUE: u8 = 1;
+pub const DICE_MAX_VALUE: u8 = 20;
+
+/// A Bot's picture: selects one built-in avatar engine and its parameters.
+///
+/// Each variant names one avatar series on the wire under `"engine"`. Adding a
+/// new built-in engine is a new variant here, which keeps server validation,
+/// generated wire types, and the client engine registry exhaustively aligned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct BotPicture {
-    /// The body shape. Kept for pictures recorded before the dice engine; the
-    /// dice silhouette does not use it.
-    pub shape: BotPictureShape,
-    /// The body colour.
-    pub colour: BotPictureColour,
-    /// The d20 result, 1 through 20. Absent on pictures recorded before the
-    /// dice engine; the client derives one from the name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<u8>,
+#[serde(tag = "engine", rename_all = "snake_case")]
+pub enum BotPicture {
+    /// Neha's d20 dice engine: a die colour and a 1 through 20 roll result.
+    Dice {
+        /// The die colour.
+        colour: BotPictureColour,
+        /// The d20 result, 1 through 20.
+        value: u8,
+    },
 }
 
-/// The body shapes a Bot's picture may use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-#[serde(rename_all = "lowercase")]
-pub enum BotPictureShape {
-    Arch,
-    Bean,
-    Blob,
-    Capsule,
-    Cloud,
-    Clover,
-    Crystal,
-    Cylinder,
-    Dome,
-    Egg,
-    Flower,
-    Gem,
-    Heart,
-    Hex,
-    House,
-    Leaf,
-    Pebble,
-    Pumpkin,
-    Shield,
-    Sparkle,
-    Square,
-    Squircle,
-    Star,
-    Tablet,
-    Teardrop,
-    Wedge,
+impl BotPicture {
+    /// Checks engine-specific invariants that the wire types alone cannot
+    /// express (such as the d20 face range).
+    pub fn validate(&self) -> Result<(), &'static str> {
+        match *self {
+            Self::Dice { value, .. } => {
+                if (DICE_MIN_VALUE..=DICE_MAX_VALUE).contains(&value) {
+                    Ok(())
+                } else {
+                    Err("a Bot picture's d20 result is 1 through 20")
+                }
+            }
+        }
+    }
 }
 
 /// The colours a Bot's picture may use.
@@ -2395,6 +2383,23 @@ pub enum BotPictureColour {
     Red,
     Violet,
     Yellow,
+}
+
+impl BotPictureColour {
+    /// All eleven colours in catalogue order.
+    pub const ALL: [Self; 11] = [
+        Self::Black,
+        Self::Blue,
+        Self::Brown,
+        Self::Cyan,
+        Self::Gray,
+        Self::Green,
+        Self::Magenta,
+        Self::Orange,
+        Self::Red,
+        Self::Violet,
+        Self::Yellow,
+    ];
 }
 
 /// The parameters of `computer_create`.

@@ -515,13 +515,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               fallback={
                 <div class="chat__name--static">
                   <span class="chat__avatar">
-                    <BotAvatar
-                      name={status.title()}
-                      size="sm"
-                      shape={props.chat?.bot_picture?.shape}
-                      colour={props.chat?.bot_picture?.colour}
-                      value={props.chat?.bot_picture?.value ?? undefined}
-                    />
+                    <BotAvatar name={status.title()} size="sm" picture={props.chat?.bot_picture} />
                   </span>
                   <div class="chat__titles">
                     <h1>
@@ -541,13 +535,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
                       onClick={props.onBot}
                     >
                       <span class="chat__avatar">
-                        <BotAvatar
-                          name={status.title()}
-                          size="sm"
-                          shape={bot().picture?.shape}
-                          colour={bot().picture?.colour}
-                          value={bot().picture?.value ?? undefined}
-                        />
+                        <BotAvatar name={status.title()} size="sm" picture={bot().picture} />
                       </span>
                       <span class="chat__name-text">{status.title()}</span>
                       <Icon name="chevron-right" size="sm" class="chat__name-chev" />

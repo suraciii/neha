@@ -11,7 +11,8 @@ use neha::record::{
     PageArchived,
 };
 use neha::surface::{
-    BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotSharing, BotUpdate,
+    BotComputer, BotCreate, BotPicture, BotPictureColour, BotSharing, BotUpdate, DICE_MAX_VALUE,
+    DICE_MIN_VALUE,
 };
 use rand::RngExt as _;
 use serde_json::{Value, json};
@@ -226,40 +227,19 @@ fn checked_bot_access(state: &State, owner: Id, access: BotAccess) -> Result<Bot
 }
 
 fn random_bot_picture() -> BotPicture {
-    const COLOURS: [BotPictureColour; 11] = [
-        BotPictureColour::Black,
-        BotPictureColour::Blue,
-        BotPictureColour::Brown,
-        BotPictureColour::Cyan,
-        BotPictureColour::Gray,
-        BotPictureColour::Green,
-        BotPictureColour::Magenta,
-        BotPictureColour::Orange,
-        BotPictureColour::Red,
-        BotPictureColour::Violet,
-        BotPictureColour::Yellow,
-    ];
-    let colour = COLOURS[rand::rng().random_range(0..COLOURS.len())];
-    BotPicture {
-        shape: BotPictureShape::Sparkle,
+    let mut rng = rand::rng();
+    let colour = BotPictureColour::ALL[rng.random_range(0..BotPictureColour::ALL.len())];
+    BotPicture::Dice {
         colour,
-        value: Some(rand::rng().random_range(1..=20)),
+        value: rng.random_range(DICE_MIN_VALUE..=DICE_MAX_VALUE),
     }
 }
 
-// A create that names no picture still gets a persisted identity: a colour and
-// a d20 result, so the face does not change when the Bot is renamed. A picture
-// that already names a result keeps it; an older picture that names only shape
-// and colour gains a result.
+// A create that names no picture still gets a persisted identity from the
+// server's default engine (dice), so the face does not change when the Bot is
+// renamed.
 fn bot_picture_for_create(picture: Option<BotPicture>) -> BotPicture {
-    match picture {
-        Some(picture) if picture.value.is_some() => picture,
-        Some(picture) => BotPicture {
-            value: Some(rand::rng().random_range(1..=20)),
-            ..picture
-        },
-        None => random_bot_picture(),
-    }
+    picture.unwrap_or_else(random_bot_picture)
 }
 
 pub(crate) async fn bot_create(
@@ -273,12 +253,8 @@ pub(crate) async fn bot_create(
     if name.is_empty() {
         return Err(ApiError::invalid_argument("a Bot needs a name"));
     }
-    if let Some(value) = arguments.picture.and_then(|picture| picture.value)
-        && !(1..=20).contains(&value)
-    {
-        return Err(ApiError::invalid_argument(
-            "a Bot picture's d20 result is 1 through 20",
-        ));
+    if let Some(picture) = arguments.picture {
+        picture.validate().map_err(ApiError::invalid_argument)?;
     }
     let instructions = check_instructions(arguments.instructions)?;
     // A recorded create answers only its creator: its result names the Bot,
@@ -1512,16 +1488,7 @@ fn check_instructions(instructions: Option<String>) -> Result<Option<String>, Ap
 /// full access, the name, and that a reset and a choice are not both named.
 fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
     if let Some(picture) = update.picture {
-        let Some(value) = picture.value else {
-            return Err(ApiError::invalid_argument(
-                "a Bot picture update needs a d20 result from 1 through 20",
-            ));
-        };
-        if !(1..=20).contains(&value) {
-            return Err(ApiError::invalid_argument(
-                "a Bot picture's d20 result is 1 through 20",
-            ));
-        }
+        picture.validate().map_err(ApiError::invalid_argument)?;
     }
     // Widening access needs the owner's answer at this rule, not just the
     // word "on": a client written before the answer was versioned never sends

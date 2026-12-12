@@ -589,13 +589,13 @@ describe("App bots", () => {
     chooseNewBot(view);
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
 
-    // The create page no longer asks for a shape: the d20 is the identity. It
-    // still offers the eleven colours and opens on the name-derived sparkle /
-    // violet picture with the first roll.
-    expect(formRoot().querySelectorAll(".create-bot__shape")).toHaveLength(0);
-    expect(formRoot().querySelectorAll(".create-bot__colour")).toHaveLength(11);
+    // The create dialog offers the eleven coat colours and opens on violet
+    // with the first roll (and hides the series switcher while only one engine
+    // is registered).
+    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(0);
+    expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
     const preview = () => formRoot().querySelector(".create-bot__preview .bav");
-    expect(preview()?.classList.contains("bav-shape--sparkle")).toBe(true);
+    expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
     expect(preview()?.classList.contains("bav-c--violet")).toBe(true);
     expect(formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
       "1",
@@ -604,9 +604,11 @@ describe("App bots", () => {
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '.create-bot__colour[aria-label="Green"]')),
+      fireEvent.click(
+        element<HTMLButtonElement>(doc(), '[data-colour-swatch][aria-label="Green"]'),
+      ),
     );
-    expect(preview()?.classList.contains("bav-shape--star")).toBe(true);
+    expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
     expect(preview()?.classList.contains("bav-c--green")).toBe(true);
 
     // A reroll replaces the result, and the twenty draws the crit star.
@@ -623,11 +625,11 @@ describe("App bots", () => {
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { shape: "star", colour: "green", value: 20 },
+      picture: { engine: "dice", colour: "green", value: 20 },
     });
     expect(space.creates.at(-1)).toMatchObject({
       name: "Nova",
-      picture: { shape: "star", colour: "green", value: 20 },
+      picture: { engine: "dice", colour: "green", value: 20 },
     });
   });
 
@@ -645,7 +647,9 @@ describe("App bots", () => {
     type(view, "bot_name", "Kite");
     expect(shown()).toBe("1");
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '.create-bot__colour[aria-label="Green"]')),
+      fireEvent.click(
+        element<HTMLButtonElement>(doc(), '[data-colour-swatch][aria-label="Green"]'),
+      ),
     );
     expect(shown()).toBe("1");
     vi.spyOn(Math, "random").mockReturnValue(0.5);
@@ -665,13 +669,15 @@ describe("App bots", () => {
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '.create-bot__colour[aria-label="Green"]')),
+      fireEvent.click(
+        element<HTMLButtonElement>(doc(), '[data-colour-swatch][aria-label="Green"]'),
+      ),
     );
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { shape: "star", colour: "green", value: 1 },
+      picture: { engine: "dice", colour: "green", value: 1 },
     });
   });
 

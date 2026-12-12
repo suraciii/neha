@@ -1,9 +1,9 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { Approval, ApprovalScope, Caution, Computer } from "@/shared/api";
+import type { Approval, ApprovalScope, BotPicture, Caution, Computer } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
-import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
+import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "../model/approvals";
 import { computerKind } from "../model/computer";
@@ -12,7 +12,7 @@ import "./ApprovalCard.css";
 interface ApprovalCardProps {
   approval: Approval;
   botName: string;
-  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
+  botPicture?: BotPicture | null;
   // The answer for this approval is on its way to the Space.
   pending: boolean;
   // The cards the Chat still waits on, and where this one stands among them.
@@ -364,13 +364,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       tabindex={-1}
     >
       <header class="approval__head">
-        <BotAvatar
-          name={props.botName}
-          shape={props.botPicture?.shape}
-          colour={props.botPicture?.colour}
-          value={props.botPicture?.value ?? undefined}
-          size="sm"
-        />
+        <BotAvatar name={props.botName} picture={props.botPicture} size="sm" />
         <div class="approval__head-text">
           <h2>{headline()}</h2>
           <Show when={targetLine()}>{(line) => <p class="approval__computer">{line()}</p>}</Show>

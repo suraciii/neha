@@ -205,14 +205,7 @@ export default function GroupMembers(props: GroupMembersProps) {
             {(known) => (
               <div class="group-members__row">
                 <Show when={botOf(known.member.id)} keyed>
-                  {(knownBot) => (
-                    <BotAvatar
-                      name={knownBot.name}
-                      shape={knownBot.picture?.shape}
-                      colour={knownBot.picture?.colour}
-                      value={knownBot.picture?.value ?? undefined}
-                    />
-                  )}
+                  {(knownBot) => <BotAvatar name={knownBot.name} picture={knownBot.picture} />}
                 </Show>
                 <span class="group-members__name">
                   {botOf(known.member.id)?.name ?? t("group.member")}

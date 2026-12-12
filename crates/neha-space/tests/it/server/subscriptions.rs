@@ -1164,10 +1164,9 @@ async fn event_payloads_follow_the_readers_capabilities() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
-            picture: Some(neha::surface::BotPicture {
-                shape: neha::surface::BotPictureShape::Sparkle,
+            picture: Some(neha::surface::BotPicture::Dice {
                 colour: neha::surface::BotPictureColour::Violet,
-                value: Some(20),
+                value: 20,
             }),
 
             instructions: Some("Keep answers short.".to_owned()),
@@ -1187,7 +1186,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
     assert_eq!(event.data["thinking"], json!("high"));
     assert_eq!(
         event.data["picture"],
-        json!({"shape": "sparkle", "colour": "violet", "value": 20})
+        json!({"engine": "dice", "colour": "violet", "value": 20})
     );
     assert_eq!(event.data["manage_bots"], false);
     assert_eq!(event.data["instructions"], "Keep answers short.");
@@ -1493,10 +1492,9 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
     let update = |value, response_mode| {
         CommandCall::BotUpdate(BotUpdate {
             bot,
-            picture: Some(neha::surface::BotPicture {
-                shape: neha::surface::BotPictureShape::Heart,
+            picture: Some(neha::surface::BotPicture::Dice {
                 colour: neha::surface::BotPictureColour::Cyan,
-                value: Some(value),
+                value,
             }),
             name: None,
             full_access: None,
@@ -1527,12 +1525,12 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
-        json!({"bot": bot, "picture": {"shape": "heart", "colour": "cyan", "value": 8}})
+        json!({"bot": bot, "picture": {"engine": "dice", "colour": "cyan", "value": 8}})
     );
     let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
-        json!({"bot": bot, "picture": {"shape": "heart", "colour": "cyan", "value": 8}})
+        json!({"bot": bot, "picture": {"engine": "dice", "colour": "cyan", "value": 8}})
     );
 
     command(
@@ -1547,14 +1545,14 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
-        json!({"bot": bot, "picture": {"shape": "heart", "colour": "cyan", "value": 9}})
+        json!({"bot": bot, "picture": {"engine": "dice", "colour": "cyan", "value": 9}})
     );
     let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
         json!({
             "bot": bot,
-            "picture": {"shape": "heart", "colour": "cyan", "value": 9},
+            "picture": {"engine": "dice", "colour": "cyan", "value": 9},
             "response_mode": "all",
         })
     );

@@ -35,9 +35,7 @@ import type {
 } from "@/shared/api";
 import { api } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { rollD20 } from "@/shared/lib/d20";
-import BotAvatar, { botColour, botShape, botValue } from "@/shared/ui/BotAvatar";
-import BotColourPicker from "@/shared/ui/BotColourPicker";
+import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -202,8 +200,7 @@ export default function BotPanel(props: BotPanelProps) {
   // viewer returns to the Library it came from; the tab and its pins stay.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   const [settingsError, setSettingsError] = createSignal<"primary" | "manage" | null>(null);
-  const [pictureError, setPictureError] = createSignal<string | null>(null);
-  const [pictureSaving, setPictureSaving] = createSignal(false);
+  const [editingPicture, setEditingPicture] = createSignal(false);
   // The action stays disabled until the Space's projection answers, so a
   // refused write leaves the Bot's real Primary state unchanged.
   const [pendingPrimary, setPendingPrimary] = createSignal(false);
@@ -262,7 +259,6 @@ export default function BotPanel(props: BotPanelProps) {
   // The Library row that opened the Page, so closing the viewer gives the
   // keyboard back to it.
   let pageTrigger: HTMLElement | null = null;
-  let pictureRequest = 0;
   // Another Bot was opened, so the panel starts from what the Space says. Only
   // the Bot's own id moves the draft and the tab: a Bot the Space read again
   // keeps what the User has typed since.
@@ -275,9 +271,7 @@ export default function BotPanel(props: BotPanelProps) {
     setTab("activity");
     setOpenPage(null);
     setSettingsError(null);
-    setPictureError(null);
-    setPictureSaving(false);
-    pictureRequest += 1;
+    setEditingPicture(false);
     setPendingPrimary(false);
     setPendingManage(null);
     if (!props.standing.supported) setTab("activity");
@@ -374,31 +368,6 @@ export default function BotPanel(props: BotPanelProps) {
   // Whether the reader owns the Bot. Only the owner changes it; another User
   // the Bot is shared with reads the same panel read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
-  const picture = () => (props.bot ? pictureOf(props.bot) : null);
-  const pictureBusy = () => props.busy || pictureSaving();
-
-  function pictureOf(bot: Bot): BotPicture {
-    return {
-      shape: bot.picture?.shape ?? botShape(bot.name),
-      colour: bot.picture?.colour ?? botColour(bot.name),
-      value: bot.picture?.value ?? botValue(bot.name),
-    };
-  }
-
-  async function savePicture(colour?: BotPicture["colour"]) {
-    const known = props.bot;
-    if (!known || !isOwner() || props.busy || pictureSaving()) return;
-    const request = ++pictureRequest;
-    const current = pictureOf(known);
-    const picture =
-      colour === undefined ? { ...current, value: rollD20() } : { ...current, colour };
-    setPictureError(null);
-    setPictureSaving(true);
-    const saved = await props.onPicture(picture);
-    if (request !== pictureRequest) return;
-    setPictureSaving(false);
-    if (!saved) setPictureError(t("bot.info.picture.error"));
-  }
 
   async function setPrimary() {
     const known = props.bot;
@@ -701,13 +670,7 @@ export default function BotPanel(props: BotPanelProps) {
         <Show when={props.bot}>
           {(bot) => (
             <div class="page__identity">
-              <BotAvatar
-                name={bot().name}
-                size="lg"
-                shape={bot().picture?.shape}
-                colour={bot().picture?.colour}
-                value={bot().picture?.value ?? undefined}
-              />
+              <BotAvatar name={bot().name} size="lg" picture={bot().picture} />
               <div class="page__titles">
                 <h1>{bot().name}</h1>
                 <p class="page__sub">
@@ -893,55 +856,36 @@ export default function BotPanel(props: BotPanelProps) {
                       </Show>
                     </Row>
                     <Row label={t("bot.info.picture")}>
-                      <Show
-                        when={isOwner()}
-                        fallback={
-                          <BotAvatar
-                            name={bot().name}
-                            size="sm"
-                            shape={bot().picture?.shape}
-                            colour={bot().picture?.colour}
-                            value={bot().picture?.value ?? undefined}
-                            resultLabel={t("bots.new.rolled", {
-                              value: picture()?.value ?? botValue(bot().name),
-                            })}
-                          />
-                        }
-                      >
-                        <div class="detail-row__picture">
-                          <BotAvatar
-                            name={bot().name}
-                            size="sm"
-                            shape={picture()?.shape}
-                            colour={picture()?.colour}
-                            value={picture()?.value ?? undefined}
-                            resultLabel={t("bots.new.rolled", {
-                              value: picture()?.value ?? botValue(bot().name),
-                            })}
-                          />
-                          <div class="detail-row__picture-tools">
-                            <BotColourPicker
-                              colour={picture()?.colour ?? botColour(bot().name)}
-                              disabled={pictureBusy()}
-                              onPick={(picked) => void savePicture(picked)}
-                            />
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
-                              disabled={pictureBusy()}
-                              onClick={() => void savePicture()}
-                            >
-                              {t("bots.new.roll")}
-                            </button>
-                          </div>
+                      <div class="detail-row__picture">
+                        <div class="detail-row__picture-value">
+                          <BotAvatar name={bot().name} size="md" picture={bot().picture} />
+                          <span
+                            class="detail-row__picture-summary"
+                            role="status"
+                            aria-live="polite"
+                          >
+                            {describePicture(bot().picture, bot().name)}
+                          </span>
                         </div>
-                        <Show when={pictureError()}>
-                          {(message) => (
-                            <p class="field__error" role="alert">
-                              {message()}
-                            </p>
-                          )}
+                        <Show when={isOwner()}>
+                          <button
+                            class="btn btn--quiet"
+                            type="button"
+                            disabled={props.busy}
+                            onClick={() => setEditingPicture(true)}
+                          >
+                            {t("bot.picture.change")}
+                          </button>
                         </Show>
+                      </div>
+                      <Show when={editingPicture() && isOwner()}>
+                        <BotPictureDialog
+                          name={bot().name}
+                          initial={bot().picture}
+                          busy={props.busy}
+                          onClose={() => setEditingPicture(false)}
+                          onSave={(next) => props.onPicture(next)}
+                        />
                       </Show>
                     </Row>
                     <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>

@@ -217,12 +217,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
                 checked={bots().includes(bot.id)}
                 onChange={() => toggle(bot.id, bots(), setBots)}
               />
-              <BotAvatar
-                name={bot.name}
-                shape={bot.picture?.shape}
-                colour={bot.picture?.colour}
-                value={bot.picture?.value ?? undefined}
-              />
+              <BotAvatar name={bot.name} picture={bot.picture} />
               <span>{bot.name}</span>
             </label>
           )}

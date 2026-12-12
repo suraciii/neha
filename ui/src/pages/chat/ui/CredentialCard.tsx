@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
-import type { VaultEntry, VaultRequest } from "@/shared/api";
+import type { BotPicture, VaultEntry, VaultRequest } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
@@ -10,14 +10,14 @@ import {
   vaultTemplateLabel,
   vaultValidationErrors,
 } from "@/shared/lib/vault";
-import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
+import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 
 interface CredentialCardProps {
   request: VaultRequest;
   botName: string;
-  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
+  botPicture?: BotPicture | null;
   // The User's saved entries: the Card offers the ones that may answer a
   // request instead of asking for a new value.
   entries?: VaultEntry[];
@@ -140,13 +140,7 @@ export default function CredentialCard(props: CredentialCardProps) {
           wanted. In a Group every request can come from another Bot, so the
           head names the one this Card belongs to. */}
       <header class="approval__head">
-        <BotAvatar
-          name={props.botName}
-          shape={props.botPicture?.shape}
-          colour={props.botPicture?.colour}
-          value={props.botPicture?.value ?? undefined}
-          size="sm"
-        />
+        <BotAvatar name={props.botName} picture={props.botPicture} size="sm" />
         <div class="approval__head-text">
           <h2>{props.request.label}</h2>
           <p class="approval__source">

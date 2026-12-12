@@ -432,11 +432,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         <BotAvatar
                           name={status.title()}
                           size="lg"
-                          shape={props.bot?.picture?.shape ?? props.chat?.bot_picture?.shape}
-                          colour={props.bot?.picture?.colour ?? props.chat?.bot_picture?.colour}
-                          value={
-                            props.bot?.picture?.value ?? props.chat?.bot_picture?.value ?? undefined
-                          }
+                          picture={props.bot?.picture ?? props.chat?.bot_picture}
                         />
                       </div>
                     </Show>
@@ -606,9 +602,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         <Show when={isBot()}>
                           <BotAvatar
                             name={author()}
-                            shape={identity.botOf(message.author.id)?.picture?.shape}
-                            colour={identity.botOf(message.author.id)?.picture?.colour}
-                            value={identity.botOf(message.author.id)?.picture?.value ?? undefined}
+                            picture={identity.botOf(message.author.id)?.picture}
                             size="sm"
                           />
                         </Show>

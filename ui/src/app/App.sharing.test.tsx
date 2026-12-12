@@ -40,7 +40,7 @@ function memberSpace() {
     { id: "u3", display_name: "Linus", role: "member", authenticator: false },
   ];
   space.sharedBot.access = { kind: "named", users: ["u1"] };
-  space.sharedBot.picture = { shape: "heart", colour: "cyan", value: 7 };
+  space.sharedBot.picture = { engine: "dice", colour: "cyan", value: 7 };
   space.extraBots = [space.sharedBot];
 }
 
@@ -159,7 +159,7 @@ describe("a shared Bot", () => {
     );
 
     space.sharedBot.name = "Nova";
-    space.sharedBot.picture = { shape: "star", colour: "red", value: 11 };
+    space.sharedBot.picture = { engine: "dice", colour: "red", value: 11 };
     record("neha.bot.renamed", { bot: space.sharedBot.id, name: "Nova" });
     record("neha.bot.updated", {
       bot: space.sharedBot.id,

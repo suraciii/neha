@@ -71,9 +71,7 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
         <BotAvatar
           name={props.bot.name}
           size="sm"
-          shape={props.bot.picture?.shape}
-          colour={props.bot.picture?.colour}
-          value={props.bot.picture?.value ?? undefined}
+          picture={props.bot.picture}
           class="chat-onboarding__avatar"
         />
         <div class="chat-onboarding__body">

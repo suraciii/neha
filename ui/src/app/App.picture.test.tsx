@@ -1,5 +1,6 @@
-// A Bot's picture: the client draws it from the name, so the same Bot wears
-// the same picture in the Chat list, the Chat header, and its Messages.
+// A Bot's picture: the client draws it through the avatar engine registry,
+// so the same Bot wears the same picture in the Chat list, the Chat header,
+// and its empty state, and the owner changes it through the picture dialog.
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -14,12 +15,12 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
-function pictureOf(node: Element): { shape: string; colour: string; value: string | null } {
-  const shape = Array.from(node.classList).find((name) => name.startsWith("bav-shape--"));
+function pictureOf(node: Element): { engine: string; colour: string; value: string | null } {
+  const engine = node.getAttribute("data-avatar-engine");
   const colour = Array.from(node.classList).find((name) => name.startsWith("bav-c--"));
   const value = node.querySelector("svg[data-die-value]")?.getAttribute("data-die-value") ?? null;
-  if (!shape || !colour || value === null) throw new Error("the node is not a Bot picture");
-  return { shape, colour, value };
+  if (!engine || !colour || value === null) throw new Error("the node is not a Bot picture");
+  return { engine, colour, value };
 }
 
 describe("Bot pictures", () => {
@@ -36,96 +37,97 @@ describe("Bot pictures", () => {
   });
 
   it("keeps a chosen picture in the header, row, and empty state", async () => {
-    space.bot.picture = { shape: "star", colour: "green", value: 13 };
+    space.bot.picture = { engine: "dice", colour: "green", value: 13 };
     const view = await openChat();
 
-    const expected = { shape: "bav-shape--star", colour: "bav-c--green", value: "13" };
+    const expected = { engine: "dice", colour: "bav-c--green", value: "13" };
     expect(pictureOf(element(view, ".chat__head .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".chat__empty-avatar .bav"))).toEqual(expected);
   });
 
-  it("lets the owner change the picture from Info and keeps it read-only for a member", async () => {
-    space.bot.picture = { shape: "heart", colour: "violet", value: 13 };
+  it("lets the owner change the picture through the Info dialog and keeps it read-only for a member", async () => {
+    space.bot.picture = { engine: "dice", colour: "violet", value: 13 };
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "info");
 
-    const swatches = () =>
-      Array.from(
-        view.container.querySelectorAll<HTMLButtonElement>(
-          "#bot-tabpanel-info .create-bot__colour",
-        ),
-      );
-    const roll = () =>
-      Array.from(
-        view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
-      ).find((known) => known.textContent?.trim() === "Roll again");
-    expect(swatches()).toHaveLength(11);
-    expect(roll()).toBeTruthy();
     expect(pictureOf(element(view, "#bot-tabpanel-info .bav"))).toEqual({
-      shape: "bav-shape--heart",
+      engine: "dice",
       colour: "bav-c--violet",
       value: "13",
     });
     expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toContain("Rolled 13");
 
+    const changeButton = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
+    ).find((known) => known.textContent?.trim() === "Change");
+    if (!changeButton) throw new Error("the owner's picture row has no Change button");
+    flush(() => fireEvent.click(changeButton));
+
+    const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
+    await waitFor(() => expect(dialog()).toBeTruthy());
+
+    const swatches = () =>
+      Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("[data-colour-swatch]") ?? []);
+    const buttonByText = (label: string) =>
+      Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+        (known) => known.textContent?.trim() === label,
+      );
+
+    expect(swatches()).toHaveLength(11);
+    const saveButton = () => buttonByText("Save");
+    expect(saveButton()?.disabled).toBe(true);
+
     const green = swatches().find((known) => known.getAttribute("aria-label") === "Green");
-    const rollButton = roll();
+    const rollButton = buttonByText("Roll again");
     if (!green || !rollButton)
-      throw new Error("the owner's picture row has no Green swatch or Roll again");
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
+      throw new Error("the picture dialog has no Green swatch or Roll again");
+
+    // Picking a colour and rolling updates only the preview until Save is
+    // clicked, so exploratory edits write a single bot_update event.
     flush(() => fireEvent.click(green));
-    expect(green.disabled).toBe(true);
-    expect(rollButton.disabled).toBe(true);
+    expect(green.getAttribute("aria-pressed")).toBe("true");
+    expect(space.frames.filter((frame) => frame.name === "bot_update")).toHaveLength(0);
+    expect(saveButton()?.disabled).toBe(false);
+
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    flush(() => fireEvent.click(rollButton));
+    expect(dialog()?.querySelector("[role='status']")?.textContent).toContain("Rolled 11");
+    expect(space.frames.filter((frame) => frame.name === "bot_update")).toHaveLength(0);
+
+    const confirm = saveButton();
+    if (!confirm) throw new Error("no Save button");
+    flush(() => fireEvent.click(confirm));
     await waitFor(() =>
       expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
         {
           name: "bot_update",
-          args: { bot: "b1", picture: { shape: "heart", colour: "green", value: 13 } },
+          args: { bot: "b1", picture: { engine: "dice", colour: "green", value: 11 } },
         },
       ]),
     );
+    await waitFor(() => expect(dialog()).toBeNull());
     await waitFor(() =>
       expect(pictureOf(element(view, "#bot-tabpanel-info .bav"))).toEqual({
-        shape: "bav-shape--heart",
+        engine: "dice",
         colour: "bav-c--green",
-        value: "13",
+        value: "11",
       }),
     );
     await waitFor(() =>
       expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual({
-        shape: "bav-shape--heart",
+        engine: "dice",
         colour: "bav-c--green",
-        value: "13",
+        value: "11",
       }),
     );
-    await waitFor(() =>
-      expect(
-        swatches()
-          .find((known) => known.getAttribute("aria-label") === "Green")
-          ?.getAttribute("aria-pressed"),
-      ).toBe("true"),
-    );
-    await waitFor(() => expect(rollButton.disabled).toBe(false));
-
-    flush(() => fireEvent.click(rollButton));
-    await waitFor(() =>
-      expect(space.frames.filter((frame) => frame.name === "bot_update").at(-1)?.args).toEqual({
-        bot: "b1",
-        picture: { shape: "heart", colour: "green", value: 11 },
-      }),
-    );
-    await waitFor(() =>
-      expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toContain(
-        "Rolled 11",
-      ),
-    );
+    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toContain("Rolled 11");
 
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() =>
       expect(pictureOf(element(view, ".chat__head .bav"))).toEqual({
-        shape: "bav-shape--heart",
+        engine: "dice",
         colour: "bav-c--green",
         value: "11",
       }),
@@ -139,8 +141,7 @@ describe("Bot pictures", () => {
       await openBotPanel(reader);
       await openBotTab(reader, "info");
       const info = element(reader, "#bot-tabpanel-info");
-      expect(info.querySelector(".create-bot__colour")).toBeNull();
-      expect(info.textContent).not.toContain("Roll again");
+      expect(info.textContent).not.toContain("Change");
       expect(info.querySelector(".bav")).toBeTruthy();
       expect(info.querySelector("[role='status']")?.textContent).toContain("Rolled 11");
     } finally {

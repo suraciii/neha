@@ -204,7 +204,6 @@ const app = {
   "bot.info.owner.unknown": "Another User",
   "bot.info.owner.you": "You",
   "bot.info.picture": "Picture",
-  "bot.info.picture.error": "The picture could not be changed.",
   "bot.info.skills": "Skills",
   "bot.info.skills.none": "No skill is enabled.",
   "bot.info.tools": "Tools",
@@ -414,8 +413,6 @@ const app = {
   "bots.new.nameRequired": "Give the Bot a name first.",
   "bots.new.noProvider":
     "This Space has no Provider yet, so it has no Model for a Bot to work with.",
-  "bots.new.roll": "Roll again",
-  "bots.new.rolled": "Rolled {value}",
   "bots.new.title": "Create new Bot",
   "browse.category.communication": "Communication",
   "browse.category.design": "Design",

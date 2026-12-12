@@ -1,0 +1,118 @@
+import type { BotPicture } from "@/shared/api";
+import {
+  type AnyAvatarEngine,
+  type AvatarEngine,
+  type BotPictureEngine,
+  DEFAULT_AVATAR_ENGINE,
+  eraseAvatarEngine,
+} from "../engine";
+import { type BotColour, pictureColour } from "../palette";
+import { diceEngine } from "./dice";
+
+export type { DiceArt, DicePicture } from "./dice";
+export { botValue, diceArt, diceEngine, dieValue } from "./dice";
+
+// Exhaustive static registry of built-in avatar engines. Adding a new variant
+// to Rust's BotPicture and regenerating wire types causes TypeScript to require
+// its engine entry here while keeping each engine strictly typed against its
+// own variant.
+export const ENGINE_REGISTRY = {
+  dice: diceEngine,
+} satisfies {
+  [K in BotPictureEngine]: AvatarEngine<Extract<BotPicture, { engine: K }>>;
+};
+
+const DEFAULT_ERASED_ENGINE: AnyAvatarEngine = eraseAvatarEngine(ENGINE_REGISTRY.dice);
+
+export const AVATAR_ENGINES: readonly AnyAvatarEngine[] = [DEFAULT_ERASED_ENGINE];
+
+const LAST_ENGINE_STORAGE_KEY = "neha.avatarEngine";
+
+function findEngine(
+  id: string | undefined,
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+): AnyAvatarEngine | undefined {
+  if (id === undefined) return undefined;
+  return engines.find((engine) => engine.id === id);
+}
+
+export function defaultEngine(
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+): AnyAvatarEngine {
+  return findEngine(DEFAULT_AVATAR_ENGINE, engines) ?? engines[0] ?? DEFAULT_ERASED_ENGINE;
+}
+
+export function resolveEngine(
+  id: string | undefined,
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+): AnyAvatarEngine {
+  return findEngine(id, engines) ?? defaultEngine(engines);
+}
+
+// Resolves any persisted or external picture against the available engine list.
+// An absent picture, an unknown engine id (e.g. from a newer server), or
+// malformed parameters safely fall back to the default engine derived from name
+// (preserving a valid coat colour when both pictures use the coat palette).
+export function resolvePicture(
+  picture: BotPicture | null | undefined,
+  name: string,
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+): { engine: AnyAvatarEngine; picture: BotPicture } {
+  if (picture != null && typeof picture === "object") {
+    const matched = findEngine(picture.engine, engines);
+    if (matched?.isValid(picture)) {
+      return { engine: matched, picture };
+    }
+  }
+  const fallback = defaultEngine(engines);
+  const derived = fallback.derive(name);
+  const colour = pictureColour(picture);
+  if (colour !== null && pictureColour(derived) !== null) {
+    const tinted = { ...derived, colour } as BotPicture;
+    if (fallback.isValid(tinted)) {
+      return { engine: fallback, picture: tinted };
+    }
+  }
+  return { engine: fallback, picture: derived };
+}
+
+export function randomPicture(
+  engineId: BotPictureEngine = DEFAULT_AVATAR_ENGINE,
+  hint?: { colour?: BotColour; name?: string },
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+): BotPicture {
+  return resolveEngine(engineId, engines).random(hint);
+}
+
+export function describePicture(
+  picture: BotPicture | null | undefined,
+  name: string,
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+): string {
+  const resolved = resolvePicture(picture, name, engines);
+  return resolved.engine.describe(resolved.picture);
+}
+
+export function loadPreferredEngine(
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+): BotPictureEngine {
+  try {
+    const saved =
+      typeof localStorage !== "undefined" ? localStorage.getItem(LAST_ENGINE_STORAGE_KEY) : null;
+    const matched = saved ? findEngine(saved, engines) : undefined;
+    if (matched) return matched.id;
+  } catch {
+    // Private browsing or disabled storage falls back cleanly.
+  }
+  return defaultEngine(engines).id;
+}
+
+export function savePreferredEngine(engineId: BotPictureEngine): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(LAST_ENGINE_STORAGE_KEY, engineId);
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}

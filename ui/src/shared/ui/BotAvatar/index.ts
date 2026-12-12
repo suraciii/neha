@@ -1,13 +1,36 @@
-export type { BotAvatarProps, BotColour, BotShape, BotSize, BotState } from "./BotAvatar";
+export { default } from "./BotAvatar";
+export type { BotPictureDialogProps, BotPictureEditorProps } from "./BotPictureEditor";
+export { BotPictureDialog, BotPictureEditor } from "./BotPictureEditor";
+export { default as ColourPicker } from "./ColourPicker";
+export type {
+  AnyAvatarEngine,
+  AvatarChangeMeta,
+  AvatarControlsProps,
+  AvatarEngine,
+  AvatarRenderProps,
+  BotPictureEngine,
+} from "./engine";
+export { eraseAvatarEngine } from "./engine";
+export type { DiceArt, DicePicture } from "./engines";
+export {
+  AVATAR_ENGINES,
+  botValue,
+  describePicture,
+  diceArt,
+  diceEngine,
+  dieValue,
+  loadPreferredEngine,
+  randomPicture,
+  resolvePicture,
+  savePreferredEngine,
+} from "./engines";
+export type { BotColour } from "./palette";
 export {
   BOT_COLOURS,
   BOT_PICTURE_COLOURS,
-  BOT_SHAPES,
   botColour,
   botColourLabel,
-  botShape,
-  botValue,
-  default,
-} from "./BotAvatar";
-export type { DiceArt } from "./diceArt";
-export { diceArt, dieValue } from "./diceArt";
+  isBotColour,
+  pictureColour,
+} from "./palette";
+export type { BotAvatarProps, BotSize, BotState } from "./types";
