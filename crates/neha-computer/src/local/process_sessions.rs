@@ -12,7 +12,7 @@
 //! exactly as it does for a screen.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -286,6 +286,15 @@ struct Session {
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]
     pid: u32,
+    /// The leader's start time, so a reused process id is never signalled.
+    #[cfg(target_os = "linux")]
+    start_time: Option<u64>,
+    /// Whether this session may still signal its tree.
+    ///
+    /// The exit clears it: once the leader is reaped its process id, and the
+    /// process group named after it, can belong to an unrelated process. Every
+    /// later stop, cancel, or drop then sends no signal at all.
+    kill_armed: AtomicBool,
     state: Mutex<SessionState>,
     notify: Notify,
     input: tokio::sync::Mutex<Option<SessionInput>>,
@@ -460,8 +469,15 @@ impl Session {
         }
     }
 
-    /// Ends the session's whole process tree.
+    /// Ends the session's whole process tree, while its identity is trusted.
+    ///
+    /// A session whose exit was recorded has released its permission to
+    /// signal: its leader was reaped, so the id may name a reused process and
+    /// a process group named after it may belong to someone else.
     fn kill(&self) {
+        if !self.kill_armed.load(Ordering::SeqCst) {
+            return;
+        }
         #[cfg(windows)]
         if let Ok(job) = self.job.lock()
             && let Some(job) = job.as_ref()
@@ -469,7 +485,28 @@ impl Session {
             job.terminate();
         }
         #[cfg(unix)]
-        super::process::kill_tree(Some(self.pid));
+        {
+            #[cfg(target_os = "linux")]
+            if self.start_time.is_none()
+                || super::process::process_start_time(self.pid) != self.start_time
+            {
+                // The leader this session started is gone; the wrapper, the
+                // namespace, or the process group already ended its tree.
+                return;
+            }
+            super::process::kill_tree(Some(self.pid));
+        }
+    }
+
+    /// Releases this session's permission to signal its tree.
+    fn disarm(&self) {
+        self.kill_armed.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether this session may still signal its tree, for the exit tests.
+    #[cfg(test)]
+    fn is_armed(&self) -> bool {
+        self.kill_armed.load(Ordering::SeqCst)
     }
 }
 
@@ -585,6 +622,10 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .take();
+    // The leader is reaped here, so its id can be reused from now on. The
+    // session releases its permission to signal before anything else looks at
+    // an exit that a stop or a drop might race with.
+    session.disarm();
     let status = match wait {
         super::shell::SessionWait::Child(mut child) => {
             #[cfg(target_os = "macos")]
@@ -747,6 +788,9 @@ impl ProcessManager {
             pty,
             #[cfg(unix)]
             pid: spawned.pid,
+            #[cfg(target_os = "linux")]
+            start_time: super::process::process_start_time(spawned.pid),
+            kill_armed: AtomicBool::new(true),
             state: Mutex::new(SessionState::default()),
             notify: Notify::new(),
             input: tokio::sync::Mutex::new(None),
@@ -1413,6 +1457,58 @@ mod tests {
         assert!(
             super::interrupt_note(false, false).is_none(),
             "a Unix pipe session's process group receives SIGINT"
+        );
+    }
+
+    /// An exit releases a session's permission to signal. Its leader has been
+    /// reaped, so its process id and the process group named after it can
+    /// belong to an unrelated process; a later stop, cancel, or drop must not
+    /// signal them.
+    #[tokio::test]
+    async fn an_ended_session_releases_its_permission_to_signal() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "sleep 0.2",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let session = manager
+            .session(owner, &started.session)
+            .expect("the session is in the registry");
+        assert!(session.is_armed(), "a live session may signal its tree");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !session.exited() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session's leader exits"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !session.is_armed(),
+            "an ended session sends no signal for a reused process id"
+        );
+        let stopped = manager
+            .stop(owner, &started.session, Cursors::default())
+            .await;
+        assert!(
+            stopped.is_ok(),
+            "the stop finds the ended session: {stopped:?}"
         );
     }
 
