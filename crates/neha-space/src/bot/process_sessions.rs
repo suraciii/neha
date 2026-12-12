@@ -442,7 +442,10 @@ fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
         if link.channel_version() < neha_computer::PROCESS_VERSION {
             continue;
         }
-        link.notify(neha_computer::HostFrame::ProcessStopRun {
+        // The notice must arrive: a Run's sessions must not outlive it, and a
+        // bounded queue that refuses it closes the channel instead, which makes
+        // the Computer end everything it started.
+        link.notify_reliably(neha_computer::HostFrame::ProcessStopRun {
             bot: bot.to_string(),
             run: run.to_string(),
         });
