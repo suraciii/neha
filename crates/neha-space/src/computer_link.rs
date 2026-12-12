@@ -217,6 +217,13 @@ pub struct ComputerLink {
     /// A run uses it to refuse an action that needs a credential the
     /// Computer's protocol cannot deliver, before the Vault use is recorded.
     version: u32,
+    /// The connection generation this channel was greeted under, when its
+    /// daemon named one.
+    ///
+    /// A session's answers belong to the connection that carried the request.
+    /// The Space registers them under that generation, so one that arrives
+    /// after a replacement registers nothing under the new connection.
+    connection: Option<String>,
     /// Screen observations belong to this connection. A replaced channel can
     /// only update its own observations.
     screen: Mutex<ScreenDeclaration>,
@@ -307,6 +314,7 @@ impl ComputerLink {
     fn new(
         computer: Id,
         version: u32,
+        connection: Option<String>,
         frames: mpsc::Sender<HostFrame>,
         mut screen: ScreenDeclaration,
     ) -> Self {
@@ -317,6 +325,7 @@ impl ComputerLink {
         Self {
             computer,
             version,
+            connection,
             screen: Mutex::new(screen),
             local_viewers: AtomicU32::new(0),
             frames,
@@ -336,6 +345,13 @@ impl ComputerLink {
     #[must_use]
     pub fn channel_version(&self) -> u32 {
         self.version
+    }
+
+    /// Returns the connection generation this channel was greeted under, when
+    /// its daemon named one.
+    #[must_use]
+    pub fn connection(&self) -> Option<&str> {
+        self.connection.as_deref()
     }
 
     pub(crate) fn supports_local_viewing(&self) -> bool {
@@ -1074,6 +1090,7 @@ impl ComputerLinks {
             read_isolation,
             screen,
             neha_computer::channel::CHANNEL_VERSION,
+            None,
         )
     }
 
@@ -1093,6 +1110,7 @@ impl ComputerLinks {
         read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
         screen: ScreenDeclaration,
         version: u32,
+        connection: Option<String>,
     ) -> Arc<ComputerLink> {
         self.access
             .lock()
@@ -1126,7 +1144,9 @@ impl ComputerLinks {
                     .remove(&computer);
             }
         }
-        let link = Arc::new(ComputerLink::new(computer, version, frames, screen));
+        let link = Arc::new(ComputerLink::new(
+            computer, version, connection, frames, screen,
+        ));
         let replaced = self
             .links
             .lock()
@@ -1309,6 +1329,7 @@ mod tests {
             None,
             ScreenDeclaration::default(),
             neha_computer::channel::CANCEL_VERSION,
+            None,
         );
         assert_eq!(
             older.channel_version(),

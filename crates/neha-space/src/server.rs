@@ -2191,6 +2191,12 @@ pub mod test_support {
         crate::bot::commands::runs::pause_process_dispatch_for_test(run)
     }
 
+    /// Makes the next connection of one Computer fail the check its link's
+    /// publication is gated on, after the greeting itself passed.
+    pub fn refuse_next_final_check_for_test(computer: neha::id::Id) {
+        super::computer_socket::refuse_next_final_check_for_test(computer)
+    }
+
     /// Registers one managed session without a Computer behind it.
     ///
     /// A calibration test uses it to show a count the Computer does not really
@@ -2208,6 +2214,7 @@ pub mod test_support {
             run,
             session,
             std::sync::Arc::new(crate::bot::process_sessions::LaunchSecrets::default()),
+            None,
         );
     }
 
