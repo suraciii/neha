@@ -5419,8 +5419,7 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         "the anchor Message joined its Thread after the Run was queued"
     );
     let state = space.plane.state.read().unwrap();
-    let deliveries =
-        crate::bot::run::deliveries_in_thread(&state, parent, candidates, None, None, true);
+    let deliveries = crate::bot::run::deliveries_in_thread(&state, parent, candidates, None, None);
     assert_eq!(
         deliveries.iter().map(|run| run.id).collect::<Vec<_>>(),
         [child],

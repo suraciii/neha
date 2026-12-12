@@ -1353,19 +1353,7 @@ impl State {
             return true;
         };
         let chain = self.task_chain(task);
-        match chain.relation(run) {
-            // Only a claim Run consumes; a child Run never does.
-            Relation::Member => chain.is_claim(run.id),
-            // Once the Task ends the Thread is ordinary again: an ordinary Run
-            // and the delivery Run queued for it read their results, while the
-            // claim's own Run keeps no right. An unreadable claim proves no
-            // right either.
-            Relation::Foreign => {
-                !task_chain::is_bound(task.state)
-                    && run.origin != neha::record::RunOrigin::BoardTask
-            }
-            Relation::Unknown => false,
-        }
+        may_consume_with_chain(run, task, &chain)
     }
 
     /// Whether one main Run may spawn or continue a Subagent in its Thread.
