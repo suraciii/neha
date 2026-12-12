@@ -115,7 +115,7 @@ The Space fetches every inbound attachment itself; the poller holds no File stor
 
 Every URL is HTTPS on a host below `*.weixin.qq.com` or `*.qq.com`. A URL that carries credentials, a fragment, or another host is refused before a request is sent.
 
-The client disables redirects and refuses a host whose DNS answers a non-public address. A test build MAY allow an HTTP loopback target; no production build reaches one.
+The client disables redirects and follows the deployment's outbound egress policy (`NEHA_CHANNEL_WEIXIN_PROXY`, then `NEHA_OUTBOUND_PROXY`, then `allow_private_endpoints` and `NEHA_OUTBOUND_ALLOWLIST`). A deployment with `allow_private_endpoints = false` and no proxy refuses a host whose DNS answers a non-public address. A test build MAY allow an HTTP loopback target; no production build reaches one.
 
 The inbound limit is 32 MiB after decryption. An attachment over the limit is refused and records no File.
 
@@ -138,6 +138,6 @@ A reader that does not know the channel sees the same Record and the same projec
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `NEHA_CHANNEL_WEIXIN_ENABLED` | Whether the Deployment offers WeChat | `true`; `0`, `false`, `off`, or `no` turns it off |
-| `NEHA_CHANNEL_WEIXIN_PROXY` | The egress proxy for channel requests | Direct egress; a configured proxy resolves the destination itself |
+| `NEHA_CHANNEL_WEIXIN_PROXY` | The egress proxy for channel requests | Falls back to `NEHA_OUTBOUND_PROXY` or direct egress; a configured proxy resolves the destination itself |
 
 A Hosted Operator turns the channel off for the whole Deployment. The API then reports the channel as unavailable, and the client keeps the Settings entry and states that the channel is unavailable with no connect action.

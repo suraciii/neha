@@ -261,6 +261,7 @@ impl Manager {
                 token: next.token,
                 cursor: next.cursor,
                 offline: next.offline,
+                security: hosting.cp.policy.security.clone(),
                 hosting: Weak::clone(&self.hosting),
                 pod_id: pod_id.clone(),
             };
@@ -395,6 +396,7 @@ struct PollSpec {
     token: String,
     cursor: String,
     offline: Arc<OfflineSpace>,
+    security: neha_space::config::SecurityPolicy,
     hosting: Weak<DeploymentRuntime>,
     pod_id: String,
 }
@@ -408,7 +410,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
         channel_version: env!("CARGO_PKG_VERSION").to_owned(),
         bot_agent: "Neha".to_owned(),
     };
-    let http = match neha_space::channel::http::build_http_client() {
+    let http = match neha_space::channel::http::build_http_client(&spec.security) {
         Ok(http) => http,
         Err(error) => {
             tracing::warn!(
@@ -454,7 +456,11 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
         }
     };
     // Elect and claim before the first getupdates: a task that never owned the
-    // connection must not fetch a page it cannot acknowledge.
+    // connection must not fetch a page it cannot acknowledge, and a Pod that
+    // fenced or began draining after reconcile must not acquire a fresh lease.
+    if !poll_allowed(&spec).await {
+        return;
+    }
     match spec
         .offline
         .claim_generation(
@@ -493,18 +499,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
     let mut claim = tokio::time::interval(CLAIM_INTERVAL);
     claim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let Some(hosting) = spec.hosting.upgrade() else {
-            return;
-        };
-        if hosting.cluster_fenced_or_draining() {
-            // A draining Pod hands its leases to the next Owner instead of
-            // fetching a page it will not be allowed to deliver.
-            if pod_is_draining(&hosting) {
-                release_poll_lease(&spec).await;
-            }
+        if !poll_allowed(&spec).await {
             return;
         }
-        drop(hosting);
         let cursor = spec.cursor.clone();
         let poll = client.get_updates(&cursor, std::time::Duration::from_millis(timeout_ms));
         tokio::pin!(poll);
@@ -512,6 +509,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
             tokio::select! {
                 _ = cancel.changed() => return,
                 _ = claim.tick() => {
+                    if !poll_allowed(&spec).await {
+                        return;
+                    }
                     match spec
                         .offline
                         .claim_generation(spec.connection, spec.generation, &spec.pod_id, POLLER_LEASE_US)
@@ -564,15 +564,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                 let mut delivered = true;
                 for message in updates.messages {
                     // Do not start another message after a stop or a fence.
-                    if *cancel.borrow() {
-                        return;
-                    }
-                    let Some(hosting) = spec.hosting.upgrade() else {
-                        return;
-                    };
-                    let fenced = hosting.cluster_fenced_or_draining();
-                    drop(hosting);
-                    if fenced {
+                    if *cancel.borrow() || !poll_allowed(&spec).await {
                         return;
                     }
                     // A page may take longer than the lease to deliver (media,
@@ -643,6 +635,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     tokio::pin!(route);
                     let mut renew = tokio::time::interval(CLAIM_INTERVAL);
                     let mut stop_after = false;
+                    let mut release_on_stop = false;
                     let mut route_started = false;
                     let routed = loop {
                         tokio::select! {
@@ -651,6 +644,11 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                 break None;
                             }
                             _ = renew.tick() => {
+                                if hosting.cluster_fenced_or_draining() {
+                                    stop_after = true;
+                                    release_on_stop = pod_is_draining(&hosting);
+                                    break None;
+                                }
                                 match spec
                                     .offline
                                     .claim_generation(spec.connection, spec.generation, &spec.pod_id, POLLER_LEASE_US)
@@ -678,6 +676,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                 .offline
                                 .unmark_inbound(spec.connection, &inbound.message_id)
                                 .await;
+                            if release_on_stop {
+                                release_poll_lease(&spec).await;
+                            }
                             return;
                         }
                         None => {
@@ -696,6 +697,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                         connection = %spec.connection,
                                         "an in-flight channel route did not settle; its receipt is kept"
                                     );
+                                    if release_on_stop {
+                                        release_poll_lease(&spec).await;
+                                    }
                                     return;
                                 }
                             }
@@ -751,6 +755,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                     "a channel message was refused permanently and dropped"
                                 );
                                 if stop_after {
+                                    if release_on_stop {
+                                        release_poll_lease(&spec).await;
+                                    }
                                     return;
                                 }
                                 continue;
@@ -784,6 +791,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                         }
                     }
                     if stop_after {
+                        if release_on_stop {
+                            release_poll_lease(&spec).await;
+                        }
                         return;
                     }
                 }
@@ -868,6 +878,26 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
     }
 }
 
+/// Returns whether this Pod may still poll and renew its lease.
+///
+/// A draining Pod releases its poller lease before stopping so another Pod can
+/// take over without waiting for the lease TTL to expire.
+async fn poll_allowed(spec: &PollSpec) -> bool {
+    let Some(hosting) = spec.hosting.upgrade() else {
+        return false;
+    };
+    let fenced_or_draining = hosting.cluster_fenced_or_draining();
+    let draining = pod_is_draining(&hosting);
+    drop(hosting);
+    if fenced_or_draining {
+        if draining {
+            release_poll_lease(spec).await;
+        }
+        return false;
+    }
+    true
+}
+
 /// Waits while keeping the poller lease fresh, and reports whether to continue.
 async fn wait_with_lease(
     spec: &mut PollSpec,
@@ -876,16 +906,9 @@ async fn wait_with_lease(
 ) -> bool {
     let deadline = tokio::time::Instant::now() + duration;
     loop {
-        let Some(hosting) = spec.hosting.upgrade() else {
-            return false;
-        };
-        if hosting.cluster_fenced_or_draining() {
-            if pod_is_draining(&hosting) {
-                release_poll_lease(spec).await;
-            }
+        if !poll_allowed(spec).await {
             return false;
         }
-        drop(hosting);
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return true;
@@ -894,6 +917,9 @@ async fn wait_with_lease(
         tokio::select! {
             _ = cancel.changed() => return false,
             _ = tokio::time::sleep(step) => {}
+        }
+        if !poll_allowed(spec).await {
+            return false;
         }
         match spec
             .offline
@@ -1139,7 +1165,7 @@ pub(crate) async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> (Vec<Strin
     let pods = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT pod_id::text FROM cluster_nodes \
           WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
-            AND NOT draining AND pod_id::text <> '' \
+            AND NOT draining AND pod_addr <> '' \
           ORDER BY pod_id"
     )))
     .fetch_all(&pool)

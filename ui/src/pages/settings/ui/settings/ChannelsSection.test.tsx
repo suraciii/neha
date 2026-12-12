@@ -62,10 +62,12 @@ afterEach(() => {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 describe("the WeChat channel section", () => {
@@ -531,6 +533,62 @@ describe("the WeChat channel section", () => {
 
     started.resolve({ auth_id: "a2", qrcode_content: "weixin://qr/a2", expires_in: 300 });
     await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
+  });
+
+  it("ignores a late failure and unlocks connect after the QR dialog closes mid-refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+      const refreshed = deferred<{ auth_id: string; qrcode_content: string; expires_in: number }>();
+      const start = vi
+        .spyOn(api, "startChannelAuth")
+        .mockResolvedValueOnce({
+          auth_id: "a1",
+          qrcode_content: "weixin://qr/a1",
+          expires_in: 2,
+        })
+        .mockReturnValueOnce(refreshed.promise)
+        .mockResolvedValueOnce({
+          auth_id: "a3",
+          qrcode_content: "weixin://qr/a3",
+          expires_in: 300,
+        });
+      const view = renderSection();
+
+      await vi.advanceTimersByTimeAsync(0);
+      const connect = view.getByRole("button", { name: "Connect WeChat" });
+      fireEvent.click(connect);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.body.textContent).toContain("Waiting for scan…");
+
+      // Expire the first QR code and start an in-flight refresh.
+      await vi.advanceTimersByTimeAsync(2_000);
+      fireEvent.click(within(document.body).getByRole("button", { name: "Refresh QR code" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.body.textContent).toContain("Creating QR code…");
+
+      // Close the dialog before the refresh settles.
+      const close = document.querySelector<HTMLButtonElement>(".dialog__close");
+      if (!close) throw new Error("no close control on the QR dialog");
+      fireEvent.click(close);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Closing immediately re-enables Connect WeChat, and a late rejection
+      // from the abandoned refresh leaves no stray alert behind.
+      expect(connect.hasAttribute("disabled")).toBe(false);
+      refreshed.reject(new Error("abandoned"));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(view.queryByRole("alert")).toBeNull();
+
+      // Starting again opens a fresh QR flow.
+      fireEvent.click(connect);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.body.textContent).toContain("Waiting for scan…");
+      expect(start).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("confirms before disconnecting and returns to the connect action", async () => {

@@ -846,7 +846,9 @@ impl SpaceServer {
         )
         .await?;
         let secrets = Arc::new(secrets);
-        let channels = crate::channel::Channels::open(store.record(), Arc::clone(&secrets)).await;
+        let channels =
+            crate::channel::Channels::open(store.record(), Arc::clone(&secrets), &policy.security)
+                .await;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let fanout = Arc::new(crate::server::FanoutRouter::default());

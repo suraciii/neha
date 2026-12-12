@@ -1,38 +1,60 @@
 //! The outbound HTTP pool the channel speaks through.
 //!
-//! The WeChat API and its CDN are public HTTPS endpoints. The pool refuses
-//! redirects and resolves only public addresses, so a server-supplied URL
-//! cannot steer a request into a private network or a cloud metadata service.
+//! The WeChat API and its CDN are public HTTPS endpoints. Every channel client
+//! disables redirects and follows the deployment's outbound egress policy:
+//! `NEHA_CHANNEL_WEIXIN_PROXY`, then `NEHA_OUTBOUND_PROXY`, then
+//! `allow_private_endpoints` and `NEHA_OUTBOUND_ALLOWLIST`. A Local desktop
+//! deployment keeps standard host resolution and ambient proxies so Fake-IP
+//! TUN proxies and VPNs work, while a multi-Space deployment with
+//! `allow_private_endpoints = false` resolves only public addresses (and any
+//! explicit allowlist).
 
-use std::sync::Arc;
+use std::ffi::OsString;
 use std::time::Duration;
 
 use neha_channel::ChannelError;
 
-use crate::net::EgressResolver;
+use crate::config::SecurityPolicy;
 
-/// Builds the one client every channel request uses.
+/// Builds the one client every channel request uses under `security`.
 ///
 /// `NEHA_CHANNEL_WEIXIN_PROXY` gives an operator a dedicated egress proxy for
 /// multi-tenant WeChat traffic without a code change. A configured proxy
-/// resolves the destination itself, so the public-address resolver applies to
-/// direct traffic and the proxy hop is the operator's policy. An unparseable
-/// proxy value fails the build instead of silently switching to direct egress:
-/// a deployment that requires the proxy must never bypass it.
-pub fn build_http_client() -> Result<reqwest::Client, ChannelError> {
-    let mut builder = reqwest::Client::builder()
+/// resolves the destination itself, so no public-only DNS resolver wraps the
+/// proxy hop. A non-UTF-8 or unparseable proxy value fails closed instead of
+/// silently switching to direct egress.
+pub fn build_http_client(security: &SecurityPolicy) -> Result<reqwest::Client, ChannelError> {
+    let channel_proxy = channel_proxy_from_os(std::env::var_os("NEHA_CHANNEL_WEIXIN_PROXY"))?;
+    build_http_client_with_proxy(security, channel_proxy.as_deref())
+}
+
+fn channel_proxy_from_os(value: Option<OsString>) -> Result<Option<String>, ChannelError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    value.into_string().map(Some).map_err(|_| {
+        ChannelError::Config("NEHA_CHANNEL_WEIXIN_PROXY is not valid UTF-8".to_owned())
+    })
+}
+
+fn build_http_client_with_proxy(
+    security: &SecurityPolicy,
+    channel_proxy: Option<&str>,
+) -> Result<reqwest::Client, ChannelError> {
+    let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
-        .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(EgressResolver::with_allowlist(
-            cfg!(any(test, feature = "test-support")),
-            Arc::<[crate::net::OutboundAllowEntry]>::from([]),
-        )));
-    if let Ok(proxy) = std::env::var("NEHA_CHANNEL_WEIXIN_PROXY") {
-        let proxy = proxy.trim();
-        if !proxy.is_empty() {
-            builder = builder.proxy(proxy_from(proxy)?);
-        }
-    }
+        .redirect(reqwest::redirect::Policy::none());
+    let builder = match channel_proxy
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(proxy) => builder.no_proxy().proxy(proxy_from(proxy)?),
+        None => crate::net::apply_outbound_policy(builder, security, false).map_err(|error| {
+            ChannelError::Config(format!(
+                "NEHA_OUTBOUND_PROXY is not a valid proxy URL: {error}"
+            ))
+        })?,
+    };
     builder.build().map_err(|error| {
         ChannelError::Config(format!("the channel HTTP pool could not be built: {error}"))
     })
@@ -49,6 +71,11 @@ fn proxy_from(value: &str) -> Result<reqwest::Proxy, ChannelError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use axum::Router;
+    use axum::routing::get;
+
     use super::*;
 
     #[test]
@@ -61,5 +88,115 @@ mod tests {
         ));
         assert!(proxy_from("http://127.0.0.1:8080").is_ok());
         assert!(proxy_from("socks5h://proxy.example:1080").is_ok());
+
+        let policy = SecurityPolicy::default();
+        assert!(matches!(
+            build_http_client_with_proxy(&policy, Some("not a proxy")),
+            Err(ChannelError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_deployment_outbound_proxy_fails_closed() {
+        let policy = SecurityPolicy {
+            outbound_proxy: Some(Arc::from("not a proxy")),
+            ..SecurityPolicy::default()
+        };
+        assert!(matches!(
+            build_http_client_with_proxy(&policy, None),
+            Err(ChannelError::Config(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_channel_proxy_fails_closed() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let raw = OsString::from_vec(vec![0xff, 0xfe]);
+        assert!(matches!(
+            channel_proxy_from_os(Some(raw)),
+            Err(ChannelError::Config(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn channel_client_honors_egress_policy_proxies_and_redirect_denial() {
+        // Bind a local listener that serves both direct requests and plain
+        // HTTP proxy requests with a redirect so we can verify:
+        // 1. strict direct egress blocks DNS resolution of `localhost`,
+        // 2. configured proxies (channel-specific or deployment-wide) resolve
+        //    `localhost` without being wrapped in `EgressResolver` and keep
+        //    redirects disabled, and
+        // 3. local deployments (`allow_private_endpoints = true`) resolve
+        //    `localhost` and keep redirects disabled.
+        let app = Router::new().fallback(get(|| async {
+            axum::response::Redirect::temporary("/target")
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let strict = SecurityPolicy {
+            allow_private_endpoints: false,
+            ..SecurityPolicy::default()
+        };
+        let strict_direct = build_http_client_with_proxy(&strict, None).unwrap();
+        let blocked = strict_direct
+            .get(format!("http://localhost:{port}/check"))
+            .send()
+            .await
+            .expect_err("strict direct egress must block localhost DNS resolution");
+        assert!(crate::net::find_policy_error(&blocked).is_some());
+
+        // Channel-specific proxy hop resolves `localhost` even under strict
+        // egress and keeps redirects disabled.
+        let proxy_url = format!("http://localhost:{port}");
+        let via_channel_proxy = build_http_client_with_proxy(&strict, Some(&proxy_url)).unwrap();
+        let proxied = via_channel_proxy
+            .get("http://example.invalid/check")
+            .send()
+            .await
+            .unwrap();
+        assert!(proxied.status().is_redirection());
+
+        // Deployment-wide `NEHA_OUTBOUND_PROXY` behaves the same when no
+        // channel-specific proxy is set.
+        let strict_with_outbound_proxy = SecurityPolicy {
+            allow_private_endpoints: false,
+            outbound_proxy: Some(Arc::from(proxy_url.as_str())),
+            ..SecurityPolicy::default()
+        };
+        let via_outbound_proxy =
+            build_http_client_with_proxy(&strict_with_outbound_proxy, None).unwrap();
+        let proxied = via_outbound_proxy
+            .get("http://example.invalid/check")
+            .send()
+            .await
+            .unwrap();
+        assert!(proxied.status().is_redirection());
+
+        // Local deployments allow host-resolved private endpoints while keeping
+        // redirects disabled (skip only if the shell sets an ambient HTTP proxy
+        // that would legitimately intercept `localhost`).
+        let ambient_proxy = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+            .into_iter()
+            .any(|name| {
+                std::env::var_os(name)
+                    .is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+            });
+        if !ambient_proxy {
+            let local = build_http_client_with_proxy(&SecurityPolicy::default(), None).unwrap();
+            let redirected = local
+                .get(format!("http://localhost:{port}/check"))
+                .send()
+                .await
+                .unwrap();
+            assert!(redirected.status().is_redirection());
+        }
+
+        server.abort();
     }
 }
