@@ -1775,29 +1775,45 @@ impl Recorder for RunRecorder<'_> {
             ),
             None => None,
         };
-        // Which results this Run may read is a claim question. A bound Task
-        // hands them to its claim only; an ended Task leaves the Thread
-        // ordinary, but its old claim's results stay unread.
         // Which result a Run may read is one question per child, answered from
-        // the claim this caller resolved: the claim reads what its own claim
-        // spawned, and every other Run reads only ordinary work. A parent the
-        // record cannot name may belong to a canceled claim, so it proves the
-        // child is ordinary work no more than it proves it is the claim's.
+        // the claim this caller resolved. The claim reads what its own claim
+        // spawned; a result an ordinary Run spawned is read only by a Run
+        // outside that claim. A parent the record cannot name may belong to a
+        // cancelled claim, so it reads as neither.
+        // A delivery Run queued for the claim may read before the queue binds
+        // it, so its recorded predecessor counts as membership too.
+        let reader_parent = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            state
+                .runs
+                .get(&self.log.run)
+                .and_then(|run| run.subagent_parent)
+        };
+        let reader_is_claim = chain.as_ref().is_some_and(|chain| {
+            chain.is_claim(self.log.run)
+                || reader_parent.is_some_and(|parent| chain.is_claim(parent))
+        });
         let allowed = match (&task, &chain) {
             (Some(_), Some(chain)) => {
                 let mut allowed = std::collections::HashSet::new();
                 for child in &candidates {
                     let readable = match child.subagent_parent {
-                        Some(parent) if chain.is_claim(parent) => chain.is_claim(self.log.run),
-                        Some(parent) => matches!(
-                            child_parent_origin(self.log.store(), self.log.state(), parent)
-                                .await
-                                .map_err(|error| LoopError::Record(error.to_string()))?,
-                            Some(
-                                neha::record::RunOrigin::User
-                                    | neha::record::RunOrigin::StandingWork
-                            )
-                        ),
+                        Some(parent) if chain.is_claim(parent) => reader_is_claim,
+                        Some(parent) => {
+                            !reader_is_claim
+                                && self
+                                    .log
+                                    .run_view(parent)
+                                    .await
+                                    .map_err(|error| LoopError::Record(error.to_string()))?
+                                    .is_some_and(|parent| {
+                                        !crate::state::task_chain::is_claim_run(&parent)
+                                    })
+                        }
                         None => false,
                     };
                     if readable {
