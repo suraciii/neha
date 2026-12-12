@@ -1253,6 +1253,234 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
     running.shutdown().await;
 }
 
+/// Waits until the scripted Provider has received `count` requests, so a test
+/// releases a paused child only after a parent's request is in flight.
+async fn wait_for_requests(recorded: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>, count: usize) {
+    for _ in 0..500 {
+        if recorded.lock().unwrap().len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the Provider received fewer than {count} requests");
+}
+
+/// Makes the Bot ask before its shell runs, so a child's shell becomes a card.
+async fn ask_before_shell(socket: &mut Socket, bot: Id) {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+}
+
+/// Whether a card still waits for a person.
+async fn card_waits(socket: &mut Socket, approval: Id) -> bool {
+    approvals_in(socket, None)
+        .await
+        .iter()
+        .any(|view| view["approval"] == json!(approval))
+}
+
+/// Asserts that a Task settled with its parent's end while a child's card was
+/// pending: the child and its card close in the same transaction, and no lane
+/// or delivery is left behind.
+async fn assert_settled_over_a_child_card(
+    running: &Running,
+    socket: &mut Socket,
+    task: Id,
+    run: Id,
+    child: Id,
+    card: &Value,
+    state: &str,
+) {
+    let settled = wait_task_state(socket, task, state).await;
+    assert_eq!(settled["active_run"], json!(null));
+    assert_eq!(
+        wait_status(socket, child, "cancelled").await["status"],
+        "cancelled"
+    );
+    let events = live_record(running).await;
+    let parent_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["run"] == json!(run)
+                && event.data["status"] != json!("succeeded")
+        })
+        .expect("the parent Run ended");
+    let child_end = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(child))
+        .expect("the child Run ended");
+    let transition = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskStateChanged
+                && event.data["task"] == json!(task)
+                && event.data["state"] == json!(state)
+        })
+        .expect("the Task settled");
+    assert_eq!(
+        child_end.command, parent_end.command,
+        "the child ends in the transaction that ended its parent"
+    );
+    assert_eq!(
+        transition.command, parent_end.command,
+        "the Task settles in the transaction that ended its parent"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunFinished)
+            .filter(|event| event.data["run"] == json!(child))
+            .count(),
+        1,
+        "the child ends once"
+    );
+    assert!(
+        !card_waits(socket, id_of(&card["approval"])).await,
+        "the card of a cancelled child closes with the Task"
+    );
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            !state
+                .runs
+                .values()
+                .any(|run| run.subagent.is_some() && run.status.is_active()),
+            "no Subagent lane outlives the settled Task"
+        );
+    }
+    assert!(
+        !live_record(running)
+            .await
+            .iter()
+            .any(|event| event.kind == EventKind::RunQueued
+                && event.data["origin"] == json!("subagent_delivery")),
+        "a settled Task queues no delivery"
+    );
+}
+
+/// Drives a Task until its child's Approval Card is the only wait left: the
+/// parent keeps working, and the child's start waits until the parent's next
+/// request reached the Provider.
+async fn block_on_the_childs_card(
+    running: &Running,
+    socket: &mut Socket,
+    recorded: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    gates: &[Gate],
+    bot: Id,
+    group: Id,
+) -> (Id, Id, Id, Value) {
+    let (task, _root, run) = create_assigned_task(socket, group, bot, "research X").await;
+    wait_status(socket, run, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    // The parent's next request is in flight and held, so the child's first
+    // request can never take its place in the script.
+    wait_for_requests(recorded, 2).await;
+    child_release.notify_one();
+    gates[2].open();
+    let child = wait_for_subagents(running, group, 1).await[0];
+    let card = child_approval(socket, child).await;
+    let blocked = wait_task_state(socket, task, "blocked").await;
+    assert_eq!(blocked["active_run"], json!(run));
+    (task, run, child, card)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_parent_settles_a_task_blocked_on_its_childs_card() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold("the parent still works"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    ask_before_shell(&mut socket, bot).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, run, child, card) =
+        block_on_the_childs_card(&running, &mut socket, &recorded, &gates, bot, group).await;
+
+    // The Task owner stops the parent while the child's card has no answer.
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_settled_over_a_child_card(&running, &mut socket, task, run, child, &card, "ready").await;
+    assert_eq!(
+        task_states(&task_state_events(&running, task).await),
+        vec!["claimed", "blocked", "ready"],
+        "the Task returns to the Board without a reclaim on the way"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_parent_fails_a_task_blocked_on_its_childs_card() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold_stream_error("server_error", "the provider stopped"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        // Any later request fails the same way, so a retried parent cannot
+        // succeed by reading the child's reply.
+        ScriptedReply::StreamError {
+            code: "server_error".to_owned(),
+            message: "the provider stopped".to_owned(),
+        },
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    ask_before_shell(&mut socket, bot).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, run, child, card) =
+        block_on_the_childs_card(&running, &mut socket, &recorded, &gates, bot, group).await;
+
+    // The parent's in-flight request fails on its own while the child's card
+    // has no answer.
+    gates[1].open();
+    assert_eq!(
+        wait_status(&mut socket, run, "failed").await["status"],
+        "failed"
+    );
+    assert_settled_over_a_child_card(&running, &mut socket, task, run, child, &card, "failed")
+        .await;
+    assert_eq!(
+        task_states(&task_state_events(&running, task).await),
+        vec!["claimed", "blocked", "failed"],
+        "the Task fails without a reclaim on the way"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 /// The subagent id behind one child Run.
 async fn subagent_of(running: &Running, child: Id) -> Id {
     for _ in 0..500 {
