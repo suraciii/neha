@@ -2187,10 +2187,14 @@ async fn read_delivery_context(
             .bind(query.bot)
             .push(" AND r.acting_id = ")
             .bind(query.acting)
-            .push(
-                " AND r.origin = 'subagent_delivery' \
-                 AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ",
-            )
+            .push(" AND r.origin = 'subagent_delivery'");
+        if query.claim_deliveries_only {
+            // An ordinary delivery beside the Task records no predecessor and
+            // spends its own budget, not the Task's.
+            count_q.push(" AND r.subagent_parent IS NOT NULL");
+        }
+        count_q
+            .push(" AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ")
             .join_space("c", "r")
             .push(
                 "c.chat_id = r.chat_id AND c.message_id = r.message_id \
