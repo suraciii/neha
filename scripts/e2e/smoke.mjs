@@ -233,7 +233,7 @@ class Serve {
     });
     // Wait for the address the browser uses. stdout arrives in fragments, and
     // resolving on the earlier Setup line would let a caller read a null
-    // origin before "Open in a browser:" has been parsed.
+    // origin before the browser URL line has been parsed.
     await this.waitFor(() => this.origin !== null, 60_000, "serve did not report an address");
     return this;
   }
@@ -241,7 +241,7 @@ class Serve {
   read() {
     const setup = /Setup: (http:\/\/\S+)/.exec(this.stdout);
     if (setup) this.setupUrl = setup[1];
-    const browser = /Open in a browser: (http:\/\/\S+)/.exec(this.stdout);
+    const browser = /(?:Local browser|Open in a browser): (http:\/\/\S+)/.exec(this.stdout);
     if (browser) this.origin = browser[1].replace(/\/+$/, "");
   }
 

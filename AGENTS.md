@@ -22,5 +22,7 @@ Neha is a Rust workspace. Product scope lives in [specs/](specs/); the domain an
 ## Verification
 
 - Use the commands in [Justfile](Justfile); dependencies are listed in [docs/building.md](docs/building.md).
+- Probe local capabilities with `just doctor --json`, sync generated files with `just codegen`, auto-format with `just fix`, and iterate with `just ci-changed`.
+- Keep custom `CARGO_TARGET_DIR` directories outside the repository when running parallel worktrees.
 - Before handing off code, run `just ci` and report its result.
-- Exercise changed behavior through the real entry point, and report failures, environment limits, and the scope of the evidence.
+- Exercise changed behavior through the real entry point (for example `just smoke` for server/UI flows), and report failures, environment limits, and the scope of the evidence.

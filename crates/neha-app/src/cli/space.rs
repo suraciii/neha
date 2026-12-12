@@ -17,7 +17,7 @@ pub(super) struct Serve {
     /// The loopback port; 0 picks a free one.
     #[arg(long, default_value_t = 7337)]
     port: u16,
-    /// The browser client directory; defaults to NEHA_UI_DIR or ui/dist.
+    /// The browser client directory; defaults to NEHA_UI_DIR, ui/dist, or a sibling installed UI.
     #[arg(long)]
     ui: Option<std::path::PathBuf>,
     /// The public domain users reach through a TLS proxy, such as
@@ -67,6 +67,52 @@ fn validate_role_for_deployment(role: Role, deployment: neha_space::DeploymentMo
     Ok(())
 }
 
+fn push_exe_ui_candidates(candidates: &mut Vec<std::path::PathBuf>, exe_path: &std::path::Path) {
+    if let Some(exe_dir) = exe_path.parent() {
+        candidates.push(exe_dir.join("ui"));
+        if let Some(prefix) = exe_dir.parent() {
+            candidates.push(prefix.join("share").join("neha").join("ui"));
+        }
+    }
+}
+
+fn resolve_ui_dir(
+    cli_ui: Option<std::path::PathBuf>,
+    env_ui: Option<std::ffi::OsString>,
+    cwd: Option<&std::path::Path>,
+    exe_path: Option<&std::path::Path>,
+) -> Result<Option<std::path::PathBuf>> {
+    let explicit = cli_ui.or_else(|| {
+        env_ui
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+    });
+    if let Some(path) = explicit {
+        if !path.join("index.html").is_file() {
+            bail!("the browser client at {} has no index.html", path.display());
+        }
+        return Ok(Some(path));
+    }
+
+    let mut candidates = Vec::with_capacity(5);
+    candidates.push(match cwd {
+        Some(dir) => dir.join("ui").join("dist"),
+        None => std::path::PathBuf::from("ui").join("dist"),
+    });
+    if let Some(exe_path) = exe_path {
+        push_exe_ui_candidates(&mut candidates, exe_path);
+        if let Ok(canonical) = std::fs::canonicalize(exe_path)
+            && canonical != exe_path
+        {
+            push_exe_ui_candidates(&mut candidates, &canonical);
+        }
+    }
+
+    Ok(candidates
+        .into_iter()
+        .find(|path| path.join("index.html").is_file()))
+}
+
 pub(super) async fn run(command: Serve) -> Result<()> {
     let Serve {
         port,
@@ -87,14 +133,14 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     // resolution is carried through as incomplete, and a host-native stdio
     // policy refuses to start rather than run with a narrower fence.
     let private_roots = crate::computer::credential_private_roots();
-    let ui = ui
-        .or_else(|| std::env::var_os("NEHA_UI_DIR").map(std::path::PathBuf::from))
-        .or_else(|| Some(std::path::PathBuf::from("ui/dist")).filter(|path| path.is_dir()));
-    if let Some(path) = &ui
-        && !path.join("index.html").is_file()
-    {
-        bail!("the browser client at {} has no index.html", path.display());
-    }
+    let current_dir = std::env::current_dir().ok();
+    let current_exe = std::env::current_exe().ok();
+    let ui = resolve_ui_dir(
+        ui,
+        std::env::var_os("NEHA_UI_DIR"),
+        current_dir.as_deref(),
+        current_exe.as_deref(),
+    )?;
     let domain = match domain.or_else(|| std::env::var("NEHA_DOMAIN").ok()) {
         Some(value) => {
             let value = value.trim().to_owned();
@@ -491,5 +537,112 @@ mod tests {
                     .is_ok()
             );
         }
+    }
+
+    #[test]
+    fn ui_directory_resolution_follows_explicit_and_installed_precedence() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let write_ui = |path: &std::path::Path| {
+            std::fs::create_dir_all(path).expect("create ui dir");
+            std::fs::write(path.join("index.html"), "<!doctype html>").expect("write index.html");
+        };
+
+        let cwd = root.path().join("checkout");
+        let prefix = root.path().join("prefix");
+        let exe = prefix.join("bin/neha");
+        let prefix_ui = prefix.join("share/neha/ui");
+        let sibling_ui = prefix.join("bin/ui");
+        let checkout_ui = cwd.join("ui/dist");
+        let env_ui = root.path().join("env-ui");
+        let cli_ui = root.path().join("cli-ui");
+
+        // Nothing built or installed -> API-only mode.
+        assert_eq!(
+            super::resolve_ui_dir(None, None, Some(&cwd), Some(&exe)).unwrap(),
+            None
+        );
+
+        // Installed Unix prefix layout (<prefix>/bin/neha -> <prefix>/share/neha/ui).
+        write_ui(&prefix_ui);
+        assert_eq!(
+            super::resolve_ui_dir(None, None, Some(&cwd), Some(&exe)).unwrap(),
+            Some(prefix_ui.clone())
+        );
+
+        // Portable archive layout (<exe_dir>/ui) beats prefix layout.
+        write_ui(&sibling_ui);
+        assert_eq!(
+            super::resolve_ui_dir(None, None, Some(&cwd), Some(&exe)).unwrap(),
+            Some(sibling_ui.clone())
+        );
+
+        // Checkout ui/dist beats executable-relative paths; an empty dir without
+        // index.html is skipped rather than shadowing an installed UI.
+        std::fs::create_dir_all(&checkout_ui).expect("empty checkout ui/dist");
+        assert_eq!(
+            super::resolve_ui_dir(None, None, Some(&cwd), Some(&exe)).unwrap(),
+            Some(sibling_ui)
+        );
+        write_ui(&checkout_ui);
+        assert_eq!(
+            super::resolve_ui_dir(None, None, Some(&cwd), Some(&exe)).unwrap(),
+            Some(checkout_ui.clone())
+        );
+
+        // NEHA_UI_DIR beats auto-discovery, and --ui beats NEHA_UI_DIR.
+        write_ui(&env_ui);
+        write_ui(&cli_ui);
+        assert_eq!(
+            super::resolve_ui_dir(
+                None,
+                Some(env_ui.as_os_str().to_os_string()),
+                Some(&cwd),
+                Some(&exe),
+            )
+            .unwrap(),
+            Some(env_ui.clone())
+        );
+        assert_eq!(
+            super::resolve_ui_dir(
+                Some(cli_ui.clone()),
+                Some(env_ui.as_os_str().to_os_string()),
+                Some(&cwd),
+                Some(&exe),
+            )
+            .unwrap(),
+            Some(cli_ui)
+        );
+
+        // Empty NEHA_UI_DIR is treated as unset and falls through to auto-discovery.
+        assert_eq!(
+            super::resolve_ui_dir(
+                None,
+                Some(std::ffi::OsString::new()),
+                Some(&cwd),
+                Some(&exe),
+            )
+            .unwrap(),
+            Some(checkout_ui)
+        );
+
+        // Explicit --ui or NEHA_UI_DIR without index.html fails fast.
+        let missing = root.path().join("missing");
+        assert!(
+            super::resolve_ui_dir(Some(missing.clone()), None, Some(&cwd), Some(&exe))
+                .unwrap_err()
+                .to_string()
+                .contains("has no index.html")
+        );
+        assert!(
+            super::resolve_ui_dir(
+                None,
+                Some(missing.as_os_str().to_os_string()),
+                Some(&cwd),
+                Some(&exe),
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("has no index.html")
+        );
     }
 }
