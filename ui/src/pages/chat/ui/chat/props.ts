@@ -2,6 +2,7 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
+  BoardView,
   Bot,
   CatalogVendor,
   Chat,
@@ -58,6 +59,8 @@ export interface ChatViewProps {
   vendors?: CatalogVendor[];
   // The Space's Groups, so a Bot in one is not offered a Personal Model.
   groups?: Group[];
+  // The Boards the reader can see, so a Page shared through a Board names it.
+  boards?: BoardView[];
   // The command transport the Chat's Page Cards and Page viewer read through.
   commands: Commands;
   // Moves when the record reports a Page change. Every Page Card, and the Page

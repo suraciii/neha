@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import type {
   Account,
+  BoardView,
   Bot,
   BotAccess,
   BotPicture,
@@ -39,6 +40,7 @@ import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAva
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
+import PageViewer from "@/shared/ui/PageViewer";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import TabBar from "@/shared/ui/TabBar";
 import type { MemorySave } from "../model/botPage";
@@ -58,7 +60,6 @@ import ComputerTab, {
 import Row from "./botPanel/Row";
 import RulesTab from "./botPanel/RulesTab";
 import VaultTab from "./botPanel/VaultTab";
-import PageViewer from "./PageViewer";
 import "./BotPanel.css";
 
 // The sections of the Bot's details, in the order the tabs show them.
@@ -102,6 +103,8 @@ function channelStateLabel(status: ChannelSummary["status"]): string {
 
 interface BotPanelProps {
   account: Account;
+  // The Boards the reader can see, so a Page shared through a Board names it.
+  boards: BoardView[];
   // The command transport and the record counters the Library reads through.
   commands: Commands;
   pageEvents: number;
@@ -1254,6 +1257,7 @@ export default function BotPanel(props: BotPanelProps) {
                 <RulesTab
                   bot={bot}
                   computers={() => props.computers}
+                  boards={() => props.boards}
                   isOwner={isOwner}
                   rules={() => props.rules}
                   memories={() => props.memories}
@@ -1330,6 +1334,7 @@ export default function BotPanel(props: BotPanelProps) {
             commands={props.commands}
             account={props.account}
             users={props.users}
+            boards={props.boards}
             pageEvents={props.pageEvents}
             onClose={closeLibraryPage}
           />

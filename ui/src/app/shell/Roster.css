@@ -962,3 +962,51 @@
     }
   }
 }
+
+@layer shell {
+  /* Boards sit beside Chats and Groups in the roster. The heading keeps a
+     two-way filter so an archived Board is one press away without leaving the
+     roster. */
+  .roster__boards-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding-inline: 2px;
+  }
+
+  .roster__boards-filter {
+    display: flex;
+    gap: 2px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .roster__boards-toggle {
+    min-height: var(--h-badge);
+    padding: 2px 8px;
+    border-radius: var(--r-pill);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .roster__boards-toggle.is-active {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .roster__boards-empty {
+    margin: 0;
+    padding: var(--sp-2) 10px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .roster__board-avatar {
+    display: grid;
+    place-items: center;
+    color: var(--ink-3);
+  }
+}

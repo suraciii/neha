@@ -12,10 +12,10 @@ import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import { hasUsage } from "@/shared/lib/usage";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
 import UsageCounts from "@/shared/ui/UsageCounts";
 import { planProgress, runFailure, usedTools } from "../model/runs";
-import FileCard from "./FileCard";
 import "./ActivityCard.css";
 
 interface ActivityCardProps {

@@ -587,7 +587,7 @@ describe("the search surface", () => {
 
     const body = element(view, ".search__body");
     expect(body.querySelector(".search__hint")?.textContent).toBe(
-      "Messages · Files · Bots · Groups · Canvas",
+      "Messages · Files · Bots · Groups · Boards · Canvas",
     );
     expect(rows(view)).toHaveLength(0);
 

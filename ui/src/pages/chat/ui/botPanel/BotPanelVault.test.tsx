@@ -31,6 +31,7 @@ function renderPanel() {
   return render(() => (
     <BotPanel
       account={space.account}
+      boards={[]}
       commands={commands}
       pageEvents={0}
       fileEvents={0}

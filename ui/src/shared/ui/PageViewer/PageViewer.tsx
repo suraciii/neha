@@ -5,7 +5,7 @@
 // scroll, draft, and panels.
 
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { Account, Commands, PageAccess, PageView, User } from "@/shared/api";
+import type { Account, BoardView, Commands, PageAccess, PageView, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
@@ -13,7 +13,7 @@ import { createNarrowViewport } from "@/shared/lib/viewport";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
-import { pageContentUrl } from "../model/pages";
+import { pageContentUrl } from "@/shared/lib/pageUrl";
 import "./PageViewer.css";
 
 interface PageViewerProps {
@@ -24,6 +24,8 @@ interface PageViewerProps {
   // The Space's Users, so the owner may share the Page with one of them. The
   // owner is never offered, and the list names no Group.
   users: User[];
+  // The Boards the reader can see, so a Page shared through a Board names it.
+  boards: BoardView[];
   // Moves when the record reports a Page change, so an open viewer reads the
   // Page again and closes when the reader may no longer read it.
   pageEvents: number;
@@ -160,12 +162,26 @@ export default function PageViewer(props: PageViewerProps) {
     const current = view();
     return current !== null && current.owner === props.account.id;
   };
+  // The Board a Page was authored in, when this reader can still open it. A
+  // Page's `chat` is the Board's identifier, so the same Page names its Board
+  // without another read.
+  const boardOfPage = () => {
+    const current = view();
+    if (current === null) return null;
+    return props.boards.find((board) => board.board === current.chat) ?? null;
+  };
   const accessLabel = () => {
     const current = view();
     if (current === null || current.access.kind === "owner_only") {
       return t("page.access.owner_only");
     }
-    return t(current.access.kind === "board" ? "page.access.board" : "page.access.shared");
+    if (current.access.kind === "board") {
+      const board = boardOfPage();
+      return board === null
+        ? t("page.access.board")
+        : t("page.access.boardNamed", { name: board.name });
+    }
+    return t("page.access.shared");
   };
   // The people the owner may name: every User of the Space but the owner.
   const people = () => {
@@ -250,8 +266,8 @@ export default function PageViewer(props: PageViewerProps) {
     // A Group Page starts with Group access, which no choice here names: Save
     // keeps it rather than silently narrowing the Page to its owner.
     if (kind === "group") return { kind: "group" };
-    // A Board Page follows the Board's Grants, which this client cannot show:
-    // an unchanged Save keeps that sharing instead of narrowing it.
+    // A Board Page follows the Board's Grants; the Page's own Board is the one
+    // sharing it, so the choice is a Board grant rather than a new share.
     if (kind === "board") return { kind: "board" };
     return { kind: "owner_only" };
   }
@@ -447,18 +463,29 @@ export default function PageViewer(props: PageViewerProps) {
               },
               confirm: {
                 label: savingShare() ? t("common.working") : t("common.save"),
-                disabled: savingShare() || !shareValid() || shareKind() === "board",
+                disabled: savingShare() || !shareValid(),
                 onClick: () => void saveSharing(),
               },
             }}
           >
             <div class="page-share__body">
               <div class="page-share__choices">
-                <Show when={shareKind() === "board"}>
+                <Show when={boardOfPage() !== null || shareKind() === "board"}>
                   <label class="radio page-share__choice">
-                    <input type="radio" name="page_access" value="board" checked disabled />
+                    <input
+                      type="radio"
+                      name="page_access"
+                      value="board"
+                      checked={shareKind() === "board"}
+                      disabled={savingShare()}
+                      onChange={() => setShareKind("board")}
+                    />
                     <span class="page-share__label">{t("page.share.board")}</span>
-                    <span class="page-share__hint">{t("page.share.board.hint")}</span>
+                    <span class="page-share__hint">
+                      {boardOfPage() === null
+                        ? t("page.share.board.hint")
+                        : t("page.share.board.hintNamed", { name: boardOfPage()?.name ?? "" })}
+                    </span>
                   </label>
                 </Show>
                 <label class="radio page-share__choice">

@@ -8,6 +8,8 @@ import type {
   Approval,
   ApprovalMode,
   AttentionItem,
+  BoardCanvasDoc,
+  BoardOutputsResult,
   BoardView,
   Bot,
   BotAccess,
@@ -1055,7 +1057,7 @@ function modelEntry(known: Model): ModelView {
 // Keeps the Thread list answer in step with a Message the fake Space accepted.
 // Tests that need a particular projection still set `space.groupThreads`
 // directly; ordinary sends exercise the same root/reply bookkeeping as a Space.
-function recordGroupThread(group: Group, message: Message): void {
+function recordGroupThread(group: { id: string }, message: Message): void {
   const rootId = message.thread_id ?? message.id;
   const root = space.groupMessages.find((known) => known.id === rootId);
   if (!root) return;
@@ -1112,6 +1114,20 @@ function readsGroup(group: Group): boolean {
   );
 }
 
+// One Board's role for the caller, using the same Read/Post/Manage order the
+// Space's Grants use. The Board Owner holds Manage implicitly.
+function boardRole(board: BoardView): GroupRole | null {
+  if (board.owner === account.id) return "manage";
+  const member = board.members.find(
+    (known) => known.member.kind === "user" && known.member.id === account.id,
+  );
+  return member?.role ?? board.everyone ?? null;
+}
+
+function boardFor(id: string): BoardView | undefined {
+  return space.boards.find((known) => known.board === id);
+}
+
 function groupRole(group: Group): GroupRole | null {
   if (group.owner === account.id) return "manage";
   const member = group.members.find(
@@ -1130,14 +1146,20 @@ function requireGroupPost(group: Group): void {
 
 function requireTask(task: TaskView): TaskView {
   const group = space.groups.find((known) => known.id === task.group);
-  if (!group || !readsGroup(group)) throw refuseCommand("not_found", "no such Task");
+  if (group) {
+    if (!readsGroup(group)) throw refuseCommand("not_found", "no such Task");
+    return task;
+  }
+  const board = boardFor(task.group);
+  if (!board || boardRole(board) === null) throw refuseCommand("not_found", "no such Task");
   return task;
 }
 
 function requireTaskManager(task: TaskView): void {
   requireTask(task);
   const group = space.groups.find((known) => known.id === task.group);
-  if (task.owner !== account.id && (group ? groupRole(group) : null) !== "manage") {
+  const role = group ? groupRole(group) : boardRole(boardFor(task.group)!);
+  if (task.owner !== account.id && role !== "manage") {
     throw refuseCommand("forbidden", "only the Task owner or a Group manager changes it");
   }
 }
@@ -1154,7 +1176,7 @@ function nextBoardId(): string {
   return `board${index}`;
 }
 
-function addTaskMessage(group: Group, text: string, replyTo?: string): Message {
+function addTaskMessage(group: { id: string }, text: string, replyTo?: string): Message {
   const message: Message = {
     id: `gm${space.groupMessages.length + 1}`,
     chat: group.id,
@@ -1521,6 +1543,15 @@ export const space = {
     tags?: string[] | null;
   }[],
   boardDeletes: [] as string[],
+  boardGrants: [] as {
+    board: string;
+    principal: GroupPrincipal;
+    role: GroupRole;
+  }[],
+  boardGrantRevokes: [] as { board: string; principal: GroupPrincipal }[],
+  boardArchives: [] as { board: string; archived: boolean }[],
+  boardCanvases: {} as Record<string, BoardCanvasDoc[]>,
+  boardOutputs: {} as Record<string, BoardOutputsResult>,
   taskCreates: [] as {
     group: string;
     text: string;
@@ -2811,6 +2842,12 @@ export class FakeCommands {
       case "board_delete":
       case "board_list":
       case "board_show":
+      case "board_grant_set":
+      case "board_grant_revoke":
+      case "board_archive":
+      case "board_canvas_read":
+      case "board_canvas_save":
+      case "board_outputs":
       case "task_create":
       case "task_promote":
       case "task_update":
@@ -2828,6 +2865,8 @@ export class FakeCommands {
             requireGroupPost,
             requireTask,
             requireTaskManager,
+            boardFor,
+            boardRole,
             nextTaskId,
             nextBoardId,
             addTaskMessage,
@@ -3918,8 +3957,11 @@ export class FakeCommands {
           }
           space.sends += 1;
           const group = space.groups.find((known) => known.id === sent.chat);
-          if (group) {
-            const memberBots = group.members.flatMap((known) =>
+          const board = group ? undefined : space.boards.find((known) => known.board === sent.chat);
+          if (group ?? board) {
+            const containerId = group ? group.id : board!.board;
+            const members = group ? group.members : board!.members;
+            const memberBots = members.flatMap((known) =>
               known.member.kind === "bot" ? [known.member.id] : [],
             );
             let targets = memberBots.filter((bot) => sent.mentions?.includes(bot));
@@ -3937,7 +3979,7 @@ export class FakeCommands {
             }));
             const message: Message = {
               id: `gm${space.groupMessages.length + 1}`,
-              chat: group.id,
+              chat: containerId,
               author: { kind: "user", id: account.id },
               acting: null,
               text: sent.text,
@@ -3958,14 +4000,14 @@ export class FakeCommands {
               file: sent.file ?? null,
             };
             space.groupMessages.push(message);
-            recordGroupThread(group, message);
+            recordGroupThread({ id: containerId }, message);
             for (const queued of runs) {
               space.runs[queued.run] = { status: "queued", position: queued.position };
-              space.runConversations[queued.run] = group.id;
+              space.runConversations[queued.run] = containerId;
               space.runBots[queued.run] = queued.bot;
             }
             emit("neha.message.added", {
-              chat: group.id,
+              chat: containerId,
               message: message.id,
               text: message.text,
               file: message.file,
@@ -5354,12 +5396,6 @@ export class FakeCommands {
         type UnsupportedCommandName =
           | "group_threads_list"
           | "group_canvas_save"
-          | "board_grant_set"
-          | "board_grant_revoke"
-          | "board_archive"
-          | "board_canvas_read"
-          | "board_canvas_save"
-          | "board_outputs"
           | "computer_add"
           | "computer_grant_add"
           | "computer_grant_remove"

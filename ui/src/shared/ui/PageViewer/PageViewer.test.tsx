@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Commands, PageView, User } from "@/shared/api";
+import type { Account, BoardView, Commands, PageView, User } from "@/shared/api";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
 import PageViewer from "./PageViewer";
 
@@ -31,7 +31,22 @@ type Answer = (name: string) => unknown | Promise<unknown>;
 
 const keyListeners = new Set<(event: KeyboardEvent) => void>();
 
-function setup(start: PageView, answer: Answer) {
+function board(overrides: Partial<BoardView> = {}): BoardView {
+  return {
+    board: "board1",
+    owner: "u1",
+    name: "Launch",
+    claimants: [],
+    tags: [],
+    created: "2026-01-01T00:00:00.000Z",
+    standalone: true,
+    members: [],
+    archived: false,
+    ...overrides,
+  };
+}
+
+function setup(start: PageView, answer: Answer, boards: BoardView[] = [board()]) {
   const commands = {
     command: vi.fn(async (name: string) => answer(name)),
   } as unknown as Commands;
@@ -51,6 +66,7 @@ function setup(start: PageView, answer: Answer) {
       commands={commands}
       account={account}
       users={users}
+      boards={boards}
       pageEvents={0}
       onClose={onClose}
     />
@@ -107,23 +123,35 @@ describe("PageViewer", () => {
     await waitFor(() => expect(sheet(".page-share")).toBeNull());
   });
 
-  it("keeps a Board Page's sharing and names the unsupported Board", async () => {
-    const boardPage = page({ access: { kind: "board" } });
+  it("names a Board Page's Board and switches its sharing away", async () => {
+    const boardPage = page({ chat: "board1", access: { kind: "board" } });
     const h = setup(boardPage, () => boardPage);
     await waitFor(() =>
       expect(element(h.view.container, ".page-viewer__meta").textContent).toContain(
-        "Board (unsupported)",
+        "Shared with Launch",
       ),
     );
 
     fireEvent.click(button(h.view.container, "Share"));
     await waitFor(() => expect(sheet(".page-share")).toBeTruthy());
-    const board = document.querySelector<HTMLInputElement>(".page-share input[value=board]");
-    expect(board?.checked).toBe(true);
-    expect(board?.disabled).toBe(true);
-    // The client cannot show a Board's Grants, so an unchanged Save stays
-    // disabled instead of narrowing the Page to its owner.
-    expect(button(document, "Save").disabled).toBe(true);
+    const choice = document.querySelector<HTMLInputElement>(".page-share input[value=board]");
+    expect(choice?.checked).toBe(true);
+    expect(choice?.disabled).toBe(false);
+    // Switching away is a real choice, so Save is available.
+    fireEvent.change(
+      document.querySelector<HTMLInputElement>(".page-share input[value=owner_only]")!,
+      {
+        target: { checked: true },
+      },
+    );
+    await waitFor(() => expect(button(document, "Save").disabled).toBe(false));
+    fireEvent.click(button(document, "Save"));
+    await waitFor(() =>
+      expect(h.commands.command).toHaveBeenCalledWith("page_sharing", {
+        page: "pg1",
+        access: { kind: "owner_only" },
+      }),
+    );
   });
 
   it("keeps the Share dialog open while the Space writes the choice", async () => {

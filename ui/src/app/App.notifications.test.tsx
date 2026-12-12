@@ -212,7 +212,7 @@ describe("notification mutes", () => {
     const toggle = element<HTMLInputElement>(view, '[name="space_notifications"]');
     await waitFor(() => expect(toggle.checked).toBe(false));
     expect(panelText(view, "Notifications")).toContain(
-      "Receive notifications from every Bot and Group in this Space on all your devices.",
+      "Receive notifications from every Bot, Group, and Board in this Space on all your devices.",
     );
 
     record("neha.notification.muted", {

@@ -1,0 +1,515 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import type {
+  Account,
+  BoardView as Board,
+  Bot,
+  Commands,
+  FileSummary,
+  NotificationScope,
+  TaskView,
+  ThreadSummary,
+  User,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { canManageBoard, canPostBoard, taskTitle } from "@/shared/lib/domain";
+import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
+import IconButton from "@/shared/ui/IconButton";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PageHeader from "@/shared/ui/PageHeader";
+import TaskFormSheet from "@/shared/ui/TaskFormSheet";
+import TaskList from "@/shared/ui/TaskList";
+import { boardCommandError } from "../model/errors";
+import BoardCanvas from "./BoardCanvas";
+import BoardOutputs from "./BoardOutputs";
+import BoardSettingsSheet from "./BoardSettingsSheet";
+import BoardThread from "./BoardThread";
+import "./BoardsPage.css";
+
+type BoardTab = "tasks" | "canvas" | "outputs";
+
+interface BoardViewProps {
+  boardId: string;
+  account: Account;
+  // Every readable Board, so a Page in Outputs names its Board.
+  boards: Board[];
+  users: User[];
+  bots: Bot[];
+  commands: Commands;
+  // Moves when a Board, Task, Canvas, or Message event arrives.
+  events: number;
+  openings: number;
+  pageEvents: number;
+  notificationMuted: (scope: NotificationScope) => boolean;
+  notificationBusy: (scope: NotificationScope) => boolean;
+  onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  refreshBoards: () => Promise<boolean>;
+  onBack: () => void;
+}
+
+// One standalone Board: its Tasks, Canvas, and Outputs. The Board is a
+// container of its own; a Task's Thread opens inside it, never as a Chat or
+// Group, and an archived Board stays readable with every write withheld.
+export default function BoardView(props: BoardViewProps) {
+  const [board, setBoard] = createSignal<Board | null>(null);
+  const [status, setStatus] = createSignal<"loading" | "ready" | "error">("loading");
+  const [error, setError] = createSignal<string | null>(null);
+  const [tasks, setTasks] = createSignal<TaskView[]>([]);
+  const [tasksLoading, setTasksLoading] = createSignal(true);
+  const [tasksError, setTasksError] = createSignal<string | null>(null);
+  const [titles, setTitles] = createSignal<Record<string, string>>({});
+  const [files, setFiles] = createSignal<Record<string, FileSummary>>({});
+  const [tab, setTab] = createSignal<BoardTab>("tasks");
+  const [openTaskId, setOpenTaskId] = createSignal<string | null>(null);
+  const [threadSnapshot, setThreadSnapshot] = createSignal<TaskView | null>(null);
+  const [taskFormOpen, setTaskFormOpen] = createSignal(false);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [archiveArmed, setArchiveArmed] = createSignal(false);
+  const [deleteArmed, setDeleteArmed] = createSignal(false);
+  const [actionBusy, setActionBusy] = createSignal(false);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  let boardGeneration = 0;
+  let taskGeneration = 0;
+
+  const manage = () => board() !== null && canManageBoard(board(), props.account);
+  const post = () => board() !== null && canPostBoard(board(), props.account);
+  const owner = () => board()?.owner === props.account.id;
+  const archived = () => board()?.archived === true;
+  const openTask = createMemo(() => {
+    const id = openTaskId();
+    if (id === null) return null;
+    return tasks().find((task) => task.task === id) ?? threadSnapshot();
+  });
+  const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
+
+  async function loadBoard(): Promise<void> {
+    const current = ++boardGeneration;
+    try {
+      const answer = await props.commands.command("board_show", { board: props.boardId });
+      if (current !== boardGeneration) return;
+      if (!answer.standalone) {
+        // A legacy Board attached to a Group has no standalone container; it
+        // must never be drawn as a Chat or Group surface.
+        setBoard(null);
+        setError(t("boards.legacy"));
+        setStatus("error");
+        return;
+      }
+      setBoard(answer);
+      setError(null);
+      setStatus("ready");
+    } catch (reason) {
+      if (current !== boardGeneration) return;
+      setError(boardCommandError(reason));
+      setStatus("error");
+    }
+  }
+
+  async function loadTasks(): Promise<void> {
+    const current = ++taskGeneration;
+    try {
+      const answer = await props.commands.command("task_list", { board: props.boardId });
+      if (current !== taskGeneration) return;
+      setTasks(Array.isArray(answer) ? answer : []);
+      setTasksError(null);
+      void loadThreads();
+      void loadFiles();
+    } catch (reason) {
+      if (current !== taskGeneration) return;
+      setTasksError(boardCommandError(reason));
+    } finally {
+      if (current === taskGeneration) setTasksLoading(false);
+    }
+  }
+
+  async function loadThreads(): Promise<void> {
+    try {
+      const rows = await props.commands.command("group_threads_list", { group: props.boardId });
+      setTitles(
+        Object.fromEntries(
+          rows.map(
+            (summary: ThreadSummary) =>
+              [summary.thread.id, plainPreview(summary.thread.preview)] as const,
+          ),
+        ),
+      );
+    } catch {
+      // A Thread preview is decoration: the Task keeps its own id when the
+      // summaries cannot be read.
+    }
+  }
+
+  async function loadFiles(): Promise<void> {
+    try {
+      const rows = await props.commands.command("file_list", { chat: props.boardId });
+      setFiles(Object.fromEntries(rows.map((file) => [file.id, file])));
+    } catch {
+      // A Thread still shows its File rows by id when the names are unavailable.
+    }
+  }
+
+  // Every Board, Task, Canvas, or Message event re-reads the Board quietly;
+  // the first read and a changed Board show the loading state.
+  createEffect(
+    () => [props.boardId, props.events, props.openings] as const,
+    ([id], previous) => {
+      const changed = previous === undefined || previous[0] !== id;
+      if (changed) {
+        setStatus("loading");
+        setBoard(null);
+        setTab("tasks");
+        setOpenTaskId(null);
+        setThreadSnapshot(null);
+        setTasks([]);
+        setTasksLoading(true);
+        setTitles({});
+        setFiles({});
+        setActionError(null);
+        setSettingsOpen(false);
+      }
+      void loadBoard();
+      void loadTasks();
+    },
+  );
+
+  onCleanup(() => {
+    boardGeneration += 1;
+    taskGeneration += 1;
+  });
+
+  function openThread(task: TaskView) {
+    setThreadSnapshot(task);
+    setOpenTaskId(task.task);
+  }
+
+  async function archive(): Promise<void> {
+    if (actionBusy() || !manage()) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("board_archive", { board: props.boardId, archived: true });
+      setArchiveArmed(false);
+      await loadBoard();
+      await props.refreshBoards();
+    } catch (reason) {
+      setActionError(boardCommandError(reason));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function restore(): Promise<void> {
+    if (actionBusy() || !manage()) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("board_archive", { board: props.boardId, archived: false });
+      await loadBoard();
+      await loadTasks();
+      await props.refreshBoards();
+    } catch (reason) {
+      setActionError(boardCommandError(reason));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function remove(): Promise<void> {
+    if (actionBusy() || !owner()) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("board_delete", { board: props.boardId });
+      await props.refreshBoards();
+      props.onBack();
+    } catch (reason) {
+      setActionError(boardCommandError(reason));
+      setActionBusy(false);
+    }
+  }
+
+  const muteScope = (): NotificationScope => ({ kind: "board", board: props.boardId });
+  const muted = () => props.notificationMuted(muteScope());
+  const [muteError, setMuteError] = createSignal<string | null>(null);
+  async function toggleMute(): Promise<void> {
+    if (props.notificationBusy(muteScope())) return;
+    setMuteError(null);
+    const saved = await props.onNotificationMute(muteScope(), !muted());
+    if (!saved) setMuteError(t("notify.error"));
+  }
+
+  function tabButton(next: BoardTab, label: string) {
+    return (
+      <button
+        class="tab-pill"
+        type="button"
+        aria-pressed={tab() === next ? "true" : "false"}
+        onClick={() => {
+          setTab(next);
+          setOpenTaskId(null);
+        }}
+      >
+        {label}
+      </button>
+    );
+  }
+
+  return (
+    <Show
+      when={status() === "ready" && board()}
+      fallback={
+        <section class="boards-page board-view" aria-label={t("boards.title")}>
+          <Show
+            when={status() === "loading"}
+            fallback={
+              <div class="boards-page__empty">
+                <h2>{error() ?? t("boards.error.notFound")}</h2>
+                <button class="btn btn--quiet" type="button" onClick={props.onBack}>
+                  {t("boards.back")}
+                </button>
+              </div>
+            }
+          >
+            <p class="boards-page__empty" role="status">
+              {t("common.loading")}
+            </p>
+          </Show>
+        </section>
+      }
+    >
+      {(current) => (
+        <section class="boards-page board-view" aria-label={current().name}>
+          <PageHeader
+            class="board-view__head"
+            title={current().name}
+            sub={`${userName(current().owner)} · ${t("boards.created", {
+              when: dateTimeLabel(current().created),
+            })}`}
+            measure="wide"
+            backLabel={t("boards.back")}
+            onBack={props.onBack}
+            actions={
+              <div class="board-view__actions">
+                <IconButton
+                  icon="bell"
+                  label={muted() ? t("boards.unmute") : t("boards.mute")}
+                  ariaPressed={muted()}
+                  disabled={props.notificationBusy(muteScope())}
+                  onClick={() => void toggleMute()}
+                />
+                <Show when={manage() && !archived()}>
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    onClick={() => setSettingsOpen(true)}
+                  >
+                    {t("boards.share")}
+                  </button>
+                </Show>
+                <Show when={manage() && !archived()}>
+                  <InlineConfirm
+                    armed={archiveArmed()}
+                    tone="neutral"
+                    label={t("boards.archive")}
+                    confirmLabel={t("boards.archive")}
+                    hint={t("boards.archiveConfirm", { name: current().name })}
+                    disabled={actionBusy()}
+                    onArm={() => setArchiveArmed(true)}
+                    onCancel={() => setArchiveArmed(false)}
+                    onConfirm={archive}
+                  />
+                </Show>
+                <Show when={manage() && archived()}>
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={actionBusy()}
+                    onClick={() => void restore()}
+                  >
+                    {t("boards.restore")}
+                  </button>
+                </Show>
+                <Show when={owner()}>
+                  <InlineConfirm
+                    armed={deleteArmed()}
+                    label={t("boards.delete")}
+                    confirmLabel={t("boards.delete")}
+                    hint={t("boards.deleteConfirm", { name: current().name })}
+                    disabled={actionBusy()}
+                    onArm={() => setDeleteArmed(true)}
+                    onCancel={() => setDeleteArmed(false)}
+                    onConfirm={remove}
+                  />
+                </Show>
+              </div>
+            }
+          >
+            <span class="board-view__tags">
+              <Show when={archived()}>
+                <span class="badge board-view__archived">{t("boards.archived")}</span>
+              </Show>
+              <For each={current().tags}>{(tag) => <span class="badge">{tag}</span>}</For>
+            </span>
+          </PageHeader>
+
+          <Show when={archived()}>
+            <p class="board-view__note" role="status">
+              {t("boards.readOnly")} {t("boards.archivedHint")}
+            </p>
+          </Show>
+          <Show when={actionError() ?? muteError()}>
+            {(said) => (
+              <p class="board-view__banner banner banner--error" role="alert">
+                {said()}
+              </p>
+            )}
+          </Show>
+
+          <Show when={openTask()}>
+            {(task) => (
+              <div class="board-view__body">
+                <BoardThread
+                  board={current()}
+                  task={task()}
+                  title={taskTitle(task(), titles())}
+                  account={props.account}
+                  users={props.users}
+                  bots={props.bots}
+                  files={files()}
+                  commands={props.commands}
+                  events={props.events}
+                  onClose={() => setOpenTaskId(null)}
+                  onTaskChanged={() => {
+                    void loadTasks();
+                  }}
+                />
+              </div>
+            )}
+          </Show>
+
+          <Show when={openTask() === null}>
+            <nav class="board-view__tabs" aria-label={t("boards.title")}>
+              {tabButton("tasks", t("boards.tab.tasks"))}
+              {tabButton("canvas", t("boards.tab.canvas"))}
+              {tabButton("outputs", t("boards.tab.outputs"))}
+            </nav>
+            <div class="board-view__body">
+              <Show when={tab() === "tasks"}>
+                <Show when={tasksError()}>
+                  {(said) => (
+                    <div class="boards-page__empty">
+                      <p role="alert">{said()}</p>
+                      <button class="btn btn--quiet" type="button" onClick={() => void loadTasks()}>
+                        {t("boards.retry")}
+                      </button>
+                    </div>
+                  )}
+                </Show>
+                <Show when={!tasksError() && tasksLoading()}>
+                  <p class="boards-page__empty" role="status">
+                    {t("common.loading")}
+                  </p>
+                </Show>
+                <Show when={!tasksError() && !tasksLoading()}>
+                  <div class="board-view__tasks-head">
+                    <h2 class="board-view__section-title">{t("boards.tab.tasks")}</h2>
+                    <Show when={post() && !archived()}>
+                      <button
+                        class="btn btn--primary"
+                        type="button"
+                        onClick={() => setTaskFormOpen(true)}
+                      >
+                        {t("boards.newTask")}
+                      </button>
+                    </Show>
+                  </div>
+                  <Show
+                    when={tasks().length > 0}
+                    fallback={
+                      <div class="boards-page__empty">
+                        <h2>{t("boards.tasksEmpty")}</h2>
+                        <p>{archived() ? t("boards.readOnly") : t("boards.tasksEmpty.text")}</p>
+                        <Show when={post() && !archived()}>
+                          <button
+                            class="btn btn--primary"
+                            type="button"
+                            onClick={() => setTaskFormOpen(true)}
+                          >
+                            {t("boards.newTask")}
+                          </button>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <TaskList
+                      tasks={tasks()}
+                      titles={titles()}
+                      users={props.users}
+                      bots={props.bots}
+                      onOpen={openThread}
+                    />
+                  </Show>
+                </Show>
+              </Show>
+              <Show when={tab() === "canvas"}>
+                <BoardCanvas
+                  board={current()}
+                  account={props.account}
+                  users={props.users}
+                  bots={props.bots}
+                  commands={props.commands}
+                  events={props.events}
+                />
+              </Show>
+              <Show when={tab() === "outputs"}>
+                <BoardOutputs
+                  board={current()}
+                  boards={props.boards}
+                  account={props.account}
+                  users={props.users}
+                  commands={props.commands}
+                  events={props.events}
+                  pageEvents={props.pageEvents}
+                />
+              </Show>
+            </div>
+          </Show>
+
+          <Show when={settingsOpen() && board()}>
+            {(shown) => (
+              <BoardSettingsSheet
+                board={shown}
+                account={props.account}
+                users={props.users}
+                bots={props.bots}
+                commands={props.commands}
+                onRefresh={async () => {
+                  await loadBoard();
+                }}
+                onClose={() => setSettingsOpen(false)}
+              />
+            )}
+          </Show>
+
+          <Show when={taskFormOpen() && board()}>
+            {(shown) => (
+              <TaskFormSheet
+                mode="create"
+                group={shown()}
+                tasks={tasks()}
+                titles={titles()}
+                bots={props.bots}
+                commands={props.commands}
+                onClose={() => setTaskFormOpen(false)}
+                onSaved={() => {
+                  setTaskFormOpen(false);
+                  void loadTasks();
+                  void props.refreshBoards();
+                }}
+              />
+            )}
+          </Show>
+        </section>
+      )}
+    </Show>
+  );
+}

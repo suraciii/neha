@@ -206,7 +206,14 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 // The shell views the chat's route callbacks name.
-export type ChatView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
+export type ChatView =
+  | "chats"
+  | "bots"
+  | "plugins"
+  | "boards"
+  | "board"
+  | "all-tasks"
+  | "automations";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.
@@ -310,6 +317,10 @@ export interface ChatRuntimeDeps {
   setProviderEvents: Setter<number>;
   setComputerEvents: Setter<number>;
   setTaskEvents: Setter<number>;
+  setBoardEvents: Setter<number>;
+  // Whether a conversation belongs to a standalone Board, so its Messages and
+  // Files refresh the Board surfaces instead of a private Chat projection.
+  isBoardConversation: (conversation: string) => boolean;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
@@ -362,6 +373,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setProviderEvents,
     setComputerEvents,
     setTaskEvents,
+    setBoardEvents,
+    isBoardConversation,
     setView,
     record,
     settingsOpen,
@@ -2089,6 +2102,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     backToList,
     accountId: () => account()?.id ?? null,
     taskChanged: () => setTaskEvents((count) => count + 1),
+    boardChanged: () => setBoardEvents((count) => count + 1),
   };
 
   // The desktop shell has no Web Push. Its page reports the events the Space
@@ -2224,6 +2238,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
     const chat =
       "chat" in event.data && typeof event.data.chat === "string" ? event.data.chat : null;
+    // A Board's Messages and Files are read by the Board's own Thread and
+    // Outputs, never by a private Chat projection. One Board event re-reads
+    // the lists, the open Board, and the Thread it shows.
+    if (
+      (event.kind === "neha.message.added" || event.kind === "neha.file.added") &&
+      chat !== null &&
+      isBoardConversation(chat)
+    ) {
+      setBoardEvents((count) => count + 1);
+      return;
+    }
     if (applyGroupBoardEvent(groupEvents, event)) {
       // A membership or grant change can take away (or grant) the right to
       // answer what the Group holds: one debounced read of the authoritative

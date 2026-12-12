@@ -2,8 +2,8 @@ import { createSignal, Show } from "solid-js";
 import type { FileSummary } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
-import FileLightbox from "./FileLightbox";
 
 interface FileCardProps {
   id: string;

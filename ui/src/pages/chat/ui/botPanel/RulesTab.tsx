@@ -1,5 +1,6 @@
 import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
 import type {
+  BoardView,
   Bot,
   Computer,
   MemoryEntry,
@@ -22,6 +23,8 @@ interface RulesTabProps {
   // BotPanel.computers: the Computers this owner may name, so a rule for one of
   // them reads its name and the add form can offer it.
   computers: Accessor<Computer[]>;
+  // The Boards the reader can see, so a Board-scoped entry names its Board.
+  boards: Accessor<BoardView[]>;
   // BotPanel.isOwner: only the owner reads, adds, and removes rules.
   isOwner: Accessor<boolean>;
   // BotPanel.rules: the approval rules the Space holds for this Bot.
@@ -231,6 +234,10 @@ export default function RulesTab(props: RulesTabProps) {
   const scopeTitle = (kind: MemoryKind, scope: MemoryScope, id: string) => {
     const name = t(`bot.memory.scope.${scope}`);
     if (id === "none") return `${t(`bot.memory.${kind}s`)} · ${name}`;
+    // A Board-scoped entry names the Board the reader can open, so the panel
+    // never shows a bare identifier where a name exists.
+    const board = scope === "board" ? props.boards().find((known) => known.board === id) : null;
+    if (board) return `${t(`bot.memory.${kind}s`)} · ${name} (${board.name})`;
     return `${t(`bot.memory.${kind}s`)} · ${name} (${id.slice(0, 8)})`;
   };
 

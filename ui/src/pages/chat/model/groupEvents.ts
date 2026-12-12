@@ -8,6 +8,8 @@ export interface GroupEventHost {
   backToList(): void;
   accountId(): string | null;
   taskChanged(): void;
+  // A Board event changed what the Board lists and an open Board show.
+  boardChanged(): void;
 }
 
 function isGroupFoldEvent(kind: string): boolean {
@@ -154,6 +156,7 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
 export function applyGroupBoardEvent(host: GroupEventHost, event: RecordEvent): boolean {
   if (isTaskBoardEvent(event.kind)) {
     host.taskChanged();
+    if (event.kind.startsWith("neha.board.")) host.boardChanged();
     return true;
   }
   if (!isGroupFoldEvent(event.kind)) return false;

@@ -68,6 +68,33 @@ describe("the Android root-state contract", () => {
     expect(androidSaysRoot()).toBe(false);
   });
 
+  it("treats an open Board as a step inside the app", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.boards = [
+      {
+        board: "board1",
+        owner: space.account.id,
+        name: "Launch Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [],
+        archived: false,
+      },
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+
+    fireEvent.click(rosterRow(view, "Launch Board"));
+    await waitFor(() => expect(element(view, ".board-view")).toBeTruthy());
+    // The entry names the Board, so Android Back returns to the Boards list.
+    expect(history.state?.view).toBe("board");
+    expect(history.state?.board).toBe("board1");
+    expect(androidSaysRoot()).toBe(false);
+  });
+
   it("treats an open Settings surface as a step inside the app", async () => {
     history.replaceState(null, "");
     mobile();

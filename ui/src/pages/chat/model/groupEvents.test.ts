@@ -30,6 +30,7 @@ function host(initial: Group[], active = initial[0] ?? null) {
     backToList: vi.fn(),
     accountId: () => "u1",
     taskChanged: vi.fn(),
+    boardChanged: vi.fn(),
   };
   return { host: stub, write, refreshGroups, active: () => activeGroup };
 }

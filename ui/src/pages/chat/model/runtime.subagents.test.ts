@@ -66,6 +66,8 @@ function runtime() {
       setProviderEvents: vi.fn(),
       setComputerEvents: vi.fn(),
       setTaskEvents: vi.fn(),
+      setBoardEvents: vi.fn(),
+      isBoardConversation: () => false,
       setView: vi.fn(),
       settingsOpen: () => false,
       searchOpen: () => false,
