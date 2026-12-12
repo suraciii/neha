@@ -243,10 +243,10 @@ describe("Space invitation", () => {
     ));
 
     await waitFor(() =>
-      expect(view.getByRole<HTMLButtonElement>("button", { name: "Join Space" })).toBeTruthy(),
+      expect(view.getByRole<HTMLButtonElement>("button", { name: "Join in browser" })).toBeTruthy(),
     );
     flush(() =>
-      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Join Space" })),
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Join in browser" })),
     );
     await waitFor(() => expect(view.getByLabelText("Name in this Space")).toBeTruthy());
     flush(() =>
@@ -498,13 +498,80 @@ describe("Space invitation external sign-in", () => {
     ));
 
     await waitFor(() =>
-      expect(view.getByRole<HTMLButtonElement>("button", { name: "Join Space" })).toBeTruthy(),
+      expect(view.getByRole<HTMLButtonElement>("button", { name: "Join in browser" })).toBeTruthy(),
     );
     flush(() =>
-      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Join Space" })),
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Join in browser" })),
     );
 
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/device?code=ABCD-EFGH"));
     expect(assign).not.toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff");
+  });
+
+  it("offers the desktop app first and hands the invitation over", async () => {
+    window.localStorage.clear();
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ code: "handoff-code-1234", expires_in: 600 }));
+    const view = render(() => (
+      <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+    ));
+
+    const desktop = await view.findByRole("button", { name: "Open in Neha Desktop" });
+    expect(desktop.className).toContain("btn--primary");
+    flush(() => fireEvent.click(desktop));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        "neha://join?code=handoff-code-1234&origin=http%3A%2F%2Flocalhost%3A3000",
+      ),
+    );
+    expect(window.localStorage.getItem("neha.invitation.preferred")).toBe("desktop");
+    expect(assign).not.toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff");
+  });
+
+  it("remembers continuing in the browser and offers it first next time", async () => {
+    window.localStorage.clear();
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ url: "http://localhost:3000/__auth?code=handoff" }));
+    const view = render(() => (
+      <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+    ));
+
+    const browser = await view.findByRole("button", { name: "Join in browser" });
+    flush(() => fireEvent.click(browser));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(window.localStorage.getItem("neha.invitation.preferred")).toBe("browser");
+    cleanup();
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const again = render(() => (
+      <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+    ));
+    const primary = await again.findByRole("button", { name: "Join in browser" });
+    expect(primary.className).toContain("btn--primary");
   });
 });

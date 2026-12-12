@@ -100,6 +100,10 @@ const core = {
   "auth.spaceInvite.invalid": "This invitation is not valid. Ask for a new link.",
   "auth.spaceInvite.inviter": "Invited by",
   "auth.spaceInvite.join": "Join Space",
+  "auth.spaceInvite.joinBrowser": "Join in browser",
+  "auth.spaceInvite.openDesktop": "Open in Neha Desktop",
+  "auth.spaceInvite.desktopHint":
+    "Needs the Neha desktop app. You can also continue in the browser.",
   "auth.spaceInvite.joinWithName": "Join Space with this name",
   "auth.spaceInvite.lookupFailed": "The invitation could not be read. Try again.",
   "auth.spaceInvite.lookupLoading": "Reading invitation…",

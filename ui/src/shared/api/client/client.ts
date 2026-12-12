@@ -541,6 +541,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ token, ...(displayName ? { display_name: displayName } : {}) }),
     }),
+  // Hands one live invitation to the Neha desktop app through a single-use
+  // code. The invitation itself never enters the link.
+  desktopHandoff: (token: string) =>
+    apiRequest<{ code: string; expires_in: number }>(
+      "/api/host/space-invitations/desktop-handoff",
+      {
+        method: "POST",
+        body: JSON.stringify({ token }),
+      },
+    ),
   spaceMembers: () => apiRequest<SpaceMember[]>("/api/space/members"),
   renameSpace: (name: string) =>
     apiRequest<{ name: string }>("/api/space/name", {
