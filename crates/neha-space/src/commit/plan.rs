@@ -10,8 +10,6 @@
 //! serializes post-COMMIT apply and watermark advancement under its write lock,
 //! and uses the append's assigned timestamp as the `next_wakeup_at` clock.
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -138,6 +136,7 @@ impl CommitPlan {
     /// earlier writes. A rejection discards the overlay and cloned wakeup cache.
     /// Duplicate positional IDs stay in `state_delta`; the entity and projection
     /// materializers reject any duplicate their primary keys cannot represent.
+    #[cfg(test)]
     pub(crate) fn build(
         base: &State,
         expected_seq: Seq,
@@ -331,16 +330,19 @@ impl CommitPlan {
     }
 
     /// Returns the base State's last applied sequence.
+    #[cfg(test)]
     pub(crate) const fn expected_seq(&self) -> Seq {
         self.expected_seq
     }
 
     /// Returns the validated events in commit order.
+    #[cfg(test)]
     pub(crate) fn events(&self) -> &[Event] {
         &self.events
     }
 
     /// Returns the owned touched-state delta computed during validation.
+    #[cfg(test)]
     pub(crate) const fn state_delta(&self) -> &StateDelta {
         &self.state_delta
     }

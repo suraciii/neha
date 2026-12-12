@@ -6092,364 +6092,96 @@ macro_rules! contract_tests {
                 <$fixture as ContractFixture>::skip_reason()
             }
 
-            #[tokio::test]
-            async fn command_idempotency_and_fingerprint_conflicts() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::command_idempotency_and_fingerprint_conflicts::<$fixture>().await;
+            macro_rules! contract_case {
+                ($name:ident) => {
+                    #[tokio::test]
+                    async fn $name() {
+                        if let Some(reason) = skip_reason() {
+                            eprintln!("skipping PostgreSQL contract: {reason}");
+                            return;
+                        }
+                        super::$name::<$fixture>().await;
+                    }
+                };
             }
 
-            #[tokio::test]
-            async fn claimed_commands_settle_once() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::claimed_commands_settle_once::<$fixture>().await;
-            }
+            contract_case!(command_idempotency_and_fingerprint_conflicts);
 
-            #[tokio::test]
-            async fn sequence_allocation_is_monotonic_and_unique() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::sequence_allocation_is_monotonic_and_unique::<$fixture>().await;
-            }
+            contract_case!(claimed_commands_settle_once);
 
-            #[tokio::test]
-            async fn vault_and_event_changes_roll_back_together() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::vault_and_event_changes_roll_back_together::<$fixture>().await;
-            }
+            contract_case!(sequence_allocation_is_monotonic_and_unique);
 
-            #[tokio::test]
-            async fn reasoning_and_metadata_commit_with_the_reply() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::reasoning_and_metadata_commit_with_the_reply::<$fixture>().await;
-            }
+            contract_case!(vault_and_event_changes_roll_back_together);
 
-            #[tokio::test]
-            async fn reasoning_rows_normalize_nul_for_postgres_text() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::reasoning_rows_normalize_nul_for_postgres_text::<$fixture>().await;
-            }
+            contract_case!(reasoning_and_metadata_commit_with_the_reply);
 
-            #[tokio::test]
-            async fn oversized_reasoning_rows_are_not_returned() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::oversized_reasoning_rows_are_not_returned::<$fixture>().await;
-            }
+            contract_case!(reasoning_rows_normalize_nul_for_postgres_text);
 
-            #[tokio::test]
-            async fn reasoning_and_metadata_roll_back_with_the_append() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::reasoning_and_metadata_roll_back_with_the_append::<$fixture>().await;
-            }
+            contract_case!(oversized_reasoning_rows_are_not_returned);
 
-            #[tokio::test]
-            async fn reasoning_and_metadata_survive_finish_and_rebuild() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::reasoning_and_metadata_survive_finish_and_rebuild::<$fixture>().await;
-            }
+            contract_case!(reasoning_and_metadata_roll_back_with_the_append);
 
-            #[tokio::test]
-            async fn auxiliary_secrets_bind_space_and_row_names() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::auxiliary_secrets_bind_space_and_row_names::<$fixture>().await;
-            }
+            contract_case!(reasoning_and_metadata_survive_finish_and_rebuild);
 
-            #[tokio::test]
-            async fn secrets_for_batches_duplicates_chunks_and_isolates_spaces() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::secrets_for_batches_duplicates_chunks_and_isolates_spaces::<$fixture>()
-                    .await;
-            }
+            contract_case!(auxiliary_secrets_bind_space_and_row_names);
 
-            #[tokio::test]
-            async fn secret_writes_commit_skip_replay_and_roll_back_atomically() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::secret_writes_commit_skip_replay_and_roll_back_atomically::<$fixture>()
-                    .await;
-            }
+            contract_case!(secrets_for_batches_duplicates_chunks_and_isolates_spaces);
 
-            #[tokio::test]
-            async fn append_quota_policy_write_commits_skips_replay_and_rolls_back() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::append_quota_policy_write_commits_skips_replay_and_rolls_back::<$fixture>()
-                    .await;
-            }
+            contract_case!(secret_writes_commit_skip_replay_and_roll_back_atomically);
 
-            #[tokio::test]
-            async fn command_quota_writes_commit_replay_conflict_and_roll_back() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::command_quota_writes_commit_replay_conflict_and_roll_back::<$fixture>()
-                    .await;
-            }
+            contract_case!(append_quota_policy_write_commits_skips_replay_and_rolls_back);
 
-            #[tokio::test]
-            async fn master_key_first_write_converges() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::master_key_first_write_converges::<$fixture>().await;
-            }
+            contract_case!(command_quota_writes_commit_replay_conflict_and_roll_back);
 
-            #[tokio::test]
-            async fn push_subscription_replacement_is_atomic() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::push_subscription_replacement_is_atomic::<$fixture>().await;
-            }
+            contract_case!(master_key_first_write_converges);
 
-            #[tokio::test]
-            async fn channel_connections_round_trip_and_unique_user() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_connections_round_trip_and_unique_user::<$fixture>().await;
-            }
+            contract_case!(push_subscription_replacement_is_atomic);
 
-            #[tokio::test]
-            async fn channel_connection_upsert_replaces_every_field() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_connection_upsert_replaces_every_field::<$fixture>().await;
-            }
+            contract_case!(channel_connections_round_trip_and_unique_user);
 
-            #[tokio::test]
-            async fn channel_reconnect_retires_the_previous_row_and_its_auxiliary_rows() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_reconnect_retires_the_previous_row_and_its_auxiliary_rows::<$fixture>()
-                    .await;
-            }
+            contract_case!(channel_connection_upsert_replaces_every_field);
 
-            #[tokio::test]
-            async fn channel_settings_update_target_and_mode_together() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_settings_update_target_and_mode_together::<$fixture>().await;
-            }
+            contract_case!(channel_reconnect_retires_the_previous_row_and_its_auxiliary_rows);
 
-            #[tokio::test]
-            async fn channel_terminal_run_origin_can_be_removed() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_terminal_run_origin_can_be_removed::<$fixture>().await;
-            }
+            contract_case!(channel_settings_update_target_and_mode_together);
 
-            #[tokio::test]
-            async fn channel_run_origin_is_idempotent_and_deleted_with_connection() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_run_origin_is_idempotent_and_deleted_with_connection::<$fixture>()
-                    .await;
-            }
+            contract_case!(channel_terminal_run_origin_can_be_removed);
 
-            #[tokio::test]
-            async fn channel_connection_claim_respects_lease() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_connection_claim_respects_lease::<$fixture>().await;
-            }
+            contract_case!(channel_run_origin_is_idempotent_and_deleted_with_connection);
 
-            #[tokio::test]
-            async fn channel_poll_release_requires_the_owner_and_generation() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_poll_release_requires_the_owner_and_generation::<$fixture>().await;
-            }
+            contract_case!(channel_connection_claim_respects_lease);
 
-            #[tokio::test]
-            async fn channel_narrow_updates_respect_generation_and_track_inbound() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::channel_narrow_updates_respect_generation_and_track_inbound::<$fixture>()
-                    .await;
-            }
+            contract_case!(channel_poll_release_requires_the_owner_and_generation);
 
-            #[tokio::test]
-            async fn delete_channel_connections_for_user_removes_rows() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::delete_channel_connections_for_user_removes_rows::<$fixture>().await;
-            }
+            contract_case!(channel_narrow_updates_respect_generation_and_track_inbound);
 
-            #[tokio::test]
-            async fn pairing_publishes_only_a_final_token() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::pairing_publishes_only_a_final_token::<$fixture>().await;
-            }
+            contract_case!(delete_channel_connections_for_user_removes_rows);
 
-            #[tokio::test]
-            async fn identity_accounts_tickets_tokens_and_pairing_contract() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::identity_accounts_tickets_tokens_and_pairing_contract::<$fixture>().await;
-            }
+            contract_case!(pairing_publishes_only_a_final_token);
 
-            #[tokio::test]
-            async fn history_search_holds_every_word_author_time_and_cursor() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::history_search_holds_every_word_author_time_and_cursor::<$fixture>().await;
-            }
+            contract_case!(identity_accounts_tickets_tokens_and_pairing_contract);
 
-            #[tokio::test]
-            async fn history_window_reads_around_after_before_and_the_cutoff() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::history_window_reads_around_after_before_and_the_cutoff::<$fixture>().await;
-            }
+            contract_case!(history_search_holds_every_word_author_time_and_cursor);
 
-            #[tokio::test]
-            async fn history_search_matches_a_file_name_on_its_carrier() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::history_search_matches_a_file_name_on_its_carrier::<$fixture>().await;
-            }
+            contract_case!(history_window_reads_around_after_before_and_the_cutoff);
 
-            #[tokio::test]
-            async fn history_thread_activity_stops_at_the_cutoff() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::history_thread_activity_stops_at_the_cutoff::<$fixture>().await;
-            }
+            contract_case!(history_search_matches_a_file_name_on_its_carrier);
 
-            #[tokio::test]
-            async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::unsynced_deployment_spend_tracks_only_unsynced_deployment_rows::<$fixture>()
-                    .await;
-            }
+            contract_case!(history_thread_activity_stops_at_the_cutoff);
 
-            #[tokio::test]
-            async fn billing_ledger_aggregates_and_quota_configuration() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::billing_ledger_aggregates_and_quota_configuration::<$fixture>().await;
-            }
+            contract_case!(unsynced_deployment_spend_tracks_only_unsynced_deployment_rows);
 
-            #[tokio::test]
-            async fn compute_ledger_merges_monthly_and_unsynced_spend() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::compute_ledger_merges_monthly_and_unsynced_spend::<$fixture>().await;
-            }
+            contract_case!(billing_ledger_aggregates_and_quota_configuration);
 
-            #[tokio::test]
-            async fn projection_reads_serve_the_recorded_corpus() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::projection_reads_serve_the_recorded_corpus::<$fixture>().await;
-            }
+            contract_case!(compute_ledger_merges_monthly_and_unsynced_spend);
 
-            #[tokio::test]
-            async fn search_messages_and_files_respect_escapes_and_filters() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::search_messages_and_files_respect_escapes_and_filters::<$fixture>().await;
-            }
+            contract_case!(projection_reads_serve_the_recorded_corpus);
 
-            #[tokio::test]
-            async fn runs_subagents_tasks_notifications_and_prompt_source() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::runs_subagents_tasks_notifications_and_prompt_source::<$fixture>().await;
-            }
+            contract_case!(search_messages_and_files_respect_escapes_and_filters);
 
-            #[tokio::test]
-            async fn int4_projections_preload_metadata_and_aux_parity() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::int4_projections_preload_metadata_and_aux_parity::<$fixture>().await;
-            }
+            contract_case!(runs_subagents_tasks_notifications_and_prompt_source);
+
+            contract_case!(int4_projections_preload_metadata_and_aux_parity);
         }
     };
 }

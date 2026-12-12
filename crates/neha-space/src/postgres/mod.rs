@@ -157,11 +157,6 @@ where
     open_database_with_init(&plan, init_owner).await
 }
 
-/// Reads and validates `NEHA_DATABASE_URL` for a standalone Space deployment.
-pub async fn database_from_env(deployment: DeploymentMode) -> Result<Database, PostgresError> {
-    database_from_env_with_init(deployment, |owner| async move { initialize(&owner).await }).await
-}
-
 /// Opens and schema-checks the Space database from a pre-parsed [`crate::config::DatabasePlan`].
 pub async fn startup_database_from_plan(
     plan: &crate::config::DatabasePlan,
@@ -356,12 +351,6 @@ async fn shared_pool_with(
     let pool = Arc::new(build_pool_with(url, None, max_connections, statement_cache).await?);
     let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
     Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
-}
-
-/// Returns the business pool and its physically isolated control pool.
-pub async fn shared_pools(url: &str) -> Result<Arc<PgPools>, PostgresError> {
-    let business = shared_pool(url).await?;
-    shared_pools_for_business(url, business).await
 }
 
 async fn shared_pools_with(

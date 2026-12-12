@@ -445,7 +445,7 @@ async fn a_file_is_sent_with_a_message_and_downloaded() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { events, .. } = next_frame(&mut socket).await else {
+    let ServerFrame::Snapshot { events, .. } = next_frame(&mut socket, None).await else {
         panic!("expected a snapshot");
     };
     assert!(
@@ -498,7 +498,7 @@ async fn a_file_is_sent_with_a_message_and_downloaded() {
     // Each upload wrote one event, which the subscriber received live.
     let mut added = Vec::new();
     for summary in [&first, &again] {
-        match next_frame(&mut socket).await {
+        match next_frame(&mut socket, None).await {
             ServerFrame::Event { event } => {
                 assert_eq!(json!(event.seq), summary["seq"]);
                 added.push(event);

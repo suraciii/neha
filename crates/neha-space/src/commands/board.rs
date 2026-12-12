@@ -69,6 +69,24 @@ fn can_manage(state: &crate::state::State, task: &crate::state::TaskView, accoun
             .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
 }
 
+/// Reads one Task and checks the Account may change it.
+///
+/// The lookup runs first so a missing Task reads as "no such Task" even for an
+/// Account that could not manage it.
+fn managed_task(
+    state: &crate::state::State,
+    task_id: Id,
+    account: &Account,
+) -> Result<TaskView, ApiError> {
+    let view = task(state, task_id)?;
+    if !can_manage(state, &view, account.id) {
+        return Err(ApiError::forbidden(
+            "only the Task owner or a Group manager changes it",
+        ));
+    }
+    Ok(view)
+}
+
 fn task_result(task: &crate::state::TaskView) -> serde_json::Value {
     json!(task)
 }
@@ -445,12 +463,7 @@ pub(super) async fn task_update(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = task(&state, task_id)?;
-        if !can_manage(&state, &view, account.id) {
-            return Err(ApiError::forbidden(
-                "only the Task owner or a Group manager changes it",
-            ));
-        }
+        let view = managed_task(&state, task_id, account)?;
         if let Some(assignee) = assignee {
             group_assignee(&state, view.group, account.id, assignee)?;
         }
@@ -482,12 +495,7 @@ pub(super) async fn task_update(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = task(&state, task_id)?;
-        if !can_manage(&state, &view, account.id) {
-            return Err(ApiError::forbidden(
-                "only the Task owner or a Group manager changes it",
-            ));
-        }
+        let view = managed_task(&state, task_id, account)?;
         if !state.groups.contains_key(&view.group) {
             return Err(ApiError::not_found("no such Group"));
         }
@@ -700,12 +708,7 @@ async fn task_state(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = task(&current, task_id)?;
-        if !can_manage(&current, &view, account.id) {
-            return Err(ApiError::forbidden(
-                "only the Task owner or a Group manager changes it",
-            ));
-        }
+        let view = managed_task(&current, task_id, account)?;
         if state == TaskState::Canceled
             && matches!(
                 view.state,
@@ -772,12 +775,7 @@ pub(super) async fn task_cancel(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = task(&state, task_id)?;
-        if !can_manage(&state, &view, account.id) {
-            return Err(ApiError::forbidden(
-                "only the Task owner or a Group manager changes it",
-            ));
-        }
+        let view = managed_task(&state, task_id, account)?;
         view.group
     };
     let _group_lock = context.locks.groups().lock_many(&[group]).await;
@@ -790,12 +788,7 @@ pub(super) async fn task_cancel(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let view = task(&state, task_id)?;
-            if !can_manage(&state, &view, account.id) {
-                return Err(ApiError::forbidden(
-                    "only the Task owner or a Group manager changes it",
-                ));
-            }
+            let view = managed_task(&state, task_id, account)?;
             view.active_run
         };
         let Some(run_id) = run_id else {
@@ -829,12 +822,7 @@ pub(super) async fn task_cancel(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let view = task(&state, task_id)?;
-            if !can_manage(&state, &view, account.id) {
-                return Err(ApiError::forbidden(
-                    "only the Task owner or a Group manager changes it",
-                ));
-            }
+            let view = managed_task(&state, task_id, account)?;
             let run = state
                 .runs
                 .get(&run_id)

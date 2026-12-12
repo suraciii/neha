@@ -77,8 +77,8 @@ pub(crate) struct ReadSet {
 
 #[allow(dead_code)]
 impl ReadSet {
-    /// Allows every historical point read. This is the PR-1 compatibility mode
-    /// while the complete State is still resident in memory.
+    /// Allows every point read. Tests use it to build an overlay over a
+    /// complete State.
     pub(crate) fn all() -> Self {
         Self {
             all: true,
@@ -1017,8 +1017,8 @@ macro_rules! define_state_access {
         /// `state/tests/delta.rs` fails when this exclusion list changes.
         ///
         /// Positional duplicate IDs are retained. `duplicate_ids` diagnoses
-        /// them without rejecting the batch; entity/projection materializers
-        /// own primary-key fail-fast behavior in PR-2c2.1b.
+        /// them without rejecting the batch; the entity and projection
+        /// materializers own primary-key fail-fast behavior.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub(crate) struct StateDelta {
             $(

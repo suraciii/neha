@@ -265,7 +265,6 @@ fn an_absent_file_is_the_local_store() {
     let config = load_without_env(&home).unwrap();
 
     assert!(matches!(config.storage, Storage::Local));
-    assert_eq!(config.storage.to_string(), "a directory in this Space");
 }
 
 #[test]

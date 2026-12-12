@@ -1864,6 +1864,33 @@ fn next_backoff(current: Duration) -> Duration {
     }
 }
 
+/// Backs off after one failed Standing Work pass and waits for the retry.
+///
+/// The caller keeps any Standing lock it holds across this wait, so the
+/// failure path stays serialised with the tick it belongs to. `true` means the
+/// Space started stopping and the caller must return.
+async fn wait_after_failure(
+    server: &SpaceServer,
+    stopping: &mut tokio::sync::broadcast::Receiver<()>,
+    error: &str,
+    message: &'static str,
+    backoff: &mut Duration,
+    pending_check_recovery: &mut bool,
+) -> bool {
+    *pending_check_recovery = true;
+    *backoff = next_backoff(*backoff);
+    tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "{}", message);
+    let retry = Timestamp::from_microseconds(
+        server.expiry.clock().now().as_microseconds()
+            + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX),
+    )
+    .unwrap_or(Timestamp::UNIX_EPOCH);
+    tokio::select! {
+        _ = stopping.recv() => true,
+        _ = server.expiry.clock().sleep_until(retry) => false,
+    }
+}
+
 /// Runs the startup scan and then the record-driven deadline watcher.
 pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
     spawn_with_halt(server, None).await
@@ -1928,13 +1955,17 @@ pub(crate) async fn spawn_with_halt(
                             on_event(&server, &event, pending_check_recovery, halt.as_ref())
                                 .await
                         {
-                            pending_check_recovery = true;
-                            backoff = next_backoff(backoff);
-                            tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot process Standing Work");
-                            let retry = Timestamp::from_microseconds(server.expiry.clock().now().as_microseconds() + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
-                            tokio::select! {
-                                _ = stopping.recv() => return,
-                                _ = server.expiry.clock().sleep_until(retry) => {}
+                            if wait_after_failure(
+                                &server,
+                                &mut stopping,
+                                &error,
+                                "cannot process Standing Work",
+                                &mut backoff,
+                                &mut pending_check_recovery,
+                            )
+                            .await
+                            {
+                                return;
                             }
                         } else {
                             backoff = Duration::ZERO;
@@ -1947,13 +1978,17 @@ pub(crate) async fn spawn_with_halt(
                             tick_with_halt(&server, &server.standing_ops(), true, halt.as_ref())
                                 .await
                         {
-                            pending_check_recovery = true;
-                            backoff = next_backoff(backoff);
-                            tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot scan Standing Work");
-                            let retry = Timestamp::from_microseconds(server.expiry.clock().now().as_microseconds() + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
-                            tokio::select! {
-                                _ = stopping.recv() => return,
-                                _ = server.expiry.clock().sleep_until(retry) => {}
+                            if wait_after_failure(
+                                &server,
+                                &mut stopping,
+                                &error,
+                                "cannot scan Standing Work",
+                                &mut backoff,
+                                &mut pending_check_recovery,
+                            )
+                            .await
+                            {
+                                return;
                             }
                         } else {
                             backoff = Duration::ZERO;
@@ -1979,13 +2014,17 @@ pub(crate) async fn spawn_with_halt(
                     if let Err(error) =
                         tick_with_halt(&server, &server.standing_ops(), true, halt.as_ref()).await
                     {
-                        pending_check_recovery = true;
-                        backoff = next_backoff(backoff);
-                        tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot fire Standing Work");
-                        let retry = Timestamp::from_microseconds(server.expiry.clock().now().as_microseconds() + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
-                        tokio::select! {
-                            _ = stopping.recv() => return,
-                            _ = server.expiry.clock().sleep_until(retry) => {}
+                        if wait_after_failure(
+                            &server,
+                            &mut stopping,
+                            &error,
+                            "cannot fire Standing Work",
+                            &mut backoff,
+                            &mut pending_check_recovery,
+                        )
+                        .await
+                        {
+                            return;
                         }
                     } else {
                         backoff = Duration::ZERO;

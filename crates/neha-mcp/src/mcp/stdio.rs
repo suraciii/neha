@@ -44,7 +44,7 @@ use tokio::io::{
 use tokio::process::Command;
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
-use crate::mcp::{self, APP_MIME_TYPE, MAX_ANSWER_BYTES, McpAnswer, McpResource, McpTool};
+use crate::mcp::{self, MAX_ANSWER_BYTES, McpAnswer, McpResource, McpTool};
 use crate::plugins::PackageExtraction;
 
 #[cfg(target_os = "linux")]
@@ -94,9 +94,6 @@ mod platform {
     }
 }
 
-/// The client's name in the handshake.
-const CLIENT_NAME: &str = "neha";
-
 /// The client's version in the handshake.
 const CLIENT_VERSION: &str = "1";
 
@@ -142,7 +139,6 @@ const WORKING_DIRECTORY_UNCREATABLE: &str = "the MCP server's working directory 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const WORKING_DIRECTORY_MISSING: &str = "the MCP server's working directory is not a directory";
 
-/// A stdio MCP server failed.
 /// Names a stdio MCP failure without its display text.
 fn stdio_error_kind(error: &StdioError) -> &'static str {
     match error {
@@ -153,6 +149,7 @@ fn stdio_error_kind(error: &StdioError) -> &'static str {
     }
 }
 
+/// A stdio MCP server failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StdioError {
     /// The server cannot be run with the specification it was given.
@@ -669,32 +666,19 @@ impl StdioClient {
         self.require_live()?;
         // The extension tells a server this host renders an app's HTML; a
         // server that offers none still answers the handshake.
-        let mut extensions = serde_json::Map::new();
-        extensions.insert(
-            mcp::UI_EXTENSION.to_owned(),
-            json!({"mimeTypes": [APP_MIME_TYPE]}),
-        );
-        let params = json!({
-            "protocolVersion": mcp::PROTOCOL_VERSION,
-            "capabilities": {"extensions": extensions},
-            "clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION},
-        });
+        let params = mcp::initialize_params(CLIENT_VERSION);
         let result = self
             .rpc("initialize", Some(params), self.handshake_timeout)
             .await?;
         let negotiated = result
             .get("protocolVersion")
             .and_then(Value::as_str)
-            .ok_or_else(|| {
-                protocol_error("the MCP server's handshake named no protocol version")
-            })?;
+            .ok_or_else(|| protocol_error(mcp::VERSION_MISSING))?;
         if negotiated != mcp::PROTOCOL_VERSION {
             // A server that speaks another revision cannot be used for this
             // client's remaining lifetime; the sandboxed process is stopped.
             self.kill().await;
-            return Err(protocol_error(
-                "the MCP server speaks a protocol version this Space does not",
-            ));
+            return Err(protocol_error(mcp::VERSION_MISMATCH));
         }
         self.notify("notifications/initialized").await?;
         self.opened = true;

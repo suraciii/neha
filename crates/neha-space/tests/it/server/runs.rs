@@ -980,7 +980,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
         .await
         .unwrap();
     loop {
-        match next_frame(&mut replay_socket).await {
+        match next_frame(&mut replay_socket, None).await {
             ServerFrame::Accepted { id } => {
                 assert_eq!(id, command_id);
                 break;
@@ -993,7 +993,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
     }
     let replay = tokio::spawn(async move {
         loop {
-            match next_frame(&mut replay_socket).await {
+            match next_frame(&mut replay_socket, None).await {
                 ServerFrame::Confirmed { id, result } => {
                     assert_eq!(id, command_id);
 

@@ -126,8 +126,6 @@ const host = {
   "host.admin.models.providerMode.custom": "Custom endpoint",
   "host.admin.models.providerModels": "Model names (comma-separated)",
   "host.admin.models.discover": "Fetch available models",
-  "host.admin.models.discoverHint":
-    "Neha lists the endpoint's Models; publish the ones you want after connecting.",
   "host.admin.models.providerName": "Display name (optional)",
   "host.admin.models.providerProtocol": "Protocol",
   "host.admin.models.providerUrl": "Base URL",
@@ -369,7 +367,6 @@ const host = {
   "settings.people.revoke.hint": "This cancels the invitation. The link no longer admits anyone.",
   "settings.spaceUsage.invalidUsd": "Enter a valid non-negative USD amount.",
   "spaces.join.error": "Paste a Space or Account invitation link from {domain}.",
-  "common.close": "Close",
   "host.admin.models.clearSelection": "Clear selection",
   "host.admin.models.discoverEmpty": "The endpoint listed no Models. Enter Model IDs manually.",
   "host.admin.models.discoverUrlRequired": "Enter the endpoint base URL before fetching Models.",

@@ -418,10 +418,12 @@ async fn a_denial_reaches_a_subscriber_in_record_order() {
 
     let mut kinds = Vec::new();
     for _ in 0..200 {
-        let frame =
-            tokio::time::timeout(std::time::Duration::from_secs(2), next_frame(&mut observer))
-                .await
-                .expect("the subscriber receives the denial");
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            next_frame(&mut observer, None),
+        )
+        .await
+        .expect("the subscriber receives the denial");
         if let ServerFrame::Event { event } = frame
             && event.data["run"] == json!(run)
         {

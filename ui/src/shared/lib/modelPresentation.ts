@@ -42,23 +42,10 @@ export function providerChooserName(
   return clash ? `${name} · ${providerAddress(provider)}` : name;
 }
 
-// A Model's readable label: the provider's display name when it has one, the
-// Model's own name otherwise.
-export function modelDisplayName(model: Model): string {
-  return model.display_name ?? model.name;
-}
-
 // Whether a Model offers reasoning control at all: the current Space states a
 // thinking mapping, and an older Space states legacy levels.
 export function modelThinks(model: Model): boolean {
   return model.thinking !== null || (model.thinking_levels?.length ?? 0) > 0;
-}
-
-// The levels a Model accepts, cheapest first. `off` is a level like any other
-// when the Model states it; a Model with no mapping offers none.
-export function modelLevels(model: Model): string[] {
-  if (model.thinking !== null) return model.thinking.levels.map((option) => option.level);
-  return model.thinking_levels ?? [];
 }
 
 // Whether a Provider may serve its Models. The record defaults an absent

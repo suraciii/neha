@@ -68,12 +68,3 @@ export function thinkingOverrideFromRows(
   });
   return { mode: "mapping", levels };
 }
-
-// The override fields a Model currently states, in the order the dialog shows
-// them. A field absent from the record inherits its value.
-export function overriddenFields(overrides: ModelOverrides | undefined | null): string[] {
-  if (!overrides) return [];
-  return Object.entries(overrides)
-    .filter(([, value]) => value !== null && value !== undefined)
-    .map(([field]) => field);
-}

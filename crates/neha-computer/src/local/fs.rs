@@ -742,9 +742,6 @@ pub(super) fn hidden_is_file(root: &Path) -> bool {
     std::fs::metadata(root).is_ok_and(|metadata| metadata.is_file())
 }
 
-/// Normalizes `.` and `..` without touching the file system; an absolute path
-/// stops at `/`.
-
 /// Windows reparse points, including junctions, are not followed by the
 /// managed file tools. The attribute check also covers a link without a
 /// recognisable symlink tag.
@@ -795,6 +792,8 @@ fn is_hard_link(_path: &std::path::Path, _metadata: &std::fs::Metadata) -> bool 
     false
 }
 
+/// Normalizes `.` and `..` without touching the file system; an absolute path
+/// stops at `/`.
 fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {

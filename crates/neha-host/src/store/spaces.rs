@@ -401,6 +401,64 @@ impl HostStore {
         Ok(())
     }
 
+    /// Inserts one reserved Space row and its Owner Membership inside the
+    /// caller's transaction.
+    ///
+    /// Both create paths share this body; each caller keeps its own locking,
+    /// quota checks, and transaction boundary. Every `host_spaces` unique
+    /// violation is an address take, while a `space_members` failure propagates.
+    async fn insert_space_row(
+        &self,
+        exec: &mut DbExec<'_>,
+        id: Id,
+        address: &str,
+        name: &str,
+        owner: Id,
+        created_at: i64,
+    ) -> Result<HostSpace, HostError> {
+        if sealed_address_in(exec, address).await? {
+            return Err(HostError::AddressTaken);
+        }
+        let mut insert_space = exec.sql();
+        insert_space
+            .insert_unscoped("host_spaces")
+            .col("id", id)
+            .col("address", address)
+            .col("name", name)
+            .col("owner_account_id", owner)
+            .col("status", "creating")
+            .col("created_at", created_at)
+            .finish();
+        if let Err(error) = exec.execute(insert_space).await {
+            if is_unique_violation(&error) {
+                return Err(HostError::AddressTaken);
+            }
+            return Err(error.into());
+        }
+        let subject = self.subject_for(id, owner);
+        let mut insert_member = exec.sql();
+        insert_member
+            .insert_unscoped("space_members")
+            .col("space_id", id)
+            .col("account_id", owner)
+            .col("role", "owner")
+            .col("created_at", created_at)
+            .col("subject", subject.as_deref())
+            .finish();
+        exec.execute(insert_member).await?;
+
+        Ok(HostSpace {
+            id,
+            address: address.to_owned(),
+            name: name.to_owned(),
+            owner_account_id: owner,
+            status: "creating".to_owned(),
+            created_at,
+            deleted_at: None,
+            directory_synced_seq: None,
+        })
+    }
+
     /// Reserves a Space row before its home is made.
     pub async fn insert_space(
         &self,
@@ -413,47 +471,8 @@ impl HostStore {
         let mut tx = self.begin_write().await?;
         let result = async {
             let mut exec = tx.exec();
-            if sealed_address_in(&mut exec, address).await? {
-                return Err(HostError::AddressTaken);
-            }
-            let mut insert_space = exec.sql();
-            insert_space
-                .insert_unscoped("host_spaces")
-                .col("id", id)
-                .col("address", address)
-                .col("name", name)
-                .col("owner_account_id", owner)
-                .col("status", "creating")
-                .col("created_at", created_at)
-                .finish();
-            if let Err(error) = exec.execute(insert_space).await {
-                if is_unique_violation(&error) {
-                    return Err(HostError::AddressTaken);
-                }
-                return Err(error.into());
-            }
-            let subject = self.subject_for(id, owner);
-            let mut insert_member = exec.sql();
-            insert_member
-                .insert_unscoped("space_members")
-                .col("space_id", id)
-                .col("account_id", owner)
-                .col("role", "owner")
-                .col("created_at", created_at)
-                .col("subject", subject.as_deref())
-                .finish();
-            exec.execute(insert_member).await?;
-
-            Ok(HostSpace {
-                id,
-                address: address.to_owned(),
-                name: name.to_owned(),
-                owner_account_id: owner,
-                status: "creating".to_owned(),
-                created_at,
-                deleted_at: None,
-                directory_synced_seq: None,
-            })
+            self.insert_space_row(&mut exec, id, address, name, owner, created_at)
+                .await
         }
         .await;
         match result {
@@ -520,47 +539,8 @@ impl HostStore {
                     return Err(HostError::Capacity);
                 }
             }
-            if sealed_address_in(&mut exec, address).await? {
-                return Err(HostError::AddressTaken);
-            }
-            let mut insert_space = exec.sql();
-            insert_space
-                .insert_unscoped("host_spaces")
-                .col("id", id)
-                .col("address", address)
-                .col("name", name)
-                .col("owner_account_id", owner)
-                .col("status", "creating")
-                .col("created_at", created_at)
-                .finish();
-            if let Err(error) = exec.execute(insert_space).await {
-                if is_unique_violation(&error) {
-                    return Err(HostError::AddressTaken);
-                }
-                return Err(error.into());
-            }
-            let subject = self.subject_for(id, owner);
-            let mut insert_member = exec.sql();
-            insert_member
-                .insert_unscoped("space_members")
-                .col("space_id", id)
-                .col("account_id", owner)
-                .col("role", "owner")
-                .col("created_at", created_at)
-                .col("subject", subject.as_deref())
-                .finish();
-            exec.execute(insert_member).await?;
-
-            Ok(HostSpace {
-                id,
-                address: address.to_owned(),
-                name: name.to_owned(),
-                owner_account_id: owner,
-                status: "creating".to_owned(),
-                created_at,
-                deleted_at: None,
-                directory_synced_seq: None,
-            })
+            self.insert_space_row(&mut exec, id, address, name, owner, created_at)
+                .await
         }
         .await;
         match result {

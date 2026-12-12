@@ -156,7 +156,7 @@ async fn a_subscription_shows_only_the_accounts_own_events() {
     assert!(
         tokio::time::timeout(
             std::time::Duration::from_millis(400),
-            next_frame(&mut b_socket)
+            next_frame(&mut b_socket, None)
         )
         .await
         .is_err(),
@@ -165,10 +165,12 @@ async fn a_subscription_shows_only_the_accounts_own_events() {
 
     // The first account keeps receiving its own live events.
     loop {
-        let frame =
-            tokio::time::timeout(std::time::Duration::from_secs(5), next_frame(&mut a_socket))
-                .await
-                .expect("the first account keeps its stream");
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            next_frame(&mut a_socket, None),
+        )
+        .await
+        .expect("the first account keeps its stream");
         if let ServerFrame::Event { event } = frame
             && event.kind == EventKind::MessageAdded
             && event.data["chat"] == json!(chat_a)
