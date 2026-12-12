@@ -963,8 +963,11 @@ async fn handle_computer_socket(
                     // A managed session may end while nothing is reading it.
                     // The Space stops counting it as active work at once, so it
                     // cannot keep a Worker awake for the rest of the Run.
-                    Ok(DeviceFrame::ProcessEnded { session, .. }) => {
-                        server.process_sessions().ended(computer, &session);
+                    Ok(DeviceFrame::ProcessEnded { bot: _, run, session }) => {
+                        let run = run.parse::<Id>().ok();
+                        if let Some(run) = run {
+                            server.process_sessions().ended(computer, run, &session);
+                        }
                     }
                     Ok(frame) => {
                         if let Some((id, answer)) = computer_link::answer(frame) {

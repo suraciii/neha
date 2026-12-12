@@ -9,7 +9,7 @@
 //! Nothing here is recorded. A Space restart forgets the sessions, and the
 //! Computer's channel end cleans up what it started.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
@@ -77,11 +77,25 @@ pub(crate) struct LaunchSecrets {
 #[derive(Clone)]
 struct Entry {
     computer: Id,
+    bot: Id,
     run: Id,
     active: bool,
     /// The redaction rules the session started under.
     secrets: Arc<LaunchSecrets>,
 }
+
+/// A session that ended before its start answer registered it.
+struct EarlyEnd {
+    computer: Id,
+    run: Id,
+    session: String,
+}
+
+/// How many too-early exit notices one Space process keeps.
+///
+/// A notice can only arrive before its START while both frames are in flight;
+/// the bound keeps a Computer that invents session ids from growing memory.
+const MAX_EARLY_ENDS: usize = 32;
 
 /// The managed sessions one Space process knows about.
 #[derive(Default)]
@@ -94,6 +108,8 @@ pub(crate) struct ProcessSessions {
     windows: Mutex<HashMap<(Id, String, Stream), Window>>,
     /// The managers of Computers this process runs itself.
     managers: Mutex<HashMap<Id, Arc<ProcessManager>>>,
+    /// Exits whose start answer has not arrived yet.
+    early_ends: Mutex<VecDeque<EarlyEnd>>,
 }
 
 impl ProcessSessions {
@@ -123,7 +139,34 @@ impl ProcessSessions {
     }
 
     /// Records that one Run started a session on one Computer.
-    pub(crate) fn opened(&self, computer: Id, run: Id, session: &str, secrets: Arc<LaunchSecrets>) {
+    ///
+    /// `active` is false when the Computer already reported the session's end
+    /// before this answer named it: the notice was kept and the count starts
+    /// corrected instead of permanently high.
+    pub(crate) fn opened(
+        &self,
+        computer: Id,
+        bot: Id,
+        run: Id,
+        session: &str,
+        secrets: Arc<LaunchSecrets>,
+    ) {
+        let ended_early = {
+            let mut early = self
+                .early_ends
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match early
+                .iter()
+                .position(|ended| ended.computer == computer && ended.session == session)
+            {
+                Some(index) => {
+                    early.remove(index);
+                    true
+                }
+                None => false,
+            }
+        };
         self.sessions
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -131,8 +174,9 @@ impl ProcessSessions {
                 session.to_owned(),
                 Entry {
                     computer,
+                    bot,
                     run,
-                    active: true,
+                    active: !ended_early,
                     secrets,
                 },
             );
@@ -174,16 +218,41 @@ impl ProcessSessions {
     }
 
     /// Records that one session's process ended, keeping its read window.
-    pub(crate) fn ended(&self, computer: Id, session: &str) {
-        if let Some(entry) = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get_mut(session)
-            && entry.computer == computer
+    ///
+    /// A notice that arrives before the start answer is kept until `opened`
+    /// names the session, so the count cannot stay high for a session that was
+    /// never active here.
+    pub(crate) fn ended(&self, computer: Id, run: Id, session: &str) {
         {
-            entry.active = false;
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(entry) = sessions.get_mut(session)
+                && entry.computer == computer
+            {
+                entry.active = false;
+                return;
+            }
         }
+        let mut early = self
+            .early_ends
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if early
+            .iter()
+            .any(|ended| ended.computer == computer && ended.session == session)
+        {
+            return;
+        }
+        if early.len() >= MAX_EARLY_ENDS {
+            early.pop_front();
+        }
+        early.push_back(EarlyEnd {
+            computer,
+            run,
+            session: session.to_owned(),
+        });
     }
 
     /// Forgets one stopped session entirely.
@@ -226,6 +295,55 @@ impl ProcessSessions {
                 entry.active = false;
             }
         }
+    }
+
+    /// Returns every session still counted as active work, by owner.
+    ///
+    /// The calibration sweep asks each named Computer for its own list and
+    /// corrects the count of the sessions that are really gone.
+    pub(crate) fn active_sessions(&self) -> Vec<(Id, Id, Id, String)> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions
+            .iter()
+            .filter(|(_, entry)| entry.active)
+            .map(|(session, entry)| (entry.computer, entry.bot, entry.run, session.clone()))
+            .collect()
+    }
+
+    /// Corrects the sessions one Computer answers for.
+    ///
+    /// Only the sessions in `checked` — the ones counted when the Computer was
+    /// asked — are judged: a session started while the answer was in flight
+    /// was not part of the question. A checked session the Computer no longer
+    /// lists ended without its notice reaching this Space.
+    pub(crate) fn reconcile(
+        &self,
+        computer: Id,
+        run: Id,
+        checked: &[String],
+        listed: &[String],
+    ) -> usize {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut corrected = 0;
+        for session in checked {
+            let Some(entry) = sessions.get_mut(session) else {
+                continue;
+            };
+            if entry.computer != computer || entry.run != run || !entry.active {
+                continue;
+            }
+            if !listed.iter().any(|known| known == session) {
+                entry.active = false;
+                corrected += 1;
+            }
+        }
+        corrected
     }
 
     /// Returns how many sessions keep one Computer active.
@@ -395,6 +513,10 @@ impl ProcessSessions {
         {
             computers.extend(known);
         }
+        self.early_ends
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|ended| ended.run != run);
         let mut windows = self
             .windows
             .lock()
@@ -432,13 +554,26 @@ pub(crate) fn spawn(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut events = plane.events.subscribe();
-        let mut sweep = tokio::time::interval(std::time::Duration::from_secs(30));
+        let interval = if cfg!(any(test, feature = "test-support")) {
+            std::time::Duration::from_millis(250)
+        } else {
+            std::time::Duration::from_secs(30)
+        };
+        let mut sweep = tokio::time::interval(interval);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
                 _ = stopping.recv() => break,
-                _ = sweep.tick() => sweep_finished(&plane),
+                _ = sweep.tick() => {
+                    sweep_finished(&plane);
+                    // A notice can be lost only if the Computer's channel
+                    // breaks, and a broken channel is corrected on disconnect;
+                    // the sweep still asks every Computer that has active
+                    // sessions what it really runs, so a missed notice cannot
+                    // keep a Worker awake for the rest of the Run.
+                    tokio::spawn(calibrate(Arc::clone(&plane)));
+                }
                 event = events.recv() => match event {
                     Ok(event) => {
                         if let Ok(neha::record::EventData::RunFinished(finished)) =
@@ -449,7 +584,10 @@ pub(crate) fn spawn(
                         }
                     }
                     // A sweep catches every Run whose end the task missed.
-                    Err(broadcast::error::RecvError::Lagged(_)) => sweep_finished(&plane),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        sweep_finished(&plane);
+                        tokio::spawn(calibrate(Arc::clone(&plane)));
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             }
@@ -474,6 +612,79 @@ fn sweep_finished(plane: &CommandPlane) {
         drop(state);
         end_run(plane, bot, run);
         return;
+    }
+}
+
+/// Asks every Computer with active sessions what it really runs.
+///
+/// A session's natural-end notice can be lost only with the channel that
+/// carried it, and a disconnect corrects all of that channel's sessions. This
+/// sweep is the belt to that braces: a Computer still connected answers its
+/// own list, and a session it no longer runs stops counting as work.
+async fn calibrate(plane: Arc<CommandPlane>) {
+    let sessions = plane.process_sessions();
+    let active = sessions.active_sessions();
+    let mut groups: std::collections::HashMap<(Id, Id, Id), Vec<String>> =
+        std::collections::HashMap::new();
+    for (computer, bot, run, session) in active {
+        groups
+            .entry((computer, bot, run))
+            .or_default()
+            .push(session);
+    }
+    for ((computer, bot, run), checked) in groups {
+        if let Some(manager) = sessions.manager_if_any(computer) {
+            let listed = manager
+                .list(neha_computer::local::ProcessOwner {
+                    bot: &bot.to_string(),
+                    run: &run.to_string(),
+                })
+                .await;
+            let listed: Vec<String> = listed
+                .sessions
+                .into_iter()
+                .map(|session| session.session)
+                .collect();
+            sessions.reconcile(computer, run, &checked, &listed);
+            continue;
+        }
+        let Some(link) = plane.links.link(computer) else {
+            continue;
+        };
+        if link.channel_version() < neha_computer::PROCESS_VERSION {
+            continue;
+        }
+        let id = plane
+            .links
+            .ids()
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let request = link.request(
+            id,
+            neha_computer::HostFrame::ProcessList {
+                id,
+                bot: bot.to_string(),
+                run: run.to_string(),
+            },
+        );
+        let Ok(crate::computer_link::Answer::ActionResult { result, .. }) =
+            tokio::time::timeout(crate::computer_link::FRAME_TIMEOUT, request).await
+        else {
+            continue;
+        };
+        if result.status != neha_computer::ActionStatus::Succeeded {
+            continue;
+        }
+        let Ok(listed) =
+            serde_json::from_str::<neha_computer::ProcessListReply>(&result.output.text)
+        else {
+            continue;
+        };
+        let listed: Vec<String> = listed
+            .sessions
+            .into_iter()
+            .map(|session| session.session)
+            .collect();
+        sessions.reconcile(computer, run, &checked, &listed);
     }
 }
 
@@ -522,10 +733,10 @@ mod tests {
         let other = Id::new();
         let first = Id::new();
         let second = Id::new();
-        sessions.opened(first, run, "process-1", no_secrets());
-        sessions.opened(first, run, "process-2", no_secrets());
-        sessions.opened(second, run, "process-3", no_secrets());
-        sessions.opened(first, other, "process-4", no_secrets());
+        sessions.opened(first, Id::new(), run, "process-1", no_secrets());
+        sessions.opened(first, Id::new(), run, "process-2", no_secrets());
+        sessions.opened(second, Id::new(), run, "process-3", no_secrets());
+        sessions.opened(first, Id::new(), other, "process-4", no_secrets());
         assert_eq!(sessions.active(first), 3);
         assert_eq!(sessions.active(second), 1);
 
@@ -555,8 +766,8 @@ mod tests {
         let run = Id::new();
         let first = Id::new();
         let second = Id::new();
-        sessions.opened(first, run, "computer-a-1", no_secrets());
-        sessions.opened(second, run, "computer-b-1", no_secrets());
+        sessions.opened(first, Id::new(), run, "computer-a-1", no_secrets());
+        sessions.opened(second, Id::new(), run, "computer-b-1", no_secrets());
         assert_eq!(sessions.active(first), 1);
         sessions.disconnected(first);
         assert_eq!(
@@ -576,14 +787,69 @@ mod tests {
         );
     }
 
+    /// An exit notice can overtake its start answer. The session is registered
+    /// inactive rather than counted as work the Computer does not run.
+    #[test]
+    fn an_exit_before_the_start_answer_is_kept() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        sessions.ended(computer, run, "computer-a-1");
+        sessions.opened(computer, bot, run, "computer-a-1", no_secrets());
+        assert_eq!(
+            sessions.active(computer),
+            0,
+            "a session that ended before its start answer was never active"
+        );
+        assert_eq!(
+            sessions.cursors(computer, "computer-a-1"),
+            (0, 0),
+            "its window is still there for the final read"
+        );
+        // A later exit notice is not kept after the session is known.
+        sessions.ended(computer, run, "computer-a-1");
+        assert_eq!(sessions.active(computer), 0);
+    }
+
+    /// The calibration sweep takes a session the Computer no longer lists out
+    /// of the active count, and leaves sessions the answer did not cover.
+    #[test]
+    fn a_calibration_corrects_only_the_sessions_it_asked_about() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        sessions.opened(computer, bot, run, "known", no_secrets());
+        sessions.opened(computer, bot, run, "ended", no_secrets());
+        let checked = vec!["known".to_owned(), "ended".to_owned()];
+        assert_eq!(
+            sessions.reconcile(computer, run, &checked, &["known".to_owned()]),
+            1
+        );
+        assert_eq!(sessions.active(computer), 1);
+        // A session opened after the question was asked is not judged by it.
+        sessions.opened(computer, bot, run, "late", no_secrets());
+        assert_eq!(
+            sessions.reconcile(computer, run, &["known".to_owned()], &[]),
+            1,
+            "the probe's snapshot no longer includes the late session"
+        );
+        assert_eq!(
+            sessions.active(computer),
+            1,
+            "the late session stays counted"
+        );
+    }
+
     #[test]
     fn an_ended_session_stops_counting_while_its_window_stays_readable() {
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         let run = Id::new();
-        sessions.opened(computer, run, "process-1", no_secrets());
+        sessions.opened(computer, Id::new(), run, "process-1", no_secrets());
         assert_eq!(sessions.active(computer), 1);
-        sessions.ended(computer, "process-1");
+        sessions.ended(computer, run, "process-1");
         assert_eq!(
             sessions.active(computer),
             0,
