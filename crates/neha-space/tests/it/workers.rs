@@ -4927,12 +4927,14 @@ async fn a_draining_computer_waits_for_its_pending_action() {
 
     let reason = "the Deployment Hosted Compute credit is exhausted";
     let worker = worker_manager(&running);
-    // Hold the lifecycle lock so the test observes the Run's own drain gate,
-    // not a manager stop racing the next dispatch.
-    let lifecycle = worker.lock_lifecycle_for_test(computer).await;
     worker.mark_draining(computer, reason);
     worker.notify_demand();
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        actions_for(&calls, computer, "stop"),
+        0,
+        "the manager stopped the Worker while an Action was still owed"
+    );
     let listed = command(&mut socket, CommandCall::ComputerList).await;
     assert_eq!(listed[0]["draining_reason"], json!(reason));
     assert!(
@@ -4974,13 +4976,19 @@ async fn a_draining_computer_waits_for_its_pending_action() {
             Err(_) => break,
         }
     }
-    // Releasing the lifecycle lock lets the manager stop the Worker and end
-    // the drain grace; the next Computer tool now answers the refusal.
-    drop(lifecycle);
+    // The Action's answer lets the manager stop the Worker; the next Computer
+    // tool would answer the drain refusal.
     wait_for_actions(&calls, computer, "stop", 1).await;
     // End the Run so its demand is released and the manager may clear the
-    // drain once the channel is gone.
-    command(&mut socket, CommandCall::RunStop { run }).await;
+    // drain once the channel is gone. A Run that already ended on its own has
+    // nothing to stop.
+    let shown = command(&mut socket, CommandCall::RunShow { run }).await;
+    if matches!(
+        shown["status"].as_str(),
+        Some("running" | "waiting" | "queued")
+    ) {
+        command(&mut socket, CommandCall::RunStop { run }).await;
+    }
     let _ = worker;
     device.close(None).await.ok();
     // The close reaches the socket handler asynchronously: poll until the

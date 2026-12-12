@@ -1110,3 +1110,603 @@ async fn a_run_stop_cancels_a_slow_hosted_admission() {
         result.output.text
     );
 }
+
+#[allow(clippy::too_many_arguments)]
+fn slow_connector_inner(
+    computer: Id,
+    run: Id,
+    worker: Arc<crate::workers::WorkerRuntime>,
+    runs: Arc<crate::bot::run::RunQueue>,
+    state: crate::state::SharedState,
+    links: Arc<ComputerLinks>,
+    meter: Arc<crate::compute_meter::ComputeMeter>,
+    stop: watch::Receiver<bool>,
+    budget: Option<neha::time::Timestamp>,
+) -> RemoteConnector {
+    RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        run,
+        true,
+        "action",
+        links,
+        Some(worker),
+        Some(meter),
+        runs,
+        state,
+        stop,
+        budget,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slow_connector(
+    computer: Id,
+    run: Id,
+    worker: Arc<crate::workers::WorkerRuntime>,
+    runs: Arc<crate::bot::run::RunQueue>,
+    state: crate::state::SharedState,
+    links: Arc<ComputerLinks>,
+    meter: Arc<crate::compute_meter::ComputeMeter>,
+    stop: watch::Receiver<bool>,
+    budget: Option<neha::time::Timestamp>,
+) -> Arc<RemoteConnector> {
+    Arc::new(slow_connector_inner(
+        computer, run, worker, runs, state, links, meter, stop, budget,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slow_connector_with_timeouts(
+    computer: Id,
+    run: Id,
+    worker: Arc<crate::workers::WorkerRuntime>,
+    runs: Arc<crate::bot::run::RunQueue>,
+    state: crate::state::SharedState,
+    links: Arc<ComputerLinks>,
+    meter: Arc<crate::compute_meter::ComputeMeter>,
+    stop: watch::Receiver<bool>,
+    budget: Option<neha::time::Timestamp>,
+    wake: Duration,
+    pull: Duration,
+) -> Arc<RemoteConnector> {
+    Arc::new(
+        slow_connector_inner(
+            computer, run, worker, runs, state, links, meter, stop, budget,
+        )
+        .with_wait_timeouts(wake, pull),
+    )
+}
+
+#[tokio::test]
+async fn a_preset_stop_cancels_before_billing_admission() {
+    let (_dir, _pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (stop, stop_rx) = watch::channel(true);
+    let connector = slow_connector(
+        computer,
+        run,
+        worker,
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        runtime.execute(Action::Shell {
+            command: "echo hi".to_owned(),
+        }),
+    )
+    .await
+    .expect("a pre-set stop returns at once");
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("stopped"),
+        "{}",
+        result.output.text
+    );
+    let _ = stop;
+}
+
+#[tokio::test]
+async fn a_preset_pod_drain_cancels_before_billing_admission() {
+    let (_dir, _pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    runs.begin_drain();
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector(
+        computer,
+        run,
+        worker,
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        runtime.execute(Action::Shell {
+            command: "echo hi".to_owned(),
+        }),
+    )
+    .await
+    .expect("a pre-set Pod drain returns at once");
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("moving to another host"),
+        "{}",
+        result.output.text
+    );
+}
+
+#[tokio::test]
+async fn a_pull_longer_than_the_wake_timeout_gets_an_attach_window() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    worker.set_pulling_for_test(computer, true);
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector_with_timeouts(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        Arc::clone(&links),
+        meter,
+        stop_rx,
+        None,
+        Duration::from_millis(30),
+        Duration::from_millis(300),
+    );
+    let runtime = RemoteRuntime::lazy(connector, Id::new(), links.ids(), Duration::from_millis(50));
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    // Exceed the ordinary wake window while the pull is still held.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    worker.set_pulling_for_test(computer, false);
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the finished pull gets an attach window")
+            .unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn a_long_run_budget_does_not_extend_the_wake_timeout() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector_with_timeouts(
+        computer,
+        run,
+        worker,
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        Some(
+            neha::time::Timestamp::from_microseconds(
+                neha::time::Timestamp::now().as_microseconds() + 60_000_000,
+            )
+            .unwrap(),
+        ),
+        Duration::from_millis(30),
+        Duration::from_millis(300),
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("the wake timeout, not the Run budget, ends the wait")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("did not come online"),
+        "{}",
+        result.output.text
+    );
+}
+
+#[tokio::test]
+async fn an_online_draining_worker_is_not_cleared_or_used() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let reason = "the Operator paused Hosted Compute";
+    worker.mark_draining_with_code(computer, reason, crate::workers::DrainCode::ComputePaused);
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("an online draining Worker answers instead of binding")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains(reason),
+        "{}",
+        result.output.text
+    );
+    assert!(
+        worker.draining_reason(computer).is_some(),
+        "the cold path must not clear a drain on an online Worker"
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no action may reach the stopping Worker"
+    );
+    assert!(!worker.has_run_demand(computer));
+}
+
+#[tokio::test]
+async fn a_fresh_pull_failure_ends_the_wait() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector_with_timeouts(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+        Duration::from_secs(2),
+        Duration::from_secs(3),
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    worker.set_pull_failure_for_test(computer, "the image pull failed");
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("a fresh pull failure ends the wait")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("image pull failed"),
+        "{}",
+        result.output.text
+    );
+}
+
+#[tokio::test]
+async fn a_stale_pull_failure_is_ignored_by_a_new_bind() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    worker.set_pull_failure_for_test(computer, "an old image pull failed");
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector_with_timeouts(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        Arc::clone(&links),
+        meter,
+        stop_rx,
+        None,
+        Duration::from_millis(500),
+        Duration::from_millis(600),
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the stale failure does not end the new bind")
+            .unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn a_pod_drain_during_billing_admission_cancels_the_bind() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector(
+        computer,
+        run,
+        worker,
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    runs.begin_drain();
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("a Pod drain interrupts billing admission")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("moving to another host"),
+        "{}",
+        result.output.text
+    );
+}
+
+#[tokio::test]
+async fn a_failed_lazy_bind_keeps_the_one_shot_grant_for_the_next_action() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let bot = Id::new();
+    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+    let connector = Arc::new(RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        false,
+        "action",
+        Arc::clone(&links),
+        None,
+        None,
+        Arc::clone(&runs),
+        state,
+        runs.stop_changes(),
+        None,
+    ));
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        bot,
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    )
+    .with_once_grant("/tmp/once");
+    let runtime = Arc::new(runtime);
+
+    // The first call cannot bind, so the one-shot folder must not be spent.
+    let offline = runtime
+        .execute(Action::Shell {
+            command: "true".to_owned(),
+        })
+        .await;
+    assert_eq!(offline.status, ActionStatus::Failed);
+
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "true".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, access, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    assert_eq!(access.write_roots, vec!["/tmp/once".to_owned()]);
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("done")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+
+    // It was for one action only, now that the action actually ran.
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "true".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, access, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    assert!(access.write_roots.is_empty());
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("done")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn a_pod_drain_after_admission_ends_the_wake_wait() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bind never acquired demand"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    runs.begin_drain();
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("the Pod drain ends the wake wait")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("moving to another host"),
+        "{}",
+        result.output.text
+    );
+    assert!(
+        !worker.has_run_demand(computer),
+        "a cancelled wake releases its demand"
+    );
+}
