@@ -131,6 +131,22 @@
     background: var(--danger);
   }
 
+  /* Cat avatars reserve motion headroom inside their -25 -30 306 306 viewBox,
+   * so compact status dots tuck inward to stay anchored to the silhouette (and
+   * drop down with the flattened ears when blocked). */
+
+  .bav[data-avatar-engine="cat_ears"] .bav__dot,
+  .bav[data-avatar-engine="cat_coats"] .bav__dot {
+    top: 12%;
+    right: 8%;
+  }
+
+  .bav--blocked[data-avatar-engine="cat_ears"] .bav__dot,
+  .bav--blocked[data-avatar-engine="cat_coats"] .bav__dot {
+    top: 26%;
+    right: 6%;
+  }
+
   /* The dice engine. The SVG draws the rounded d20 inside its 256×256 viewBox;
    * the XL preview allows the subtle roll hop to breathe past the box edge. */
 
@@ -200,26 +216,26 @@
   }
 
   .bpe__series-list {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--sp-2);
-    overflow-x: auto;
-    padding: var(--sp-1);
-    scrollbar-width: thin;
   }
 
   .bpe__engine {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: var(--h-ctl-md);
-    padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-2) var(--sp-1);
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--raised);
     color: var(--ink);
     font-size: var(--text-sm);
-    white-space: nowrap;
-    flex: none;
+    line-height: 1.2;
+    text-align: center;
     cursor: pointer;
     transition:
       border-color 140ms var(--ease-soft),
@@ -242,6 +258,8 @@
 
   .bpe__engine-label {
     font-weight: 500;
+    max-width: 100%;
+    overflow-wrap: break-word;
   }
 
   .bpe__controls {
@@ -434,6 +452,10 @@
   }
 
   @media (max-width: 900px) {
+    .bpe__series-list {
+      gap: var(--sp-1);
+    }
+
     .bpe__shape {
       min-height: var(--h-ctl-lg);
     }

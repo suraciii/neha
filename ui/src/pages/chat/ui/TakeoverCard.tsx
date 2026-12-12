@@ -39,6 +39,7 @@ export default function TakeoverCard(props: TakeoverCardProps) {
           name={props.botName}
           picture={props.botPicture}
           state={props.readOnly ? "idle" : "waiting"}
+          showDot={false}
           size="sm"
         />
         <div class="approval__head-text">

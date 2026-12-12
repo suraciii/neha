@@ -144,6 +144,7 @@ export default function CredentialCard(props: CredentialCardProps) {
           name={props.botName}
           picture={props.botPicture}
           state={waiting() ? "waiting" : "idle"}
+          showDot={false}
           size="sm"
         />
         <div class="approval__head-text">

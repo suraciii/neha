@@ -368,6 +368,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           name={props.botName}
           picture={props.botPicture}
           state={outcome() === null ? "waiting" : "idle"}
+          showDot={false}
           size="sm"
         />
         <div class="approval__head-text">

@@ -55,6 +55,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
           name={props.botName}
           picture={props.botPicture}
           state={outcome() === null ? "waiting" : "idle"}
+          showDot={false}
           size="sm"
         />
         <div class="approval__head-text">

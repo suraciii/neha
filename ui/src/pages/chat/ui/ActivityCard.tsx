@@ -159,6 +159,7 @@ export default function ActivityCard(props: ActivityCardProps) {
           picture={props.botPicture}
           state={props.failed ? "blocked" : props.stopped ? "idle" : "working"}
           pose={props.failed || props.stopped ? "still" : "front"}
+          showDot={false}
           size="sm"
         />
         <Show when={props.showBot}>
