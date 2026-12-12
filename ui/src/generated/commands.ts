@@ -1190,36 +1190,6 @@ message?: string,
 text?: string, };
 
 /**
-<<<<<<< HEAD
-||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
- * The Board a Group now shows.
- */
-export type GroupBoardSetResult = { 
-/**
- * The Group.
- */
-group: string, 
-/**
- * The Board it shows, or null when it shows none.
- */
-board: string | null, };
-
-/**
-=======
- * The Board a Group now shows.
- */
-export type GroupBoardSetResult = {
-/**
- * The Group.
- */
-group: string,
-/**
- * The Board it shows, or null when it shows none.
- */
-board: string | null, };
-
-/**
->>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
  * The subscription a `group_bot_subscribe` changed.
  */
 export type GroupBotSubscribeResult = {
