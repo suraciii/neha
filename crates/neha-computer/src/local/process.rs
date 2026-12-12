@@ -438,7 +438,7 @@ fn process_parent_and_start(pid: u32) -> Option<(u32, u64)> {
 
 /// Returns a process's start time from `/proc`, or `None` when it is gone.
 #[cfg(target_os = "linux")]
-fn process_start_time(pid: u32) -> Option<u64> {
+pub(super) fn process_start_time(pid: u32) -> Option<u64> {
     process_parent_and_start(pid).map(|(_, start_time)| start_time)
 }
 
