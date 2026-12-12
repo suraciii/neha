@@ -19,6 +19,21 @@ Neha is a Rust workspace. Product scope lives in [specs/](specs/); the domain an
 - Before adding or changing a test, read [eng/testing.md](eng/testing.md).
 - For Web UI work, read [design-system.md](specs/client/design-system.md), [product.md](specs/client/product.md), [design.md](specs/client/design.md), and [tokens.css](ui/src/shared/styles/tokens.css); for Electron or Android shell work, read [desktop](specs/client/desktop/product.md) or [android](specs/client/android/product.md) instead.
 
+## Rule to enforcer
+
+Push every repeatable check as high up the deterministic pyramid as it will go (types -> static checks -> tests -> prose). When a mistake repeats without an enforcer, add one in the same PR; once the architecture makes a mistake impossible, delete its rule.
+
+| Rule | Enforcer |
+| --- | --- |
+| Workspace crate deps, `control_plane`/`board`/`vault` isolation, `neha-space` 5-tier FSD | `just check-arch` (`scripts/check_arch.py`) |
+| Rust <-> TypeScript wire type parity | `just wire-types` (`crates/neha-wire`) |
+| UI FSD boundaries, visual/mobile floors, WCAG contrast, icon/font integrity | `just ui-check` (`steiger`, `styleInvariants.test.ts`, `styleAudit.test.ts`, `theme.test.ts`, `font.test.ts`, `Icon.test.ts`) |
+| Desktop preload bridge allowlist per page kind | `just desktop-check` (`apps/desktop/test/preload.test.js`) |
+| No new raw secret CLI flags; built-in tool naming and `NotUndoable` contract | `neha-app` `cli::tests`, `neha-loop` `tools`, `neha-space` `bot::approval` |
+| Core security, redaction, billing, path-fence, OIDC, and state-replay invariants | Workspace `proptest` suites (`just test`) |
+| Dependency licenses, advisories, and `unsafe_code = "forbid"` | `cargo deny check`, `cargo clippy -- -D warnings` |
+| Spec hygiene, links, domain terms, and anti-code-cache budgets | `just check-specs` (`scripts/check_specs.py --strict`) |
+
 ## Verification
 
 - Use the commands in [Justfile](Justfile); dependencies are listed in [docs/building.md](docs/building.md).

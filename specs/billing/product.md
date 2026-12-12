@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by billing. [Model](../model/product.md) owns Model usage and pricing, [Computer](../computer/product.md) owns Hosted Computer wakefulness, and [design.md](design.md) owns the ledgers and settlement mechanics.
+Owned by billing. [Model](../model/product.md) owns Model usage and pricing, [Computer](../computer/product.md) owns Hosted Computer wakefulness, and [design.md](design.md) owns ledgers and settlement mechanics.
 
 ## Laws
 
@@ -13,77 +13,28 @@ Owned by billing. [Model](../model/product.md) owns Model usage and pricing, [Co
 5. Priced Hosted Compute is admitted only while the owner's monthly limit allows it and, on multi-Space Deployments, Space credit allows it.
 6. Stopping or draining a Hosted Computer preserves its Workspace and Files.
 
-## What is metered
+## Metering and pricing
 
-Billing meters Hosted Compute only for the awake runtime of a worker-backed Hosted Computer. Local Computers, process-local Hosted Computers, and asleep Workers consume none.
+Billing meters only awake worker-backed Hosted Computer runtime; Local Computers, process-local Hosted Computers, Workspace storage, and asleep Workers consume none.
 
-| Computer | Hosted Compute | Price |
-| --- | --- | --- |
-| Local Computer, any Deployment | None | Never charged |
-| Process-local Hosted Computer | None | Never charged |
-| Worker-backed Hosted Computer, Local Deployment | Runtime | Free |
-| Worker-backed Hosted Computer, Hosted Deployment | Runtime | Deployment hourly rate (Free by default) |
-
-Workspace storage is not metered; per-User and per-Space Hosted Computer counts govern it.
-
-## Metering
-
-A Compute session opens when a worker-backed Hosted Computer registers its channel as awake and closes on stop or disconnect, settling any remainder.
-
-| State | Metered |
-| --- | --- |
-| Live Run Computer demand: Computer tool, Hosted Watcher check, Watch, or Wake | Yes |
-| Quiet Automation Watcher check, Wake hold, or idle countdown | Yes |
-| User watching a Screen or holding control, including reconnect grace | Yes |
-| Image pulling, Worker scheduling, or failed cold start | No |
-| Asleep, or reset in progress | No |
-
-Sessions settle in 60-second Compute slices. Sessions shorter than one second write no row, and rate changes apply from the next slice.
-
-## Pricing
-
-- **Single hourly rate**: One Deployment-wide hourly rate (integer micro-USD per hour) prices Hosted Compute. A zero rate is Free: runtime records with zero charge.
-- **Operator controls**: The Operator sets the rate and MAY pause Hosted Compute for the Deployment. Local Deployments always price every Worker at zero.
-- **No retroactive changes**: Changing the hourly rate never rewrites recorded slices and takes effect on the next slice.
+- **Window and slices**: Sessions open at Worker registration, close on stop or disconnect, and settle in 60-second slices (< 1s writes no row). Live demand, Automation checks, Wake holds, idle countdowns, and Screen watches meter; image pulls, cold-start failures, sleep, and resets do not.
+- **Rate and ownership**: One Deployment hourly rate (micro-USD/hr; 0 = Free, always 0 on Local) applies from the next slice without rewriting history. Charges belong solely to the Computer's owner and never split across callers.
 
 ## Credits and quotas
 
-- **Multi-Space credit balance**: The Operator configures Deployment Providers, published Models with authoritative prices, and one per-Space credit balance (`granted`, `spent`, `remaining`). The balance pays for Deployment Models and Hosted Compute.
-- **Operator credit actions**: The Operator MAY grant or revoke credit with an audit note, suspend hosted access, or grant a one-time initial credit per Account. When email delivery is enabled, initial credit requires verified email.
-- **Single-Space Deployment**: Single-Space Deployments hold no credit balance. Their Hosted Compute rate and pause come from the Control Plane, and nonzero rates check the Member limit alone.
-- **Independent pause switches**: The Operator MAY pause all Deployment hosted Models and MAY pause Hosted Compute separately. Neither switch affects the other.
-- **Space Member limits**: The Space Owner sets a default monthly limit and MAY override any User (`custom`, `$0`, `unlimited`); Admins MAY override Members only. Finite limits reset each UTC calendar month and cover Space Providers, Deployment Models, and Hosted Compute.
-- **Enforcement**: Neha checks Member limits and, for Deployment Models, Space credit before Run start and before every Model step, including retries. A Board Task hitting a limit transitions to `failed` without automatic retry; refusals name the limit and reset time.
-- **Personal independence**: Personal Models and Local Computers never consume Space Member limits or Deployment credit and keep working when credit is zero. Space Owners and Admins read Space usage; Members read their own.
-
-## Who pays
-
-- **Owner attribution**: Hosted Computer usage belongs solely to the Computer's owner regardless of which Bot or caller triggered work. Charges are never split across Acting Users or shared-Bot callers.
-- **Shared Bots**: Calling another User's shared Bot incurs no Hosted Compute charge for the caller. The Computer owner's monthly limit governs its runtime.
+- **Multi-Space credit**: Operators set one per-Space balance (`granted`, `spent`, `remaining`) covering Deployment Models and Hosted Compute. Operators MAY grant/revoke credit with audit notes, suspend hosted access, or grant one-time initial credit per Account (requiring verified email when enabled).
+- **Single-Space and pauses**: Single-Space Deployments keep no credit balance and check Member limits alone on nonzero rates. Operators pause Deployment Models and Hosted Compute independently.
+- **Space Member limits**: Space Owners set a default monthly limit and override any User (`custom`, `$0`, `unlimited`); Admins override Members only. Finite limits reset each UTC month across Space Providers, Deployment Models, and Hosted Compute.
+- **Enforcement and privacy**: Checks run before Run start and every Model step, including retries; Board Tasks hitting a limit transition to `failed` without auto-retry. Personal Models and Local Computers consume neither limits nor credit; Owners/Admins read Space usage while Members read only their own.
 
 ## Admission
 
-Billing evaluates every entrance that can start Hosted Compute and blocks refused entrances before any Worker starts.
+Billing evaluates every entrance before starting a Worker. Wake and Watch refuse immediately, `always_on` Computers stop identically, and Runs or Automation checks run textually until a Computer tool refuses.
 
-| Entrance | Refusal behavior |
-| --- | --- |
-| Wake or Watch of a Hosted Computer | Refused immediately; panel or CLI states the reason |
-| Quiet Automation Watcher check | Check starts; its Computer action returns the refusal, the Run records failure, and no Worker starts |
-| Run on a Hosted Computer | Purely textual turns continue; the first Computer tool returns the refusal and no Worker starts |
-| Queued Run that would wake a Hosted Computer | Model turn starts normally; only the Computer tool needing the Worker returns the refusal |
-| `always_on` Hosted Computer | Stopped identically to any other Hosted Computer |
-
-- **Pause and Free**: A paused Deployment refuses every entrance. A Free rate passes unless the Deployment is paused or the Space is suspended.
-- **Multi-Space checks**: Nonzero rates refuse on exhausted credit, suspended Space, reached Member limit, or unreadable credit. Admission counts unsynced local debits so a Space never spends the same credit twice.
-- **Single-Space checks**: Single-Space Deployments hold no credit balance, so nonzero rates pass on the Member limit alone.
-- **Privacy-safe tool refusal**: A Computer tool refusal is safe for every reader, including the owner. It names the reached limit and whom to ask, omitting exact amounts and reset dates.
+- **Policy checks**: A paused Deployment refuses every entrance; a Free rate passes unless paused or suspended. Nonzero rates fail closed on suspended Space, reached Member limit, exhausted credit (including unsynced debits), or unreadable credit; single-Space Deployments check the Member limit alone.
+- **Privacy-safe tool refusal**: A Computer tool refusal names the reached limit and whom to ask. It omits personal spend amounts and reset dates so Group and shared-Bot readers never see another User's budget.
 
 ## Draining
 
-- **Drain triggers**: A running Hosted Computer drains when its owner's limit is reached, Space credit runs out, the Deployment pauses, or the Space suspends. A Model charge exhausting credit or the owner's limit triggers the same drain immediately without waiting for the next slice.
-- **Refused entrances**: A draining Computer refuses every new Computer Action, Hosted Watcher Computer action, and Watch. Purely textual Runs, Steps, and Model calls continue unaffected.
-- **Stop and preservation**: The Computer stops immediately when no Action is in flight, or once the in-flight Action finishes within 60 seconds. Stopping preserves Workspace and Files; the next Computer demand starts it again from that Workspace.
-
-## What a client reads
-
-Billing exposes the hourly rate (`0` displays as Free), Hosted Compute spend and runtime, remaining Deployment credit where present, per-Computer runtime, and drain reasons. Spaces without Worker capability report no Hosted Compute usage; [Client](../client/product.md) and [CLI](../cli/product.md) define where each appears.
+- **Triggers**: A running Hosted Computer drains on reached owner limit, exhausted Space credit, Deployment pause, or Space suspension. A Model charge exhausting credit or the owner's limit triggers draining immediately without waiting for the next slice.
+- **Behavior**: Draining refuses new Computer Actions, Hosted Watcher checks, and Watch while purely textual Runs continue. The Computer stops immediately when idle or once an in-flight Action finishes within 60 seconds, preserving its Workspace and Files.

@@ -1,10 +1,10 @@
 # Android client
 
-[product.md](product.md) states what the Android shell shows. This document states WebView isolation, QR scanning boundaries, APK manifest validation, download verification, and system installer handoff.
+[product.md](product.md) states what the Android shell shows. This document states WebView isolation, QR boundaries, APK manifest validation, download verification, and system installer handoff.
 
 ## Authority
 
-Owned by client. The Android host wraps [Client](../design.md). Release versioning, `versionCode` formulas, signing requirements, and release assets live in [release.md](../../../eng/release.md).
+Owned by client. Wraps [Client](../design.md); versioning, `versionCode`, signing, and release assets live in [release.md](../../../eng/release.md).
 
 ## Laws
 
@@ -15,29 +15,14 @@ Owned by client. The Android host wraps [Client](../design.md). Release versioni
 
 ## WebView isolation, saved Spaces, and QR scanning
 
-- **WebView isolation**: Space views load the Space origin directly in Android system WebView with no native JavaScript interface or Capacitor bridge. Provider sign-in windows share the cookie jar without a native interface and close on callback; only app-owned chooser and retry views bind the native shell plugin.
-- **Saved Space bounds**: Saved Spaces cap at 20 entries keyed one per hostname to match WebView's scheme- and port-shared cookie jar. Switch and Remove MUST require exact saved origin equality.
-- **QR scanner**: Only the chooser scans QR codes, using on-device CameraX with ZXing core (`QR_CODE` only) and no Google Play Services. Camera permission requests on tap (refusal keeps typed entry), and scanned strings MUST pass `SpaceAddress.parse` preserving `/connect?pair=…` or invitation paths and fragments.
+- **WebView & Spaces**: Space views load in Android system WebView with no native bridge; provider sign-in shares cookies without a native interface. Saved Spaces cap at 20 hostname-unique entries, and Switch and Remove MUST require exact origin equality.
+- **QR scanner**: Only the chooser scans QR codes via on-device CameraX and ZXing (`QR_CODE` only, no Google Play Services). Scanned strings MUST pass Space address parsing preserving `/connect` queries and invitation paths or fragments.
 
 ## Update manifest and download verification
 
-`android-latest.json` is the Android distribution manifest. It MUST contain exactly these fields and MUST NOT contain a `url` field:
-
-| Field | Contract |
-| --- | --- |
-| `version` | Stable `YYYY.M.N` or Beta `YYYY.M.N-beta.K` CalVer version with no prefix or leading zeros |
-| `versionCode` | Positive integer from [release.md](../../../eng/release.md); an update MUST exceed the installed code |
-| `minSdk` | Positive integer; the device SDK MUST meet or exceed it |
-| `apk` | `Neha-<version>-release.apk`; embedded version MUST equal `version` with no leading zeros |
-| `size` | Exact APK byte count, greater than zero and no greater than 128 MiB |
-| `sha256` | Lowercase hexadecimal SHA-256 digest of those exact APK bytes |
-
-- **Manifest integrity**: The release job MUST compute `size` and `sha256` from the signed APK. The client MUST reject missing, extra, mistyped, or inconsistent fields before downloading.
-- **URL & redirects**: The client MUST construct the download URL as `https://github.com/suraciii/neha/releases/download/v${version}/${apk}` and MUST follow HTTPS redirects only.
-- **Build channel & track**: `BuildConfig.UPDATE_CHANNEL` defaults to `stable` (release) or `debug` (debug; `NEHA_ANDROID_UPDATE_CHANNEL` overrides tests), and only non-debuggable `stable` or `beta` builds MAY check automatically. Receive-Beta scans Releases for the greatest Beta or Stable; off reads Stable `latest` (404 before first Stable means no update).
-- **Verified streaming**: Downloads MUST stream into app-private `cacheDir/updates/`, enforcing manifest `size` and the 128 MiB cap while computing SHA-256 over received bytes. Any mismatch MUST delete partial and failed files; `.part` renames to final only after both checks pass.
+- **Manifest**: `android-latest.json` MUST carry exact `version`, advancing `versionCode`, satisfied `minSdk`, matching `apk` (`Neha-<version>-release.apk`), `size` (1 byte to 128 MiB), and lowercase `sha256`, never `url`. Release signing computes `size` and `sha256`; clients MUST reject missing, extra, mistyped, or inconsistent fields before downloading.
+- **URL & streaming**: URLs MUST build as `https://github.com/suraciii/neha/releases/download/v${version}/${apk}` over HTTPS redirects only, and only non-debuggable `stable` or `beta` builds MAY check automatically. Downloads stream into app-private `cacheDir/updates/` enforcing `size`, the 128 MiB cap, and SHA-256; mismatches MUST delete partial files, renaming `.part` only after both pass.
 
 ## System installer handoff
 
-- **Session & permissions**: Installs MUST use a `PackageInstaller` full-install session. API 34+ MUST request update ownership, and API 26+ MUST obtain unknown-app installation permission before submitting.
-- **Intent scoping**: The status intent MUST name the app package explicitly with a non-exported receiver. Every mutable `PendingIntent` MUST be explicit and package-scoped.
+- **Installer & intents**: Installs MUST use a `PackageInstaller` full-install session (API 34+ update ownership; API 26+ unknown-app permission). The status intent MUST name the app package explicitly with a non-exported receiver, and every mutable `PendingIntent` MUST be explicit and package-scoped.

@@ -1,10 +1,8 @@
 # Automations
 
-An Automation is recurring or watched work a User gives a Bot once to run unattended on a Schedule or when a Watcher's command output changes. This page states triggers, Firings, and protections; [design.md](design.md) states scheduling and replay invariants.
-
 ## Authority
 
-Owned by bot. Depends on [Space](../../space/product.md#runaway-controls) for runaway controls, [Notification](../../messaging/notification/product.md#what-starts-a-notification) for result delivery, [Billing](../../billing/product.md) for Hosted Compute admission and quotas, and [Approvals](../approvals/product.md#expiry-and-cancellation) for unattended expiry.
+Owned by bot; [design.md](design.md) states scheduling and replay invariants. Depends on [Space](../../space/product.md#runaway-controls), [Notification](../../messaging/notification/product.md#what-starts-a-notification), [Billing](../../billing/product.md), and [Approvals](../approvals/product.md#expiry-and-cancellation).
 
 ## Laws
 
@@ -15,44 +13,25 @@ Owned by bot. Depends on [Space](../../space/product.md#runaway-controls) for ru
 
 ## Triggers
 
-| Trigger | Configuration | Firing behavior |
+| Trigger | Configuration | Behavior |
 | --- | --- | --- |
-| Schedule | One-time or daily, weekly, monthly, or custom repeat; saves creation time zone | Starts one Unattended Run unless skipped |
-| Watcher | One command and an interval (default 15 minutes) | Runs the command on the Bot's Computer and compares `(stdout, exit code)` against the previous Watcher fingerprint |
+| Schedule | One-time or repeating; saves creation time zone | Starts creator's Unattended Run unless skipped |
+| Watcher | Command and interval (default 15 minutes) | Checks `(stdout, exit code)` on Computer; baseline records `checked`, changes start Run with diff |
 
-- **Watcher baseline & change**: First check sets the baseline (`checked`); changed fingerprints start one Unattended Run receiving before and after output and exit codes.
-- **SSH & Hosted Computers**: A Watcher on an SSH Computer MUST have a command Allow rule bound to `(Bot, Acting User, Computer)`; read-only SSH Computers run no check. Creating a Watcher on a worker-backed Hosted Computer MUST state that each check runs there and meters as Hosted Compute.
+- **Computers & editing**: SSH Watchers MUST hold a `(Bot, Acting User, Computer)` command Allow rule (read-only SSH runs none); Hosted Watchers disclose Compute metering. Permitted Users edit only in Conversation; readers see metadata and outcomes, while creator and owner control lifecycle and inspect Run details.
 
-## Creation and management
+## Firings and protections
 
-- **Conversation-only editing**: Any User permitted to use the Bot (and address it in a Group) creates or edits Automations in Conversation; no manual form exists.
-- **Visibility & controls**: The Automations tab lists readable Automations (name, `When to run`, next run, state, recent 20 Firings); Conversation readers see metadata plus Firing time and outcome. Only creator and Bot owner see Run status, error, and output, plus Pause or Resume, Run now, Delete, and Edit (opens Chat).
-
-## Firings
-
-Identified by `(Automation, original due time)`. `Run now` records request time as due time under the same no-overlap, concurrency, and hourly limits, running one Watcher check (`checked` or `started`) for Watchers.
-
-| Outcome | Recorded state |
-| --- | --- |
-| `started` | One Unattended Run and its Run ID (noting Watcher change); retains final Run outcome including `failed` |
-| `skipped` | No Run and one reason: prior Run active, paused, miss over 24 hours, disabled creator, lost Bot access, Space concurrency or hourly limit, Model quota, or Hosted Compute admission refusal |
-| `checked` | Watcher baseline or matching fingerprint with no Run, Message, Notification, Model usage, or failure |
-
-Started Firings run as the creator in the source Chat or Group and deliver results and Notifications there.
-
-## Protection and lifecycle
-
-An active Automation is neither `done` nor deleted. Space configuration MAY override numeric defaults; Space-wide concurrency, frequency, and Admin pause in [Runaway controls](../../space/product.md#runaway-controls) also apply.
+Firings key on `(Automation, original due time)` (`Run now` uses request time under identical limits). Each records `started`, `checked`, or `skipped` (overlap, paused, miss > 24h, disabled creator, lost access, or Space/quota/Compute refusal).
 
 | Protection | Default | Behavior |
 | --- | --- | --- |
-| No overlap | Always | Later Firing records `skipped` while prior Run is active |
-| Failure pause | 5 consecutive failed Runs | Automation pauses and posts why in the source Conversation |
-| Active Automations per Bot | 50 | Over-limit create changes nothing |
-| Per-Run limits | 1 hour / 200 Actions | Stricter defaults than ordinary Runs; Space `[limits]` overrides |
+| Failure pause | 5 consecutive failures | Pauses and posts reason in Conversation |
+| Active per Bot | 50 | Over-limit create changes nothing |
+| Per-Run limits | 1 hour / 200 Actions | Stricter than ordinary Runs; `[limits]` overrides |
+| Downtime catch-up | 24 hours | Runs latest miss in window; older record `skipped` |
 
-- **Catch-up & completion**: After Space or Local Computer downtime, only the latest missed Firing runs within the 24-hour default window (receiving original due time and current time). Older misses record `skipped` without counting as failures; one-time Automations move to `done` after finishing until deleted.
-- **Unattended expiry**: Automation Runs are [Unattended Runs](../../../CONTEXT.md) using the 30-minute default unattended request expiry.
+One-time Automations move to `done` after finishing; Automation Runs use 30-minute default unattended expiry ([Approvals](../approvals/product.md#expiry-and-cancellation)) and Space [Runaway controls](../../space/product.md#runaway-controls).
 
 ## Gaps
 

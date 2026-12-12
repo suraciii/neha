@@ -5,8 +5,8 @@ Errors reject broken links or anchors, malformed headings (including missing
 blank lines), modal case (specs uppercase, other durable docs lowercase),
 non-monotonic `## Laws` numbering, non-bullet `## Gaps` entries, and non-English
 prose in `specs/`. Presentation warnings report violations of the length,
-file-budget, and code-cache limits in `specs/AGENTS.md`; `--strict` turns those
-warnings into errors. Transient warnings report release-relative language in
+file-budget, and code-cache limits in `specs/AGENTS.md`; `--strict` turns both
+presentation and term warnings into errors. Transient warnings report release-relative language in
 `specs/` and `CONTEXT.md`; single-line bullets under `## Gaps` are exempt.
 """
 
@@ -29,6 +29,13 @@ FENCE_RUN = re.compile(r"^(`{3,}|~{3,})")
 CJK = re.compile(r"[\u4e00-\u9fff]")
 SOURCE_FILE = re.compile(r"\b[A-Za-z0-9_-]+\.(?:tsx|ts|jsx|rs|java)\b")
 PIXEL_LITERAL = re.compile(r"\b\d+(?:\.\d+)?px\b")
+API_ROUTE_LITERAL = re.compile(r"(?<![A-Za-z0-9._:-])/api/[a-z0-9_{}/*:-]+", re.IGNORECASE)
+VERSION_NUMBER_LITERAL = re.compile(
+    r"\b(?:(?:schema|protocol)\s+(?:version\s+|v)?\d+"
+    r"|(?:SCHEMA_VERSION|PROTOCOL_VERSION|MIN_PROTOCOL_VERSION)\s*=\s*\d+"
+    r"|(?:protocol|window|version)\s+\d+\.\.=\d+)\b",
+    re.IGNORECASE,
+)
 NUMBERED_ITEM = re.compile(r"^(\d+)\.\s+")
 
 PARAGRAPH_SENTENCES = 3
@@ -39,8 +46,8 @@ SENTENCE_WORDS = 30
 NARRATIVE_SENTENCE_WORDS = 40
 TABLE_CELL_WORDS = 35
 MAX_CONSECUTIVE_PROSE = 3
-MAX_SPEC_LINES = 350
-MAX_SPEC_BYTES = 26_000
+MAX_SPEC_LINES = 250
+MAX_SPEC_BYTES = 18_500
 PROSE_EXEMPT_NAMES = {"AGENTS.md", "VISION.md", "USER-STORIES.md"}
 
 GOVERNED_ROOTS = {"specs", "docs", "eng"}
@@ -546,10 +553,20 @@ def check_presentation(root: Path, files: list[Path]) -> list[tuple[str, int, st
                         str(relative), number,
                         "source file path cached in spec",
                     ))
-                if relative.name != "design-system.md" and PIXEL_LITERAL.search(strip_inline_code(line)):
+                if PIXEL_LITERAL.search(line):
                     problems.append((
                         str(relative), number,
-                        "pixel literal outside design-system.md",
+                        "pixel literal cached in spec (use tokens.css and semantic role names)",
+                    ))
+                if API_ROUTE_LITERAL.search(line):
+                    problems.append((
+                        str(relative), number,
+                        "HTTP /api/ route cached in spec (routes live in code)",
+                    ))
+                if relative.name not in PROSE_EXEMPT_NAMES and VERSION_NUMBER_LITERAL.search(line):
+                    problems.append((
+                        str(relative), number,
+                        "hardcoded protocol/schema version number cached in spec",
                     ))
     return problems
 
@@ -666,7 +683,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=str(ROOT))
     parser.add_argument("--strict", action="store_true",
-                        help="fail on presentation warnings")
+                        help="fail on presentation and term warnings")
     parser.add_argument("--all", action="store_true", help="print every warning")
     parser.add_argument("--only", action="append", default=[], metavar="PATH",
                         help="report only this file or directory; repeatable")
@@ -719,7 +736,7 @@ def main() -> int:
     if terms:
         print_findings("term warning(s)", terms, args.all)
 
-    if errors or (args.strict and presentation):
+    if errors or (args.strict and (presentation or terms)):
         return 1
     print(f"checked {len(files)} Markdown files")
     return 0

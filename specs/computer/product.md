@@ -1,10 +1,10 @@
 # Computer
 
-A Computer is where a Bot runs commands, file operations, managed processes, and screen actions while its loop and Record stay in the Space. [design.md](design.md) and [worker/design.md](worker/design.md) state technical boundaries.
+A Computer runs a Bot's commands, files, managed processes, and screen actions while its loop and Record stay in the Space. [design.md](design.md) and [worker/design.md](worker/design.md) state technical boundaries.
 
 ## Authority
 
-Owned by computer. Depends on [Space](../space/product.md) for reachability, on [Bot](../bot/product.md) for assignment, on [Identity](../identity/product.md#devices) for pairing, and on [Billing](../billing/product.md) for Hosted Compute admission and draining.
+Owned by computer. Depends on [Space](../space/product.md) for reachability, [Bot](../bot/product.md) for assignment, [Identity](../identity/product.md#devices) for pairing, and [Billing](../billing/product.md) for Hosted Compute admission and draining.
 
 ## Laws
 
@@ -17,117 +17,63 @@ Owned by computer. Depends on [Space](../space/product.md) for reachability, on 
 7. Only a Computer's owner manages its grants, full access, resets, and deletions; a credential never appears in a Chat, Group, or Board.
 8. At most one actor holds a Screen's keyboard and mouse at a time.
 
-## Kinds
+## Kinds and files
 
 | Kind | Provider | Environment and Screen |
 | --- | --- | --- |
-| Local | User on a controlled machine | Machine's own files, logins, and software; single physical Screen when supported |
-| SSH | User on an account-accessible host | Remote account's files and software over SSH; no Screen, folder grants, or full access |
-| Hosted | Deployment infrastructure | Isolated Workspace, terminal, and browser; Worker-backed has Screen and start/stop, process-local has no Screen |
+| Local | User machine | Machine files, logins, software; single physical Screen when supported |
+| SSH | Remote account | Shell and SFTP over SSH; no Screen, folder grants, or full access |
+| Hosted | Deployment | Isolated Workspace and browser; Worker-backed adds Screen and start/stop |
 
-- **Default Hosted Computer**: every User receives one shared Default Computer automatically; it cannot become exclusive, be renamed, or be deleted, and the browser hides reset and sharing. On worker-backed Spaces, the owner sees it in Computers to Wake or Stop.
-
-## Keeping files
-
-- **Workspace storage**: Hosted Computers keep Workspaces in deployment storage across restarts, while Local Computers keep them on the machine with no Space copy. SSH Computers keep no Workspace and work directly in the remote tree.
-- **Shared security boundary**: the Computer is the security boundary, so Bots on one Computer share files, logins, and display access. Hosted and Local Computers give each Bot its own Workspace directory, and shared Hosted Computers add a root `shared/` folder.
-- **Reset and Conversation Files**: only the owner resets a Hosted Computer, clearing all Bot directories while keeping the Workspace root. Conversation Files cross between Workspace and Space only as copies ([Messaging](../messaging/product.md#files)).
+- **Default and Workspaces**: Each User's shared Default Hosted Computer cannot become exclusive, be renamed, or be deleted. Hosted Workspaces live in deployment storage, Local ones on the machine, SSH keeps none; Bots on one Computer share its security boundary, and Conversation Files copy across ([Messaging](../messaging/product.md#files)).
 
 ## Assigning a Computer
 
 | Sharing | Who MAY use it |
 | --- | --- |
 | Shared | Any of the owner's Bots |
-| Exclusive | One Bot counted across Home and granted use; another Bot MAY use it only after making it shared |
+| Exclusive | One Bot across Home and Grants; switch to Shared before adding another |
 
-- **Moving Bots**: an owner moves Bots across Hosted, Local, and SSH Computers in any direction ([Bot](../bot/product.md#moving-a-bot)). Moving to an SSH Computer requires revoking folder grants and full access first, and moving fails if the target path style cannot read recorded grants.
-- **Process sharing and pending Approvals**: Local and Worker-backed Hosted Bots share the Computer's process namespace, while process-local Hosted gives each Run's shell its own namespace. Pending Approvals written before a move can Allow once but cannot write lasting rules or grants on the new Computer.
+- **Moving Bots**: Owners move Bots across Hosted, Local, and SSH Computers ([Bot](../bot/product.md#moving-a-bot)). Moving to SSH requires revoking grants and full access first, incompatible path styles refuse, and pre-move Approvals allow once without persisting rules.
 
 ## Using a Bot on another Computer
 
-A Computer's owner MAY grant one of their Bots a Computer Grant to a Local or SSH Computer beside its Home Computer. Granting a Hosted Computer is refused so no Worker wakes for a granted target.
+An owner MAY grant a Bot a Computer Grant to a Local or SSH Computer; Hosted Grants are refused so Workers never wake for granted targets.
 
-- **Eligibility**: a Grant applies only when the Acting User owns both Bot and Computer, a Grant names `(Computer, Bot)`, and the Conversation is that owner's 1:1 Chat. That owner MUST have started the Run directly (never an Automation or Subagent).
-- **Lazy targeting**: a Run reaches a granted Computer only when an Action names it and never blocks Messages or wakes it at Run start. An offline Local Computer fails with a readable error before any Approval card.
-- **Per-Computer rules**: each Computer keeps its own Approval rules, folder grants, full access, and screen generation. Home Allow rules never cover granted Computers, and pre-Grant records cover only the Home Computer.
-- **Cross-Computer taint**: outside taint (MCP, another Computer, Subagent deliveries, or Watcher triggers) triggers one-time `cross_computer_pivot` on Home SSH or granted Local/SSH Computers (not Home Local). It guards `shell`, `write_file`, `run_skill_script`, `process_start`, and text `process_write`, never lasts, and skips no Minimal or Auto gate.
-- **File transfer and revocation**: `transfer_file` copies up to 16 MiB across Computers after source-read and destination-write checks, ALWAYS asking once regardless of taint (refusal writes nothing). Revoking a Grant stops the next Action targeting that Computer without affecting Home Computer, memory, or Chats.
+- **Scope and taint**: Grants require ownership of both Bot and Computer in an owner-started 1:1 Chat (never Automations or Subagents), fail pre-Approval offline, and keep per-Computer rules. Outside taint triggers one-time `cross_computer_pivot` on Home SSH and granted Local/SSH Computers (not Home Local) without lasting or skipping Minimal/Auto; `transfer_file` (≤ 16 MiB) ALWAYS asks once.
 
-## Adding a Local Computer
+## Adding Local and SSH Computers
 
-- **Pairing and reach**: a signed-in User pairs a machine they control ([Identity](../identity/product.md#devices)); it connects out to the Space, listens on no port, and MAY run locally or remotely. One machine MAY serve several Spaces with separate pairings and Workspaces; only the owner sees each Computer.
-- **Presence and cold start**: paired Computers show online or offline (sleeping Workers show offline) and report no access or fence before their first greeting. Offline Computers keep Bots and memory; Messages start Model turns immediately, Local tools fail pre-Approval, sleeping Workers wake lazily, and active Runs keep their starting Computer ([design.md](design.md#moving-a-bot)).
-
-## Adding an SSH Computer
-
-- **Setup and pinned key**: owners add up to 20 SSH Computers in Computers settings or via `neha computer ssh add`. Setup shows the host key's SHA-256 fingerprint first and tests credentials only after confirmation.
-- **Key changes and edits**: host or port changes MUST confirm the new fingerprint, and key mismatches refuse without sending credentials. Leaving credentials blank on edit keeps the stored credential.
-- **Read-only and Approvals**: read-only SSH Computers refuse `shell`, `write_file`, `run_skill_script`, and `transfer_file` writes. Writable ones ask before executing or writing (`Always allow` binds to `(Bot, Acting User, Computer)`), and Watchers require an Allow rule ([Automations](../bot/automation/product.md#triggers)).
-- **Capabilities and paths**: SSH Computers have no Screen, folder grants, or full access, and MAY serve as Home or granted Computers. An optional default remote directory MUST be absolute (empty uses login directory); Conversation Files and `neha` CLI commands are unavailable (use `transfer_file` up to 16 MiB).
-- **Egress and status**: SSH Computers obey Deployment private-endpoint and allowlist policies and are refused when tenant egress uses an HTTP proxy. States are Ready, Connected, and Unreachable (actions on Unreachable fail naming the reason); editing settings or credentials stops in-flight Runs, and deleting removes the credential.
+- **Local Computers**: Users pair outbound machines ([Identity](../identity/product.md#devices)); one machine MAY serve multiple Spaces, owner-visible only. Offline Computers keep Bots and memory: Messages run Model turns, Local tools fail pre-Approval, and active Runs keep their starting Computer ([design.md](design.md#moving-a-bot)).
+- **SSH Computers**: Owners add up to 20 SSH Computers after confirming the SHA-256 host-key fingerprint (host/port edits re-confirm; mismatches fail closed). Read-only refuses writes, writable asks per action (Watchers need an Allow rule), Conversation Files are unavailable, and egress obeys Deployment policy ([design.md](design.md#ssh-computers)).
 
 ## Worker-backed Hosted Computers
 
-- **Quotas and local Supervisor**: Users create worker-backed Hosted Computers up to per-User and per-Space quotas (Owner or Admin configurable; Operator defaults apply). Local Spaces MAY pair with an explicit `neha supervisor` Docker Supervisor (never started by the desktop app), keeping Worker isolation and local-bridge reach without changing Local Computer pairing.
-- **Wake lifecycle**: states are Asleep, Starting, and Awake; a Computer tool, Hosted Watcher check, Watch, or Wake wakes the Worker while textual or waiting Runs do not. Wake holds awake 10 minutes without work, and live Computer demand, active managed process sessions, or a watched Screen prevent idle sleep.
-- **Billing gates**: Wake, Watch, Hosted Watcher checks, and the first Computer tool check [Billing admission](../billing/product.md#admission); `always_on` yields to [Billing drains](../billing/product.md#draining). Computer views display wake time and drain reason.
-- **Admin visibility and live stop**: Space Owners and Admins see a read-only list of all Hosted Computers (owner, name, Default mark, state, Bots). They MAY live-stop any Worker (refused on `always_on`); in-flight Computer Actions fail or become unknown while textual Runs continue.
-- **Rename and delete**: owners MAY rename non-Default Hosted Computers and delete empty non-Default ones (removing Worker and Workspace). Default Computers are never renamed or deleted.
+- **Quotas and wake**: Users create Computers up to quotas; Local Spaces MAY pair an explicit local Docker Supervisor (never launched by the desktop app). States are Asleep, Starting, and Awake; Wake holds 10 minutes, live tools, Watchers, Watch, or process sessions prevent sleep, and textual/waiting Runs never wake Workers.
+- **Billing and Admins**: `always_on` yields to [Billing drains](../billing/product.md#draining). Owners and Admins list all Hosted Computers and MAY live-stop non-`always_on` Workers; owners rename or delete empty non-Default Computers.
 
-## The panel
+## The panel and application control
 
-Worker-backed Hosted Computers give each Bot a Screen and browser profile (showing Asleep, Setting up, or Awake); process-local Hosted and SSH Computers have no Screen.
-
-- **Local Screen status**: Local Computers report pixel screen capability (X11 on Linux; unlocked primary display on Windows and macOS 14+ with Screen Recording), app-control readiness, and OS permissions independently. The desktop menu displays status and can stop the Local Computer and remote sessions while preserving pairing and Workspace.
+Worker-backed Hosted Computers give each Bot a Screen and browser profile; Local Computers share one physical Screen ([design.md](design.md#the-screen), [Client](../client/product.md#the-computer-panel)).
 
 | Action | Effect |
 | --- | --- |
-| Watch | User views the Screen while Bots keep working; closing the last Local watch stops capture |
-| Take control | User claims keyboard and mouse (requires verified Local input); Bots on that Screen wait on Screen and app Actions while other work continues |
-| I'm done | Returns control so waiting Bots re-observe the Screen and resume |
+| Watch | View Screen while Bots work; closing the last Local watch stops capture |
+| Take control | Claim keyboard and mouse; Bots pause Screen/app Actions while other work continues |
+| I'm done | Return control so waiting Bots re-observe and resume |
 
-- **Control ownership**: at most one User holds control at a time (others only watch), across all Bots sharing a Local physical Screen. Control survives client reconnects, auto-returns after a watch-idle grace, and resets on Space restart; Bots whose observation predates a control change MUST re-observe before input.
-- **Control requests and layout**: a Bot MAY send a Control request Card (`Take control` or `Not now`); accepting while already holding control resumes on `I'm done`. [Client](../client/product.md#the-computer-panel) owns the wide-Chat Computer panel anatomy and copy.
-
-## Permissions
-
-Local Computers report the OS permissions their screen and app actions require (empty if none; Hosted Computers report none; [design.md](design.md#permissions) owns kinds and states). Owners grant permissions only in the Computer's own OS settings, never remotely, and the Space refreshes connected observations.
-
-## Local application control
-
-- **Scope and tools**: owner-only on Local Computers (never Hosted) when the pinned native driver is ready and required OS permission (`accessibility` or `atspi`) is granted, independent of pixel screen capability. Offers `app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_set_value`, and `app_scroll` (no `app_key`).
-- **Approvals**: the first application-control Action asks with `first_app_control` (Allow covers the Run). Always allow covers only those six tools for `(Bot, Acting User, Computer)`, separate from shell rules.
-- **Refs and targets**: qualified refs bind to the Bot's latest snapshot and window process; stale, changed, or missing targets fail closed requiring a fresh window list and snapshot. Neha, the desktop app, driver/helper children, and unverifiable processes are refused.
-- **OS grants and background limits**: macOS TCC applies to the OS-identified responsible process (signed app vs Terminal MAY differ), and newly granted permissions require reconnect. Unfocused background operation depends on the platform backend and remains unverified until real-machine checks pass.
+- **Control and permissions**: Control survives reconnects, auto-returns after idle grace, and resets on Space restart; Bots MUST re-observe after control changes and MAY send Control request Cards. Local Computers report OS permissions granted only in OS settings ([design.md](design.md#permissions)).
+- **Local application control**: Owner-only on Local Computers when permitted, asking `first_app_control` first (Always allow covers only app-control tools for `(Bot, Acting User, Computer)`). Stale targets fail closed; Neha, desktop app, and unverifiable processes are refused ([design.md](design.md#the-screen)).
 
 ## What a Bot can do
 
-- **Granted folders**: new Local Computers start in granted folders, writing only to Workspace, read-write grants, and the run working directory. They read those plus read-only grants, selected toolchain, and system runtime, keeping the machine user's home unreadable.
-- **Full access and capabilities**: full access disables the sandbox and exposes the machine user's files, pairing, and CLI tokens under owner consent while keeping the approval gate. Clients offer only declared capabilities, and owners can always revoke grants or disable full access.
-- **Protected paths**: Computer config and user-sensitive paths (`~/.ssh`, cloud credentials, keychains, browser profiles) stay unreadable even inside grants and refuse cards. Standing grants or run directories containing a protected path fail; one-off answers MAY name such a parent for file tools only while refusing protected children, and outside reads ask.
-- **Windows fence (`Experimental`)**: shells run under a Low-integrity read-and-write restricted token requiring PowerShell 7 (`pwsh`, failing startup closed if absent). Computer config is hidden via a mandatory label and daemon checks, and Bot folders reject hard links, reparse points, and special files.
-- **Windows ACL bounds**: existing-entry ACE and label updates run within a bounded scan and fail closed past that bound. One-off changes revert on command end, while standing write grants retain capability ACEs and Low labels after revoke (`Experimental` deviation).
-- **Path styles**: Windows Computers fold `/` to `\`, uppercase drive letters, compare ASCII case-insensitively on `\` boundaries, and exclude drive roots from grants. They refuse UNC, device, drive-relative, `..`, NUL, and trailing space or dot names, asking on unsafe case comparisons.
+- **Granted folders and full access**: New Local Computers start in granted folders, writing only to Workspace, RW grants, and run directory while keeping the user's home unreadable. Full access disables the sandbox under owner consent while keeping Approvals; owners MAY revoke anytime.
+- **Protected paths and fences**: Computer config and user-sensitive paths (`~/.ssh`, credentials, keychains, browser profiles) stay unreadable even inside grants and refuse standing grants; outside reads ask. Platform fencing boundaries (`Experimental` on Windows) live in [design.md](design.md#isolation).
 
-## Long-running processes
+## Processes, credentials, and revocation
 
-Computers MAY run managed long-running processes and PTY sessions under the same Workspace and access fence as `shell` (builds, dev servers, test suites, interactive CLIs, and coding agents).
-
-- **Operations**: start a process or PTY session, read incremental output by cursor without flooding context, send mid-flight input or interrupt signals, stop the process tree cleanly, and wake on exit.
-- **Lifecycle**: protocol-neutral (tool workflows live in Skills). Active sessions keep a worker-backed Hosted Computer awake and end on Billing drain, channel disconnect, explicit stop, or Run end unless detached.
-
-## Credentials
-
-Local Computers use the machine's own logins. Under granted folders, owners MAY explicitly bridge an installed CLI login directory (such as `~/.codex` or `~/.pi`) without granting full access.
-
-| Source | Behavior |
-| --- | --- |
-| `secret` Vault entry | Space injects values into action environment (or file for `multiline` values) for permitted Bots and scrubs every result |
-| Take control | User signs in interactively on the Screen, keeping the session on that Computer |
-
-## Revoking a Local Computer
-
-The owner MAY revoke a Local Computer's access, deleting its machine credential and disconnecting its daemon so the machine MUST pair again. The Computer record remains offline with its Bots assigned until a later pairing creates a new Computer.
+- **Processes and credentials**: Computers run managed processes and PTYs under the `shell` fence, ending on drain, disconnect, stop, or Run end. Local Computers use machine logins, Vault injects permitted secrets, and Take control supports interactive sign-in.
+- **Revocation**: Revoking a Local Computer deletes its credential and disconnects it while keeping its offline record until a new pairing.
 
 ## Gaps
 
