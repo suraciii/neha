@@ -22,6 +22,23 @@
     overflow-wrap: anywhere;
   }
 
+  .vault-field .field__hint,
+  .vault-field .field__error {
+    overflow-wrap: anywhere;
+  }
+
+  /* A long title or Bot name wraps inside the field instead of widening the
+     form drawer. */
+  .vault-field .check {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .vault-field .check > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   /* The lock beside a write-only field's name. It is decoration: the field's
      own description and the input type carry the meaning for a reader. */
 
@@ -34,15 +51,32 @@
     color: var(--ink-3);
   }
 
-  /* A multiline secret is machine data: a private key or a certificate. */
+  .vault-secret {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
 
-  .vault-field__mono {
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
+  .vault-secret .input {
+    min-width: 0;
+    padding-inline-end: var(--h-ctl-lg);
+  }
+
+  .vault-secret .icon-btn {
+    position: absolute;
+    inset-inline-end: var(--sp-1);
+  }
+
+  @media (max-width: 900px) {
+    .vault-secret .icon-btn {
+      inset-inline-end: 0;
+    }
   }
 
   .vault-field__file {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-start;
   }
 

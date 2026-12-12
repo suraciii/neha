@@ -765,7 +765,7 @@ A field a submit leaves out takes its `default`, and the saved entry records tha
 
 An entry whose value cannot be read is marked `needs attention`; its other fields still print. A structured entry prints its template and its non-secret values as a summary, and no command prints a secret value.
 
-A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and with `never used` otherwise. The browser's [Vault](../client/product.md#vault) lists the same entries.
+A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and with `never used` otherwise. The browser's [Vault settings](../client/product.md#vault) list the same entries.
 
 The Bots column prints `bots all`, `bots <ids>`, or `bots none`, so a paused entry reads `bots none`.
 

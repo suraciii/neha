@@ -32,7 +32,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Email](email.md) — connect Fastmail or Gmail, manage mail with a Bot, and build a daily briefing.
 - [Plugins](plugins.md) — install a Plugin from an allowed source, and manage what it brought.
 - [Memory](memory.md) — what a Bot keeps as Guidelines and Notes, the scope each Memory entry applies in, and how to read or clear one.
-- [Vault](vault.md) — ask a Bot for a credential, answer the Card, and see, edit, replace, or remove your Vault entries.
+- [Vault](vault.md) — manage your Vault entries in Settings, answer a Bot's Credential request, and read MCP server credentials.
 - [Send and receive Files](files.md) — send a file in a Chat, download a File, and let a Bot take and deliver Files.
 - [Pages](pages.md) — ask a Bot for a report, share it, rename it, and delete it.
 - [Storage](storage.md) — where a Space keeps the bytes of its Files, and how to use an S3-compatible bucket.

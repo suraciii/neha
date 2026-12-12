@@ -13,7 +13,6 @@ import {
   type Session,
   type SpaceMember,
   type User,
-  type VaultEntry,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -127,21 +126,6 @@ const sessions: Session[] = [
     current: true,
   },
 ];
-const vault: VaultEntry[] = [
-  {
-    entry: "v1",
-    kind: "secret",
-    name: "API_TOKEN",
-    label: "API token",
-    hint: "For the Model Provider",
-    bots: "all",
-    values: {},
-    variables: [],
-    readable: true,
-    last_used: null,
-    owner: "u1",
-  },
-];
 
 function defaults(): Props {
   return {
@@ -179,8 +163,6 @@ function defaults(): Props {
       invitationsStatus: "ready",
       sessions,
       sessionsStatus: "ready",
-      vault,
-      vaultStatus: "ready",
       spaceMuted: false,
       inFlightMode: "steer",
       approvalMode: "standard",
@@ -204,7 +186,6 @@ function defaults(): Props {
       onRefreshProviders: async () => {},
       onRefreshPolicies: async () => {},
       onRefreshInvitations: async () => {},
-      onRefreshVault: async () => {},
       onOpenDesktop: () => {},
       onWake: async () => true,
       onStop: async () => true,
@@ -258,8 +239,8 @@ function defaults(): Props {
       onEnterDeviceCode: () => {},
       onSignOutEverywhere: async () => true,
       onChangePassword: async () => true,
-      onOpenVault: () => {},
     },
+    vaultPanel: () => null,
     section: null,
     onSection: () => {},
     mobile: false,
@@ -536,20 +517,18 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.textContent).toContain("Loading…");
   });
 
-  it.each(["general", "invitations", "vault"] as const)(
+  it.each(["general", "invitations"] as const)(
     "lets %s retry its failed read while unrelated work is busy",
     (section) => {
       const onRefreshPolicies = vi.fn(async () => {});
       const onRefreshInvitations = vi.fn(async () => {});
-      const onRefreshVault = vi.fn(async () => {});
       const view = renderDialog(section, {
         state: {
           busy: true,
           policiesStatus: "error",
           invitationsStatus: "error",
-          vaultStatus: "error",
         },
-        actions: { onRefreshPolicies, onRefreshInvitations, onRefreshVault },
+        actions: { onRefreshPolicies, onRefreshInvitations },
       });
 
       const retry = button(view.container, "Try again");
@@ -558,10 +537,9 @@ describe("SettingsDialog section boundaries", () => {
       const expected = {
         general: onRefreshPolicies,
         invitations: onRefreshInvitations,
-        vault: onRefreshVault,
       }[section];
       expect(expected).toHaveBeenCalledOnce();
-      for (const refresh of [onRefreshPolicies, onRefreshInvitations, onRefreshVault]) {
+      for (const refresh of [onRefreshPolicies, onRefreshInvitations]) {
         if (refresh !== expected) expect(refresh).not.toHaveBeenCalled();
       }
     },
@@ -683,59 +661,6 @@ describe("SettingsDialog section boundaries", () => {
           "A Local Space's link works only from a device that can reach this machine.",
       ),
     ).toHaveLength(1);
-  });
-
-  it.each(["idle", "loading", "error"] as const)(
-    "does not call Vault's initial %s state empty",
-    (status) => {
-      const view = renderDialog("vault", { state: { vault: [], vaultStatus: status } });
-      expect(view.container.textContent).not.toContain("No credentials yet");
-      if (status === "error") {
-        expect(view.container.textContent).toContain("This could not be read.");
-      }
-    },
-  );
-
-  it("summarizes the Vault and retries a failed read", async () => {
-    const onRefreshVault = vi.fn(async () => {});
-    const ready = renderDialog("vault");
-    expect(ready.container.textContent).toContain("Credentials");
-    expect(ready.container.textContent).toContain("Need attention");
-    expect(button(ready.container, "Open Vault")).toBeTruthy();
-    ready.unmount();
-
-    const empty = renderDialog("vault", { state: { vault: [], vaultStatus: "ready" } });
-    expect(empty.container.textContent).toContain("No credentials yet");
-    expect(empty.container.textContent).toContain("Open Vault");
-
-    const failed = renderDialog("vault", {
-      state: { vault: [], vaultStatus: "error" },
-      actions: { onRefreshVault },
-    });
-    expect(failed.container.textContent).toContain("This could not be read.");
-    fireEvent.click(button(failed.container, "Try again"));
-    expect(onRefreshVault).toHaveBeenCalledOnce();
-  });
-
-  it("counts a needs-attention entry and opens the workspace", () => {
-    const onOpenVault = vi.fn();
-    const view = renderDialog("vault", {
-      state: {
-        vault: [{ ...vault[0]!, readable: false }],
-      },
-      actions: { onOpenVault },
-    });
-    expect(view.container.textContent).toContain("Need attention");
-    expect(button(view.container, "Open Vault")).toBeTruthy();
-    fireEvent.click(button(view.container, "Open Vault"));
-    expect(onOpenVault).toHaveBeenCalledOnce();
-  });
-
-  it("keeps the last summary while a failed refresh offers Retry", () => {
-    const view = renderDialog("vault", { state: { vaultStatus: "error" } });
-    expect(view.container.textContent).toContain("Credentials");
-    expect(view.container.textContent).toContain("This could not be read.");
-    expect(view.container.textContent).toContain("Open Vault");
   });
 
   it("names Personal and Space Computers in the list and a phone's title", () => {
@@ -1270,6 +1195,7 @@ describe("SettingsDialog section boundaries", () => {
         () => (
           <SettingsDialog
             section="preferences"
+            vaultPanel={base.vaultPanel}
             mobile={false}
             state={base.state}
             actions={base.actions}

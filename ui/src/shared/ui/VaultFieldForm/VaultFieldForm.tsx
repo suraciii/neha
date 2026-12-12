@@ -1,10 +1,11 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { VaultFieldSpec, VaultSchema } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isMultilineField, isSecretField } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import "./VaultFieldForm.css";
 
 // The one renderer for a Vault schema: a Bot's request and every Vault editor
@@ -19,8 +20,8 @@ export interface VaultFieldFormProps {
   // The per-field messages a caller shows after a refused write, by field key.
   errors?: Record<string, string>;
   disabled?: boolean;
-  // Secret fields stay password inputs unless the caller asks them to read.
-  reveal?: boolean;
+  // Only the Vault editor offers a toggle for the current draft.
+  canReveal?: boolean;
   // Namespaces the control ids when several forms share a page.
   idPrefix?: string;
   onChange?: (values: Record<string, unknown>, secrets: Record<string, string>) => void;
@@ -33,10 +34,38 @@ interface VaultFieldProps {
   secretValue: string;
   error: string | null;
   disabled: boolean;
-  reveal: boolean;
+  canReveal: boolean;
   id: string;
   onChange: (value: unknown) => void;
   onSecret: (value: string) => void;
+}
+
+// Visibility belongs to one mounted field and never outlives its draft.
+export function VaultSecretInput(props: {
+  id: string;
+  name: string;
+  title: string;
+  value: string;
+  disabled: boolean;
+  ariaLabel?: string;
+  ariaRequired?: boolean;
+  ariaInvalid?: boolean;
+  ariaDescribedBy?: string;
+  onInput: (event: InputEvent & { currentTarget: HTMLInputElement }) => void;
+}) {
+  const [shown, setShown] = createSignal(false);
+  return (
+    <div class="vault-secret">
+      <Input {...props} type={shown() ? "text" : "password"} autocomplete="off" />
+      <IconButton
+        icon={shown() ? "eye-off" : "eye"}
+        label={t("vault.field.showInput", { title: props.title })}
+        ariaPressed={shown()}
+        disabled={props.disabled}
+        onClick={() => setShown((value) => !value)}
+      />
+    </div>
+  );
 }
 
 // The control a field spec names. A secret never renders its saved value: the
@@ -54,9 +83,7 @@ function VaultField(props: VaultFieldProps) {
     return ids.length > 0 ? ids.join(" ") : undefined;
   };
   const description = () => props.spec.description ?? null;
-  // The field title is the control's accessible name: it has no label element
-  // of its own, so a generated value input would otherwise be announced as an
-  // unnamed text box.
+  // Distinguish the generated value from its custom field definition.
   const ariaLabel = () => t("vault.field.ariaValue", { title: props.spec.title });
 
   function typedValue(): string {
@@ -89,7 +116,7 @@ function VaultField(props: VaultFieldProps) {
       {/* A boolean field is a switch row whose own label is the title, so the
           outer label would name it twice. */}
       <Show when={props.spec.type !== "boolean"}>
-        <span class="field__label">
+        <label class="field__label" for={props.id}>
           <span class="vault-field__title">{props.spec.title}</span>
           <Show when={secret()}>
             <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
@@ -102,7 +129,7 @@ function VaultField(props: VaultFieldProps) {
               *
             </span>
           </Show>
-        </span>
+        </label>
       </Show>
       <Show
         when={props.spec.type === "boolean"}
@@ -113,26 +140,44 @@ function VaultField(props: VaultFieldProps) {
               <Show
                 when={multiline()}
                 fallback={
-                  <Input
-                    id={props.id}
-                    name={props.id}
-                    type={secret() ? (props.reveal ? "text" : "password") : inputType(props.spec)}
-                    value={secret() ? props.secretValue : typedValue()}
-                    disabled={props.disabled}
-                    ariaLabel={ariaLabel()}
-                    step={props.spec.type === "number" ? "any" : undefined}
-                    ariaRequired={props.required}
-                    autocomplete={secret() ? "off" : undefined}
-                    ariaInvalid={props.error !== null}
-                    ariaDescribedBy={describedBy()}
-                    onInput={secret() ? onSecretInput : onTextInput}
-                  />
+                  <Show
+                    when={secret() && props.canReveal}
+                    fallback={
+                      <Input
+                        id={props.id}
+                        name={props.id}
+                        type={secret() ? "password" : inputType(props.spec)}
+                        value={secret() ? props.secretValue : typedValue()}
+                        disabled={props.disabled}
+                        ariaLabel={ariaLabel()}
+                        step={props.spec.type === "number" ? "any" : undefined}
+                        ariaRequired={props.required}
+                        autocomplete={secret() ? "off" : undefined}
+                        ariaInvalid={props.error !== null}
+                        ariaDescribedBy={describedBy()}
+                        onInput={(event) => (secret() ? onSecretInput(event) : onTextInput(event))}
+                      />
+                    }
+                  >
+                    <VaultSecretInput
+                      id={props.id}
+                      name={props.id}
+                      title={props.spec.title}
+                      value={props.secretValue}
+                      disabled={props.disabled}
+                      ariaLabel={ariaLabel()}
+                      ariaRequired={props.required}
+                      ariaInvalid={props.error !== null}
+                      ariaDescribedBy={describedBy()}
+                      onInput={onSecretInput}
+                    />
+                  </Show>
                 }
               >
                 <Textarea
                   id={props.id}
                   name={props.id}
-                  class="vault-field__mono"
+                  class="mono"
                   rows={6}
                   value={secret() ? props.secretValue : typedValue()}
                   autocomplete="off"
@@ -301,7 +346,7 @@ export default function VaultFieldForm(props: VaultFieldFormProps) {
               secretValue={props.secrets[key] ?? ""}
               error={errorFor(key)}
               disabled={props.disabled === true}
-              reveal={props.reveal === true}
+              canReveal={props.canReveal === true}
               id={id}
               onChange={(value) => changeValue(key, value)}
               onSecret={(value) => changeSecret(key, value)}

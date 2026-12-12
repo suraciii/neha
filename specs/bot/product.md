@@ -535,7 +535,7 @@ An expired Credential request saves no value. The Bot receives `expired` as the 
 
 The secret values go to the Vault and never appear in the Chat, the record, or what the Bot reads. The non-secret values are metadata, and the Bot MAY read them while it MAY use the entry.
 
-[Vault](../vault/product.md) states the entry it becomes, who can use it, and how the owner changes it; [the Vault workspace](../client/product.md#vault) and [the CLI](../cli/product.md#vault) show the entry's metadata.
+[Vault](../vault/product.md) states the entry it becomes, who can use it, and how the owner changes it; [the Vault settings](../client/product.md#vault) and [the CLI](../cli/product.md#vault) show the entry's metadata.
 
 ## Deleting a Bot
 

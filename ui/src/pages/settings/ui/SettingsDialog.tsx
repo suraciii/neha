@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, Errored, For, onCleanup, onSettled, Show } from "solid-js";
 import { AccountSection } from "@/shared/account";
 import type {
@@ -34,7 +35,6 @@ import type {
   UsagePeriod,
   UsageSummaryResult,
   User,
-  VaultEntry,
 } from "@/shared/api";
 import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
@@ -66,7 +66,6 @@ import SpaceComputersSection from "./settings/SpaceComputersSection";
 import SpaceUsageSection from "./settings/SpaceUsageSection";
 import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
 import UsageSection from "./settings/UsageSection";
-import VaultSection from "./settings/VaultSection";
 import "./SettingsDialog.css";
 
 // The glyph each section's row shows.
@@ -191,10 +190,6 @@ export interface SettingsDialogState {
   sessions: Session[];
   /** From SettingsState.sessionsStatus. */
   sessionsStatus: SessionsStatus;
-  /** From SettingsState.vault. */
-  vault: VaultEntry[];
-  /** From SettingsState.vaultStatus. */
-  vaultStatus: SettingsReadStatus;
   /** From SettingsPage's shell-owned whole-Space mute. */
   spaceMuted: boolean;
   /** From SettingsState.inFlightMode. */
@@ -224,8 +219,6 @@ export interface SettingsDialogActions {
   onRefreshPolicies: () => Promise<void>;
   /** From createSettings().refreshInvitations. */
   onRefreshInvitations: () => Promise<void>;
-  /** From createSettings().refreshVaultRead. */
-  onRefreshVault: () => Promise<void>;
   /** From SettingsPage's shell-owned mute writer. */
   onSpaceMuted: (muted: boolean) => Promise<boolean>;
   /** From createSettings().setInFlightMode. */
@@ -370,11 +363,10 @@ export interface SettingsDialogActions {
   onSignOutEverywhere: () => Promise<boolean>;
   /** From createSettings().changePassword. */
   onChangePassword: (current: string, next: string) => Promise<boolean>;
-  /** From the shell: closes the dialog and selects the Vault workspace. */
-  onOpenVault: () => void;
 }
 
 export interface SettingsDialogProps {
+  vaultPanel: () => JSX.Element;
   /** Property getters preserve Solid's original per-read reactivity. */
   state: SettingsDialogState;
   /** Callbacks keep their original identities and invocation timing. */
@@ -894,15 +886,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
                 <ChannelsSection shown={shown() === "channels"} bots={props.state.bots} />
 
-                <VaultSection
-                  shown={shown() === "vault"}
-                  vault={props.state.vault}
-                  status={props.state.vaultStatus}
-                  busy={props.state.busy}
-                  onRefresh={props.actions.onRefreshVault}
-                  onOpenVault={props.actions.onOpenVault}
-                  onNote={showNote}
-                />
+                <Show when={shown() === "vault"}>{props.vaultPanel()}</Show>
 
                 <MembersSection
                   state={sections.members}

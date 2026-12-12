@@ -16,7 +16,6 @@ import {
 } from "@/shared/lib/vault";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Input, Select } from "@/shared/ui/Field";
-import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import {
@@ -314,87 +313,129 @@ export default function CreateCredentialDialog(props: {
     >
       <div class="vault-form" data-vault-create>
         <div class="field">
-          <span class="field__label">{t("vault.field.template")}</span>
-          {/* biome-ignore lint/a11y/useSemanticElements: these are template chips, not a form fieldset. */}
-          <div class="vault-form__templates" role="group" aria-label={t("vault.field.template")}>
+          <label class="field__label" for="vault-create-template">
+            {t("vault.field.template")}
+          </label>
+          <Select
+            id="vault-create-template"
+            name="vault_create_template"
+            value={template()}
+            disabled={props.busy}
+            onChange={(event) => {
+              const next = VAULT_TEMPLATES.find((choice) => choice === event.currentTarget.value);
+              if (next !== undefined) chooseTemplate(next);
+            }}
+          >
             <For each={VAULT_TEMPLATES}>
-              {(choice) => (
-                <FilterChip
-                  active={template() === choice}
-                  disabled={props.busy}
-                  onClick={() => chooseTemplate(choice)}
-                >
-                  {vaultTemplateLabel(choice)}
-                </FilterChip>
-              )}
+              {(choice) => <option value={choice}>{vaultTemplateLabel(choice)}</option>}
             </For>
-          </div>
+          </Select>
         </div>
 
-        <div class="field-row">
-          <div class="field">
-            <span class="field__label">
-              {t("vault.field.label")} <span aria-hidden="true">*</span>
-            </span>
-            <Input
-              name="vault_create_label"
-              ariaLabel={t("vault.field.label")}
-              ariaRequired
-              ariaDescribedBy={formErrors().label ? "vault-create-label-error" : undefined}
-              value={label()}
-              maxlength={80}
-              disabled={props.busy}
-              ariaInvalid={formErrors().label !== undefined}
-              onInput={(event) => {
-                const next = event.currentTarget.value;
-                setLabel(next);
-                if (!nameEdited()) setName(vaultNameFromLabel(next));
-                setFormErrors((current) => ({
-                  ...current,
-                  label: undefined,
-                  name: nameEdited() ? current.name : undefined,
-                }));
-              }}
-            />
-            <Show when={formErrors().label}>
-              {(text) => (
-                <p class="field__error" id="vault-create-label-error" role="alert">
-                  {text()}
-                </p>
-              )}
-            </Show>
+        <div class="vault-form__details">
+          <div class="field-row">
+            <div class="field">
+              <label class="field__label" for="vault-create-label">
+                {t("vault.field.label")} <span aria-hidden="true">*</span>
+              </label>
+              <Input
+                id="vault-create-label"
+                name="vault_create_label"
+                ariaRequired
+                ariaDescribedBy={formErrors().label ? "vault-create-label-error" : undefined}
+                value={label()}
+                maxlength={80}
+                disabled={props.busy}
+                ariaInvalid={formErrors().label !== undefined}
+                onInput={(event) => {
+                  const next = event.currentTarget.value;
+                  setLabel(next);
+                  if (!nameEdited()) setName(vaultNameFromLabel(next));
+                  setFormErrors((current) => ({
+                    ...current,
+                    label: undefined,
+                    name: nameEdited() ? current.name : undefined,
+                  }));
+                }}
+              />
+              <Show when={formErrors().label}>
+                {(text) => (
+                  <p class="field__error" id="vault-create-label-error" role="alert">
+                    {text()}
+                  </p>
+                )}
+              </Show>
+            </div>
+            <div class="field">
+              <label class="field__label" for="vault-create-name">
+                {t("vault.field.name")} <span aria-hidden="true">*</span>
+              </label>
+              <Input
+                id="vault-create-name"
+                name="vault_create_name"
+                class="mono"
+                ariaRequired
+                autocomplete="off"
+                value={name()}
+                maxlength={64}
+                disabled={props.busy}
+                ariaInvalid={formErrors().name !== undefined}
+                ariaDescribedBy={
+                  formErrors().name ? "vault-create-name-error" : "vault-create-name-hint"
+                }
+                onInput={(event) => {
+                  setNameEdited(true);
+                  setName(event.currentTarget.value);
+                  setFormErrors((current) => ({ ...current, name: undefined }));
+                }}
+              />
+              <Show
+                when={formErrors().name}
+                fallback={
+                  <span class="field__hint" id="vault-create-name-hint">
+                    {t("vault.field.name.hint")}
+                  </span>
+                }
+              >
+                {(text) => (
+                  <p class="field__error" id="vault-create-name-error" role="alert">
+                    {text()}
+                  </p>
+                )}
+              </Show>
+            </div>
           </div>
+
           <div class="field">
-            <span class="field__label">
-              {t("vault.field.name")} <span aria-hidden="true">*</span>
-            </span>
+            <label class="field__label" for="vault-create-hint">
+              {t("vault.field.hint")} <span aria-hidden="true">*</span>
+            </label>
             <Input
-              name="vault_create_name"
-              ariaLabel={t("vault.field.name")}
+              id="vault-create-hint"
+              name="vault_create_hint"
               ariaRequired
-              value={name()}
-              maxlength={64}
-              disabled={props.busy}
-              ariaInvalid={formErrors().name !== undefined}
               ariaDescribedBy={
-                formErrors().name ? "vault-create-name-error" : "vault-create-name-hint"
+                formErrors().hint ? "vault-create-hint-error" : "vault-create-hint-help"
               }
+              value={hint()}
+              maxlength={200}
+              disabled={props.busy}
+              ariaInvalid={formErrors().hint !== undefined}
               onInput={(event) => {
-                setNameEdited(true);
-                setName(event.currentTarget.value);
-                setFormErrors((current) => ({ ...current, name: undefined }));
+                setHint(event.currentTarget.value);
+                setFormErrors((current) => ({ ...current, hint: undefined }));
               }}
             />
             <Show
-              when={formErrors().name}
+              when={formErrors().hint}
               fallback={
-                <span class="field__hint" id="vault-create-name-hint">
-                  {t("vault.field.name.hint")}
+                <span class="field__hint" id="vault-create-hint-help">
+                  {t("vault.field.hint.hint")}
                 </span>
               }
             >
               {(text) => (
-                <p class="field__error" id="vault-create-name-error" role="alert">
+                <p class="field__error" id="vault-create-hint-error" role="alert">
                   {text()}
                 </p>
               )}
@@ -402,217 +443,218 @@ export default function CreateCredentialDialog(props: {
           </div>
         </div>
 
-        <div class="field">
-          <span class="field__label">
-            {t("vault.field.hint")} <span aria-hidden="true">*</span>
-          </span>
-          <Input
-            name="vault_create_hint"
-            ariaLabel={t("vault.field.hint")}
-            ariaRequired
-            ariaDescribedBy={
-              formErrors().hint ? "vault-create-hint-error" : "vault-create-hint-help"
-            }
-            value={hint()}
-            maxlength={200}
+        <div class="vault-form__section">
+          <BotAccessFields
+            bots={props.bots}
+            allBots={everyBot()}
+            chosen={chosen()}
             disabled={props.busy}
-            ariaInvalid={formErrors().hint !== undefined}
-            onInput={(event) => {
-              setHint(event.currentTarget.value);
-              setFormErrors((current) => ({ ...current, hint: undefined }));
-            }}
+            prefix="vault_create"
+            onAll={setEveryBot}
+            onChosen={toggleChosen}
           />
-          <Show
-            when={formErrors().hint}
-            fallback={
-              <span class="field__hint" id="vault-create-hint-help">
-                {t("vault.field.hint.hint")}
-              </span>
-            }
-          >
-            {(text) => (
-              <p class="field__error" id="vault-create-hint-error" role="alert">
-                {text()}
-              </p>
-            )}
-          </Show>
         </div>
 
-        <BotAccessFields
-          bots={props.bots}
-          allBots={everyBot()}
-          chosen={chosen()}
-          disabled={props.busy}
-          prefix="vault_create"
-          onAll={setEveryBot}
-          onChosen={toggleChosen}
-        />
-
         <Show when={template() === "custom"}>
-          <section class="vault-builder" aria-label={t("vault.custom.title")}>
+          <section class="vault-builder" aria-labelledby="vault-create-builder-label">
             <div class="vault-builder__intro">
-              <span class="field__label">{t("vault.custom.title")}</span>
+              <span class="field__label" id="vault-create-builder-label">
+                {t("vault.custom.title")}
+              </span>
               <p class="field__hint">{t("vault.custom.hint")}</p>
             </div>
             <For each={rows()} keyed={false}>
-              {(row, index) => (
-                <fieldset class="vault-builder__row" data-vault-field={row().id}>
-                  <legend class="vault-builder__legend">
-                    {t("vault.custom.row", { number: index + 1 })}
-                  </legend>
-                  <div class="field-row">
-                    <div class="field">
-                      <span class="field__label">{t("vault.custom.key")}</span>
-                      <Input
-                        name={`vault_custom_key_${row().id}`}
-                        ariaLabel={t("vault.custom.key")}
-                        value={row().key}
-                        maxlength={32}
-                        disabled={props.busy}
-                        ariaInvalid={rowErrors()[row().id] !== undefined}
-                        onInput={(event) => updateRow(row().id, { key: event.currentTarget.value })}
-                      />
+              {(row, index) => {
+                const errorText = () => rowErrors()[row().id];
+                const fieldId = (suffix: string) => `vault-custom-${suffix}-${row().id}`;
+                const describedBy = () => (errorText() ? fieldId("error") : undefined);
+                return (
+                  <fieldset
+                    class="vault-builder__row"
+                    data-vault-field={row().id}
+                    aria-describedby={describedBy()}
+                  >
+                    <legend class="vault-builder__legend">
+                      {t("vault.custom.row", { number: index + 1 })}
+                    </legend>
+                    <div class="field-row">
+                      <div class="field">
+                        <label class="field__label" for={fieldId("key")}>
+                          {t("vault.custom.key")}
+                        </label>
+                        <Input
+                          id={fieldId("key")}
+                          name={`vault_custom_key_${row().id}`}
+                          value={row().key}
+                          maxlength={32}
+                          disabled={props.busy}
+                          ariaInvalid={errorText() !== undefined}
+                          ariaDescribedBy={describedBy()}
+                          onInput={(event) =>
+                            updateRow(row().id, { key: event.currentTarget.value })
+                          }
+                        />
+                      </div>
+                      <div class="field">
+                        <label class="field__label" for={fieldId("title")}>
+                          {t("vault.custom.fieldTitle")}
+                        </label>
+                        <Input
+                          id={fieldId("title")}
+                          name={`vault_custom_title_${row().id}`}
+                          value={row().title}
+                          maxlength={80}
+                          disabled={props.busy}
+                          ariaDescribedBy={describedBy()}
+                          onInput={(event) =>
+                            updateRow(row().id, { title: event.currentTarget.value })
+                          }
+                        />
+                      </div>
                     </div>
-                    <div class="field">
-                      <span class="field__label">{t("vault.custom.fieldTitle")}</span>
-                      <Input
-                        name={`vault_custom_title_${row().id}`}
-                        ariaLabel={t("vault.custom.fieldTitle")}
-                        value={row().title}
-                        maxlength={80}
-                        disabled={props.busy}
-                        onInput={(event) =>
-                          updateRow(row().id, { title: event.currentTarget.value })
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div class="field-row vault-builder__fields">
-                    <div class="field">
-                      <span class="field__label">{t("vault.custom.type")}</span>
-                      <Select
-                        name={`vault_custom_type_${row().id}`}
-                        ariaLabel={t("vault.custom.type")}
-                        value={row().type}
-                        disabled={props.busy}
-                        onChange={(event) =>
-                          updateRow(row().id, {
-                            type: event.currentTarget.value as CustomFieldRow["type"],
-                          })
-                        }
-                      >
-                        <For each={CUSTOM_FIELD_TYPES}>
-                          {(type) => <option value={type}>{typeLabel(type)}</option>}
-                        </For>
-                      </Select>
+                    <div class="field-row vault-builder__fields">
+                      <div class="field">
+                        <label class="field__label" for={fieldId("type")}>
+                          {t("vault.custom.type")}
+                        </label>
+                        <Select
+                          id={fieldId("type")}
+                          name={`vault_custom_type_${row().id}`}
+                          value={row().type}
+                          disabled={props.busy}
+                          ariaDescribedBy={describedBy()}
+                          onChange={(event) =>
+                            updateRow(row().id, {
+                              type: event.currentTarget.value as CustomFieldRow["type"],
+                            })
+                          }
+                        >
+                          <For each={CUSTOM_FIELD_TYPES}>
+                            {(type) => <option value={type}>{typeLabel(type)}</option>}
+                          </For>
+                        </Select>
+                      </div>
+                      <Show when={!row().secret}>
+                        <div class="field">
+                          <label class="field__label" for={fieldId("default")}>
+                            {t("vault.custom.default")}
+                          </label>
+                          <Show
+                            when={row().type === "boolean"}
+                            fallback={
+                              <Input
+                                id={fieldId("default")}
+                                name={`vault_custom_default_${row().id}`}
+                                value={row().defaultValue}
+                                disabled={props.busy}
+                                ariaDescribedBy={describedBy()}
+                                onInput={(event) =>
+                                  updateRow(row().id, { defaultValue: event.currentTarget.value })
+                                }
+                              />
+                            }
+                          >
+                            <Select
+                              id={fieldId("default")}
+                              name={`vault_custom_default_${row().id}`}
+                              value={row().defaultValue}
+                              disabled={props.busy}
+                              ariaDescribedBy={describedBy()}
+                              onChange={(event) =>
+                                updateRow(row().id, { defaultValue: event.currentTarget.value })
+                              }
+                            >
+                              <option value="">{t("vault.custom.default.none")}</option>
+                              <option value="true">{t("vault.value.true")}</option>
+                              <option value="false">{t("vault.value.false")}</option>
+                            </Select>
+                          </Show>
+                        </div>
+                      </Show>
                     </div>
                     <Show when={!row().secret && row().type === "string"}>
                       <div class="field">
-                        <span class="field__label">{t("vault.custom.choices")}</span>
+                        <label class="field__label" for={fieldId("choices")}>
+                          {t("vault.custom.choices")}
+                        </label>
                         <Input
+                          id={fieldId("choices")}
                           name={`vault_custom_choices_${row().id}`}
-                          ariaLabel={t("vault.custom.choices")}
                           value={row().choices}
                           disabled={props.busy}
+                          ariaDescribedBy={
+                            errorText()
+                              ? `${fieldId("choices-hint")} ${fieldId("error")}`
+                              : fieldId("choices-hint")
+                          }
                           onInput={(event) =>
                             updateRow(row().id, { choices: event.currentTarget.value })
                           }
                         />
-                        <span class="field__hint">{t("vault.custom.choices.hint")}</span>
+                        <span class="field__hint" id={fieldId("choices-hint")}>
+                          {t("vault.custom.choices.hint")}
+                        </span>
                       </div>
                     </Show>
-                    <Show when={!row().secret}>
-                      <div class="field">
-                        <span class="field__label">{t("vault.custom.default")}</span>
-                        <Show
-                          when={row().type === "boolean"}
-                          fallback={
-                            <Input
-                              name={`vault_custom_default_${row().id}`}
-                              ariaLabel={t("vault.custom.default")}
-                              value={row().defaultValue}
-                              disabled={props.busy}
-                              onInput={(event) =>
-                                updateRow(row().id, { defaultValue: event.currentTarget.value })
-                              }
-                            />
-                          }
-                        >
-                          <Select
-                            name={`vault_custom_default_${row().id}`}
-                            ariaLabel={t("vault.custom.default")}
-                            value={row().defaultValue}
-                            disabled={props.busy}
-                            onChange={(event) =>
-                              updateRow(row().id, { defaultValue: event.currentTarget.value })
-                            }
-                          >
-                            <option value="">{t("vault.custom.default.none")}</option>
-                            <option value="true">{t("vault.value.true")}</option>
-                            <option value="false">{t("vault.value.false")}</option>
-                          </Select>
-                        </Show>
-                      </div>
-                    </Show>
-                  </div>
-                  <div class="vault-builder__flags">
-                    <label class="check">
-                      <input
-                        type="checkbox"
-                        name={`vault_custom_required_${row().id}`}
-                        checked={row().required}
-                        disabled={props.busy}
-                        onChange={(event) =>
-                          updateRow(row().id, { required: event.currentTarget.checked })
-                        }
-                      />
-                      <span>{t("vault.custom.required")}</span>
-                    </label>
-                    <label class="check">
-                      <input
-                        type="checkbox"
-                        name={`vault_custom_secret_${row().id}`}
-                        checked={row().secret}
-                        disabled={props.busy}
-                        onChange={(event) =>
-                          updateRow(row().id, { secret: event.currentTarget.checked })
-                        }
-                      />
-                      <span>{t("vault.custom.secret")}</span>
-                    </label>
-                    <Show when={row().secret && row().type === "string"}>
+                    <div class="vault-builder__flags">
                       <label class="check">
                         <input
                           type="checkbox"
-                          name={`vault_custom_multiline_${row().id}`}
-                          checked={row().multiline}
+                          name={`vault_custom_required_${row().id}`}
+                          checked={row().required}
                           disabled={props.busy}
                           onChange={(event) =>
-                            updateRow(row().id, { multiline: event.currentTarget.checked })
+                            updateRow(row().id, { required: event.currentTarget.checked })
                           }
                         />
-                        <span>{t("vault.custom.multiline")}</span>
+                        <span>{t("vault.custom.required")}</span>
                       </label>
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          name={`vault_custom_secret_${row().id}`}
+                          checked={row().secret}
+                          disabled={props.busy}
+                          onChange={(event) =>
+                            updateRow(row().id, { secret: event.currentTarget.checked })
+                          }
+                        />
+                        <span>{t("vault.custom.secret")}</span>
+                      </label>
+                      <Show when={row().secret && row().type === "string"}>
+                        <label class="check">
+                          <input
+                            type="checkbox"
+                            name={`vault_custom_multiline_${row().id}`}
+                            checked={row().multiline}
+                            disabled={props.busy}
+                            onChange={(event) =>
+                              updateRow(row().id, { multiline: event.currentTarget.checked })
+                            }
+                          />
+                          <span>{t("vault.custom.multiline")}</span>
+                        </label>
+                      </Show>
+                      <button
+                        class="btn btn--quiet vault-builder__remove"
+                        type="button"
+                        disabled={props.busy || rows().length <= 1}
+                        onClick={() => removeRow(row().id)}
+                      >
+                        <Icon name="trash" size="sm" />
+                        {t("vault.custom.remove")}
+                      </button>
+                    </div>
+                    <Show when={errorText()}>
+                      {(text) => (
+                        <p class="field__error" id={fieldId("error")} role="alert">
+                          {text()}
+                        </p>
+                      )}
                     </Show>
-                    <button
-                      class="btn btn--quiet vault-builder__remove"
-                      type="button"
-                      disabled={props.busy || rows().length <= 1}
-                      onClick={() => removeRow(row().id)}
-                    >
-                      <Icon name="trash" size="sm" />
-                      {t("vault.custom.remove")}
-                    </button>
-                  </div>
-                  <Show when={rowErrors()[row().id]}>
-                    {(text) => (
-                      <p class="field__error" role="alert">
-                        {text()}
-                      </p>
-                    )}
-                  </Show>
-                </fieldset>
-              )}
+                  </fieldset>
+                );
+              }}
             </For>
             <div class="vault-builder__foot">
               <button
@@ -636,8 +678,10 @@ export default function CreateCredentialDialog(props: {
           </section>
         </Show>
 
-        <section class="vault-form__fields" aria-label={t("vault.field.values")}>
-          <span class="field__label">{t("vault.field.values")}</span>
+        <section class="vault-form__fields" aria-labelledby="vault-create-values-label">
+          <span class="field__label" id="vault-create-values-label">
+            {t("vault.field.values")}
+          </span>
           <Show
             when={formSchema()}
             fallback={<p class="field__hint">{t("vault.custom.values.pending")}</p>}
@@ -645,6 +689,7 @@ export default function CreateCredentialDialog(props: {
             {(schema) => (
               <VaultFieldForm
                 schema={schema()}
+                canReveal
                 values={template() === "custom" ? customFormValues() : values()}
                 secrets={template() === "custom" ? customFormSecrets() : secrets()}
                 errors={fieldErrors()}

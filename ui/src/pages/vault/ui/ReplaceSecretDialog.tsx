@@ -8,8 +8,7 @@ import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isSecretField } from "@/shared/lib/vault";
 import DialogShell from "@/shared/ui/DialogShell";
-import { Input } from "@/shared/ui/Field";
-import VaultFieldForm from "@/shared/ui/VaultFieldForm";
+import VaultFieldForm, { VaultSecretInput } from "@/shared/ui/VaultFieldForm";
 import { entrySchemaSide } from "../model/templates";
 
 export interface VaultReplaceChange {
@@ -98,8 +97,8 @@ export default function ReplaceSecretDialog(props: {
     >
       <div class="vault-form" data-vault-replace>
         <div class="vault-form__identity">
-          <span class="mono">{props.entry.name}</span>
-          <span class="chip">{props.entry.label}</span>
+          <span>{props.entry.label}</span>
+          <code class="vault-form__name">{props.entry.name}</code>
         </div>
         <p class="panel__note">{t("vault.replace.note")}</p>
         <Show when={unreadable()}>
@@ -112,28 +111,35 @@ export default function ReplaceSecretDialog(props: {
           when={secretSchema()}
           fallback={
             <div class="field">
-              <span class="field__label">{t("vault.replace.legacy")}</span>
-              <Input
+              <label class="field__label" for="vault-replace-value">
+                {t("vault.replace.legacy")}
+              </label>
+              <VaultSecretInput
+                id="vault-replace-value"
                 name="vault_replace_value"
-                ariaLabel={t("vault.replace.legacy")}
-                type="password"
-                autocomplete="off"
+                title={t("vault.replace.legacy")}
                 value={value()}
                 disabled={props.busy}
+                ariaDescribedBy="vault-replace-value-hint"
                 onInput={(event) => {
                   setValue(event.currentTarget.value);
                   setError(null);
                 }}
               />
-              <span class="field__hint">{t("vault.replace.legacy.hint")}</span>
+              <span class="field__hint" id="vault-replace-value-hint">
+                {t("vault.replace.legacy.hint")}
+              </span>
             </div>
           }
         >
           {(schema) => (
-            <>
-              <span class="field__label">{t("vault.replace.fields")}</span>
+            <section class="vault-form__fields" aria-labelledby="vault-replace-fields-label">
+              <span class="field__label" id="vault-replace-fields-label">
+                {t("vault.replace.fields")}
+              </span>
               <VaultFieldForm
                 schema={schema()}
+                canReveal
                 values={{}}
                 secrets={secrets()}
                 disabled={props.busy}
@@ -144,8 +150,8 @@ export default function ReplaceSecretDialog(props: {
                 }}
               />
               <Show when={optionalSecrets().length > 0}>
-                <div class="field">
-                  <span class="field__label">{t("vault.replace.optional")}</span>
+                <fieldset class="vault-replace__optional">
+                  <legend class="field__label">{t("vault.replace.optional")}</legend>
                   <For each={optionalSecrets()}>
                     {(field) => (
                       <label class="check">
@@ -154,6 +160,7 @@ export default function ReplaceSecretDialog(props: {
                           name={`vault_replace_clear_${field.key}`}
                           checked={clear()[field.key] === true}
                           disabled={props.busy}
+                          aria-describedby="vault-replace-clear-hint"
                           onChange={(event) => {
                             setClear({
                               ...clear(),
@@ -166,10 +173,12 @@ export default function ReplaceSecretDialog(props: {
                       </label>
                     )}
                   </For>
-                  <span class="field__hint">{t("vault.replace.clear.hint")}</span>
-                </div>
+                  <span class="field__hint" id="vault-replace-clear-hint">
+                    {t("vault.replace.clear.hint")}
+                  </span>
+                </fieldset>
               </Show>
-            </>
+            </section>
           )}
         </Show>
 

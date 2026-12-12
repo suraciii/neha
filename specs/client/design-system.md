@@ -137,7 +137,7 @@ Controls MUST use one height scale across every surface (4px-grid steps plus 34p
 #### Dialogs and popovers
 
 - Modal dialogs use three widths: compact (440px), medium (520px for forms such as New Bot, New Group, Task, and Share), and wide (1000x720, Settings only); Search keeps its dedicated search dialog shell. Compact and medium dialogs size to their content height within the viewport and MUST NOT stretch to Settings height.
-- A form drawer anchors a dialog to the viewport's end at full height. The Vault workspace's Add, Edit, and Replace forms use one, and a viewport 900 CSS pixels and narrower takes the standard sheet.
+- A form drawer anchors a dialog to the viewport's end at full height. The Vault settings' Add, Edit, and Replace forms use one, and a viewport 900 CSS pixels and narrower takes the standard sheet.
 - Every dialog footer and inline confirmation MUST place Cancel on the left and the primary or destructive action on the right.
 - Every popover renders in a top-level portal above overlays and dialogs with popover shadow and no border. It MUST flip vertically when space below is tight, clamp inside the viewport with a 12px margin, follow scroll and resize, and close on Escape.
 
@@ -189,7 +189,7 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Model configuration dialog | Medium 520px dialog: identifier and one sentence, then Specs (context and output with presets), Capabilities (image and tool switches), Reasoning (Inherit, Off, Custom levels), and Pricing (free, input, output, cache); Cancel and Save changes, with Restore defaults when an override exists | Ready, customized, reset pending, invalid, working | [ModelConfigDialog.tsx](../../ui/src/pages/settings/ui/ModelConfigDialog.tsx) |
 | Chat Model value | A 28px quiet capsule under the composer naming the Model and thinking level; the owner opens the Model chooser in place, another reader sees the value without a control | Owner, shared read-only, unavailable, refused | [ChatModelValue.tsx](../../ui/src/pages/chat/ui/ChatModelValue.tsx) |
 | Bot Model picker | A 420px single-column portaled popover: search field, the Space default row, Provider groups, and Model rows with two-line name and capability line; the chosen Model's thinking levels sit at the foot as one segmented row; choosing a Model keeps the popover open so a level can change in the same step | Closed, filtering, empty, selected, no levels | [BotModelPicker.tsx](../../ui/src/pages/chat/ui/BotModelPicker.tsx) |
-| Roster | The Space chip (the desktop app's picker trigger, or the Hosted Space's quiet menu), the New menu behind the plus, Search entry, Chat rows followed by quiet Groups and Boards headings with their rows, All Tasks and Automations entries, Plugins and Vault rows, account menu | Empty, selected, waiting, working, unread; Hosted menu closed, open, joining | [Roster.tsx](../../ui/src/app/shell/Roster.tsx), [HostedSpaceChip.tsx](../../ui/src/app/shell/HostedSpaceChip.tsx) |
+| Roster | The Space chip (the desktop app's picker trigger, or the Hosted Space's quiet menu), the New menu behind the plus, Search entry, Chat rows followed by quiet Groups and Boards headings with their rows, All Tasks and Automations entries, Plugins rows, account menu | Empty, selected, waiting, working, unread; Hosted menu closed, open, joining | [Roster.tsx](../../ui/src/app/shell/Roster.tsx), [HostedSpaceChip.tsx](../../ui/src/app/shell/HostedSpaceChip.tsx) |
 | Roster row | Bot picture, name, time, and the quiet **…** control (revealed on hover or keyboard focus in place of the time on desktop, kept visible on a phone), plus one line for Chat state (including `Needs a model` or `Model unavailable`) or latest Message preview; on desktop the owner's Primary Bot stands first as a centered 52px avatar hero with a corner star mark (no time line), and on a phone keeps a standard row with the corner star mark; long press opens the row's menu; an unavailable row offers neither **…** nor a menu | Idle, selected, waiting, working, unread, needs model, model unavailable, no longer available | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot row menu | Details, Mute or Unmute, Set as Primary Bot, a hairline, then Delete in the danger ink | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Plugins view | One full-width 56px head whose inner column takes the wide measure and names the surface on screen (Plugins, the Plugin, Manual add, or the install step); quiet Discover/Added tab pills and quiet Manual add on the list; Discover is a two-column directory of light bordered cards with a shared 40px icon slot and a two-line description; Added is a hairline list whose rows share that slot; a Member sees one quiet read-only note at the top | Discover, added, manual add, update available, sign-in required, connection failed, Member read-only, Admin managing | [LibraryPage.tsx](../../ui/src/pages/library/ui/LibraryPage.tsx), [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx), [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx), [AddedView.tsx](../../ui/src/pages/library/ui/AddedView.tsx) |
@@ -233,7 +233,7 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Search | Query field, Bot, Group, or Board narrowing, File and time narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/pages/search/ui/SearchDialog.tsx) |
 | Boards | One 960px list measure for empty, loading, Board (Tasks, Canvas, Outputs), Archived, and All Tasks states; a Board list beside its detail on wide screens and a labelled selector on a phone | Loading, empty, populated, archived, deleting, failed | [BoardsPage.tsx](../../ui/src/pages/boards/ui/BoardsPage.tsx) |
 | Automations | One full-width 56px head over a 960px list measure; a quiet section per Bot and a hairline row per Automation with its name, when to run, next run, state, and one Pause or Resume, Run now, and Open Bot action | Loading, empty with its hint, populated, running, failed | [AutomationsPage.tsx](../../ui/src/pages/chat/ui/AutomationsPage.tsx) |
-| [Vault workspace](#vault-workspace) | Fixed page head with **Add credential**; centered template choices for the first entry, then a toolbar and hairline list; separate MCP rows; one form drawer | Loading, empty, no match, needs attention, working, read failed | [VaultPage.tsx](../../ui/src/pages/vault/ui/VaultPage.tsx), [VaultFieldForm.tsx](../../ui/src/shared/ui/VaultFieldForm/VaultFieldForm.tsx), [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
+| [Vault settings](#vault-settings) | Settings section with **Vault** and one quiet access line beside the ink **Add credential**; centered template choices for the first entry, then search and **Filters** over a hairline list; separate read-only MCP rows; one form drawer | Loading, empty, no match, needs attention, working, read failed, filters open, drawer open | [VaultPage.tsx](../../ui/src/pages/vault/ui/VaultPage.tsx), [CreateCredentialDialog.tsx](../../ui/src/pages/vault/ui/CreateCredentialDialog.tsx), [VaultFieldForm.tsx](../../ui/src/shared/ui/VaultFieldForm/VaultFieldForm.tsx), [ActionMenu.tsx](../../ui/src/shared/ui/ActionMenu/ActionMenu.tsx), [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
 | Spaces home | Header with **Admin** for Operators, **Join a Space**, and **Make a Space** (while quota has room) folding inline cards above the list and opening automatically when empty; Open with Rename and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a disabled Space keeps its disabled state | Active, disabled, Owner, Admin, Member, busy; quota room, quota full, no quota; join ready, refused | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
 | Admin | Shared tab pills over metadata-only tables; Disable, Resume, Restore, and Reset Authenticator use inline confirmation | Invitations, Accounts, Spaces, busy, refused | [AdminView.tsx](../../ui/src/pages/hosting/ui/AdminView.tsx) |
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting Approval rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
@@ -250,7 +250,7 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Page viewer | Main-area surface with Back, title, version, owner actions, and a framed Page document; Share and Delete open the standard dialog, Cancel before the action | Loading, ready, unavailable, failed | [PageViewer.tsx](../../ui/src/pages/chat/ui/PageViewer.tsx) |
 | Task card | Raised card in a Board Tasks view or Thread: state, title, label-value rows, tags, actions; the card takes the reading column and its label column sizes to its text | Ready, working, done, failed, canceled | [TaskCard.tsx](../../ui/src/shared/ui/TaskCard/TaskCard.tsx) |
 | Library | Bot details tab: quiet filters, a pinned group, time groups, and hairline Page and File rows with a pin control | Loading, empty, no match, failed | [BotLibrary.tsx](../../ui/src/pages/chat/ui/BotLibrary.tsx) |
-| Bot Vault tab | Bot details tab: one quiet credential note, then a **Granted access** hairline list under a **Choose an existing entry** picker and its **Add** action; a chosen entry carries **Revoke** with the standard inline confirmation, and an every-Bot entry carries **All Bots**, a hint that names the Vault page, and no per-Bot control | Loading, empty, ready, working, failed | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx), [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
+| Bot Vault tab | Bot details tab: one quiet credential note, then a **Granted access** hairline list under a **Choose an existing entry** picker and its **Add** action; a chosen entry carries **Revoke** with the standard inline confirmation, and an every-Bot entry carries **All Bots**, a hint that names Settings → Vault, and no per-Bot control | Loading, empty, ready, working, failed | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx), [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
 | Plugin details | The view head's single Back and the Plugin's name, then icon, version, description, facts, preview, connection and Bot controls (monochrome switch rows), Tools folded per server, Skills folded in place, and collapsed technical details; the Contents recap stays in the pre-install preview | Compatible, incompatible, loading, failed, sign-in required, connection failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
 | Browse list | Discover search with a 40x40 refresh control, index warnings, localized category groups, and a two-column card directory; one quiet Member note at the top | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx) |
 The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This document owns their visual presentation.
@@ -284,35 +284,39 @@ The client draws a small set of control shapes and no further variant:
 
 Surfaces MUST NOT define private badge, tag, or status-pill heights outside these five primitives. A chip that makes a choice carries `aria-pressed`; a tab that switches a view carries `aria-selected` where its role asks for it.
 
-#### Vault workspace
+#### Vault settings
 
-The Vault workspace is a main-area page, not an overlay. It takes the 960px wide measure in the 24px page gutter, 14px on a phone; the 56px head stays fixed at the top, and the toolbar and list scroll beneath it.
+The Vault is a Settings section, not a main-area surface. It takes the Settings pane's 720px reading measure under a title row that names `Vault`, one quiet access line, and the ink **Add credential** action.
 
-The head names `Vault` beside the ink **Add credential** action. Before the first entry, a centered column of template rows replaces the toolbar. Each row pairs its icon and label with a trailing chevron.
+Before the first entry, a centered column of template rows replaces the search toolbar. Each row pairs its icon and label with a trailing chevron, and choosing one opens **Add credential** with that template selected.
 
-The quiet access note sits below the template choices or above the populated list's toolbar. The 40px search field shares a row with the 32px Bot select and **Needs attention** Filter chip. Template Filter chips and the result count follow.
+With entries, the 40px search field shares a row with the **Filters** button. **Filters** shows the number of active filters and no count when none is active. Choosing it expands the Type select, the Bot select, and the **Needs attention** switch in one panel below the row.
 
-**My credentials** is a hairline list in the Plugins Added pattern, not a card grid. A row aligns the entry's text to the left and its quiet row actions to the right.
+While the search or a filter narrows the list, a result line below the toolbar shows the matching count and **Clear filters**. Neither shows for the whole list.
 
-| Part | What it draws |
-| --- | --- |
-| Label and template | The entry's label at the body step in medium, then its template as the standard Badge |
-| Name line | The entry's name and the variables its secret values arrive under, in Geist Mono at 13px `--ink-4` |
-| Readable line | The schema's readable values as one quiet line, and the needs-attention warning when the value cannot be read |
-| Bots and last use | The Bots that MAY use the entry as one quiet text line, or a marker that every Bot or no Bot MAY use it, then `Last used …` or `Never used` in `--ink-4` |
-| Actions | Ghost 40px text actions for Edit, Replace value, and Remove; Remove uses the standard inline confirmation across the row |
+The list is hairline rows, not cards. A closed row holds the entry's template icon, its label at the body step in medium, and one quiet `{type} · {Bots}` meta line.
 
-The **MCP credentials** block follows the same hairline list in the same 960px column without row actions, and ends each row with a quiet **Manage in Plugins** action. It draws nothing while no server holds a credential.
+A row whose value cannot be read carries a danger-ink **Needs attention** line directly under its head at all times. The row's end holds the quiet **…** action menu.
 
-**Add credential**, **Edit credential**, and **Replace secret** share one right-side form drawer. At a viewport wider than 900 CSS pixels it is 520px wide and full height, slides in from the right over the scrim, keeps one scrolling body, and fixes its foot with Cancel before the ink action.
+Choosing the row, not the menu, expands a hairline detail block in place. The block shows the hint, name, readable values, delivery variables, and last use. The name and variables use Geist Mono at 13px `--ink-4`; the hint and readable values stay quiet.
 
-At 900 CSS pixels and narrower the drawer becomes the standard full-screen sheet, and at 560px the standard bottom sheet with single-column fields.
+The **…** menu opens the shared ActionMenu with Edit, Replace value, and Remove. Remove stays last in danger ink, and it opens the standard inline confirmation naming the entry's unique name.
+
+Add, Edit, and Replace share the same right-side form drawer. The Create drawer's Template control is one styled select with API key, SSH key, Website login, Database, and Custom.
+
+Changing the template loads its defaults and shows the custom builder only for Custom. Edit shows the read-only type and name. Replace shows the entry's label and name.
+
+**MCP credentials** follows the same hairline list in the section without row actions, and ends each row with a quiet **Manage in Plugins** action. It draws nothing while no server holds a credential.
+
+The drawer opens over Settings. At a viewport wider than 900 CSS pixels it is 520px wide and full height, slides in from the right over the scrim, keeps one scrolling body, and fixes its foot with Cancel before the ink action.
+
+At 900 CSS pixels and narrower it is the standard full-screen sheet, and at 560px the standard bottom sheet with single-column fields. Escape closes the drawer before Settings and returns focus to its trigger.
 
 A refused save keeps the drawer open and shows its error in place; a successful save closes it and confirms in a quiet status line.
 
-Loading draws one quiet loading line in place of the rows. No match keeps the toolbar and pairs `No matching credentials` with **Clear filters**. A failed read pairs its error with Retry.
+Loading draws one quiet loading line in place of the rows. No match keeps the toolbar and its result line with **Clear filters**. A failed read pairs its error with Retry.
 
-At 900 CSS pixels and narrower the workspace is one pushed surface with Back. When the column is 560px or narrower, **Filters** beside search expands the Bot select and wrapping chips. Row actions move below the text.
+At 900 CSS pixels and narrower the section follows the Settings sheet: Back returns to the section list. **Filters** expands the same panel at every width, and row actions stay in the **…** menu.
 
 #### Default Model picker
 
@@ -458,7 +462,7 @@ The reference's panel, dialog, and card values the client applies:
 | Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title and 32px Close; 440px compact, 520px medium (auto height), or 1000x720 wide (Settings only); Cancel left, primary right |
 | Page viewer dialogs | The standard dialog at medium (520px) for Share or compact (440px) for Delete, auto height; one head, a body of hairline rows, and a foot with Cancel before the action |
 | Group members sheet | One quiet Threads action above hairline member rows; a role label is the standard Badge at the 24px step |
-| Settings list | Personal groups Preferences, Usage, Notifications, Vault (a summary that opens the workspace), Personal Computers, and Account above Space, which groups General, Models, Usage & Limits, Space Computers (when Hosted Computers are enabled or present), and Members (with Space invitations inside it). Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
+| Settings list | Personal groups Preferences, Usage, Notifications, Vault, Personal Computers, and Account above Space, which groups General, Models, Usage & Limits, Space Computers (when Hosted Computers are enabled or present), and Members (with Space invitations inside it). Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
 | Settings pane | Form content stays within the 720px reading measure; Account blocks separate with hairlines |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
@@ -476,7 +480,7 @@ The reference's roster values the client applies:
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
 | Roster top | One row with the account avatar at the left and the plus that opens the New menu at the right; the menu is the account menu's popover, aligned to the plus. The Space chip sits between them: the desktop app's picker trigger, or the Hosted Space's quiet menu. Search follows directly below |
-| Roster foot | All Tasks, Automations, Plugins, and Vault foot rows |
+| Roster foot | All Tasks, Automations, and Plugins foot rows |
 
 The reference's phone composition values the client applies at 900px and narrower:
 
@@ -510,7 +514,8 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Settings: Personal rows precede Space rows, and Preferences is first. Each group is a flat list; the narrow sheet opens on the list, and its header keeps the full Personal or Space Computers title.
 - Plugins: Discover is the default, Added shares the view head, and Manual add stays quiet. Discover draws two-column light cards with a shared 40px icon slot; Added uses hairline rows with the same slot, and a row action is a quiet 40px text control.
 - Plugin details: connection and Bot controls precede read-only Tools and Skills. Tools fold per server, a Skill's details fold in place, technical details stay collapsed, and the view head's single Back hides the list tabs.
-- Vault workspace: the head stays fixed while the search and filters scroll with the list. Rows are hairlines and Remove uses the standard inline confirmation, while Add credential, Edit credential, and Replace secret open the right-side drawer, or the standard sheet below 900px.
+- Vault: the section lives in Settings and follows its Back rule. Search and **Filters** stay above the hairline rows.
+- Vault rows: a row expands in place and every row action shares the **…** menu. Remove uses the standard inline confirmation with the entry's unique name, and Add, Edit, and Replace open the right-side drawer or the standard sheet below 900px.
 - Bot Vault: the **Choose an existing entry** picker and its **Add** action stay above the **Granted access** list. A chosen entry carries **Revoke**, while an entry every Bot MAY use carries **All Bots** and no per-Bot control.
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, Share and Delete open the standard dialog with Cancel before the action, and a private Card is text-only.
 - Run details: the reader covers the main area while the Chat or Bot panel stays mounted. Its rows are hairlines rather than nested cards, and Geist Mono is limited to tool names, commands, and serialized input or output.
@@ -531,6 +536,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Focus shows a visible indicator with at least 3:1 contrast.
 - A control answers a press with a pressed state.
 - A row action's accessible name includes its visible action and the row item's name.
+- A Vault row's **…** action names the entry it affects.
 - A Bot Vault grant or revoke action names the Bot and the entry it affects.
 - Primary touch controls meet the 40px target.
 - Navigation and attachment circles use 44px, except the Chat header's Back circle and the compact composer's `+` at 560px and narrower. The language switch uses the 40px touch floor on a phone.
