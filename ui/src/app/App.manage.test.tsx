@@ -110,7 +110,7 @@ function providerAction(view: View, name: string, label: string) {
     (known) => known.querySelector(".provider-card__name")?.textContent === name,
   );
   if (!card) throw new Error(`no ${name} Provider card in the view`);
-  const trigger = card.querySelector<HTMLButtonElement>('[aria-label="Provider actions"]');
+  const trigger = card.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
   if (!trigger) throw new Error(`no Provider actions menu on the ${name} card`);
   flush(() => fireEvent.click(trigger));
   const item = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
@@ -1911,9 +1911,9 @@ describe("App management", () => {
     const card = element(view, ".provider-card");
     expect(card.querySelector(".provider-card__name")?.textContent).toBe("provider");
     expect(card.textContent).toContain("Configured");
-    expect(card.textContent).toContain("1 Models");
+    expect(card.textContent).toContain("1 Model");
     // The card shows its two frequent controls; maintenance waits in its menu.
-    expect(card.querySelector('[aria-label="Provider actions"]')).toBeTruthy();
+    expect(card.querySelector('[aria-label="Provider actions for provider"]')).toBeTruthy();
 
     // Removing drops every Model the Provider offers, so the first press only
     // arms it.

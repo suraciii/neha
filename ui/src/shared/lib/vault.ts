@@ -208,7 +208,7 @@ export function vaultTemplateSchema(
       return {
         type: "object",
         fields: [
-          secretField("value", t("vault.field.value"), {
+          secretField("value", t("vault.template.secret"), {
             description: t("vault.hint.apiKey"),
           }),
         ],

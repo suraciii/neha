@@ -393,7 +393,9 @@ export default function ProviderCard(props: {
             <span aria-hidden="true">·</span>
             <span>
               {enabledCount() === total()
-                ? t("settings.models.providerModels", { count: total() })
+                ? total() === 1
+                  ? t("settings.models.providerOneModel")
+                  : t("settings.models.providerModels", { count: total() })
                 : t("settings.models.providerEnabledCount", {
                     enabled: enabledCount(),
                     total: total(),
@@ -414,9 +416,12 @@ export default function ProviderCard(props: {
                   class="row-action provider-card__expand"
                   type="button"
                   aria-expanded={props.open ? "true" : "false"}
-                  aria-label={
-                    props.open ? t("settings.models.collapse") : t("settings.models.group")
-                  }
+                  aria-label={t(
+                    props.open
+                      ? "settings.models.provider.collapse"
+                      : "settings.models.provider.expand",
+                    { name: name() },
+                  )}
                   onClick={() => props.onToggle(!props.open)}
                 >
                   <span>

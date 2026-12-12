@@ -619,7 +619,7 @@ const core: Record<CoreKey, string> = {
   "settings.section.account": "账号",
   "setup.advanced": "高级",
   "setup.apiKey": "API 密钥",
-  "setup.apiKey.get": "获取密钥",
+  "setup.apiKey.get": "提供商文档",
   "setup.apiKey.hint": "在这个 Space 中加密保存，之后无法读取。",
   "setup.baseUrl": "基础 URL",
   "setup.baseUrl.hint": "模型提供商服务的地址。",

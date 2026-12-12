@@ -2363,6 +2363,7 @@
       margin-inline: auto;
       max-width: 34ch;
       text-align: center;
+      text-wrap: balance;
     }
 
     .auth__card .muted {

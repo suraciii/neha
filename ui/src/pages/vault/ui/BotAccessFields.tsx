@@ -1,7 +1,4 @@
-// Who may use a new or edited Vault entry. The choice is one switch plus the
-// Bots it narrows to: every Bot, or a list the User unchecks from. An empty
-// list is a real choice now, so the field says what it means instead of
-// refusing it.
+// An explicit list can be empty. Switching scope keeps that selection intact.
 
 import { For, Show } from "solid-js";
 import type { Bot } from "@/shared/api";
@@ -31,6 +28,11 @@ export default function BotAccessFields(props: {
         <span>{t("vault.field.bots.all")}</span>
       </label>
       <Show when={!props.allBots}>
+        <p class="field__hint" role="status">
+          {props.bots.some((bot) => props.chosen.includes(bot.id))
+            ? t("vault.field.bots.chosen")
+            : t("vault.field.bots.none")}
+        </p>
         <div class="vault-bots__list">
           <For each={props.bots}>
             {(bot) => (
@@ -47,9 +49,6 @@ export default function BotAccessFields(props: {
             )}
           </For>
         </div>
-        <Show when={props.bots.length === 0 || props.chosen.length === 0}>
-          <p class="field__hint">{t("vault.field.bots.none")}</p>
-        </Show>
       </Show>
     </div>
   );

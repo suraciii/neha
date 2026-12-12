@@ -1,11 +1,60 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { holdFocusIn } from "./focusTrap";
+import { firstFocusable, holdFocusIn } from "./focusTrap";
 
 afterEach(() => {
   document.body.innerHTML = "";
 });
 
+function tab(shiftKey = false) {
+  const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, cancelable: true });
+  document.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  return document.activeElement?.id;
+}
+
 describe("holdFocusIn", () => {
+  it("wraps both ways through the current choice of the last radio group", () => {
+    document.body.innerHTML = `
+      <button id="close">Close</button>
+      <input type="radio" name="mode" id="standard" checked>
+      <input type="radio" name="mode" id="auto">`;
+    const release = holdFocusIn({ panel: () => document.body, fallback: () => undefined });
+    try {
+      document.getElementById("standard")?.focus();
+      expect(tab()).toBe("close");
+      expect(tab(true)).toBe("standard");
+      document.getElementById("auto")?.click();
+      document.getElementById("close")?.focus();
+      expect(tab(true)).toBe("auto");
+    } finally {
+      release();
+    }
+  });
+
+  it("keeps same-name groups in separate forms and skips unavailable controls", () => {
+    document.body.innerHTML = `
+      <form><input type="radio" name="mode"><input type="radio" name="mode" id="chosen" checked></form>
+      <form>
+        <input type="radio" name="mode" checked disabled>
+        <input type="radio" name="mode" id="start">
+        <input type="radio" name="mode" id="end">
+        <input type="radio" name="mode" tabindex="-1">
+        <div hidden><button>Hidden</button></div>
+        <input type="hidden">
+      </form>`;
+    const release = holdFocusIn({ panel: () => document.body, fallback: () => undefined });
+    try {
+      const first = firstFocusable(document.body);
+      expect(first?.id).toBe("chosen");
+      first?.focus();
+      expect(tab(true)).toBe("end");
+      document.getElementById("start")?.focus();
+      expect(tab()).toBe("chosen");
+    } finally {
+      release();
+    }
+  });
+
   it("takes a stray focus back to the surface's own fallback", () => {
     document.body.innerHTML = `
       <div class="dialog" id="surface"><button id="surface-first">First</button></div>

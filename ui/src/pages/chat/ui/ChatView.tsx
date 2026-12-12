@@ -926,6 +926,10 @@ export default function ChatView(props: ChatViewProps) {
         tasks={tasks()}
         titles={taskTitles()}
         onOpenPage={showPage}
+        onSuggest={(text) => {
+          composer.edit(text);
+          composer.focus();
+        }}
         onReply={composer.replyTo}
         onOpenThread={openThread}
         onCreateTask={(root) => setTaskForm({ mode: "create", root })}

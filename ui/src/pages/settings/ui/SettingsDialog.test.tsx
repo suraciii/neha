@@ -1114,7 +1114,9 @@ describe("SettingsDialog section boundaries", () => {
     });
     const card = view.container.querySelector<HTMLElement>(".provider-card");
     if (!card) throw new Error("no Space Provider card");
-    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Provider actions" })));
+    flush(() =>
+      fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / })),
+    );
     flush(() => fireEvent.click(within(document.body).getByRole("menuitem", { name: "Remove" })));
     expect(card.querySelector(".inline-confirm")).not.toBeNull();
     flush(() => fireEvent.click(view.getByRole("button", { name: "My models" })));

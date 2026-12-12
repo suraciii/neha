@@ -1203,20 +1203,19 @@ describe("ChatView", () => {
     );
   });
 
-  it("shows the Bot's picture and starting prompts in an empty Chat", () => {
-    const screen = view();
+  it("offers prompts only before drafting and focuses the suggested text without sending", () => {
+    const onSend = vi.fn<ChatViewProps["onSend"]>();
+    const screen = view({ onSend });
     expect(element(screen.container, ".chat__empty-avatar .bav")).toBeTruthy();
     expect(element(screen.container, ".chat__empty h2").textContent).toContain("Scout");
-    const chips = screen.container.querySelectorAll<HTMLButtonElement>(".chat__empty .chip");
-    expect(chips.length).toBeGreaterThan(0);
-    // A prompt writes the first Message into the composer instead of sending
-    // it: the reader still chooses to send.
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
-    const first = chips[0];
-    if (!first) throw new Error("no starting prompt in the empty Chat");
-    flush(() => fireEvent.click(first));
+    flush(() => fireEvent.input(input, { target: { value: "My unfinished message" } }));
+    expect(screen.container.querySelector(".chat__empty button")).toBeNull();
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Say hello" })));
     expect(input.value).toBe("Say hello");
-    expect(screen.container.querySelectorAll(".chat-row")).toHaveLength(0);
+    expect(document.activeElement).toBe(input);
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   // A Chat the reader opens at a named Message holds at that Message: the

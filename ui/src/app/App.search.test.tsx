@@ -15,6 +15,7 @@ import {
   button,
   drain,
   element,
+  mobile,
   openBotPanel,
   openChat,
   openSettingsSurface,
@@ -713,6 +714,24 @@ describe("the search surface", () => {
         "Older matches exist beyond the results shown.",
       ),
     );
+  });
+
+  it("returns to the phone roster instead of reopening Search after choosing a Bot", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [space.chat, space.thirdChat];
+    space.extraBots = [space.thirdBot];
+    space.searchAnswers.budget = groupedAnswer();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Sage")).toBeTruthy());
+    await openSearch(view);
+    type(view, "budget");
+    await waitFor(() => expect(rows(view)).toHaveLength(4));
+    flush(() => fireEvent.click(rows(view)[3]!));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Sage"));
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    expect(view.container.querySelector(".search")).toBeNull();
   });
 
   it("opens each result at its place", async () => {

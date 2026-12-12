@@ -1,0 +1,126 @@
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import type { SearchResults } from "@/shared/api";
+import SearchDialog from "./SearchDialog";
+
+const match: SearchResults = {
+  groups: [{ kind: "message", more: false, results: [{ id: "m1", snippet: "budget report" }] }],
+};
+
+function openSearch() {
+  vi.useFakeTimers();
+  const onSearch = vi.fn<(query: string) => Promise<SearchResults>>().mockResolvedValue(match);
+  const view = render(() => (
+    <SearchDialog
+      account={{ id: "u1", display_name: "Ada", is_admin: true, role: "owner" }}
+      bots={[]}
+      groups={[]}
+      users={[]}
+      onSearch={onSearch}
+      onOpen={() => true}
+      onClose={() => {}}
+    />
+  ));
+  const field = view.getByRole("searchbox");
+  const type = (value: string) => flush(() => fireEvent.input(field, { target: { value } }));
+  return { view, field, type, onSearch };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+it("removes previous matches on edit and restores the empty hint immediately on clear", async () => {
+  const { view, type, onSearch } = openSearch();
+  const results = view.getByRole("region");
+  const hint = results.textContent;
+  type("budget");
+  await vi.runAllTimersAsync();
+  expect(view.getByRole("button", { name: /budget report/ })).toBeTruthy();
+
+  type("plan");
+  expect(view.queryByRole("button", { name: /budget report/ })).toBeNull();
+  type("  ");
+  expect(results.textContent).toBe(hint);
+  await vi.runAllTimersAsync();
+  expect(onSearch).toHaveBeenCalledTimes(1);
+});
+
+it.each(["match", "error"])("ignores a late %s during debounce", async (outcome) => {
+  const { view, type, onSearch } = openSearch();
+  let finish!: () => void;
+  onSearch.mockReturnValueOnce(
+    new Promise((resolve, reject) => {
+      finish = () => (outcome === "match" ? resolve(match) : reject(new Error()));
+    }),
+  );
+  type("budget");
+  await vi.runAllTimersAsync();
+  type("forecast");
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onSearch).toHaveBeenCalledTimes(1);
+  expect(view.queryByRole("button", { name: /budget report/ })).toBeNull();
+  expect(view.queryByRole("alert")).toBeNull();
+});
+
+it("waits for composition to finish and searches only the committed text", async () => {
+  const { field, type, onSearch } = openSearch();
+  type("2026");
+  fireEvent.compositionStart(field);
+  type("2026 yusuan");
+  await vi.runAllTimersAsync();
+  expect(onSearch).not.toHaveBeenCalled();
+
+  flush(() => fireEvent.compositionEnd(field, { target: { value: "2026 预算" } }));
+  await vi.runAllTimersAsync();
+  expect(onSearch).toHaveBeenCalledExactlyOnceWith("2026 预算", expect.anything());
+});
+
+it("moves between the field and the current results across groups in both directions", async () => {
+  const { view, field, type, onSearch } = openSearch();
+  onSearch.mockResolvedValueOnce({
+    groups: [
+      ...match.groups,
+      { kind: "file", more: true, results: [{ id: "f1", title: "budget.xlsx" }] },
+    ],
+  });
+  type("budget");
+  await vi.runAllTimersAsync();
+  const first = view.getByRole("button", { name: /budget report/ });
+  const last = view.getByRole("button", { name: /budget.xlsx/ });
+  const press = (key: string) =>
+    fireEvent.keyDown(document.activeElement ?? document.body, { key });
+
+  for (const target of [first, last, field]) {
+    press("ArrowDown");
+    expect(document.activeElement).toBe(target);
+  }
+  for (const target of [last, first, field]) {
+    press("ArrowUp");
+    expect(document.activeElement).toBe(target);
+  }
+
+  type("report");
+  expect(fireEvent.keyDown(field, { key: "ArrowDown" })).toBe(true);
+  await vi.runAllTimersAsync();
+  fireEvent.keyDown(field, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(view.getByRole("button", { name: /budget report/ }));
+  expect(press("Enter")).toBe(true);
+});
+
+it("leaves arrow keys to the input method, text selection and filters", async () => {
+  const { view, field, type } = openSearch();
+  type("budget");
+  await vi.runAllTimersAsync();
+  expect(fireEvent.keyDown(field, { key: "ArrowDown", isComposing: true })).toBe(true);
+  expect(fireEvent.keyDown(field, { key: "ArrowUp", shiftKey: true })).toBe(true);
+  expect(document.activeElement).toBe(field);
+
+  const filter = view.getByRole("combobox");
+  filter.focus();
+  expect(fireEvent.keyDown(filter, { key: "ArrowDown" })).toBe(true);
+  expect(document.activeElement).toBe(filter);
+});

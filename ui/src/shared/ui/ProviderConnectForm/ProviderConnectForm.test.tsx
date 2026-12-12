@@ -32,17 +32,21 @@ const vendors = [
   vendor("acme", "Acme", "https://api.acme.test/v1"),
   vendor("beta", "Beta", "https://api.beta.test/v1"),
 ];
+const directory = Array.from({ length: 13 }, (_, index) =>
+  vendor(`vendor-${index}`, `Vendor ${index}`),
+);
 
 function form(
   options: {
     vendors?: CatalogVendor[];
     initialVendor?: string;
     initialMode?: "catalog" | "custom";
+    onboarding?: boolean;
     failure?: string | null;
     providerResult?: boolean;
     onPreviewProvider?: () => Promise<ProviderPreviewResult>;
     previewError?: unknown;
-    testResult?: ProviderTestResult;
+    testResult?: ProviderTestResult | Promise<ProviderTestResult>;
   } = {},
 ) {
   const [initialVendor, setInitialVendor] = createSignal(options.initialVendor ?? "");
@@ -52,6 +56,7 @@ function form(
   const [failure, setFailure] = createSignal<string | null>(options.failure ?? null);
   let submitted: CustomProviderInput | null = null;
   let tested: { baseUrl: string; apiKey: string; protocol: ProviderProtocol } | null = null;
+  const testResult = options.testResult;
   const onProvider = vi.fn(async (input: CustomProviderInput) => {
     submitted = input;
     return options.providerResult ?? true;
@@ -63,6 +68,7 @@ function form(
       failure={failure()}
       initialVendor={initialVendor() === "" ? undefined : initialVendor()}
       initialMode={initialMode()}
+      onboarding={options.onboarding}
       onConnect={async () => true}
       onProvider={onProvider}
       onCancel={() => undefined}
@@ -74,11 +80,11 @@ function form(
             }
       }
       onTestProvider={
-        options.testResult === undefined
+        testResult === undefined
           ? undefined
-          : async (input) => {
+          : (input) => {
               tested = input;
-              return options.testResult as ProviderTestResult;
+              return Promise.resolve(testResult);
             }
       }
       submitLabel="Connect Provider"
@@ -141,6 +147,27 @@ describe("ProviderConnectForm", () => {
     expect(key.type).toBe("password");
   });
 
+  it("never carries a revealed key or its visibility to another Provider", () => {
+    const view = form({ initialVendor: "acme", onboarding: true });
+    const click = (name: string) =>
+      flush(() => fireEvent.click(view.getByRole("button", { name })));
+    const key = () => view.getByLabelText<HTMLInputElement>("API key");
+    input(view.container, "api_key", "sk-test");
+    click("Show API key");
+    click("Change Provider");
+    click("Beta");
+    expect(key().value).toBe("");
+    expect(key().type).toBe("password");
+    click("Show API key");
+    click("Change Provider");
+    click("Custom endpoint");
+    expect(key().type).toBe("password");
+    click("Show API key");
+    click("Back");
+    click("Acme");
+    expect(key().type).toBe("password");
+  });
+
   it("clears a limit key instead of sending a zero", async () => {
     const view = form({ initialMode: "custom" });
     input(view.container, "base_url", "https://api.acme.test/v1");
@@ -167,11 +194,35 @@ describe("ProviderConnectForm", () => {
     expect(view.submitted()?.overrides).toEqual({ max_output: 4096 });
   });
 
-  it("fills the popular grid and reaches the rest of the directory", () => {
-    const many = Array.from({ length: 13 }, (_, index) =>
-      vendor(`vendor-${index}`, `Vendor ${String(index + 1).padStart(2, "0")}`),
+  it("keeps focus in the first-run flow when switching and returning to Provider choices", async () => {
+    const view = form({ vendors: directory, onboarding: true });
+    const button = (name: string) => view.getByRole("button", { name });
+    async function click(name: string) {
+      flush(() => fireEvent.click(button(name)));
+      await Promise.resolve();
+    }
+
+    await click("More providers…");
+    expect(document.activeElement).toBe(
+      view.getByRole("searchbox", { name: "Search all Providers" }),
     );
-    const view = form({ vendors: many });
+    await click("Back");
+    expect(document.activeElement).toBe(button("More providers…"));
+    await click("Vendor 3");
+    await click("Change Provider");
+    expect(document.activeElement).toBe(button("Vendor 3"));
+    await click("More providers…");
+    await click("Vendor 12");
+    await click("Change Provider");
+    expect(document.activeElement).toBe(button("More providers…"));
+    await click("Custom endpoint");
+    expect(document.activeElement).toBe(view.getByRole("textbox", { name: /Base URL/ }));
+    await click("Back");
+    expect(document.activeElement).toBe(button("Custom endpoint"));
+  });
+
+  it("fills the popular grid and reaches the rest of the directory", () => {
+    const view = form({ vendors: directory });
     const cards = () => view.container.querySelectorAll(".provider-catalog__card").length;
     expect(cards()).toBe(6);
     flush(() => fireEvent.click(view.getByRole("button", { name: "Show all Providers" })));
@@ -207,6 +258,50 @@ describe("ProviderConnectForm", () => {
     expect(view.container.querySelector('input[name="api_key"]')).not.toBeNull();
   });
 
+  it.each(["custom", "catalog"] as const)(
+    "points an empty %s connection test to its address until corrected",
+    async (mode) => {
+      const view = form({
+        vendors: [vendor("acme", "Acme")],
+        initialMode: mode,
+        initialVendor: mode === "catalog" ? "acme" : undefined,
+        testResult: { ok: true, status: "ok", latency_ms: 5 },
+      });
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
+      const address = view.getByRole("textbox", { name: /Base URL/ });
+      await waitFor(() => expect(document.activeElement).toBe(address));
+      expect(view.tested()).toBeNull();
+      expect(view.getByRole("alert").textContent).toBe("Enter a base URL to test the connection.");
+      flush(() => fireEvent.input(address, { target: { value: "https://api.acme.test/v1" } }));
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(address.getAttribute("aria-invalid")).toBe("false");
+    },
+  );
+
+  it("discards a pending connection test when the reader switches Providers", async () => {
+    let finish!: (result: ProviderTestResult) => void;
+    const testResult = new Promise<ProviderTestResult>((resolve) => {
+      finish = resolve;
+    });
+    const view = form({
+      initialVendor: "acme",
+      onboarding: true,
+      testResult,
+    });
+    const click = (name: string) =>
+      flush(() => fireEvent.click(view.getByRole("button", { name })));
+    click("Test connection");
+    click("Change Provider");
+    click("Beta");
+    finish({ ok: true, status: "ok", latency_ms: 5 });
+    await testResult;
+    flush();
+    expect(view.container.textContent).not.toContain("Connection OK");
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Test connection" }).disabled).toBe(
+      false,
+    );
+  });
+
   it("tests a catalog connection with the preset address", async () => {
     const view = form({
       initialVendor: "acme",
@@ -219,6 +314,8 @@ describe("ProviderConnectForm", () => {
     );
     expect(view.tested()?.baseUrl).toBe("https://api.acme.test/v1");
     expect(view.tested()?.protocol).toBe("chat_completions");
+    input(view.container, "api_key", "sk-new");
+    expect(view.container.textContent).not.toContain("Connection OK");
   });
 
   it("keeps the optional Provider name under Advanced and passes it when filled", async () => {

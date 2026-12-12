@@ -68,7 +68,7 @@ export default function CreateCredentialDialog(props: {
   const [nameEdited, setNameEdited] = createSignal(false);
   const [hint, setHint] = createSignal("");
   const [everyBot, setEveryBot] = createSignal(true);
-  const [chosen, setChosen] = createSignal<string[]>(() => props.bots.map((bot) => bot.id));
+  const [chosen, setChosen] = createSignal<string[]>([]);
   const [values, setValues] = createSignal<Record<string, unknown>>(templateValues("secret"));
   const [secrets, setSecrets] = createSignal<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
@@ -131,13 +131,6 @@ export default function CreateCredentialDialog(props: {
       setValues(templateValues(next));
       setSecrets({});
     }
-  }
-
-  function chooseAllBots(next: boolean) {
-    setEveryBot(next);
-    // Choosing the Bots by hand starts from every Bot, so the User unchecks
-    // the ones the entry is not for.
-    if (!next) setChosen(props.bots.map((bot) => bot.id));
   }
 
   function toggleChosen(id: string, next: boolean) {
@@ -238,12 +231,15 @@ export default function CreateCredentialDialog(props: {
       errors.name = t("vault.error.nameTaken");
     }
     if (hintText === "") errors.hint = t("vault.error.hint");
-    if (Object.keys(errors).length > 0) {
-      setFormErrors(errors);
-      return;
-    }
-    setFormErrors({});
+    setFormErrors(errors);
     setFieldErrors({});
+
+    const form = event.currentTarget;
+    function focusInvalid() {
+      if (form instanceof HTMLFormElement) {
+        queueMicrotask(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
+      }
+    }
 
     let schema: VaultSchema;
     let publicValues: Record<string, unknown>;
@@ -252,7 +248,7 @@ export default function CreateCredentialDialog(props: {
       const check = checkCustomFields(rows());
       setRowErrors(check.errors);
       setCustomProblem(check.problem);
-      if (check.schema === null) return;
+      if (check.schema === null) return focusInvalid();
       schema = check.schema;
       const byKey = new Map(rows().map((row) => [row.key.trim(), row.id]));
       publicValues = {};
@@ -280,9 +276,9 @@ export default function CreateCredentialDialog(props: {
       secretValues = vaultSecretValues(builtIn, secrets());
     }
     const validation = vaultValidationErrors(schema, publicValues, secretValues);
-    if (Object.keys(validation).length > 0) {
+    if (Object.keys(errors).length > 0 || Object.keys(validation).length > 0) {
       setFieldErrors(validation);
-      return;
+      return focusInvalid();
     }
     const input: VaultSet = {
       kind: "secret",
@@ -336,10 +332,14 @@ export default function CreateCredentialDialog(props: {
 
         <div class="field-row">
           <div class="field">
-            <span class="field__label">{t("vault.field.label")}</span>
+            <span class="field__label">
+              {t("vault.field.label")} <span aria-hidden="true">*</span>
+            </span>
             <Input
               name="vault_create_label"
               ariaLabel={t("vault.field.label")}
+              ariaRequired
+              ariaDescribedBy={formErrors().label ? "vault-create-label-error" : undefined}
               value={label()}
               maxlength={80}
               disabled={props.busy}
@@ -348,39 +348,52 @@ export default function CreateCredentialDialog(props: {
                 const next = event.currentTarget.value;
                 setLabel(next);
                 if (!nameEdited()) setName(vaultNameFromLabel(next));
-                setFormErrors((current) => ({ ...current, label: undefined }));
+                setFormErrors((current) => ({
+                  ...current,
+                  label: undefined,
+                  name: nameEdited() ? current.name : undefined,
+                }));
               }}
             />
             <Show when={formErrors().label}>
               {(text) => (
-                <p class="field__error" role="alert">
+                <p class="field__error" id="vault-create-label-error" role="alert">
                   {text()}
                 </p>
               )}
             </Show>
           </div>
           <div class="field">
-            <span class="field__label">{t("vault.field.name")}</span>
+            <span class="field__label">
+              {t("vault.field.name")} <span aria-hidden="true">*</span>
+            </span>
             <Input
               name="vault_create_name"
               ariaLabel={t("vault.field.name")}
+              ariaRequired
               value={name()}
               maxlength={64}
               disabled={props.busy}
               ariaInvalid={formErrors().name !== undefined}
-              ariaDescribedBy="vault-create-name-hint"
+              ariaDescribedBy={
+                formErrors().name ? "vault-create-name-error" : "vault-create-name-hint"
+              }
               onInput={(event) => {
                 setNameEdited(true);
                 setName(event.currentTarget.value);
                 setFormErrors((current) => ({ ...current, name: undefined }));
               }}
             />
-            <span class="field__hint" id="vault-create-name-hint">
-              {t("vault.field.name.hint")}
-            </span>
-            <Show when={formErrors().name}>
+            <Show
+              when={formErrors().name}
+              fallback={
+                <span class="field__hint" id="vault-create-name-hint">
+                  {t("vault.field.name.hint")}
+                </span>
+              }
+            >
               {(text) => (
-                <p class="field__error" role="alert">
+                <p class="field__error" id="vault-create-name-error" role="alert">
                   {text()}
                 </p>
               )}
@@ -389,10 +402,16 @@ export default function CreateCredentialDialog(props: {
         </div>
 
         <div class="field">
-          <span class="field__label">{t("vault.field.hint")}</span>
+          <span class="field__label">
+            {t("vault.field.hint")} <span aria-hidden="true">*</span>
+          </span>
           <Input
             name="vault_create_hint"
             ariaLabel={t("vault.field.hint")}
+            ariaRequired
+            ariaDescribedBy={
+              formErrors().hint ? "vault-create-hint-error" : "vault-create-hint-help"
+            }
             value={hint()}
             maxlength={200}
             disabled={props.busy}
@@ -402,10 +421,16 @@ export default function CreateCredentialDialog(props: {
               setFormErrors((current) => ({ ...current, hint: undefined }));
             }}
           />
-          <span class="field__hint">{t("vault.field.hint.hint")}</span>
-          <Show when={formErrors().hint}>
+          <Show
+            when={formErrors().hint}
+            fallback={
+              <span class="field__hint" id="vault-create-hint-help">
+                {t("vault.field.hint.hint")}
+              </span>
+            }
+          >
             {(text) => (
-              <p class="field__error" role="alert">
+              <p class="field__error" id="vault-create-hint-error" role="alert">
                 {text()}
               </p>
             )}
@@ -418,7 +443,7 @@ export default function CreateCredentialDialog(props: {
           chosen={chosen()}
           disabled={props.busy}
           prefix="vault_create"
-          onAll={chooseAllBots}
+          onAll={setEveryBot}
           onChosen={toggleChosen}
         />
 
