@@ -24,7 +24,7 @@ interface BoardOutputsProps {
   account: Account;
   users: User[];
   commands: Commands;
-  events: number;
+  events: () => number;
   pageEvents: number;
 }
 
@@ -56,7 +56,7 @@ export default function BoardOutputs(props: BoardOutputsProps) {
   }
 
   createEffect(
-    () => [props.board.board, props.events, props.pageEvents] as const,
+    () => [props.board.board, props.events(), props.pageEvents] as const,
     ([board], previous) => {
       if (previous === undefined || previous[0] !== board) {
         setLoading(true);

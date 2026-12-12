@@ -23,12 +23,12 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { indexFiles } from "@/shared/api";
+import { byApproval, isAudienceApproval } from "@/shared/lib/approvals";
 import { sameJson } from "@/shared/lib/same-json";
-import { byApproval, isAudienceApproval } from "./approvals";
+import { compareSeq } from "@/shared/lib/seq";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";
-import { compareSeq } from "./seq";
 import { emptyStandingWork, type StandingWorkState } from "./standing";
 
 // The chat slice's store setter, so the helpers below write the page's own state

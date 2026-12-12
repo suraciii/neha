@@ -1,22 +1,37 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type {
   Account,
+  Approval,
   BoardView,
   Bot,
   Commands,
+  Computer,
   FileSummary,
   Message,
+  QuestionDecision,
+  QuestionView,
+  RunWait,
   TaskView,
   User,
+  VaultEntry,
+  VaultRequest,
+  VaultSubmission,
 } from "@/shared/api";
+import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { canPostBoard } from "@/shared/lib/domain";
+import { computerCanControl } from "@/shared/lib/computerControl";
+import { canManageBoardTask, canPostBoard, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
+import type { CredentialSubmission } from "@/shared/lib/vault";
+import { ApprovalCard, CredentialCard, QuestionCard, TakeoverCard } from "@/shared/ui/AnswerCards";
 import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Markdown from "@/shared/ui/Markdown";
 import PageHeader from "@/shared/ui/PageHeader";
+import TaskFormSheet from "@/shared/ui/TaskFormSheet";
+import { boardCommandError } from "../model/errors";
 import "./BoardThread.css";
 
 interface BoardThreadProps {
@@ -26,10 +41,17 @@ interface BoardThreadProps {
   account: Account;
   users: User[];
   bots: Bot[];
+  computers: Computer[];
   files: Record<string, FileSummary>;
+  // Every credential request the page knows; the Board's own are read here.
+  credentials: VaultRequest[];
+  vaultEntries: VaultEntry[];
+  // The Board's Tasks and Thread previews, for an owner's Task edit.
+  tasks: TaskView[];
+  titles: Record<string, string>;
   commands: Commands;
   // Moves when the record reports a Board, Task, or Message change.
-  events: number;
+  events: () => number;
   onClose: () => void;
   // The Task's own state changed while the Thread was open.
   onTaskChanged: () => void;
@@ -37,7 +59,8 @@ interface BoardThreadProps {
 
 // One Task's Thread: its work log, read from the Board's Record. A Board
 // Thread follows the same Grants as the Board, so an archived Board or a
-// reader without Post sees the log without a composer.
+// reader without Post sees the log without a composer; the Cards a Task waits
+// on are answered here, so a Board Task can finish without opening a Chat.
 export default function BoardThread(props: BoardThreadProps) {
   const [messages, setMessages] = createSignal<Message[]>([]);
   const [loading, setLoading] = createSignal(true);
@@ -45,12 +68,42 @@ export default function BoardThread(props: BoardThreadProps) {
   const [draft, setDraft] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [sendError, setSendError] = createSignal<string | null>(null);
+  // The Cards that wait on this Task's Thread.
+  const [approvals, setApprovals] = createSignal<Approval[]>([]);
+  const [questions, setQuestions] = createSignal<QuestionView[]>([]);
+  const [wait, setWait] = createSignal<RunWait | null>(null);
+  const [runBot, setRunBot] = createSignal<string | null>(null);
+  const [answeredCredentials, setAnsweredCredentials] = createSignal<string[]>([]);
+  const [busyApproval, setBusyApproval] = createSignal<string | null>(null);
+  const [busyQuestion, setBusyQuestion] = createSignal<string | null>(null);
+  const [busyCredential, setBusyCredential] = createSignal<string | null>(null);
+  const [busyTakeover, setBusyTakeover] = createSignal(false);
+  const [cardError, setCardError] = createSignal<string | null>(null);
+  // The owner's Task changes: the one shared Task form and the two state
+  // changes the Task Card offers a Group also live on a Board Task.
+  const [editing, setEditing] = createSignal(false);
+  const [cancelArmed, setCancelArmed] = createSignal(false);
+  const [taskBusy, setTaskBusy] = createSignal(false);
+  const [taskError, setTaskError] = createSignal<string | null>(null);
+  const [localComputerId, setLocalComputerId] = createSignal<string | null | undefined>(undefined);
   let generation = 0;
   let settled = false;
-  let lastEvent = props.events;
+  let lastEvent = -1;
   let shownThread = "";
 
-  const canReply = () => canPostBoard(props.board, props.account) && !props.board.archived;
+  const archived = () => props.board.archived;
+  const canPost = () => canPostBoard(props.board, props.account) && !archived();
+  const messageIds = () => new Set(messages().map((message) => message.id));
+  const taskBot = () => {
+    const id = props.task.claimed_by ?? props.task.assignee ?? runBot();
+    return id === null ? undefined : props.bots.find((bot) => bot.id === id);
+  };
+  const taskComputer = () => {
+    const computer = taskBot()?.computer;
+    return computer === undefined
+      ? null
+      : (props.computers.find((known) => known.id === computer) ?? null);
+  };
 
   async function load(): Promise<void> {
     const current = ++generation;
@@ -64,9 +117,6 @@ export default function BoardThread(props: BoardThreadProps) {
       if (current !== generation) return;
       settled = true;
       setMessages(Array.isArray(answer) ? answer : []);
-      // The answer describes the record before a live reply that may have
-      // landed meanwhile; the event counter's next move reads it again.
-      lastEvent = props.events;
     } catch (reason) {
       if (current !== generation) return;
       setError(messageFor(reason));
@@ -75,9 +125,30 @@ export default function BoardThread(props: BoardThreadProps) {
     }
   }
 
+  // The Cards this Thread's Task waits on. The approval and Question reads are
+  // granted by the Board; a Run read names a Control request, and a refusal
+  // there only means no Card is shown.
+  async function loadCards(): Promise<void> {
+    const [approvalRows, questionRows, runRow] = await Promise.all([
+      props.commands.command("approval_list", { chat: props.board.board }).catch(() => []),
+      props.commands.command("question_list", { conversation: props.board.board }).catch(() => []),
+      props.task.active_run === null
+        ? Promise.resolve(null)
+        : props.commands.command("run_show", { run: props.task.active_run }).catch(() => null),
+    ]);
+    setApprovals(
+      (Array.isArray(approvalRows) ? approvalRows : []).filter(
+        (card): card is Approval => "action" in card,
+      ),
+    );
+    setQuestions(Array.isArray(questionRows) ? questionRows : []);
+    setWait(runRow?.waiting ?? null);
+    setRunBot(runRow?.bot ?? null);
+  }
+
   createEffect(
-    () => [props.board.board, props.task.thread, props.events] as const,
-    ([board, thread, events]) => {
+    () => [props.board.board, props.task.thread, props.events()] as const,
+    ([board, thread]) => {
       const key = `${board}\u0000${thread}`;
       if (key !== shownThread) {
         // A different Thread starts its own read; the open draft belongs to
@@ -89,12 +160,37 @@ export default function BoardThread(props: BoardThreadProps) {
         setDraft("");
         setSendError(null);
         setError(null);
-        lastEvent = events;
+        setCardError(null);
+        setTaskError(null);
+        setEditing(false);
+        setCancelArmed(false);
+        setWait(null);
+        setRunBot(null);
+        setAnsweredCredentials([]);
+        lastEvent = props.events();
         void load();
+        void loadCards();
         return;
       }
       // A quiet event refresh keeps the reader's draft on screen.
-      if (events !== lastEvent || !settled) void load();
+      if (props.events() !== lastEvent || !settled) {
+        lastEvent = props.events();
+        void load();
+        void loadCards();
+      }
+    },
+  );
+
+  // The local machine id decides whether a Local Screen may be claimed. The
+  // shell answers it narrowly; a known answer survives a failed reread.
+  createEffect(
+    () => taskComputer()?.id ?? "",
+    (computer) => {
+      if (computer === "") return;
+      void readLocalComputerId(computer).then(
+        (id) => setLocalComputerId(id),
+        () => setLocalComputerId(null),
+      );
     },
   );
 
@@ -109,10 +205,20 @@ export default function BoardThread(props: BoardThreadProps) {
     return props.bots.find((known) => known.id === message.author.id)?.name ?? message.author.id;
   }
 
+  function userName(id: string | null | undefined): string {
+    if (id === null || id === undefined) return t("group.member");
+    return props.users.find((known) => known.id === id)?.display_name ?? id;
+  }
+
+  function botName(id: string | null | undefined): string {
+    if (id === null || id === undefined) return t("group.member");
+    return props.bots.find((known) => known.id === id)?.name ?? id;
+  }
+
   async function send(event: SubmitEvent) {
     event.preventDefault();
     const text = draft().trim();
-    if (text === "" || sending() || !canReply()) return;
+    if (text === "" || sending() || !canPost()) return;
     setSending(true);
     setSendError(null);
     try {
@@ -124,10 +230,256 @@ export default function BoardThread(props: BoardThreadProps) {
       setDraft("");
       props.onTaskChanged();
       await load();
+      await loadCards();
     } catch (reason) {
       setSendError(messageFor(reason));
     } finally {
       setSending(false);
+    }
+  }
+
+  // The waiting Cards. A Card is shown only to a reader whose answer the Space
+  // accepts: Post or Manage for Approvals and Questions, and the Acting User
+  // for Credential, Space-management, and Control requests.
+  const waitingApprovals = () =>
+    approvals().filter(
+      (approval) =>
+        approval.decided !== true &&
+        approval.decided !== false &&
+        approval.expired !== true &&
+        (approval.thread == null || approval.thread === props.task.thread) &&
+        ((approval.acting ?? props.account.id) === props.account.id ||
+          approval.reason !== "space_management"),
+    );
+  const waitingQuestions = () => {
+    const ids = messageIds();
+    return questions().filter(
+      (question) =>
+        !question.decision && !question.expired && !question.closed && ids.has(question.message),
+    );
+  };
+  const waitingCredentials = () =>
+    props.task.owner === props.account.id
+      ? props.credentials.filter(
+          (request) =>
+            request.chat === props.board.board &&
+            request.run === props.task.active_run &&
+            request.saved !== true &&
+            request.declined !== true &&
+            request.expired !== true &&
+            request.granted_entry == null &&
+            !answeredCredentials().includes(request.request),
+        )
+      : [];
+  const takeover = () => {
+    const current = wait();
+    if (
+      current === null ||
+      props.task.owner !== props.account.id ||
+      current.reason !== "takeover" ||
+      current.answer === "not_now" ||
+      current.request == null
+    ) {
+      return null;
+    }
+    return {
+      run: props.task.active_run ?? "",
+      request: current.request,
+      text: current.text ?? null,
+      accepted: current.answer === "take_control",
+    };
+  };
+  const canControl = () =>
+    computerCanControl(taskComputer(), taskBot(), props.account.id, localComputerId());
+  const waitingCards = () =>
+    waitingApprovals().length +
+      waitingQuestions().length +
+      waitingCredentials().length +
+      (takeover() === null ? 0 : 1) >
+    0;
+
+  async function decideApproval(approval: Approval, allow: boolean): Promise<void> {
+    if (busyApproval() !== null) return;
+    setBusyApproval(approval.approval);
+    setCardError(null);
+    try {
+      await props.commands.command("approval_decide", {
+        approval: approval.approval,
+        allow,
+        // A Board Approval offers Allow once and Deny only; lasting rules stay
+        // in Chat.
+        lasting: false,
+      });
+      await loadCards();
+      props.onTaskChanged();
+    } catch (reason) {
+      setCardError(boardCommandError(reason));
+    } finally {
+      setBusyApproval(null);
+    }
+  }
+
+  async function decideQuestion(question: QuestionView, decision: QuestionDecision): Promise<void> {
+    if (busyQuestion() !== null) return;
+    setBusyQuestion(question.question);
+    setCardError(null);
+    try {
+      await props.commands.command("question_decide", {
+        question: question.question,
+        decision,
+      });
+      await loadCards();
+      props.onTaskChanged();
+    } catch (reason) {
+      setCardError(messageFor(reason));
+    } finally {
+      setBusyQuestion(null);
+    }
+  }
+
+  // A Card answers with a saved entry, a reused one, or a decline. The secret
+  // leaves with the command and is never kept on this page.
+  async function answerCredential(
+    request: VaultRequest,
+    submission: CredentialSubmission,
+  ): Promise<void> {
+    const legacy =
+      submission.value !== undefined &&
+      submission.secrets === undefined &&
+      submission.values === undefined &&
+      !submission.ephemeral;
+    if (legacy) {
+      await props.commands.command("vault_submit", {
+        request: request.request,
+        value: submission.value ?? "",
+      });
+      return;
+    }
+    const input: VaultSubmission = {
+      request: request.request,
+      ephemeral: submission.ephemeral,
+    };
+    if (submission.value !== undefined) input.value = submission.value;
+    if (submission.secrets !== undefined) input.secrets = submission.secrets;
+    if (submission.values !== undefined) input.values = submission.values;
+    await props.commands.command("vault_submit_scoped", input);
+  }
+
+  async function saveCredential(
+    request: VaultRequest,
+    submission: CredentialSubmission,
+  ): Promise<void> {
+    if (busyCredential() !== null) return;
+    setBusyCredential(request.request);
+    setCardError(null);
+    try {
+      await answerCredential(request, submission);
+      setAnsweredCredentials([...answeredCredentials(), request.request]);
+      props.onTaskChanged();
+    } catch (reason) {
+      setCardError(boardCommandError(reason));
+    } finally {
+      setBusyCredential(null);
+    }
+  }
+
+  async function grantCredential(
+    request: VaultRequest,
+    entry: string,
+    persistent: boolean,
+  ): Promise<void> {
+    if (busyCredential() !== null) return;
+    setBusyCredential(request.request);
+    setCardError(null);
+    try {
+      await props.commands.command("vault_submit_scoped", {
+        request: request.request,
+        grant: { entry, persistent },
+        ephemeral: false,
+      });
+      setAnsweredCredentials([...answeredCredentials(), request.request]);
+      props.onTaskChanged();
+    } catch (reason) {
+      setCardError(boardCommandError(reason));
+    } finally {
+      setBusyCredential(null);
+    }
+  }
+
+  async function declineCredential(request: VaultRequest): Promise<void> {
+    if (busyCredential() !== null) return;
+    setBusyCredential(request.request);
+    setCardError(null);
+    try {
+      await props.commands.command("vault_decline", { request: request.request });
+      setAnsweredCredentials([...answeredCredentials(), request.request]);
+      props.onTaskChanged();
+    } catch (reason) {
+      setCardError(boardCommandError(reason));
+    } finally {
+      setBusyCredential(null);
+    }
+  }
+
+  async function decideTakeover(takeControl: boolean): Promise<void> {
+    const current = takeover();
+    if (current === null || busyTakeover()) return;
+    setBusyTakeover(true);
+    setCardError(null);
+    try {
+      await props.commands.command("takeover_decide", {
+        run: current.run,
+        request: current.request,
+        take_control: takeControl,
+      });
+      await loadCards();
+      props.onTaskChanged();
+    } catch (reason) {
+      setCardError(boardCommandError(reason));
+    } finally {
+      setBusyTakeover(false);
+    }
+  }
+
+  // The Task owner or a Board manager edits and cancels; the owner reopens a
+  // completed Task. The same rules the Group Task Card states.
+  const manageable = () => canManageBoardTask(props.board, props.account, props.task);
+  const cancellable = () =>
+    manageable() &&
+    props.task.state !== "completed" &&
+    props.task.state !== "failed" &&
+    props.task.state !== "canceled";
+  const reopenable = () =>
+    props.task.owner === props.account.id && props.task.state === "completed";
+
+  async function cancelTask(): Promise<void> {
+    if (taskBusy()) return;
+    setTaskBusy(true);
+    setTaskError(null);
+    try {
+      await props.commands.command("task_cancel", { task: props.task.task });
+      setCancelArmed(false);
+      props.onTaskChanged();
+      await loadCards();
+    } catch (reason) {
+      setTaskError(boardCommandError(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  async function reopenTask(): Promise<void> {
+    if (taskBusy()) return;
+    setTaskBusy(true);
+    setTaskError(null);
+    try {
+      await props.commands.command("task_reopen", { task: props.task.task });
+      props.onTaskChanged();
+      await loadCards();
+    } catch (reason) {
+      setTaskError(boardCommandError(reason));
+    } finally {
+      setTaskBusy(false);
     }
   }
 
@@ -138,30 +490,70 @@ export default function BoardThread(props: BoardThreadProps) {
         backLabel={t("common.back")}
         onBack={props.onClose}
         actions={
-          <span
-            class={`state-pill state-pill--${props.task.state === "failed" ? "failed" : "idle"}`}
-          >
-            <span class="state-pill__dot" aria-hidden="true" />
-            {t(`task.state.${props.task.state}`)}
-          </span>
+          <div class="board-thread__actions">
+            <span
+              class={`state-pill state-pill--${props.task.state === "failed" ? "failed" : "idle"}`}
+            >
+              <span class="state-pill__dot" aria-hidden="true" />
+              {t(`task.state.${props.task.state}`)}
+            </span>
+            <Show when={!archived() && (manageable() || reopenable())}>
+              <Show when={manageable()}>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={taskBusy()}
+                  onClick={() => setEditing(true)}
+                >
+                  {t("task.edit")}
+                </button>
+              </Show>
+              <Show when={reopenable()}>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={taskBusy()}
+                  onClick={() => void reopenTask()}
+                >
+                  {t("task.reopen")}
+                </button>
+              </Show>
+              <Show when={cancellable()}>
+                <InlineConfirm
+                  armed={cancelArmed()}
+                  label={t("task.cancel")}
+                  confirmLabel={t("task.cancel")}
+                  hint={t("approval.caution.notUndoable")}
+                  disabled={taskBusy()}
+                  onArm={() => setCancelArmed(true)}
+                  onCancel={() => setCancelArmed(false)}
+                  onConfirm={cancelTask}
+                />
+              </Show>
+            </Show>
+          </div>
         }
       >
         <span class="board-thread__meta">
-          {t("boards.threadOwner", {
-            name:
-              props.users.find((known) => known.id === props.task.owner)?.display_name ??
-              props.task.owner,
-          })}
+          {t("boards.threadOwner", { name: userName(props.task.owner) })}
           <Show when={props.task.assignee}>
             {(bot) => (
               <span>
-                {t("task.assignee")}:{" "}
-                {props.bots.find((known) => known.id === bot())?.name ?? bot()}
+                {t("task.assignee")}: {botName(bot())}
               </span>
             )}
           </Show>
         </span>
       </PageHeader>
+
+      <Show when={taskError() ?? cardError()}>
+        {(said) => (
+          <p class="board-thread__banner banner banner--error" role="alert">
+            {said()}
+          </p>
+        )}
+      </Show>
+
       <div class="board-thread__body">
         <Show when={error()}>
           {(said) => (
@@ -217,10 +609,88 @@ export default function BoardThread(props: BoardThreadProps) {
               </For>
             </ol>
           </Show>
-          <Show when={props.board.archived}>
+
+          <Show when={!archived() && waitingCards()}>
+            <section class="board-thread__requests" aria-label={t("boards.thread.requests")}>
+              <h2 class="board-thread__requests-title">{t("boards.thread.requests")}</h2>
+              <Show when={!canPost() && waitingApprovals().length > 0}>
+                <p class="board-thread__note">{t("boards.thread.waitingApproval")}</p>
+              </Show>
+              <For each={canPost() ? waitingApprovals() : []}>
+                {(approval) => (
+                  <ApprovalCard
+                    approval={approval}
+                    botName={botName(approval.bot)}
+                    botPicture={props.bots.find((bot) => bot.id === approval.bot)?.picture}
+                    pending={busyApproval() === approval.approval}
+                    group
+                    allowAllOffered={false}
+                    canLasting={false}
+                    readOnly={!canPost()}
+                    computers={props.computers}
+                    homeComputer={
+                      props.bots.find((bot) => bot.id === approval.bot)?.computer ?? null
+                    }
+                    onDecide={(card, allow) => void decideApproval(card, allow)}
+                  />
+                )}
+              </For>
+              <For each={waitingQuestions()}>
+                {(question) => (
+                  <QuestionCard
+                    question={question}
+                    text={
+                      messages().find((message) => message.id === question.message)?.text ??
+                      question.input.text
+                    }
+                    viewer={props.account.id}
+                    canAnswer={canPost()}
+                    actingName={userName(question.acting)}
+                    pending={busyQuestion() === question.question}
+                    onDecide={(card, decision) => void decideQuestion(card, decision)}
+                  />
+                )}
+              </For>
+              <For each={waitingCredentials()}>
+                {(request) => (
+                  <CredentialCard
+                    request={request}
+                    botName={botName(request.bot)}
+                    botPicture={props.bots.find((bot) => bot.id === request.bot)?.picture}
+                    entries={props.vaultEntries}
+                    pending={busyCredential() === request.request}
+                    onSave={(card, submission) => void saveCredential(card, submission)}
+                    onGrant={(card, entry, persistent) =>
+                      void grantCredential(card, entry, persistent)
+                    }
+                    onDecline={(card) => void declineCredential(card)}
+                  />
+                )}
+              </For>
+              <Show when={takeover()}>
+                {(current) => (
+                  <>
+                    <TakeoverCard
+                      botName={botName(taskBot()?.id ?? runBot())}
+                      botPicture={taskBot()?.picture}
+                      text={current().text}
+                      accepted={current().accepted}
+                      pending={busyTakeover()}
+                      canControl={canControl()}
+                      readOnly={archived()}
+                      onDecide={(takeControl) => void decideTakeover(takeControl)}
+                    />
+                    <p class="board-thread__note">{t("boards.thread.controlScreen")}</p>
+                  </>
+                )}
+              </Show>
+            </section>
+          </Show>
+
+          <Show when={archived()}>
             <p class="board-thread__note">{t("boards.threadArchived")}</p>
           </Show>
-          <Show when={!props.board.archived && !canReply()}>
+          <Show when={!archived() && !canPost()}>
             <p class="board-thread__note">{t("boards.threadReadOnly")}</p>
           </Show>
           <form class="board-thread__composer" onSubmit={(event) => void send(event)}>
@@ -232,7 +702,7 @@ export default function BoardThread(props: BoardThreadProps) {
                 rows={3}
                 value={draft()}
                 placeholder={t("boards.threadPlaceholder")}
-                disabled={!canReply() || sending()}
+                disabled={!canPost() || sending()}
                 onInput={(event) => setDraft(event.currentTarget.value)}
               />
             </label>
@@ -247,7 +717,7 @@ export default function BoardThread(props: BoardThreadProps) {
               <button
                 class="btn btn--primary"
                 type="submit"
-                disabled={!canReply() || sending() || draft().trim() === ""}
+                disabled={!canPost() || sending() || draft().trim() === ""}
               >
                 {sending() ? t("boards.threadSending") : t("boards.threadSend")}
               </button>
@@ -255,6 +725,24 @@ export default function BoardThread(props: BoardThreadProps) {
           </form>
         </Show>
       </div>
+
+      <Show when={editing()}>
+        <TaskFormSheet
+          mode="edit"
+          group={props.board}
+          task={props.task}
+          tasks={props.tasks}
+          titles={props.titles}
+          bots={props.bots}
+          commands={props.commands}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            props.onTaskChanged();
+            void loadCards();
+          }}
+        />
+      </Show>
     </section>
   );
 }

@@ -120,3 +120,38 @@
     }
   }
 }
+
+@layer pages {
+  /* The Thread's own bar: the Task state and the few changes its owner or a
+     Board manager may make. */
+  .board-thread__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .board-thread__banner {
+    margin: var(--sp-2) 0;
+  }
+
+  /* The Cards the Task waits on sit after the work log and before the
+     composer, so the answer that unblocks it is one stop away. */
+  .board-thread__requests {
+    display: grid;
+    gap: var(--sp-3);
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .board-thread__requests-title {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  .board-thread__requests .approval {
+    margin: 0;
+  }
+}

@@ -1642,6 +1642,9 @@ export default function App() {
                               groups={() => chatState.groups}
                               bots={() => chatState.bots}
                               users={() => chatState.users}
+                              computers={() => chatState.computers}
+                              credentials={() => Object.values(chatState.requests)}
+                              vaultEntries={() => settingsState.vault}
                               events={() => boardEvents() + boardContentEvents() + taskEvents()}
                               openings={boardOpenings}
                               pageEvents={pageEvents}

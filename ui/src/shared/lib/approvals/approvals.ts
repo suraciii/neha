@@ -11,7 +11,7 @@ import type {
   RecordEvent,
 } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
-import { compareSeq } from "./seq";
+import { compareSeq } from "@/shared/lib/seq";
 
 // Approvals arrive in order of their identifiers, which carry the time.
 export function byApproval(left: Approval, right: Approval): number {

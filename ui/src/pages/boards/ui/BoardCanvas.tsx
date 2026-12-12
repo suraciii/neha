@@ -9,7 +9,7 @@ import type {
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { canManageBoard } from "@/shared/lib/domain";
+import { canPostBoard } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
 import Markdown from "@/shared/ui/Markdown";
 import { boardCommandError, canvasRevision, isCanvasConflict } from "../model/errors";
@@ -50,7 +50,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   let docGeneration = 0;
   let saveGeneration = 0;
 
-  const writable = () => canManageBoard(props.board, props.account) && !props.board.archived;
+  const writable = () => canPostBoard(props.board, props.account) && !props.board.archived;
   const atLimit = () => summaries().length >= MAX_DOCUMENTS;
   const authorName = (kind: "user" | "bot", id: string): string => {
     if (kind === "user") {

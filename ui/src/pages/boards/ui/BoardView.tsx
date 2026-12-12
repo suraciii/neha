@@ -4,11 +4,14 @@ import type {
   BoardView as Board,
   Bot,
   Commands,
+  Computer,
   FileSummary,
   NotificationScope,
   TaskView,
   ThreadSummary,
   User,
+  VaultEntry,
+  VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { canManageBoard, canPostBoard, taskTitle } from "@/shared/lib/domain";
@@ -34,9 +37,13 @@ interface BoardViewProps {
   boards: Board[];
   users: User[];
   bots: Bot[];
+  computers: Computer[];
+  // Every credential request the page knows; the Board's own are shown here.
+  credentials: VaultRequest[];
+  vaultEntries: VaultEntry[];
   commands: Commands;
   // Moves when a Board, Task, Canvas, or Message event arrives.
-  events: number;
+  events: () => number;
   openings: number;
   pageEvents: number;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -150,7 +157,7 @@ export default function BoardView(props: BoardViewProps) {
   // Every Board, Task, Canvas, or Message event re-reads the Board quietly;
   // the first read and a changed Board show the loading state.
   createEffect(
-    () => [props.boardId, props.events, props.openings] as const,
+    () => [props.boardId, props.events(), props.openings] as const,
     ([id], previous) => {
       const changed = previous === undefined || previous[0] !== id;
       if (changed) {
@@ -374,7 +381,12 @@ export default function BoardView(props: BoardViewProps) {
                   account={props.account}
                   users={props.users}
                   bots={props.bots}
+                  computers={props.computers}
+                  credentials={props.credentials}
+                  vaultEntries={props.vaultEntries}
                   files={files()}
+                  tasks={tasks()}
+                  titles={titles()}
                   commands={props.commands}
                   events={props.events}
                   onClose={() => setOpenTaskId(null)}
@@ -457,7 +469,7 @@ export default function BoardView(props: BoardViewProps) {
                   users={props.users}
                   bots={props.bots}
                   commands={props.commands}
-                  events={props.events}
+                  events={props.events()}
                 />
               </Show>
               <Show when={tab() === "outputs"}>

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, ApprovalAudienceView, RecordEvent } from "@/shared/api";
-import { escapeControls } from "@/shared/lib/format";
 import {
   approvalAudience,
   approvalRequested,
@@ -8,7 +7,8 @@ import {
   localScope,
   mergeGroupApprovals,
   parentOf,
-} from "./approvals";
+} from "@/shared/lib/approvals";
+import { escapeControls } from "@/shared/lib/format";
 
 // An approval whose summary is prose for the User, not a tool-prefixed action.
 const shell: Approval = {

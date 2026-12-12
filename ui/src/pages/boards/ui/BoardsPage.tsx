@@ -4,11 +4,14 @@ import type {
   BoardView as Board,
   Bot,
   Commands,
+  Computer,
   Group,
   NotificationScope,
   TaskView,
   ThreadSummary,
   User,
+  VaultEntry,
+  VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
@@ -39,6 +42,9 @@ interface BoardsPageProps {
   pageEvents: () => number;
   users: () => User[];
   bots: () => Bot[];
+  computers: () => Computer[];
+  credentials: () => VaultRequest[];
+  vaultEntries: () => VaultEntry[];
   groups: () => Group[];
   notificationMuted: (scope: NotificationScope) => boolean;
   notificationBusy: (scope: NotificationScope) => boolean;
@@ -63,8 +69,11 @@ export default function BoardsPage(props: BoardsPageProps) {
             boards={[...props.boards(), ...props.archivedBoards()]}
             users={props.users()}
             bots={props.bots()}
+            computers={props.computers()}
+            credentials={props.credentials()}
+            vaultEntries={props.vaultEntries()}
             commands={props.commands}
-            events={props.events()}
+            events={props.events}
             openings={props.openings()}
             pageEvents={props.pageEvents()}
             notificationMuted={props.notificationMuted}

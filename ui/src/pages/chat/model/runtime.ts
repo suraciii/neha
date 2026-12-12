@@ -73,22 +73,6 @@ import {
   ProtocolError,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { compareBotIds, orderBots } from "@/shared/lib/domain";
-import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import {
-  nativeNotificationsAvailable,
-  showNativeNotification,
-  windowIsWatched,
-} from "@/shared/lib/push";
-import { hasUsage, usageFrom } from "@/shared/lib/usage";
-import type { CredentialSubmission } from "@/shared/lib/vault";
-import {
-  type CustomProviderInput,
-  customProviderArguments,
-  type ProviderConnectInput,
-  vendorConnectArguments,
-} from "@/shared/ui/ProviderConnectForm";
-import { appContextFor, appContextKey } from "./appContext";
 import {
   approvalAudience,
   approvalConversation,
@@ -98,7 +82,24 @@ import {
   isWaitingApproval,
   mergeApprovals,
   mergeGroupApprovals,
-} from "./approvals";
+} from "@/shared/lib/approvals";
+import { compareBotIds, orderBots } from "@/shared/lib/domain";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
+import {
+  nativeNotificationsAvailable,
+  showNativeNotification,
+  windowIsWatched,
+} from "@/shared/lib/push";
+import { isOlderSeq } from "@/shared/lib/seq";
+import { hasUsage, usageFrom } from "@/shared/lib/usage";
+import type { CredentialSubmission } from "@/shared/lib/vault";
+import {
+  type CustomProviderInput,
+  customProviderArguments,
+  type ProviderConnectInput,
+  vendorConnectArguments,
+} from "@/shared/ui/ProviderConnectForm";
+import { appContextFor, appContextKey } from "./appContext";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { computerCanControl } from "./computer";
@@ -143,7 +144,6 @@ import {
   ownGroupRun,
   projectRuns,
 } from "./selectors";
-import { isOlderSeq } from "./seq";
 import { createStandingWorkRuntime } from "./standingRuntime";
 import type { AttentionIdentities, ChatState } from "./store";
 import {

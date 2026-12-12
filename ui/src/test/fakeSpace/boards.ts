@@ -375,8 +375,7 @@ export function boardTaskCommand(
         content: string;
       };
       const known = requireBoard(asked.board);
-      requireBoardManager(known);
-      requireWritable(known);
+      requireBoardPost(known);
       const docs = state.boardCanvases[known.board] ?? [];
       state.boardCanvases[known.board] = docs;
       const current = docs.find((doc) => doc.doc === asked.doc.trim());

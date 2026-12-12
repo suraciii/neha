@@ -4,7 +4,14 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { BoardView, Message, TaskView, ThreadSummary } from "@/shared/api";
+import type {
+  Approval,
+  BoardView,
+  Message,
+  QuestionView,
+  TaskView,
+  ThreadSummary,
+} from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
 import {
@@ -13,6 +20,7 @@ import {
   element,
   mobile,
   openChat,
+  record,
   renderApp,
   rosterRow,
   useView,
@@ -105,6 +113,66 @@ function taskFixture(
     changed_seq: root,
     ...overrides,
   };
+}
+
+function approvalFixture(overrides: Partial<Approval> = {}): Approval {
+  return {
+    approval: "a1",
+    run: "r1",
+    bot: "b2",
+    chat: "board1",
+    thread: "m1",
+    action: "act1",
+    step: 1,
+    tool: "shell",
+    summary: "printf hi",
+    reason: "first_use_local",
+    path_style: "posix",
+    acting: "u1",
+    decided: null,
+    expires_at: null,
+    seq: "1",
+    ...overrides,
+  };
+}
+
+function questionFixture(overrides: Partial<QuestionView> = {}): QuestionView {
+  return {
+    question: "q1",
+    answer: null,
+    message: "m1",
+    run: "r1",
+    chat: "board1",
+    bot: "b2",
+    acting: "u1",
+    step: 1,
+    index: 0,
+    call: "call1",
+    input: { text: "Which environment?", options: ["Staging", "Production"] },
+    decision: null,
+    expired: false,
+    expires_at: null,
+    closed: false,
+    seq: "1",
+    ...overrides,
+  };
+}
+
+// A Task waiting in one Thread, with the record messages the Thread shows.
+function waitingBoard(task = taskFixture("t1", "m1", "blocked", { active_run: "r1" })) {
+  space.boards = [boardFixture()];
+  space.groupMessages = [messageFixture("m1", "Prep launch")];
+  space.groupThreads = space.groupMessages.map(threadFixture);
+  space.tasks = [task];
+}
+
+// Opens the one Task Thread on the Board.
+async function openBoardTask(): Promise<View> {
+  const view = await openBoard();
+  await waitFor(() => expect(view.container.querySelector(".task-list__row")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, ".task-list__row")));
+  await waitFor(() => expect(element(view, ".board-thread .page__titles h1")).toBeTruthy());
+  return view;
 }
 
 // Opens one Board from the roster row the roster names.
@@ -457,6 +525,185 @@ describe("a standalone Board", () => {
     expect(element(view, ".board-view h1").textContent).toBe("Launch Board");
     expect(view.container.querySelector(".search")).toBeNull();
     expect(view.container.querySelector(".chat__name--group")).toBeNull();
+  });
+
+  it("answers a Question in the Task Thread and reflects the resumed Task", async () => {
+    waitingBoard();
+    space.questions = [questionFixture()];
+    const view = await openBoardTask();
+    await waitFor(() => expect(element(view, ".board-thread__requests .question")).toBeTruthy());
+
+    flush(() => fireEvent.click(button(view, "Staging")));
+    flush(() => fireEvent.click(button(view, "Send")));
+    await waitFor(() =>
+      expect(space.questionDecisions).toContainEqual({
+        question: "q1",
+        decision: { kind: "answered", text: "Staging", option: 0 },
+      }),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-thread__requests .question")).toBeNull(),
+    );
+
+    // The Space resumes the Run; the Board shows the Task it returns to.
+    space.tasks = space.tasks.map((task) =>
+      task.task === "t1" ? { ...task, state: "claimed" as const } : task,
+    );
+    record("neha.task.state_changed", { task: "t1", state: "claimed", by: "u1" });
+    await waitFor(() =>
+      expect(element(view, ".board-thread .state-pill").textContent).toContain("Claimed"),
+    );
+  });
+
+  it("allows and denies an Approval in the Task Thread", async () => {
+    waitingBoard();
+    space.approvals = [
+      approvalFixture({ approval: "a1" }),
+      approvalFixture({ approval: "a2", action: "act2", reason: "rule", rule: "rule1" }),
+    ];
+    const view = await openBoardTask();
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-thread__requests .approval")).toHaveLength(2),
+    );
+
+    flush(() => fireEvent.click(button(view, "Allow once")));
+    await waitFor(() =>
+      expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: false }),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-thread__requests .approval")).toHaveLength(1),
+    );
+    flush(() => fireEvent.click(button(view, "Deny")));
+    await waitFor(() =>
+      expect(space.decisions).toContainEqual({ approval: "a2", allow: false, lasting: false }),
+    );
+  });
+
+  it("declines a Credential request in the Task Thread", async () => {
+    waitingBoard();
+    const view = await openBoardTask();
+    record("neha.vault.requested", {
+      request: "vr1",
+      run: "r1",
+      chat: "board1",
+      bot: "b2",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "c1",
+      kind: "secret",
+      name: "API_KEY",
+      label: "API key",
+      purpose: "Call the API",
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-thread__requests .credential")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(button(view, "Not now")));
+    await waitFor(() => expect(space.vaultDeclines).toContain("vr1"));
+  });
+
+  it("answers a Control request with Not now in the Task Thread", async () => {
+    waitingBoard(taskFixture("t1", "m1", "blocked", { active_run: "r1" }));
+    space.runs.r1 = { status: "waiting" };
+    space.waiting.r1 = {
+      reason: "takeover",
+      text: "Open the payment window",
+      answer: null,
+      request: "req1",
+    };
+    const view = await openBoardTask();
+    await waitFor(() => expect(element(view, ".board-thread__requests .takeover")).toBeTruthy());
+    // A browser without the Bot's Screen can withdraw the request, not accept it.
+    expect(button(view, "Take control").disabled).toBe(true);
+    flush(() => fireEvent.click(button(view, "Not now")));
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "req1", take_control: false }]),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-thread__requests .takeover")).toBeNull(),
+    );
+  });
+
+  it("edits a Board Task through the shared Task form", async () => {
+    waitingBoard(taskFixture("t1", "m1", "ready"));
+    const view = await openBoardTask();
+    flush(() => fireEvent.click(button(view, "Edit Task")));
+    const form = document.querySelector<HTMLElement>(".task-form");
+    if (!form) throw new Error("no Task form");
+    flush(() =>
+      fireEvent.input(form.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
+        target: { value: "ops, release" },
+      }),
+    );
+    fireEvent.submit(form.querySelector("form")!);
+    await waitFor(() =>
+      expect(space.taskUpdates).toContainEqual({ task: "t1", tags: ["ops", "release"] }),
+    );
+  });
+
+  it("cancels a Board Task as a manager and reopens a completed one as its owner", async () => {
+    // The caller manages the Board but does not own this Task.
+    space.boards = [
+      boardFixture({
+        owner: "u2",
+        members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+      }),
+    ];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready", { owner: "u2" })];
+    const view = await openBoardTask();
+    flush(() => fireEvent.click(button(view, "Cancel Task")));
+    expect(space.taskCancels).toEqual([]);
+    flush(() => fireEvent.click(element(view, ".inline-confirm .btn--danger")));
+    await waitFor(() => expect(space.taskCancels).toEqual(["t1"]));
+
+    // A completed Task offers only its owner the reopen.
+    const completed = renderApp();
+    space.boards = [boardFixture()];
+    space.tasks = [taskFixture("t2", "m1", "completed")];
+    await waitFor(() => expect(rosterRow(completed, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(completed, "Launch Board")));
+    await waitFor(() => expect(element(completed, ".task-list__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(completed, ".task-list__row")));
+    await waitFor(() => expect(button(completed, "Reopen Task")).toBeTruthy());
+    flush(() => fireEvent.click(button(completed, "Reopen Task")));
+    await waitFor(() => expect(space.taskReopens).toEqual(["t2"]));
+    view.unmount();
+    completed.unmount();
+  });
+
+  it("lets a Post member edit the Canvas", async () => {
+    space.boards = [
+      boardFixture({
+        owner: "u2",
+        members: [{ member: { kind: "user", id: "u1" }, role: "post" }],
+      }),
+    ];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Overview",
+          revision: 1,
+          content: "# Draft",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u2" },
+        },
+      ],
+    };
+    const view = await openBoard();
+    expect(element(view, ".board-view__actions").textContent).not.toContain("Share");
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
+    flush(() => fireEvent.click(button(view, "Edit")));
+    const editor = element<HTMLTextAreaElement>(view, ".board-canvas__textarea");
+    flush(() => fireEvent.input(editor, { target: { value: "# Published" } }));
+    flush(() => fireEvent.click(button(view, "Save")));
+    await waitFor(() => expect(space.boardCanvases.board1![0]?.content).toBe("# Published"));
+    await waitFor(() =>
+      expect(element(view, ".board-canvas__read").textContent).toContain("Published"),
+    );
   });
 
   it("keeps a Board read error on screen instead of showing a Chat", async () => {

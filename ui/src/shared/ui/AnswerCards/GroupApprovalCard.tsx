@@ -1,11 +1,11 @@
 import { For, Show } from "solid-js";
 import type { ApprovalAudienceView, BotPicture, Caution } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { knownCautions } from "@/shared/lib/approvals";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { knownCautions } from "../model/approvals";
 import "./ApprovalCard.css";
 
 const CAUTIONS: Record<Caution, MessageKey> = {
