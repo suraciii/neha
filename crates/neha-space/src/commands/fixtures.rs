@@ -85,7 +85,7 @@ impl TestSpace {
         let config = SpaceConfig::default();
         let ssh = crate::ssh::SshPool::new(
             Arc::clone(&secrets),
-            config.policy.security.allow_private_endpoints,
+            crate::ssh::SshEgress::of(&config.policy.security),
         );
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,

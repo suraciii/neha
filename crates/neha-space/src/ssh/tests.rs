@@ -37,11 +37,20 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// The egress policy one fixture Space runs under.
+    fn egress(allow_private: bool) -> crate::ssh::SshEgress {
+        crate::ssh::SshEgress {
+            allow_private,
+            allowlist: std::sync::Arc::from([]),
+            proxy_delegated: false,
+        }
+    }
+
     async fn new(allow_private: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
         let opened = Home::open(home.path()).unwrap();
         let secrets = Arc::new(Secrets::for_test(&opened).await.unwrap());
-        let pool = SshPool::new(Arc::clone(&secrets), allow_private);
+        let pool = SshPool::new(Arc::clone(&secrets), Fixture::egress(allow_private));
 
         Self {
             _home: home,
@@ -61,7 +70,7 @@ impl Fixture {
         let secrets = Arc::new(Secrets::for_test(&opened).await.unwrap());
         let pool = SshPool::with_timeouts_for_test(
             Arc::clone(&secrets),
-            allow_private,
+            Self::egress(allow_private),
             dial_timeout,
             setup_timeout,
         );
@@ -1473,6 +1482,75 @@ async fn a_dial_that_signed_in_before_a_change_is_never_published() {
 
 /// A fingerprint the mock server cannot present.
 const WRONG_FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+#[tokio::test]
+async fn a_proxy_delegated_deployment_refuses_an_ssh_dial() {
+    let home = tempfile::tempdir().unwrap();
+    let opened = Home::open(home.path()).unwrap();
+    let secrets = Arc::new(Secrets::for_test(&opened).await.unwrap());
+    // The Deployment delegates tenant egress to an HTTP proxy and keeps
+    // private endpoints closed, so an SSH connection could only bypass the
+    // filter the operator relies on.
+    let pool = SshPool::new(
+        Arc::clone(&secrets),
+        crate::ssh::SshEgress {
+            allow_private: false,
+            allowlist: std::sync::Arc::from([]),
+            proxy_delegated: true,
+        },
+    );
+    let refusal = pool
+        .probe(
+            None,
+            None,
+            SshProbeInput {
+                host: "ssh.example.com",
+                port: 22,
+                username: "tester",
+                auth: None,
+                host_key_fingerprint: None,
+            },
+        )
+        .await
+        .expect_err("a proxy-delegated deployment refuses the probe");
+    assert!(
+        refusal.contains("HTTP proxy"),
+        "the refusal names the proxy it cannot honour: {refusal}"
+    );
+
+    // The same refusal reaches an action, before any resolution.
+    let computer = Id::new();
+    let runtime = SshRuntime::new(
+        Arc::clone(&pool),
+        SshTarget {
+            computer,
+            config: neha::record::SshComputerConfig {
+                host: "ssh.example.com".to_owned(),
+                port: 22,
+                username: "tester".to_owned(),
+                host_key_fingerprint: WRONG_FINGERPRINT.to_owned(),
+                auth_kind: neha::record::SshAuthKind::PrivateKey,
+                read_only: false,
+            },
+            workspace: String::new(),
+        },
+        pool.generation(computer),
+        Duration::from_secs(5),
+    );
+    let result = runtime
+        .execute(Action::Shell {
+            command: "true".into(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|text| text.contains("HTTP proxy")),
+        "the action names the proxy: {result:?}"
+    );
+}
 
 #[tokio::test]
 async fn a_production_dial_that_stalls_signing_in_is_cut_off() {

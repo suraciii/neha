@@ -104,7 +104,7 @@ A Computer Grant is an Authority Event pair: `neha.computer.grant.added` and `ne
 
 Deleting a Bot or a Computer removes its Grants. Moving a Bot onto a Computer removes the Grant that became redundant.
 
-A Grant changes no Bot's Home Computer and no channel. Every Local Computer action still crosses the same `HostFrame::Action`, `Read`, `Write`, and `ScreenOpen` frames on channel version 12, so a granted Local Computer needs no image rebuild or protocol upgrade.
+A Grant changes no Bot's Home Computer and no channel. Every Local Computer action still crosses the same `HostFrame::Action`, `Read`, `Write`, and `ScreenOpen` frames on channel version 13, so a granted Local Computer needs no image rebuild or protocol upgrade.
 
 The record scopes access to a Computer. `BotUpdated` carries the Computer it changes and the projection keeps `BotView::computer_access` per Computer. `RunAccess` carries one entry per Computer the Run MAY use, and `ActionStarted` names the Computer it really ran on.
 
@@ -130,7 +130,9 @@ An SSH Computer is a Computer the Space reaches over SSH and SFTP with no Neha p
 
 The Space MUST offer a stored credential only under the stored fingerprint. It MUST NOT send a password or a private key before it confirms the fingerprint, so a first probe completes the handshake and asks the offered sign-in methods with `none`.
 
-**SL3.** When `allow_private_endpoints` is false, the Space MUST resolve the domain before it opens a TCP connection and MUST keep only public addresses. It MUST connect only to an address it checked, so a later name answer cannot rebind to another address.
+**SL3.** When `allow_private_endpoints` is false, the Space MUST resolve the domain before it opens a TCP connection. It MUST keep only public addresses and the private addresses the Operator allowlisted, and it MUST connect only to an address it checked, so a later name answer cannot rebind to another address.
+
+When the Deployment delegates tenant egress to an HTTP(S) proxy, an SSH Computer is unreachable and the Space MUST refuse the connection. An SSH connection is raw TCP and cannot use that proxy, so dialing directly would bypass the filter the Operator relies on. A Deployment that allows private endpoints does not delegate filtering and dials as usual.
 
 **SL4.** A read-only SSH Computer MUST refuse `shell`, `write_file`, `run_skill_script`, and a `transfer_file` write before dispatch. By default, each of those tool actions MUST ask with `ssh_action`. A `transfer_file` asks its one-time cross-Computer card instead.
 
@@ -628,3 +630,4 @@ On a Local Computer, a Bot uses the machine's own logins.
 - Deleting a tombstone only from Kubernetes can admit a stale Worker create after a purge.
 - The SSH client library compares the host key on the first key exchange of a connection only. The Space closes a connection before the library's time-based re-key, and a server that re-keys a live connection is not compared again.
 - A read-only SSH Computer is an application restriction. The Space refuses its execution and write actions, and nothing on the host enforces it.
+- An SSH Computer is unavailable while the Deployment delegates tenant egress to an HTTP proxy, because an SSH connection cannot use one.

@@ -854,7 +854,7 @@ impl SpaceServer {
         let secrets = Arc::new(secrets);
         let ssh = crate::ssh::SshPool::new(
             Arc::clone(&secrets),
-            policy.security.allow_private_endpoints,
+            crate::ssh::SshEgress::of(&policy.security),
         );
         let server = Self {
             _home_lock: home_lock,

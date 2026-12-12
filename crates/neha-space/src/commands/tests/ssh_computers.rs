@@ -292,6 +292,45 @@ async fn creating_an_ssh_computer_obeys_the_outbound_address_policy() {
 }
 
 #[tokio::test]
+async fn creating_an_ssh_computer_refuses_a_proxy_delegated_deployment() {
+    let mut fixture = Fixture::open().await;
+    fixture.space.update_config(|config| {
+        config.policy.security.allow_private_endpoints = false;
+        config.policy.security.outbound_proxy = Some("http://proxy.tenant.test:3128".into());
+    });
+    let pool = crate::ssh::SshPool::new(
+        Arc::clone(&fixture.space.plane.secrets),
+        crate::ssh::SshEgress {
+            allow_private: false,
+            allowlist: std::sync::Arc::from([]),
+            proxy_delegated: true,
+        },
+    );
+    let context = crate::commands::CommandContext {
+        ssh: &pool,
+        ..fixture.space.context()
+    };
+
+    let error = refused(
+        execute(
+            &context,
+            &fixture.owner,
+            &session(),
+            Id::new(),
+            fixture.create_call("Build Box"),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("HTTP proxy"),
+        "the refusal names the proxy this deployment relies on: {}",
+        error.message()
+    );
+    assert!(fixture.list().await.is_empty());
+}
+
+#[tokio::test]
 async fn creating_an_ssh_computer_checks_the_host_key_before_it_records_anything() {
     let fixture = Fixture::open().await;
     let authentications = fixture.server.authentications();
@@ -1308,7 +1347,7 @@ async fn a_confirmed_host_key_that_matches_keeps_the_original_reason() {
     .await;
     let pool = crate::ssh::SshPool::with_timeouts_for_test(
         Arc::clone(&fixture.space.plane.secrets),
-        true,
+        crate::ssh::SshEgress::private_for_test(),
         Duration::from_secs(5),
         Duration::from_millis(300),
     );

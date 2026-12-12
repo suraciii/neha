@@ -1001,13 +1001,19 @@ pub(crate) async fn computer_ssh_create(
             "this User may have {MAX_SSH_COMPUTERS_PER_USER} SSH Computers"
         )));
     }
-    // The deployment's outbound policy decides whether this Space may reach
-    // the host at all. Refuse before the record names a Computer whose every
-    // action would be refused.
+    // A Deployment that delegates tenant egress to a proxy can never dial an
+    // SSH host, and one whose policy names no reachable address for it would
+    // record a Computer every action refuses. Both are answered before the
+    // record names one.
+    if let Some(refusal) = context.ssh.dial_refusal() {
+        return Err(ApiError::invalid_argument(refusal));
+    }
+    let security = &context.config.policy.security;
     crate::net::resolve_outbound_tcp(
         &host,
         port,
-        context.config.policy.security.allow_private_endpoints,
+        security.allow_private_endpoints,
+        &security.outbound_allowlist,
     )
     .await
     .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
@@ -1176,10 +1182,15 @@ pub(crate) async fn computer_ssh_update(
     crate::ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
         .map_err(ApiError::invalid_argument)?;
     if host != recorded.host {
+        if let Some(refusal) = context.ssh.dial_refusal() {
+            return Err(ApiError::invalid_argument(refusal));
+        }
+        let security = &context.config.policy.security;
         crate::net::resolve_outbound_tcp(
             &host,
             port,
-            context.config.policy.security.allow_private_endpoints,
+            security.allow_private_endpoints,
+            &security.outbound_allowlist,
         )
         .await
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
@@ -3347,7 +3358,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let secrets = Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
-        let ssh = crate::ssh::SshPool::new(secrets, true);
+        let ssh = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
         let hosted = computer("hosted", "/old/snapshot/workspace");
         let local = computer("local", "/machine/workspace");
         let runtime = crate::state::SharedRuntime::default();

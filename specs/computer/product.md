@@ -133,7 +133,7 @@ The default remote directory for relative paths MUST be an absolute path, such a
 
 A Conversation's Files do not reach an SSH Computer, and its Bot cannot send or fetch them with a `neha` command. A Bot MAY copy one file between an SSH Computer and another Computer the Run MAY use with `transfer_file`, up to 16 MiB.
 
-Where the Deployment refuses private endpoints, an SSH Computer MUST name a publicly reachable host. A private host needs a Local Computer on its network instead.
+Where the Deployment refuses private endpoints, an SSH Computer MUST name a publicly reachable host or one the Operator allowlisted. A Deployment that delegates tenant egress to an HTTP proxy refuses SSH Computers, because an SSH connection cannot use that proxy. A private host needs a Local Computer on its network instead.
 
 Editing an SSH Computer keeps the stored credential when the new credential is blank. A change of host or port MUST confirm the new host key fingerprint. Deleting the Computer removes its credential.
 

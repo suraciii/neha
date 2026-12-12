@@ -39,6 +39,43 @@ pub(crate) use neha_space_api::state::SshStatus;
 pub(crate) use pool::SshPool;
 pub(crate) use runtime::SshRuntime;
 
+/// The Deployment's egress policy as this Space's SSH client applies it.
+///
+/// One value decides every dial the Space makes to an SSH host: which private
+/// addresses are reachable, which ones the Operator named, and whether the
+/// Deployment delegates tenant egress to an HTTP proxy an SSH connection
+/// cannot use.
+#[derive(Clone)]
+pub(crate) struct SshEgress {
+    /// Whether a private or loopback address may be reached at all.
+    pub(crate) allow_private: bool,
+    /// The private addresses the Operator named as reachable.
+    pub(crate) allowlist: std::sync::Arc<[crate::net::OutboundAllowEntry]>,
+    /// Whether tenant egress is delegated to an HTTP proxy.
+    pub(crate) proxy_delegated: bool,
+}
+
+impl SshEgress {
+    /// The policy a test fixture gives a Space that reaches loopback peers.
+    #[cfg(test)]
+    pub(crate) fn private_for_test() -> Self {
+        Self {
+            allow_private: true,
+            allowlist: std::sync::Arc::from([]),
+            proxy_delegated: false,
+        }
+    }
+
+    /// Reads the policy one Space runs under.
+    pub(crate) fn of(security: &crate::net::SecurityPolicy) -> Self {
+        Self {
+            allow_private: security.allow_private_endpoints,
+            allowlist: std::sync::Arc::clone(&security.outbound_allowlist),
+            proxy_delegated: security.outbound_proxy.is_some(),
+        }
+    }
+}
+
 /// Why an action is refused once its SSH Computer's settings or credential
 /// changed after its Run began.
 ///

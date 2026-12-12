@@ -350,11 +350,12 @@ pub async fn resolve_outbound_tcp(
     host: &str,
     port: u16,
     allow_private: bool,
+    allowlist: &[OutboundAllowEntry],
 ) -> Result<Vec<SocketAddr>, OutboundAddressError> {
     validate_outbound_host(host)?;
     let name = bare_host(host);
     if !allow_private
-        && (local_name(name) || !destination_is_allowed_with_allowlist(host, false, &[]))
+        && (local_name(name) || !destination_is_allowed_with_allowlist(host, false, allowlist))
     {
         return Err(OutboundAddressError::refusal(PUBLIC_HOSTS_ONLY));
     }
@@ -367,7 +368,9 @@ pub async fn resolve_outbound_tcp(
         addresses.collect()
     } else {
         addresses
-            .filter(|address| permitted_address_with_allowlist(name, address.ip(), false, &[]))
+            .filter(|address| {
+                permitted_address_with_allowlist(name, address.ip(), false, allowlist)
+            })
             .collect()
     };
     if addresses.is_empty() {
@@ -700,18 +703,39 @@ mod tests {
             "bad host",
             "host\nname",
         ] {
-            let error = resolve_outbound_tcp(host, 22, false).await.expect_err(host);
+            let error = resolve_outbound_tcp(host, 22, false, &[])
+                .await
+                .expect_err(host);
             assert!(error.is_refusal(), "{host} must be refused");
         }
     }
 
     #[tokio::test]
     async fn private_access_resolves_an_explicit_loopback_address() {
-        let addresses = resolve_outbound_tcp("127.0.0.1", 2222, true).await.unwrap();
+        let addresses = resolve_outbound_tcp("127.0.0.1", 2222, true, &[])
+            .await
+            .unwrap();
         assert!(addresses.contains(&"127.0.0.1:2222".parse().unwrap()));
 
-        let addresses = resolve_outbound_tcp("[::1]", 2222, true).await.unwrap();
+        let addresses = resolve_outbound_tcp("[::1]", 2222, true, &[])
+            .await
+            .unwrap();
         assert!(addresses.contains(&"[::1]:2222".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn an_allowlisted_private_destination_is_admitted_under_a_public_only_policy() {
+        let entries = [OutboundAllowEntry::parse("127.0.0.1").unwrap()];
+        let addresses = resolve_outbound_tcp("127.0.0.1", 2222, false, &entries)
+            .await
+            .expect("an allowlisted address is admitted");
+        assert!(addresses.contains(&"127.0.0.1:2222".parse().unwrap()));
+
+        // The same address is refused when the policy names no exception for it.
+        let error = resolve_outbound_tcp("127.0.0.1", 2222, false, &[])
+            .await
+            .expect_err("no exception admits it");
+        assert!(error.is_refusal(), "the refusal is a policy answer");
     }
 
     #[test]

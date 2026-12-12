@@ -2737,7 +2737,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let secrets = std::sync::Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
-        let pool = crate::ssh::SshPool::new(secrets, true);
+        let pool = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
         let computer = Id::new();
         let ssh = super::RunRuntime::Ssh(crate::ssh::SshRuntime::new(
             std::sync::Arc::clone(&pool),

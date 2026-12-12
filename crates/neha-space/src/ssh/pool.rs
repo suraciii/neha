@@ -83,11 +83,22 @@ const UNREACHABLE: &str = "cannot reach the SSH Computer's host";
 const HOST_KEY_MISMATCH: &str = "the SSH Computer's host key does not match its saved fingerprint";
 /// The sentence an action gets when the host refused the sign-in.
 const SIGN_IN_REFUSED: &str = "the SSH Computer refused the sign-in";
+/// The sentence a Deployment that delegates tenant egress to a proxy answers.
+const PROXY_DELEGATED: &str = "this deployment routes tenant egress through an HTTP proxy, which an SSH connection cannot use; remove NEHA_OUTBOUND_PROXY or reach the host with a Local Computer";
 
 /// The Space's SSH connections.
 pub(crate) struct SshPool {
     secrets: Arc<Secrets>,
+    /// The Deployment's tenant egress policy: whether a private address is
+    /// reachable, and which private addresses the Operator named.
     allow_private: bool,
+    allowlist: Arc<[crate::net::OutboundAllowEntry]>,
+    /// Whether the Deployment sends tenant egress through an HTTP proxy.
+    ///
+    /// An SSH connection is raw TCP, so it cannot honour a delegated proxy
+    /// filter; a public-only Deployment refuses SSH rather than dialing around
+    /// the proxy it was told to rely on.
+    proxy_delegated: bool,
     config: Arc<russh::client::Config>,
     /// How long one address and its handshake may take.
     dial_timeout: Duration,
@@ -230,8 +241,8 @@ impl Connection {
 
 impl SshPool {
     /// Builds an empty pool and starts its idle sweeper.
-    pub(crate) fn new(secrets: Arc<Secrets>, allow_private: bool) -> Arc<Self> {
-        Self::with_timeouts(secrets, allow_private, DIAL_TIMEOUT, DIAL_TIMEOUT)
+    pub(crate) fn new(secrets: Arc<Secrets>, policy: crate::ssh::SshEgress) -> Arc<Self> {
+        Self::with_timeouts(secrets, policy, DIAL_TIMEOUT, DIAL_TIMEOUT)
     }
 
     /// Builds a pool with the given limits; tests shorten them instead of
@@ -239,16 +250,16 @@ impl SshPool {
     #[cfg(test)]
     pub(crate) fn with_timeouts_for_test(
         secrets: Arc<Secrets>,
-        allow_private: bool,
+        policy: crate::ssh::SshEgress,
         dial_timeout: Duration,
         setup_timeout: Duration,
     ) -> Arc<Self> {
-        Self::with_timeouts(secrets, allow_private, dial_timeout, setup_timeout)
+        Self::with_timeouts(secrets, policy, dial_timeout, setup_timeout)
     }
 
     fn with_timeouts(
         secrets: Arc<Secrets>,
-        allow_private: bool,
+        policy: crate::ssh::SshEgress,
         dial_timeout: Duration,
         setup_timeout: Duration,
     ) -> Arc<Self> {
@@ -259,7 +270,9 @@ impl SshPool {
         });
         let pool = Arc::new(Self {
             secrets,
-            allow_private,
+            allow_private: policy.allow_private,
+            allowlist: policy.allowlist,
+            proxy_delegated: policy.proxy_delegated,
             config,
             dial_timeout,
             setup_timeout,
@@ -369,6 +382,17 @@ impl SshPool {
         }
     }
 
+    /// Returns the sentence that refuses a dial when the Deployment delegates
+    /// tenant egress to a proxy it could not honour.
+    ///
+    /// A Deployment that already allows private endpoints does not rely on the
+    /// proxy as a filter, so it dials as usual. A command that would record a
+    /// Computer asks this before it resolves the host, so a Deployment that can
+    /// never dial an SSH host says so in one step.
+    pub(crate) fn dial_refusal(&self) -> Option<&'static str> {
+        (self.proxy_delegated && !self.allow_private).then_some(PROXY_DELEGATED)
+    }
+
     /// Returns the Computer's last connection state in this process.
     pub(crate) fn status(&self, computer: Id) -> SshStatus {
         self.lock_state()
@@ -413,10 +437,14 @@ impl SshPool {
             }
             (_, pin) => pin,
         };
+        if let Some(refusal) = self.dial_refusal() {
+            return Err(refusal.to_owned());
+        }
         let addresses = match crate::net::resolve_outbound_tcp(
             input.host,
             input.port,
             self.allow_private,
+            &self.allowlist,
         )
         .await
         {
@@ -782,10 +810,14 @@ impl SshPool {
         target: &SshTarget,
         generation: u64,
     ) -> Result<Handle<PinnedHostKeyHandler>, SetupFailure> {
+        if let Some(refusal) = self.dial_refusal() {
+            return Err(SetupFailure::plain(refusal));
+        }
         let addresses = crate::net::resolve_outbound_tcp(
             &target.config.host,
             target.config.port,
             self.allow_private,
+            &self.allowlist,
         )
         .await
         .map_err(|error| {

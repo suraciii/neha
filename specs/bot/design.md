@@ -75,9 +75,9 @@ High-frequency multi-step operations SHOULD consolidate into a bounded batch too
 
 `list_computers` is a read-only Space tool: it reads the projection and live state, asks nothing, and taints nothing. `transfer_file` is a bounded write: it copies at most 16 MiB, both paths are checked against the target Computers' access, and the copy asks once for the cross-Computer move.
 
-`list_computers` reports an SSH Computer's status as `ready`, `connected`, or `unreachable`, and names whether each Computer is read-only.
+`list_computers` reports an SSH Computer's status as `online` while a connection is open, `ready` when the next action will dial it, or `unreachable` after an attempt failed, and names whether each Computer is read-only.
 
-When either end of `transfer_file` is an SSH Computer, the copy checks no folder fence, so the approval card is the boundary. A read-only SSH Computer refuses a file written to it.
+The SSH end of a `transfer_file` checks no folder fence, so the approval card is the boundary there; the other Computer's access still applies. A read-only SSH Computer refuses a file written to it.
 
 A tool that takes the optional `computer` argument MUST resolve an exact id first, then a name that names exactly one Computer the Run MAY use. An ambiguous name MUST fail with the candidates named.
 
