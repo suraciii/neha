@@ -25,13 +25,24 @@ async fn create_group_with_bot(socket: &mut Socket, bot: Id, users: Vec<Id>) -> 
 }
 
 async fn create_assigned_task(socket: &mut Socket, group: Id, bot: Id, text: &str) -> (Id, Id, Id) {
+    create_task_claimed(socket, group, Some(bot), text).await
+}
+
+/// Creates a Task as the socket's User, with the Board claiming it for
+/// `assignee` or for a claimant, and waits for the claim.
+async fn create_task_claimed(
+    socket: &mut Socket,
+    group: Id,
+    assignee: Option<Id>,
+    text: &str,
+) -> (Id, Id, Id) {
     let created = command(
         socket,
         Id::new(),
         CommandCall::TaskCreate {
             group,
             text: text.to_owned(),
-            assignee: Some(bot),
+            assignee,
             tags: Vec::new(),
             needs: Vec::new(),
         },
@@ -3282,5 +3293,310 @@ async fn a_user_message_resets_a_board_tasks_delivery_budget() {
 
     provider_task.abort();
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// The Account behind one joined Member's token.
+async fn account_of(running: &Running, token: &str) -> neha_space::identity::Account {
+    neha_space::test_support::server::authenticated(running, token)
+        .await
+        .account
+}
+
+/// Reads a Task until the Board bound a Run to it.
+async fn wait_task_claimed(socket: &mut Socket, task: Id) -> Id {
+    for _ in 0..500 {
+        let shown = task_show(socket, task).await;
+        if !shown["active_run"].is_null() {
+            return id_of(&shown["active_run"]);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("Task {task} was never claimed");
+}
+
+/// The TaskStateChanged events of one Task, in record order.
+fn task_transitions(events: &[Event], task: Id) -> Vec<&Event> {
+    events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::TaskStateChanged && event.data["task"] == json!(task)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departing_member_releases_the_task_they_own_on_another_users_bot() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner) = admin(&running, &invite).await;
+    let member = join(&running, &invite, "member", "pw").await;
+    let member_id = id_of(&member["account"]["id"]);
+    let member_token = member["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the member's Task is done"),
+        hold("the member's child keeps working"),
+        hold("the owner's Task keeps working"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
+    let group = create_group_with_bot(&mut owner_socket, bot, vec![member_id]).await;
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: member_id },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    // The owner's Bot is a Board claimant, so a Task the member owns is
+    // claimed by a Bot the member does not own.
+    let board = id_of(
+        &command(
+            &mut owner_socket,
+            Id::new(),
+            CommandCall::BoardCreate {
+                name: "Shared Board".to_owned(),
+                claimants: vec![bot],
+                tags: Vec::new(),
+            },
+        )
+        .await["board"],
+    );
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupBoardSet {
+            group,
+            board: Some(board),
+        },
+    )
+    .await;
+
+    let created = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group,
+            text: "the member's task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let member_task = id_of(&created["task"]);
+    let member_run = wait_task_claimed(&mut member_socket, member_task).await;
+    wait_status(&mut member_socket, member_run, "running").await;
+
+    // The member's Task ends its parent and keeps only a working child: its
+    // claim now waits on that child alone.
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 2).await;
+    child_release.notify_one();
+    wait_status(&mut member_socket, member_run, "succeeded").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut member_socket, child, "running").await;
+    let claimed = task_show(&mut member_socket, member_task).await;
+    assert_eq!(claimed["state"], "claimed");
+    assert_eq!(claimed["active_run"], json!(member_run));
+
+    // The owner's own Task works on the same Bot beside it.
+    let (owner_task, _root, owner_run) =
+        create_assigned_task(&mut owner_socket, group, bot, "the owner's task").await;
+    wait_status(&mut owner_socket, owner_run, "running").await;
+
+    // The member leaves: their Task returns to the Board, with its child
+    // stopped, while the owner's Task is untouched.
+    let leaving = account_of(&running, &member_token).await;
+    neha_space::test_support::server::remove_account(&running, &leaving, 1)
+        .await
+        .unwrap();
+    let released = wait_task_state(&mut owner_socket, member_task, "ready").await;
+    assert_eq!(released["active_run"], json!(null));
+    // The member's Runs are read from the record: the member no longer signs
+    // in, and nobody else acts for them.
+    let events = live_record(&running).await;
+    let transitions = task_transitions(&events, member_task);
+    let release = transitions.last().expect("the Task was released");
+    assert_eq!(release.data["state"], json!("ready"));
+    let child_end = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(child))
+        .expect("the child ended");
+    assert_eq!(child_end.data["status"], json!("cancelled"));
+    assert_eq!(
+        child_end.command, release.command,
+        "the child stops in the transaction that releases the Task"
+    );
+    let untouched = task_show(&mut owner_socket, owner_task).await;
+    assert_eq!(
+        untouched["state"], "claimed",
+        "another member's Task keeps its claim"
+    );
+    assert_eq!(untouched["active_run"], json!(owner_run));
+    assert_eq!(
+        wait_status(&mut owner_socket, owner_run, "running").await["status"],
+        "running",
+        "another member's Run keeps working"
+    );
+
+    member_socket.close(None).await.unwrap();
+    provider_task.abort();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner) = admin(&running, &invite).await;
+    let member = join(&running, &invite, "owner-of-a-bot", "pw").await;
+    let member_id = id_of(&member["account"]["id"]);
+    let member_token = member["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent is done"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    command(&mut owner_socket, Id::new(), provider_add(base)).await;
+    // The member owns the Bot as well as the Task it works on.
+    let bot = id_of(
+        &command(
+            &mut member_socket,
+            Id::new(),
+            CommandCall::BotCreate(BotCreate {
+                name: "Member Bot".to_owned(),
+                computer: None,
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            }),
+        )
+        .await["bot"]["id"],
+    );
+    command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    // The member owns the Group too; the owner stays as its manager.
+    let owner = account_of(&running, &_owner).await;
+    let group = create_group_with_bot(&mut member_socket, bot, vec![owner.id]).await;
+    command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: owner.id },
+            role: GroupRole::Manage,
+        },
+    )
+    .await;
+    let created = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group,
+            text: "the member's own task".to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    let parent = wait_task_claimed(&mut member_socket, task).await;
+    wait_status(&mut member_socket, parent, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 2).await;
+    child_release.notify_one();
+    wait_status(&mut member_socket, parent, "succeeded").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    gates[1].open();
+    // The member is the child's Acting User, so their own socket reads and
+    // answers the card while the departure waits.
+    let card = child_approval(&mut member_socket, child).await;
+    wait_task_state(&mut member_socket, task, "blocked").await;
+
+    // The departure reads the blocked claim, then waits: the claim settles in
+    // that window, so the release has to re-verify what it read.
+    let (pause_reached, pause_release) =
+        neha_space::test_support::server::pause_claim_release(member_id);
+    let running = std::sync::Arc::new(running);
+    let leaving = account_of(&running, &member_token).await;
+    let departing = std::sync::Arc::clone(&running);
+    let departure = tokio::spawn(async move {
+        neha_space::test_support::server::remove_account(&departing, &leaving, 1).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), pause_reached.notified())
+        .await
+        .expect("the departure read the claim and paused");
+    decide_approval(&mut member_socket, id_of(&card["approval"]), true, false).await;
+    let completed = wait_task_state(&mut member_socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    pause_release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), departure)
+        .await
+        .expect("the departure finished")
+        .unwrap()
+        .unwrap();
+    let running = std::sync::Arc::try_unwrap(running).ok().unwrap();
+
+    let settled = task_show(&mut owner_socket, task).await;
+    assert_eq!(
+        settled["state"], "completed",
+        "a claim that settled before the release keeps its settlement"
+    );
+    assert_eq!(settled["active_run"], json!(null));
+    let states: Vec<Value> = task_transitions(&live_record(&running).await, task)
+        .iter()
+        .map(|event| event.data["state"].clone())
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            json!("claimed"),
+            json!("blocked"),
+            json!("claimed"),
+            // The delivery Run takes the binding before the completion.
+            json!("claimed"),
+            json!("completed")
+        ],
+        "the completed Task records no release: {states:?}"
+    );
+
+    member_socket.close(None).await.unwrap();
+    provider_task.abort();
+    owner_socket.close(None).await.unwrap();
     running.shutdown().await;
 }
