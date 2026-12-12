@@ -46,6 +46,12 @@ pub(crate) fn commit_reactor() -> CommitReactor {
 /// A Task that already has an explicit `TaskStateChanged` in `drafts` (for
 /// example `task.cancel` writing `Canceled` alongside its Run ends) is left
 /// untouched: the writer owns that transition and the cascade behind it.
+///
+/// One decision is recorded after the batch instead: a `blocked` Task that
+/// stays blocked although the batch released its binding Run's own wait. The
+/// reducer projects such a release as a reclaim unless a later event says
+/// otherwise, and it cannot see a child that left Hot state, so the record
+/// carries the reactor's answer where every projection reads it.
 pub(crate) async fn derive_task_transitions(
     store: &crate::store::Store,
     state: &SharedState,
@@ -64,6 +70,7 @@ pub(crate) async fn derive_task_transitions(
 
     // What every Task this batch leaves without a working bound Run does next.
     let mut leading = Vec::new();
+    let mut trailing = Vec::new();
     for task in affected_tasks(state, &batch)? {
         if transitioned.contains(&task.task) || !continuation::is_bound(task.state) {
             continue;
@@ -71,6 +78,14 @@ pub(crate) async fn derive_task_transitions(
         let snapshot = continuation::snapshot(store, state, &task, &batch, &HashMap::new()).await?;
         let steps = continuation::steps(&snapshot);
         if steps.is_empty() {
+            if continuation::stays_blocked(&snapshot)
+                && snapshot
+                    .chain
+                    .bound()
+                    .is_some_and(|binding| batch.answered.contains(&binding))
+            {
+                trailing.push(continuation::hold_draft(&task, &snapshot.chain)?);
+            }
             continue;
         }
         transitioned.insert(task.task);
@@ -97,6 +112,7 @@ pub(crate) async fn derive_task_transitions(
     }
 
     leading.extend(drafts);
+    leading.extend(trailing);
     Ok(leading)
 }
 

@@ -23,8 +23,8 @@ use neha::record::{
 
 use crate::state::task_chain::{self, Relation, TaskChain};
 use crate::state::{RunView, SharedState, State, TaskView};
-use crate::store::Store;
 use crate::store::read::PendingDeliveryQuery;
+use crate::store::{Store, StoreError};
 
 /// What one Task does now that its bound Run is no longer active.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +225,35 @@ pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
 /// `blocked` and only a completion needs the intermediate claim.
 fn settle(state: TaskState, reason: Option<String>) -> Vec<Step> {
     vec![Step::Settle { state, reason }]
+}
+
+/// Whether a bound Task stays `blocked` through a batch although the batch
+/// released its binding Run's own wait.
+///
+/// The reducer projects a wait release of a binding Run as `blocked` back to
+/// `claimed` for records written before the reactor existed. It reads Hot
+/// state only, so it cannot know that a child of an earlier claim Run still
+/// waits: on that path the answer depends on which Runs a restart or an
+/// eviction left resident, and a replay would read the full record. The
+/// reactor read the whole claim, so its decision is the one the record keeps
+/// and [`hold_draft`] writes after the batch.
+#[must_use]
+pub(crate) fn stays_blocked(snapshot: &Snapshot) -> bool {
+    snapshot.state() == TaskState::Blocked && (snapshot.waiting || !snapshot.resolved)
+}
+
+/// The explicit record that keeps a `blocked` Task blocked, binding included.
+///
+/// The state repeats what the Task already holds, which is what makes the
+/// record readable as a hold rather than a transition.
+pub(crate) fn hold_draft(task: &TaskView, chain: &TaskChain) -> Result<EventDraft, StoreError> {
+    let bot = task
+        .claimed_by
+        .ok_or_else(|| StoreError::Corrupt("a bound Task names its Bot".to_owned()))?;
+    let binding = chain
+        .bound()
+        .ok_or_else(|| StoreError::Corrupt("a bound Task names its binding".to_owned()))?;
+    bound_change(task, bot, TaskState::Blocked, Some(binding), None)
 }
 
 /// Reads one Task's continuation snapshot.
