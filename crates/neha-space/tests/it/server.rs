@@ -4930,14 +4930,18 @@ async fn wait_for_logged_method(log: &McpLog, method: &str) {
     panic!("the fake MCP server never saw a {method} request");
 }
 
-/// An MCP server address on loopback that no server answers.
-async fn unreachable_mcp_url() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    // Nothing listens on the address once the listener is dropped, so a
-    // discovery attempt is refused at once instead of waiting for a timeout.
-    drop(listener);
-    format!("http://{address}/")
+/// An MCP server address on loopback that no server answers, alongside the
+/// bound-but-unlistening socket that keeps the ephemeral port reserved.
+fn unreachable_mcp_url() -> (String, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let address = socket.local_addr().unwrap();
+    // Keeping the bound-but-unlistening socket alive reserves the port so no
+    // parallel test can steal it while every connection attempt is refused at
+    // once instead of waiting for a timeout.
+    (format!("http://{address}/"), socket)
 }
 
 /// Adds an MCP server to the Space under a name and returns its id.

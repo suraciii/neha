@@ -1,5 +1,6 @@
 //! The real `neha serve` entry point on an empty Local Deployment.
 
+use std::net::SocketAddr;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -338,18 +339,16 @@ async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
     // resolved, so name them inside the temporary home.
     let user = directory.path().join("user");
     std::fs::create_dir_all(&user).expect("the user configuration directory");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port().to_string();
-    drop(listener);
+    let (public_port, public_listeners) = bind_loopback_listeners().await;
     let mut child = Command::new(BIN)
-        .args(["serve", "--port", &port])
+        .args(["serve", "--port", "0"])
         .env_clear()
         .env("NEHA_HOME", &home)
         .env("HOME", &user)
         .env("XDG_CONFIG_HOME", &user)
         .env("NEHA_DEPLOYMENT_MODE", "standalone")
         .env("NEHA_BIND", "127.0.0.1")
-        .env("NEHA_PUBLIC_URL", format!("http://localhost:{port}"))
+        .env("NEHA_PUBLIC_URL", format!("http://localhost:{public_port}"))
         .env("NEHA_LOG", "info")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -363,20 +362,32 @@ async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
         while reader.next_line().await.ok().flatten().is_some() {}
     });
     let mut lines = BufReader::new(child.stdout.take().expect("the server stdout")).lines();
-    let setup = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let line = lines
-                .next_line()
-                .await
-                .expect("a server line")
-                .expect("server output");
-            if let Some(setup) = line.strip_prefix("Setup: ") {
-                break setup.to_owned();
+    let (backend_addr, setup) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut backend_addr = None;
+        let mut setup = None;
+        while let Some(line) = lines.next_line().await.expect("a server line") {
+            if let Some(addr) = line.strip_prefix("Neha is listening on http://") {
+                backend_addr = Some(
+                    addr.trim()
+                        .parse::<SocketAddr>()
+                        .expect("a listening socket address"),
+                );
+            }
+            if let Some(value) = line.strip_prefix("Setup: ") {
+                setup = Some(value.to_owned());
+            }
+            if backend_addr.is_some() && setup.is_some() {
+                break;
             }
         }
+        (
+            backend_addr.expect("the listening address"),
+            setup.expect("the Setup link"),
+        )
     })
     .await
     .expect("the Setup link");
+    let _forwarder = LoopbackForwarder::start(public_listeners, backend_addr);
     let setup_url = reqwest::Url::parse(&setup).unwrap();
     let config: Value = reqwest::Client::new()
         .get(format!(
@@ -672,4 +683,61 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
     let _ = computer_socket.close(None).await;
     let _ = socket.close(None).await;
     child.kill().await.expect("the test server stops");
+}
+
+struct LoopbackForwarder {
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl LoopbackForwarder {
+    fn start(listeners: Vec<tokio::net::TcpListener>, target: SocketAddr) -> Self {
+        let tasks = listeners
+            .into_iter()
+            .map(|listener| {
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((mut client, _)) = listener.accept().await else {
+                            break;
+                        };
+                        tokio::spawn(async move {
+                            if let Ok(mut backend) = tokio::net::TcpStream::connect(target).await {
+                                let _ =
+                                    tokio::io::copy_bidirectional(&mut client, &mut backend).await;
+                            }
+                        });
+                    }
+                })
+            })
+            .collect();
+        Self { tasks }
+    }
+}
+
+impl Drop for LoopbackForwarder {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+async fn bind_loopback_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
+    for _ in 0..128 {
+        match tokio::net::TcpListener::bind("[::1]:0").await {
+            Ok(ipv6) => {
+                let port = ipv6.local_addr().expect("a local IPv6 address").port();
+                if let Ok(ipv4) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    return (port, vec![ipv6, ipv4]);
+                }
+            }
+            Err(_) => {
+                let ipv4 = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("a local IPv4 listener");
+                let port = ipv4.local_addr().expect("a local IPv4 address").port();
+                return (port, vec![ipv4]);
+            }
+        }
+    }
+    panic!("no port is free on both loopback address families")
 }

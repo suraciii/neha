@@ -190,13 +190,13 @@ async fn a_deferred_reply_names_its_code_and_is_retried_once() {
 
 #[tokio::test]
 async fn an_unreachable_relay_is_a_connection_failure_without_the_address() {
-    // Binding and releasing a loopback port leaves nothing listening there, so
-    // the connection is refused at once.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a loopback port")
-        .local_addr()
-        .expect("the loopback port")
-        .port();
+    // Keep a bound-but-unlistening socket alive so the ephemeral port stays
+    // reserved and refuses connections at once without a bind-and-drop race.
+    let reserved = tokio::net::TcpSocket::new_v4().expect("a loopback socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("a loopback port");
+    let port = reserved.local_addr().expect("the loopback port").port();
     let mailer = smtp_mailer_for(
         &format!("smtp://relay-user:relay-secret@127.0.0.1:{port}"),
         "no-reply@neha.test",
@@ -218,6 +218,7 @@ async fn an_unreachable_relay_is_a_connection_failure_without_the_address() {
             "the diagnostic names {secret}: {detail}"
         );
     }
+    drop(reserved);
 }
 
 #[tokio::test]

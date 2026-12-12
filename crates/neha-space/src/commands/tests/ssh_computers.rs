@@ -371,11 +371,13 @@ async fn creating_an_ssh_computer_checks_the_host_key_before_it_records_anything
 #[tokio::test]
 async fn creating_an_ssh_computer_refuses_a_host_that_does_not_answer() {
     let fixture = Fixture::open().await;
-    // Binding and closing a loopback port leaves an address that refuses the
-    // connection, so this reaches the transport failure without a wait.
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Keep a bound-but-unlistening socket alive so the ephemeral port stays
+    // reserved and refuses connections at once without a bind-and-drop race.
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let port = reserved.local_addr().unwrap().port();
 
     let error = refused(
         fixture
@@ -397,6 +399,7 @@ async fn creating_an_ssh_computer_refuses_a_host_that_does_not_answer() {
         fixture.list().await.is_empty(),
         "an unreachable host records no Computer"
     );
+    drop(reserved);
 }
 
 #[tokio::test]

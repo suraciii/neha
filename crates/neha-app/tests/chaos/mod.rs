@@ -50,6 +50,7 @@ struct Cluster {
     chat_id: Id,
     computer_id: Id,
     space_url: String,
+    _gateway_forwarder: LoopbackForwarder,
     _gateway: Process,
     _host: Process,
     _model: ModelServer,
@@ -298,7 +299,7 @@ impl Cluster {
         let supervisor = SupervisorServer::start().await?;
         let host_home = root.path().join("host");
         support::write_cluster_config(&host_home, &s3_endpoint)?;
-        let gateway_port = free_port();
+        let (gateway_port, gateway_listeners) = bind_loopback_listeners().await;
         let host_env = cluster_env(
             &host_home,
             &runtime_url,
@@ -342,15 +343,15 @@ impl Cluster {
         if let Ok(refresh_ms) = std::env::var("NEHA_CHAOS_GATEWAY_REFRESH_MS") {
             set_env(&mut gateway_env, "NEHA_GATEWAY_REFRESH_MS", refresh_ms);
         }
-        let gateway = Process::start_with_port(
+        let gateway = Process::start(
             Path::new(BINARY),
             "gateway",
             &gateway_env,
             process_log(root.path(), "gateway", 0),
-            gateway_port,
         )?;
-        let gateway_url = format!("http://localhost:{}", gateway.addr.port());
-        setup_operator(gateway.addr.port(), &operator_token).await?;
+        let gateway_forwarder = LoopbackForwarder::start(gateway_listeners, gateway.addr);
+        let gateway_url = format!("http://localhost:{gateway_port}");
+        setup_operator(gateway_port, &operator_token).await?;
         let space_env = cluster_env(
             &root.path().join("space-0"),
             &runtime_url,
@@ -361,7 +362,7 @@ impl Cluster {
         set_env(
             &mut space_env,
             "NEHA_PUBLIC_URL",
-            format!("http://localhost:{}", gateway.addr.port()),
+            format!("http://localhost:{gateway_port}"),
         );
         let mut spaces = Vec::new();
         for index in 0..3 {
@@ -459,7 +460,7 @@ impl Cluster {
         let worker_env = vec![
             (
                 "NEHA_WORKER_SPACE_URL".to_owned(),
-                format!("http://home.localhost:{}", gateway.addr.port()),
+                format!("http://home.localhost:{gateway_port}"),
             ),
             ("NEHA_WORKER_COMPUTER".to_owned(), computer_id.to_string()),
             ("NEHA_WORKER_TOKEN".to_owned(), worker_token),
@@ -469,7 +470,7 @@ impl Cluster {
             ),
             (
                 "NEHA_WORKER_HOST".to_owned(),
-                format!("home.localhost:{}", gateway.addr.port()),
+                format!("home.localhost:{gateway_port}"),
             ),
             ("NEHA_LOG".to_owned(), "info".to_owned()),
         ];
@@ -530,6 +531,7 @@ impl Cluster {
             chat_id,
             computer_id,
             space_url,
+            _gateway_forwarder: gateway_forwarder,
             _gateway: gateway,
             _host: host,
             _model: model,
@@ -1549,13 +1551,58 @@ fn cluster_env(
     ]
 }
 
-fn free_port() -> u16 {
+struct LoopbackForwarder {
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl LoopbackForwarder {
+    fn start(listeners: Vec<tokio::net::TcpListener>, target: SocketAddr) -> Self {
+        let tasks = listeners
+            .into_iter()
+            .map(|listener| {
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((mut client, _)) = listener.accept().await else {
+                            break;
+                        };
+                        tokio::spawn(async move {
+                            if let Ok(mut backend) = tokio::net::TcpStream::connect(target).await {
+                                let _ =
+                                    tokio::io::copy_bidirectional(&mut client, &mut backend).await;
+                            }
+                        });
+                    }
+                })
+            })
+            .collect();
+        Self { tasks }
+    }
+}
+
+impl Drop for LoopbackForwarder {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+async fn bind_loopback_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
     for _ in 0..128 {
-        let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
+        match tokio::net::TcpListener::bind("[::1]:0").await {
+            Ok(ipv6) => {
+                let port = ipv6.local_addr().expect("a local IPv6 address").port();
+                if let Ok(ipv4) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    return (port, vec![ipv6, ipv4]);
+                }
+            }
+            Err(_) => {
+                let ipv4 = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("a local IPv4 listener");
+                let port = ipv4.local_addr().expect("a local IPv4 address").port();
+                return (port, vec![ipv4]);
+            }
         }
     }
     panic!("no port is free on both loopback address families")

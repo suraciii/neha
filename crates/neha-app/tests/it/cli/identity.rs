@@ -1,8 +1,10 @@
 //! Unified Control Plane sign-in, invitations, Sessions, and Space selection.
 
 use std::io::Write as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -200,32 +202,147 @@ client_secret_env = \"NEHA_TEST_OIDC_SECRET\"
 issuer = \"http://127.0.0.1:9\"
 ";
 
-/// Starts a Hosted deployment that admits no password on one loopback port,
-/// and returns its one-time setup link on a fresh home.
-fn serve_external_only(home: &Path, port: u16) -> (SpaceProcess, Option<String>) {
+/// Keeps one loopback port bound across `neha serve --port 0` starts and
+/// restarts, forwarding TCP connections to whichever backend is active.
+struct LoopbackForwarder {
+    port: u16,
+    target: Arc<RwLock<Option<SocketAddr>>>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl LoopbackForwarder {
+    async fn bind() -> Self {
+        let (port, listeners) = bind_loopback_listeners().await;
+        let target: Arc<RwLock<Option<SocketAddr>>> = Arc::new(RwLock::new(None));
+        let tasks = listeners
+            .into_iter()
+            .map(|listener| {
+                let target = Arc::clone(&target);
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((mut client, _)) = listener.accept().await else {
+                            break;
+                        };
+                        let backend_addr = *target.read().expect("forwarder target");
+                        if let Some(backend_addr) = backend_addr {
+                            tokio::spawn(async move {
+                                if let Ok(mut backend) =
+                                    tokio::net::TcpStream::connect(backend_addr).await
+                                {
+                                    let _ =
+                                        tokio::io::copy_bidirectional(&mut client, &mut backend)
+                                            .await;
+                                }
+                            });
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self {
+            port,
+            target,
+            tasks,
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.port
+    }
+
+    fn origin(&self) -> String {
+        format!("http://localhost:{}", self.port)
+    }
+
+    fn set_target(&self, addr: Option<SocketAddr>) {
+        *self.target.write().expect("forwarder target") = addr;
+    }
+}
+
+impl Drop for LoopbackForwarder {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// Sync wrapper around [`LoopbackForwarder`] for synchronous `#[test]` cases.
+struct SyncLoopbackForwarder {
+    forwarder: LoopbackForwarder,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl SyncLoopbackForwarder {
+    fn bind() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a forwarder runtime");
+        let forwarder = runtime.block_on(LoopbackForwarder::bind());
+        Self {
+            forwarder,
+            _runtime: runtime,
+        }
+    }
+
+    fn origin(&self) -> String {
+        self.forwarder.origin()
+    }
+
+    fn set_target(&self, addr: Option<SocketAddr>) {
+        self.forwarder.set_target(addr);
+    }
+}
+
+async fn bind_loopback_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
+    for _ in 0..128 {
+        match tokio::net::TcpListener::bind("[::1]:0").await {
+            Ok(ipv6) => {
+                let port = ipv6.local_addr().expect("a local IPv6 address").port();
+                if let Ok(ipv4) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    return (port, vec![ipv6, ipv4]);
+                }
+            }
+            Err(_) => {
+                let ipv4 = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("a local IPv4 listener");
+                let port = ipv4.local_addr().expect("a local IPv4 address").port();
+                return (port, vec![ipv4]);
+            }
+        }
+    }
+    panic!("no port is free on both loopback address families")
+}
+
+/// Starts a Hosted deployment that admits no password on an ephemeral loopback
+/// port behind `forwarder`, and returns its one-time setup link on a fresh
+/// home.
+fn serve_external_only(
+    home: &Path,
+    forwarder: &SyncLoopbackForwarder,
+) -> (SpaceProcess, Option<String>) {
     std::fs::create_dir_all(home.join("host")).expect("the Host configuration directory");
     std::fs::write(home.join("host").join("config.toml"), EXTERNAL_ONLY_AUTH)
         .expect("the Host authentication configuration");
-    let public_url = format!("http://localhost:{port}");
-    let (server, _, setup) = serve_on_with_environment(
+    let public_url = forwarder.origin();
+    let (server, url, setup) = serve_with_environment(
         home,
-        port,
-        None,
         &[
             ("NEHA_DEPLOYMENT_MODE", "standalone"),
             ("NEHA_PUBLIC_URL", &public_url),
             ("NEHA_TEST_OIDC_SECRET", "test-client-secret"),
         ],
     );
+    let backend_addr = url
+        .strip_prefix("http://")
+        .expect("an http listening URL")
+        .parse::<SocketAddr>()
+        .expect("a listening socket address");
+    forwarder.set_target(Some(backend_addr));
     (server, setup)
-}
-
-/// A free loopback port, and the origin a Hosted deployment serves on it.
-fn loopback_origin() -> (u16, String) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    let port = listener.local_addr().expect("a local address").port();
-    drop(listener);
-    (port, format!("http://localhost:{port}"))
 }
 
 /// Writes a copy of one saved sign-in that reaches the deployment through
@@ -530,10 +647,9 @@ async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session(
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential = directory.path().join("credential.json");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let root = format!("http://localhost:{port}");
+    let forwarder = LoopbackForwarder::bind().await;
+    let port = forwarder.port();
+    let root = forwarder.origin();
     let mut child = Command::new(BIN)
         .args([
             "serve",
@@ -541,7 +657,7 @@ async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session(
             "--domain",
             "localhost",
             "--port",
-            &port.to_string(),
+            "0",
         ])
         .env("NEHA_HOME", &home)
         .env("NEHA_DEPLOYMENT_MODE", "standalone")
@@ -552,12 +668,21 @@ async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session(
         .spawn()
         .unwrap();
     let lines = line_reader(child.stdout.take().unwrap());
-    let _line = loop {
+    let mut backend_addr = None;
+    loop {
         let line = lines.recv_timeout(Duration::from_secs(10)).unwrap();
-        if line.starts_with("Root domain:") {
-            break line;
+        if let Some(addr) = line.strip_prefix("Neha is listening on http://") {
+            backend_addr = Some(
+                addr.trim()
+                    .parse::<SocketAddr>()
+                    .expect("a listening socket address"),
+            );
         }
-    };
+        if line.starts_with("Root domain:") {
+            break;
+        }
+    }
+    forwarder.set_target(Some(backend_addr.expect("the listening address")));
     let token = std::fs::read_to_string(home.join("host/operator-token"))
         .expect("the one-time Operator token");
     let client = reqwest::Client::new();
@@ -885,8 +1010,9 @@ fn a_passwordless_deployment_login_guides_the_device_code() {
     let directory = tempfile::tempdir().expect("directory");
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
-    let (port, root) = loopback_origin();
-    let (_server, _) = serve_external_only(&home, port);
+    let forwarder = SyncLoopbackForwarder::bind();
+    let root = forwarder.origin();
+    let (_server, _) = serve_external_only(&home, &forwarder);
 
     let refused = cli(&home, &credential, &["login", "--url", &root]);
     assert!(!refused.status.success(), "a password signed in nowhere");
@@ -935,8 +1061,8 @@ fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
     let directory = tempfile::tempdir().expect("directory");
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
-    let (port, _) = loopback_origin();
-    let (server, setup) = serve_external_only(&home, port);
+    let forwarder = SyncLoopbackForwarder::bind();
+    let (server, setup) = serve_external_only(&home, &forwarder);
     let setup = setup.expect("a fresh deployment prints its setup link");
     let joined = cli_command(&home, &credential)
         .args(["join", &setup, "--name", "Owner"])
@@ -949,6 +1075,7 @@ fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
         String::from_utf8_lossy(&joined.stderr)
     );
     drop(server);
+    forwarder.set_target(None);
     let saved: Value = serde_json::from_slice(&std::fs::read(&credential).expect("the credential"))
         .expect("the credential is JSON");
     let account = saved["account"]["id"]
@@ -963,7 +1090,7 @@ fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
         "owner-subject",
         Some("owner@example.com"),
     );
-    let _server = serve_external_only(&home, port);
+    let _server = serve_external_only(&home, &forwarder);
     let identity_text = identity.to_string();
 
     let refused = cli(

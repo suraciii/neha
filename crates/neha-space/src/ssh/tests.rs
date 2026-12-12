@@ -2176,9 +2176,11 @@ async fn an_action_hides_the_endpoint_while_the_owner_status_keeps_the_reason() 
 
     // An address that never answers: the action names no host or port, the
     // owner's status names both.
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let port = reserved.local_addr().unwrap().port();
     let mut target = fixture.target(&server, false, "").await;
     target.config.port = port;
     let computer = target.computer;
@@ -2200,6 +2202,7 @@ async fn an_action_hides_the_endpoint_while_the_owner_status_keeps_the_reason() 
         }
         status => panic!("unexpected status {status:?}"),
     }
+    drop(reserved);
 }
 
 #[tokio::test]
@@ -2235,9 +2238,11 @@ async fn an_owners_probe_and_status_keep_the_endpoint_detail() {
     }
 
     // An unreachable host keeps its address in the owner's result and status.
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let port = reserved.local_addr().unwrap().port();
     let computer = Id::new();
     let result = fixture
         .pool
@@ -2264,4 +2269,5 @@ async fn an_owners_probe_and_status_keep_the_endpoint_detail() {
         }
         status => panic!("unexpected status {status:?}"),
     }
+    drop(reserved);
 }

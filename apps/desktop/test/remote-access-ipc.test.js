@@ -126,13 +126,13 @@ test("Remote Access IPC refuses a Space-page sender", async (t) => {
     null,
   );
 
-  // The trusted launcher still gets its own view. This host is Linux, where
-  // closing the last window always quits.
+  // The trusted launcher still gets its own view. macOS keeps running when
+  // the window closes by default; Linux and Windows quit with the window.
   assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccess)(trusted)), {
     ...emptyRemoteAccess(),
     localOrigin: null,
     running: false,
-    quitOnClose: true,
+    quitOnClose: main.context.process.platform !== "darwin",
   });
 });
 
@@ -157,7 +157,7 @@ test("the trusted launcher saves, tests, and turns off Remote Access", async (t)
     ...ENABLED,
     localOrigin: null,
     running: false,
-    quitOnClose: true,
+    quitOnClose: main.context.process.platform !== "darwin",
   });
   const file = path.join(main.home, "desktop-space.json");
   const body = JSON.parse(fs.readFileSync(file, "utf8"));

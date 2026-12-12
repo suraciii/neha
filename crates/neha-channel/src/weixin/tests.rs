@@ -602,11 +602,11 @@ async fn poll_qr_refuses_a_server_supplied_url_outside_the_host_policy() {
 
 #[tokio::test]
 async fn poll_qr_treats_an_unreachable_server_as_wait() {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the probe listener binds");
-    let address = listener.local_addr().expect("the probe address");
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("the probe socket opens");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("the probe socket binds");
+    let address = reserved.local_addr().expect("the probe address");
     let client = WeixinClient::with_loopback(
         WeixinConfig {
             api_base: Some(format!("http://{address}")),
@@ -619,6 +619,7 @@ async fn poll_qr_treats_an_unreachable_server_as_wait() {
     )
     .expect("the loopback client builds");
     assert_eq!(client.poll_qr("qr").await.expect("wait"), QrStatus::Wait);
+    drop(reserved);
 }
 
 #[tokio::test]
