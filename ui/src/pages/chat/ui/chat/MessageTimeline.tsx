@@ -82,7 +82,7 @@ type MessageTimelineProps = Pick<
   | "onDecideQuestion"
   | "onAllowAll"
   | "onSend"
-  | "onEdit"
+  | "draft"
   | "onOpenRun"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
@@ -108,6 +108,7 @@ type MessageTimelineProps = Pick<
   canSwitchModel?: boolean;
   onSwitchModel?: () => void;
   onOpenPage: (page: string) => void;
+  onSuggest?: (text: string) => void;
   onReply: (message: Message) => void;
   onOpenThread?: (thread: string) => void;
   threadSummaries?: ThreadSummary[];
@@ -458,7 +459,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           : t("chat.opening")}
                   </h2>
                 </Show>
-                <Show when={!props.group && !unavailable()}>
+                <Show
+                  when={
+                    props.onSuggest &&
+                    props.bot &&
+                    !props.group &&
+                    !unavailable() &&
+                    props.draft === ""
+                  }
+                >
                   <div class="chips">
                     <For each={suggestions}>
                       {(suggestion) => {
@@ -467,7 +476,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           <button
                             class="chip chip--button"
                             type="button"
-                            onClick={() => props.onEdit(text())}
+                            onClick={() => props.onSuggest?.(text())}
                           >
                             {text()}
                           </button>

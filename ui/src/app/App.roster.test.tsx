@@ -771,7 +771,7 @@ describe("App roster", () => {
     await drain();
   });
 
-  it("keeps one selected row when Plugins, Boards, or All Tasks replaces the Chat", async () => {
+  it("keeps one selected row when a workspace view replaces the Chat", async () => {
     space.chats = [space.chat, space.otherChat];
     space.groups = [groupFixture()];
     const view = await openChat();
@@ -816,6 +816,12 @@ describe("App roster", () => {
     expect(selected()).toHaveLength(1);
     expect(element(view, ".roster__work.is-active").textContent).toContain("All Tasks");
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
+
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page"));
+    const vault = element(view, "[data-roster-vault]");
+    flush(() => fireEvent.click(vault));
+    await waitFor(() => expect(selected()).toEqual([vault]));
     await drain();
   });
 });

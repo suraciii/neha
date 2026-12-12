@@ -214,10 +214,7 @@ export default function EditCredentialDialog(props: {
           chosen={chosen()}
           disabled={props.busy}
           prefix="vault_edit"
-          onAll={(next) => {
-            setEveryBot(next);
-            if (!next) setChosen(props.bots.map((bot) => bot.id));
-          }}
+          onAll={setEveryBot}
           onChosen={(id, next) =>
             setChosen((current) =>
               next ? [...new Set([...current, id])] : current.filter((known) => known !== id),

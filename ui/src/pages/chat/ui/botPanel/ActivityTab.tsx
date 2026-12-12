@@ -167,7 +167,11 @@ export default function ActivityTab(props: ActivityTabProps) {
             <span class={`bot-status bot-status--${props.status()}`}>{runStatus()}</span>
           </Row>
           <Row label={t("bot.activity.computer")}>
-            <span>{props.computer()?.name ?? t("common.loading")}</span>
+            <span>
+              {props.computer()?.space
+                ? t("computer.space")
+                : (props.computer()?.name ?? t("common.loading"))}
+            </span>
           </Row>
           <Show when={plan().length > 0}>
             <Row label={t("bot.activity.plan")}>
@@ -225,7 +229,6 @@ export default function ActivityTab(props: ActivityTabProps) {
 
       <Show when={props.status() === "idle" && plan().length === 0}>
         <div class="side-empty bot-panel__empty">
-          <p class="side-empty__title">{t("bot.activity.empty.title")}</p>
           <p class="side-empty__text">{t("bot.activity.empty.text")}</p>
         </div>
       </Show>

@@ -202,6 +202,27 @@ describe("App Vault workspace", () => {
     expect(row(view, "Prod bastion").textContent).toContain("SSH key");
   });
 
+  it("points to a missing identifier and saves a new credential without granting any Bot", async () => {
+    threeBots();
+    const view = await openVault();
+    flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    typed(dialog(), "vault_create_label", "工作凭据");
+    flush(() => fireEvent.click(dialogButton("Add credential")));
+    await waitFor(() => expect(document.activeElement).toBe(field(dialog(), "vault_create_name")));
+    expect(field(dialog(), "vault_create_hint").getAttribute("aria-invalid")).toBe("true");
+    expect(field(dialog(), "vault-create-field-value").getAttribute("aria-invalid")).toBe("true");
+    expect(space.vaultSets).toHaveLength(0);
+
+    typed(dialog(), "vault_create_name", "work-key");
+    typed(dialog(), "vault_create_hint", "For work");
+    typed(dialog(), "vault-create-field-value", "fixture");
+    flush(() => fireEvent.click(field(dialog(), "vault_create_all_bots")));
+    expect(dialog().textContent).toContain("No Bot can use it yet.");
+    flush(() => fireEvent.click(dialogButton("Add credential")));
+    await waitFor(() => expect(space.vaultSets[0]?.bots).toEqual({ chosen: [] }));
+  });
+
   it("creates a custom credential with two fields, one secret", async () => {
     space.vaultEntries = [];
     const view = await openVault();
@@ -354,6 +375,9 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(field(dialog(), "vault_edit_bot_b1")).toBeTruthy());
     flush(() => fireEvent.click(field(dialog(), "vault_edit_bot_b1")));
     flush(() => fireEvent.click(field(dialog(), "vault_edit_bot_b3")));
+    // Returning from global access must not silently expand the selected subset.
+    flush(() => fireEvent.click(field(dialog(), "vault_edit_all_bots")));
+    flush(() => fireEvent.click(field(dialog(), "vault_edit_all_bots")));
 
     flush(() => fireEvent.click(dialogButton("Save changes")));
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));

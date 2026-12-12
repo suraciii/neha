@@ -1309,7 +1309,13 @@
       gap: 2px;
     }
     .provider-card__actions .row-action {
+      min-width: var(--h-ctl-md);
+      justify-content: center;
       padding: 0 4px;
+    }
+    .provider-card__meta {
+      flex-wrap: wrap;
+      row-gap: 2px;
     }
   }
 }

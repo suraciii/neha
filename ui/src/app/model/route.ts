@@ -471,18 +471,27 @@ export function createRoute(deps: RouteDeps) {
     setSearchOpen(false);
   }
 
+  // The result takes Search's history step so Back never reopens a blank search.
+  function leaveSearchForChat(chat: string) {
+    searchReturnFocus = null;
+    if (view() === "bots") deps.chat().closeBotPage();
+    setView("chats");
+    if (isMobile()) {
+      history.replaceState(
+        { chat, view: "chats", settings: false, search: false, section: null, bot: null },
+        "",
+      );
+    }
+  }
+
   // Opens one search result at its place. A result whose place this page cannot
   // open leaves the surface on screen rather than dropping the User nowhere.
   function openSearchResult(kind: SearchKind, result: SearchResult): boolean {
-    if (view() === "bots") closeBotPanel();
-    // A chosen result moves the User to the place it names; the surface's
-    // opener no longer owns the focus once it closes.
-    searchReturnFocus = null;
     if (kind === "bot") {
       const bot = chatState.bots.find((known) => known.id === result.id);
       if (bot === undefined) return false;
+      leaveSearchForChat(chatState.chats.find((known) => known.bot === bot.id)?.id ?? bot.chat);
       void chat().openBotChat(bot);
-
       return true;
     }
     const found = chatState.chats.find((known) => known.id === result.place);
@@ -491,32 +500,12 @@ export function createRoute(deps: RouteDeps) {
       // The Canvas is the Group's fourth view rather than a Message or Thread
       // to focus, so the stored view is what opens it when the Chat mounts.
       if (kind === "canvas") requestGroupView(group.id, "canvas");
-      if (isMobile()) {
-        history.replaceState(
-          {
-            chat: group.id,
-            view: "chats",
-            settings: false,
-            search: false,
-            section: null,
-            bot: null,
-          },
-          "",
-        );
-      }
+      leaveSearchForChat(group.id);
       void chat().selectGroup(group, null, result.message);
       return true;
     }
     if (found === undefined) return false;
-    // Choosing a result consumes the surface's history step: a phone's Back
-    // from the opened place returns to the screen before the search rather
-    // than to a search that no longer holds its words.
-    if (isMobile()) {
-      history.replaceState(
-        { chat: found.id, view: "chats", settings: false, search: false, section: null, bot: null },
-        "",
-      );
-    }
+    leaveSearchForChat(found.id);
     void chat().selectChat(found, null, result.message);
 
     return true;

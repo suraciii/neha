@@ -354,6 +354,10 @@
     border-top: 1px solid var(--line-soft);
   }
 
+  .vault-form [aria-invalid="true"] {
+    scroll-margin-block: var(--sp-8);
+  }
+
   .vault-conflict {
     display: flex;
     flex-wrap: wrap;

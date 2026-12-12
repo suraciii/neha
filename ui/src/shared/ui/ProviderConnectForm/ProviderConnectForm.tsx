@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type {
   CatalogPreview,
   CatalogVendor,
@@ -262,7 +270,6 @@ function PreviewMarks(props: { model: PreviewModel }) {
 // counts are discovered live after entering a key rather than claimed upfront.
 function VendorCard(props: {
   vendor: CatalogVendor;
-  selected: boolean;
   quick?: boolean;
   onPick: (vendor: CatalogVendor) => void;
 }) {
@@ -270,7 +277,7 @@ function VendorCard(props: {
     <button
       class={`provider-catalog__card${props.quick ? " provider-catalog__card--quick" : ""}`}
       type="button"
-      aria-pressed={props.selected ? "true" : "false"}
+      name={`vendor:${props.vendor.id}`}
       onClick={() => props.onPick(props.vendor)}
     >
       <ProviderMark name={props.vendor.name} />
@@ -328,8 +335,17 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [discoveryQuery, setDiscoveryQuery] = createSignal("");
   const [picked, setPicked] = createSignal<Set<string>>(new Set());
-  let apiKeyInput: HTMLInputElement | undefined;
-  let vendorSearchInput: HTMLInputElement | undefined;
+  let form: HTMLFormElement | undefined;
+
+  // The previous step's controls are unmounted. Restore focus only after an
+  // explicit navigation, never when a late catalog updates the form.
+  function focusStep(name: string, fallback?: string) {
+    queueMicrotask(() => {
+      const target =
+        form?.elements.namedItem(name) ?? (fallback && form?.elements.namedItem(fallback));
+      if (target instanceof HTMLElement) target.focus();
+    });
+  }
 
   const known = () => props.vendors.find((entry) => entry.id === vendor());
   const vendorDocUrl = () => safeDocUrl(known()?.doc);
@@ -470,6 +486,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   };
 
   let discoveryRequest = 0;
+  let testRequest = 0;
   let autoPreviewTimer: ReturnType<typeof setTimeout> | undefined;
   let settledPreviewKey: string | null = null;
   function clearAutoPreviewTimer() {
@@ -484,12 +501,18 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   onCleanup(() => {
     clearAutoPreviewTimer();
     discoveryRequest += 1;
+    testRequest += 1;
   });
 
   // A parent that moves the form to a new starting choice owns that one
   // transition. The draft-clearing effect below must not undo the vendor it
   // just selected.
   let applyingInitial = false;
+
+  function clearApiKey() {
+    setShowKey(false);
+    setApiKey("");
+  }
 
   // A refreshed directory can remove the chosen vendor or the last catalog
   // entry. Neither a key nor an override may cross that change into a custom
@@ -506,7 +529,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       const vendorRemoved =
         state.mode === "catalog" && previous.mode === "catalog" && previous.listed && !state.listed;
       if (applyingInitial || (!modeChanged && !vendorRemoved)) return;
-      setApiKey("");
+      clearApiKey();
       setVendor("");
       invalidateDiscovery();
       setError(null);
@@ -543,14 +566,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       if (state.initialMode !== previous.initialMode) {
         if (state.initialMode === "custom" && state.mode !== "custom") {
           setChosenMode("custom");
-          setApiKey("");
+          clearApiKey();
           invalidateDiscovery();
           setError(null);
           setErrorField(null);
           setFailed(false);
         } else if (state.initialMode === "catalog" && state.mode !== "catalog") {
           setChosenMode("catalog");
-          setApiKey("");
+          clearApiKey();
           invalidateDiscovery();
           setError(null);
           setErrorField(null);
@@ -565,7 +588,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           setChosenMode(state.initialMode ?? "catalog");
           setVendor("");
           setVendorQuery("");
-          setApiKey("");
+          clearApiKey();
           invalidateDiscovery();
           clearCatalogOverrides();
           setError(null);
@@ -577,7 +600,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             setChosenMode("catalog");
             setVendor(entry.id);
             setVendorQuery("");
-            setApiKey("");
+            clearApiKey();
             invalidateDiscovery();
             clearCatalogOverrides();
             setError(null);
@@ -614,13 +637,13 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setChosenMode(next);
     // Neither mode lends its key to the other, and an error belongs to the
     // fields that were being answered.
-    setApiKey("");
+    clearApiKey();
     invalidateDiscovery();
-    setTestResult(null);
     setError(null);
     setErrorField(null);
     setFailed(false);
     if (next === "catalog") clearCatalog();
+    if (props.onboarding) focusStep(next === "custom" ? "base_url" : "custom_endpoint");
   }
 
   function pickVendor(entry: CatalogVendor) {
@@ -628,35 +651,44 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setVendor(entry.id);
     setVendorQuery("");
     setBrowseAll(false);
-    setApiKey("");
+    clearApiKey();
     invalidateDiscovery();
-    setTestResult(null);
     clearCatalogOverrides();
     setError(null);
     setErrorField(null);
     setFailed(false);
-    queueMicrotask(() => apiKeyInput?.focus());
+    focusStep("api_key");
   }
 
   function changeVendor() {
     if (props.busy) return;
+    const previous = vendor();
     setVendor("");
     setBrowseAll(false);
-    setApiKey("");
+    clearApiKey();
     invalidateDiscovery();
-    setTestResult(null);
     clearCatalogOverrides();
     setError(null);
     setErrorField(null);
     setFailed(false);
+    if (props.onboarding) focusStep(`vendor:${previous}`, "more_providers");
+    else focusStep("vendor_search");
   }
 
-  function openBrowseAll() {
-    setBrowseAll(true);
-    queueMicrotask(() => vendorSearchInput?.focus());
+  function browseVendors(all: boolean) {
+    setBrowseAll(all);
+    setVendorQuery("");
+    focusStep(props.onboarding && !all ? "more_providers" : "vendor_search");
+  }
+
+  function invalidateTest() {
+    testRequest += 1;
+    setTesting(false);
+    setTestResult(null);
   }
 
   function invalidateDiscovery() {
+    invalidateTest();
     clearAutoPreviewTimer();
     settledPreviewKey = null;
     discoveryRequest += 1;
@@ -669,10 +701,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   }
 
   function cancel() {
-    setApiKey("");
+    clearApiKey();
     clearCatalog();
-    invalidateDiscovery();
-    setTestResult(null);
     setError(null);
     setErrorField(null);
     setFailed(false);
@@ -809,15 +839,39 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     },
   );
 
+  function requireTestAddress() {
+    const catalog = mode() === "catalog";
+    if (catalog) setCatalogAdvanced(true);
+    setFailed(false);
+    setTestResult(null);
+    setErrorField("base_url");
+    setError(t("settings.providers.test.addressRequired"));
+    focusStep(catalog ? "connect_base_url" : "base_url");
+  }
+
+  function editAddress(value: string) {
+    if (mode() === "catalog") setCatalogBaseUrl(value);
+    else {
+      touchCustom();
+      setCustomBaseUrl(value);
+    }
+    if (errorField() === "base_url" && value.trim() !== "") {
+      setErrorField(null);
+      setError(null);
+    }
+    invalidateDiscovery();
+  }
+
   // Probes the draft without saving anything. A failed probe keeps every
   // field, including the key the reader typed.
   async function testConnection() {
     if (props.busy || !props.onTestProvider) return;
-    if (customBaseUrl().trim() === "") {
-      setErrorField("base_url");
-      setError(t("settings.models.preview.required"));
-      return;
-    }
+    const catalog = mode() === "catalog";
+    const entry = catalog ? known() : undefined;
+    if (catalog && !entry) return;
+    const baseUrl = entry ? catalogBaseUrl().trim() || entry.api : customBaseUrl().trim();
+    if (!baseUrl) return requireTestAddress();
+    const request = ++testRequest;
     setError(null);
     setErrorField(null);
     setFailed(false);
@@ -825,50 +879,20 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setTesting(true);
     try {
       const result = await props.onTestProvider({
-        baseUrl: customBaseUrl().trim(),
+        baseUrl,
         apiKey: apiKey(),
-        protocol: customProtocol(),
-        model: manualNames()[0],
+        protocol: entry
+          ? ((catalogProtocol() || entry.protocol) as ProviderProtocol)
+          : customProtocol(),
+        ...(!catalog && { model: manualNames()[0] }),
       });
-      setTestResult(result);
+      if (request === testRequest) setTestResult(result);
     } catch (reason) {
-      setTestResult(null);
+      if (request !== testRequest) return;
       setError(messageFor(providerWriteError(reason)));
-      setErrorField("base_url");
+      if (!catalog) setErrorField("base_url");
     } finally {
-      setTesting(false);
-    }
-  }
-
-  // A catalog vendor has a preset address, but the key still deserves one
-  // read-only probe before the connection is saved.
-  async function testCatalogConnection() {
-    if (props.busy || !props.onTestProvider) return;
-    const entry = known();
-    if (entry === undefined) return;
-    const base = catalogBaseUrl().trim() !== "" ? catalogBaseUrl().trim() : (entry.api ?? "");
-    if (base === "") {
-      setFailed(false);
-      setError(t("settings.models.preview.required"));
-      return;
-    }
-    setError(null);
-    setErrorField(null);
-    setFailed(false);
-    setTestResult(null);
-    setTesting(true);
-    try {
-      const result = await props.onTestProvider({
-        baseUrl: base,
-        apiKey: apiKey(),
-        protocol: (catalogProtocol() || entry.protocol) as ProviderProtocol,
-      });
-      setTestResult(result);
-    } catch (reason) {
-      setTestResult(null);
-      setError(messageFor(providerWriteError(reason)));
-    } finally {
-      setTesting(false);
+      if (request === testRequest) setTesting(false);
     }
   }
 
@@ -977,7 +1001,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       setError(props.failure ?? t("settings.providers.connect.invalid"));
       return;
     }
-    setApiKey("");
+    clearApiKey();
     setProviderName("");
     if (current === "catalog") {
       setCatalogBaseUrl("");
@@ -988,6 +1012,37 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       setManualOverrides({});
     }
   }
+
+  const addressId = createUniqueId();
+  const showAddressError = () =>
+    errorField() === "base_url" && (mode() === "custom" || catalogAdvanced());
+  const addressField = (catalog: boolean) => (
+    <div class="field">
+      <label class="field__label" for={addressId}>
+        {catalog ? t("settings.providers.baseUrl") : t("setup.baseUrl")}
+      </label>
+      <input
+        id={addressId}
+        class="input mono"
+        name={catalog ? "connect_base_url" : "base_url"}
+        inputmode="url"
+        placeholder={catalog ? (known()?.api ?? "") : "http://127.0.0.1:8000/v1"}
+        required={!catalog}
+        aria-invalid={showAddressError() ? "true" : "false"}
+        aria-describedby={showAddressError() ? `${addressId}-error` : undefined}
+        value={catalog ? catalogBaseUrl() : customBaseUrl()}
+        onInput={(event) => editAddress(event.currentTarget.value)}
+      />
+      <Show when={showAddressError()}>
+        <span id={`${addressId}-error`} class="field__error" role="alert">
+          {error()}
+        </span>
+      </Show>
+      <Show when={!catalog}>
+        <span class="field__hint">{t("setup.baseUrl.hint")}</span>
+      </Show>
+    </div>
+  );
 
   const providerNameField = () => (
     <label class="field">
@@ -1007,6 +1062,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
 
   return (
     <form
+      ref={form}
       class={[
         "provider-connect",
         props.compact ? "provider-connect--compact" : "",
@@ -1047,24 +1103,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               </div>
             </Show>
             <div class="field-row">
-              <label class="field">
-                <span class="field__label">{t("setup.baseUrl")}</span>
-                <input
-                  class="input mono"
-                  name="base_url"
-                  inputmode="url"
-                  placeholder="http://127.0.0.1:8000/v1"
-                  required
-                  aria-invalid={errorField() === "base_url" ? "true" : "false"}
-                  value={customBaseUrl()}
-                  onInput={(event) => {
-                    touchCustom();
-                    setCustomBaseUrl(event.currentTarget.value);
-                    invalidateDiscovery();
-                  }}
-                />
-                <span class="field__hint">{t("setup.baseUrl.hint")}</span>
-              </label>
+              {addressField(false)}
               <label class="field">
                 <span class="field__label">{t("settings.providers.protocol")}</span>
                 <select
@@ -1156,23 +1195,22 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 <section class="provider-quick" aria-label={t("settings.providers.vendor")}>
                   <div class="provider-quick__choices">
                     <For each={popularVendors()}>
-                      {(entry) => (
-                        <VendorCard
-                          vendor={entry}
-                          selected={vendor() === entry.id}
-                          quick
-                          onPick={pickVendor}
-                        />
-                      )}
+                      {(entry) => <VendorCard vendor={entry} quick onPick={pickVendor} />}
                     </For>
                     <Show when={connectable().length > popularVendors().length}>
-                      <button class="provider-quick__action" type="button" onClick={openBrowseAll}>
+                      <button
+                        class="provider-quick__action"
+                        name="more_providers"
+                        type="button"
+                        onClick={() => browseVendors(true)}
+                      >
                         <Icon name="search" size="sm" />
                         <span>{t("setup.provider.more")}</span>
                       </button>
                     </Show>
                     <button
                       class="provider-quick__action"
+                      name="custom_endpoint"
                       type="button"
                       onClick={() => chooseMode("custom")}
                     >
@@ -1188,14 +1226,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                     <span class="provider-catalog__picked-name">
                       {t("settings.models.quick.all")}
                     </span>
-                    <button
-                      class="link-btn"
-                      type="button"
-                      onClick={() => {
-                        setBrowseAll(false);
-                        setVendorQuery("");
-                      }}
-                    >
+                    <button class="link-btn" type="button" onClick={() => browseVendors(false)}>
                       {t("setup.provider.back")}
                     </button>
                   </div>
@@ -1204,7 +1235,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   <Icon name="search" size="sm" />
                   <input
                     class="input"
-                    ref={vendorSearchInput}
                     type="search"
                     name="vendor_search"
                     aria-label={t("settings.models.quick.search")}
@@ -1227,20 +1257,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                         </Show>
                         <div class="provider-catalog__grid">
                           <For each={allVendors()}>
-                            {(entry) => (
-                              <VendorCard
-                                vendor={entry}
-                                selected={vendor() === entry.id}
-                                onPick={pickVendor}
-                              />
-                            )}
+                            {(entry) => <VendorCard vendor={entry} onPick={pickVendor} />}
                           </For>
                         </div>
                         <Show when={!props.onboarding}>
                           <button
                             class="link-btn"
                             type="button"
-                            onClick={() => setBrowseAll(false)}
+                            onClick={() => browseVendors(false)}
                           >
                             {t("settings.models.quick.browsePopular")}
                           </button>
@@ -1251,17 +1275,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                     <p class="provider-catalog__label">{t("settings.models.quick.popular")}</p>
                     <div class="provider-catalog__grid">
                       <For each={popularVendors()}>
-                        {(entry) => (
-                          <VendorCard
-                            vendor={entry}
-                            selected={vendor() === entry.id}
-                            onPick={pickVendor}
-                          />
-                        )}
+                        {(entry) => <VendorCard vendor={entry} onPick={pickVendor} />}
                       </For>
                     </div>
                     <Show when={connectable().length > popularVendors().length}>
-                      <button class="link-btn" type="button" onClick={() => setBrowseAll(true)}>
+                      <button class="link-btn" type="button" onClick={() => browseVendors(true)}>
                         {t("settings.models.quick.browseAll")}
                       </button>
                     </Show>
@@ -1271,13 +1289,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
                   <div class="provider-catalog__grid">
                     <For each={filteredVendors()}>
-                      {(entry) => (
-                        <VendorCard
-                          vendor={entry}
-                          selected={vendor() === entry.id}
-                          onPick={pickVendor}
-                        />
-                      )}
+                      {(entry) => <VendorCard vendor={entry} onPick={pickVendor} />}
                     </For>
                   </div>
                 </Show>
@@ -1323,7 +1335,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           <div class="provider-key-field">
             <input
               class="input"
-              ref={apiKeyInput}
               name="api_key"
               aria-label={t("setup.apiKey")}
               type={showKey() ? "text" : "password"}
@@ -1365,7 +1376,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               class="btn btn--quiet"
               type="button"
               disabled={props.busy || testing()}
-              onClick={() => void testCatalogConnection()}
+              onClick={() => void testConnection()}
             >
               {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
             </button>
@@ -1636,6 +1647,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 onInput={(event) => {
                   touchCustom();
                   setModel(event.currentTarget.value);
+                  invalidateTest();
                 }}
               />
               <span class="field__hint">{t("settings.models.preview.manualHint")}</span>
@@ -1739,20 +1751,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         <Show when={catalogAdvanced()}>
           {providerNameField()}
           <div class="field-row">
-            <label class="field">
-              <span class="field__label">{t("settings.providers.baseUrl")}</span>
-              <input
-                class="input mono"
-                name="connect_base_url"
-                inputmode="url"
-                placeholder={known()?.api ?? ""}
-                value={catalogBaseUrl()}
-                onInput={(event) => {
-                  setCatalogBaseUrl(event.currentTarget.value);
-                  invalidateDiscovery();
-                }}
-              />
-            </label>
+            {addressField(true)}
             <label class="field">
               <span class="field__label">{t("settings.providers.protocol")}</span>
               <select
@@ -1793,7 +1792,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </Show>
       </Show>
 
-      <Show when={error()}>
+      <Show when={error() && !showAddressError()}>
         <div class="provider-connect__error">
           <p class="field__error" role="alert">
             {error()}

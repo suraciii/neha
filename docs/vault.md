@@ -54,7 +54,7 @@ The form takes a required label and hint, the template's fields, and the Bots th
 
 Save the entry, and the workspace lists it. You do not need a Chat or a waiting request to create an entry.
 
-The Bots choice offers every Bot, the Bots you pick, or no Bot. An entry can stay paused with no Bot and be granted later.
+New entries default to **All current and future Bots**. Clear that checkbox to choose individual Bots. On a new entry the list starts empty; when editing, the list starts with the Bots that already have access. An empty list pauses access until you grant it later.
 
 ### Create a custom entry
 

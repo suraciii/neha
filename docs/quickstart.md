@@ -342,6 +342,8 @@ Every file type keeps a download control, so a downloaded File opens in the appl
 
 The browser client has one Search surface. The Search entry at the top of the roster opens it, and Cmd/Ctrl+K opens it from anywhere, including the composer.
 
+From the search field, press Down to focus the first match or Up to focus the last. Use the arrow keys to move between results and Enter to open one. On a phone, Back returns to the screen you searched from.
+
 The surface searches the newest Messages, Files, Bots, and Groups you can read, grouped by kind. Each result states where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat or Group at the Message, a File opens the Message that carries it, a Bot opens its Chat, and a Group opens its stream.
 
 Group Messages and Files are searched only for current members. Open the Group to read its complete stream; [Chat in a Group](groups.md#read-the-stream) covers its history.

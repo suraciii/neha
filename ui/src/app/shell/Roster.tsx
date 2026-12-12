@@ -588,11 +588,13 @@ export default function Roster(props: RosterProps) {
       .sort((left, right) => compareBotIds(left.id, right.id));
   }
 
-  // A Chat or Group row names the selected row only while the Chat surface is
-  // the one on screen: Plugins, Boards, All Tasks, and Automations replace the
-  // main area, so their own entry carries the one selected mark.
+  // A workspace view replaces the conversation and owns the selected mark.
   const chatSurfaceActive = () =>
-    !props.libraryOpen && !props.boardsOpen && !props.allTasksOpen && !props.automationsOpen;
+    !props.libraryOpen &&
+    !props.boardsOpen &&
+    !props.allTasksOpen &&
+    !props.automationsOpen &&
+    !props.vaultOpen;
 
   function chatBotName(chat: Chat): string {
     return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");

@@ -668,7 +668,7 @@ const core = {
   "settings.section.account": "Account",
   "setup.advanced": "Advanced",
   "setup.apiKey": "API key",
-  "setup.apiKey.get": "Get API key",
+  "setup.apiKey.get": "Provider docs",
   "setup.apiKey.hint": "Stored encrypted in this Space. It can't be read back.",
   "setup.baseUrl": "Base URL",
   "setup.baseUrl.hint": "The address this Provider serves.",

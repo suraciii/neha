@@ -84,6 +84,7 @@ export default function SearchDialog(props: SearchDialogProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [answer, setAnswer] = createSignal<SearchResults | null>(null);
   let generation = 0;
+  let composing = false;
   let timer: number | undefined;
   let input: HTMLInputElement | undefined;
   let panel: HTMLDivElement | undefined;
@@ -101,24 +102,21 @@ export default function SearchDialog(props: SearchDialogProps) {
     timer = undefined;
   }
 
-  // Asks the Space for the words the surface holds. A newer ask replaces an
-  // older one: only the newest answer reaches the surface, so a slow answer
-  // never lands over the words the User typed after it.
-  async function search(wide: boolean) {
+  // Retire the previous answer at the edit, before the next request is due.
+  function resetSearch(wide: boolean) {
     clearTimer();
     generation += 1;
-    const current = generation;
-    const words = query().trim();
     setOlder(wide);
-    if (words === "") {
-      setLoading(false);
-      setError(null);
-      setAnswer(null);
-      return;
-    }
-    setLoading(true);
+    setLoading(false);
     setError(null);
     setAnswer(null);
+  }
+
+  async function requestMatches(wide: boolean) {
+    const current = generation;
+    const words = query().trim();
+    if (composing || words === "") return;
+    setLoading(true);
     try {
       const found = await props.onSearch(words, {
         bot: bot() === "" ? null : bot(),
@@ -137,21 +135,40 @@ export default function SearchDialog(props: SearchDialogProps) {
     }
   }
 
-  function typeQuery(value: string) {
+  function search(wide: boolean) {
+    resetSearch(wide);
+    void requestMatches(wide);
+  }
+
+  function typeQuery(value: string, isComposing = false) {
     setQuery(value);
-    // New words are a new search: it starts over the newest matches.
-    setOlder(false);
-    clearTimer();
+    resetSearch(false);
+    if (composing || isComposing || value.trim() === "") return;
     timer = window.setTimeout(() => {
       timer = undefined;
-      void search(false);
+      void requestMatches(false);
     }, SEARCH_DELAY_MS);
   }
 
   function narrow() {
     // A narrowing is read after the signal it set lands: the field the User
     // moved writes its value first, and the search reads that value.
-    queueMicrotask(() => void search(false));
+    queueMicrotask(() => search(false));
+  }
+
+  function navigateResults(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (composing || event.isComposing || event.keyCode === 229) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!input || !panel) return;
+
+    // Real focus follows the current rows across groups; Enter stays native.
+    const stops = [input, ...panel.querySelectorAll<HTMLElement>(".search__row")];
+    const index = stops.indexOf(event.currentTarget);
+    if (stops.length === 1 || index === -1) return;
+    event.preventDefault();
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    stops.at((index + step) % stops.length)?.focus();
   }
 
   // Escape closes this surface through the keyboard layer. The layer closes
@@ -275,7 +292,16 @@ export default function SearchDialog(props: SearchDialogProps) {
               value={query()}
               placeholder={t("search.placeholder")}
               aria-label={t("search.title")}
-              onInput={(event) => typeQuery(event.currentTarget.value)}
+              onKeyDown={navigateResults}
+              onCompositionStart={() => {
+                composing = true;
+                resetSearch(false);
+              }}
+              onCompositionEnd={(event) => {
+                composing = false;
+                typeQuery(event.currentTarget.value);
+              }}
+              onInput={(event) => typeQuery(event.currentTarget.value, event.isComposing)}
             />
           </div>
           <button
@@ -369,7 +395,7 @@ export default function SearchDialog(props: SearchDialogProps) {
             {(said) => (
               <div class="search__state" role="alert">
                 <p class="search__state-text">{said()}</p>
-                <button class="btn btn--quiet" type="button" onClick={() => void search(older())}>
+                <button class="btn btn--quiet" type="button" onClick={() => search(older())}>
                   {t("search.retry")}
                 </button>
               </div>
@@ -400,6 +426,7 @@ export default function SearchDialog(props: SearchDialogProps) {
                             <button
                               class="search__row"
                               type="button"
+                              onKeyDown={navigateResults}
                               onClick={() => {
                                 if (props.onOpen(group.kind, result)) props.onClose();
                               }}
@@ -447,7 +474,7 @@ export default function SearchDialog(props: SearchDialogProps) {
                   <button
                     class="btn btn--quiet search__older"
                     type="button"
-                    onClick={() => void search(true)}
+                    onClick={() => search(true)}
                   >
                     {t("search.older")}
                   </button>

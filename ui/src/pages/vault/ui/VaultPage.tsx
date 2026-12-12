@@ -393,7 +393,7 @@ export default function VaultPage(props: VaultPageProps) {
             <div class="vault-state">
               <p class="vault-state__title">{t("vault.empty.title")}</p>
               <p class="vault-state__text">{t("vault.empty.text")}</p>
-              <button class="btn btn--primary" type="button" onClick={openCreate}>
+              <button class="btn btn--quiet" type="button" onClick={openCreate}>
                 <Icon name="plus" size="sm" />
                 {t("vault.add")}
               </button>

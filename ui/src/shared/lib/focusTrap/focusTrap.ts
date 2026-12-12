@@ -4,8 +4,32 @@
 // outside it comes back to the control that takes a stray focus. The listeners
 // sit on the document in the capture phase: a click on the surface's words can
 // leave the focus on the page body, and the keys must still be the surface's.
-const FOCUSABLE =
-  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex]";
+
+function canTabTo(item: HTMLElement): boolean {
+  if (item.tabIndex < 0 || item.matches(':disabled, input[type="hidden"]')) return false;
+  if (item.closest("[hidden], [inert]")) return false;
+  return item.checkVisibility?.({ visibilityProperty: true }) ?? true;
+}
+
+function namedRadio(item: HTMLElement): item is HTMLInputElement {
+  return item instanceof HTMLInputElement && item.type === "radio" && item.name !== "";
+}
+
+function tabStops(panel: HTMLElement | undefined): HTMLElement[] {
+  if (!panel) return [];
+  const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(canTabTo);
+  // A named group has one Tab stop. Without a usable selection, native Tab
+  // enters from either end and leaves from whichever radio received focus.
+  const active = document.activeElement;
+  const stops = items.filter(namedRadio).filter((radio) => radio.checked || radio === active);
+  return items.filter((item) => {
+    if (!namedRadio(item) || item === active) return true;
+    return !stops.some(
+      (radio) => radio !== item && radio.name === item.name && radio.form === item.form,
+    );
+  });
+}
 
 // Every open modal holds the keyboard in turn. Only the one that opened last
 // acts: a surface underneath must not pull focus out of the dialog above it,
@@ -17,7 +41,7 @@ const activeTraps: FocusTrap[] = [];
 function holdsKeyboard(trap: FocusTrap): boolean {
   for (let at = activeTraps.length - 1; at >= 0; at -= 1) {
     const panel = activeTraps[at]?.panel();
-    if (panel !== undefined && panel.isConnected) return panel === trap.panel();
+    if (panel?.isConnected) return panel === trap.panel();
   }
   return true;
 }
@@ -43,23 +67,18 @@ export interface FocusTrap {
 
 /** The first control a surface should focus when it opens. */
 export function firstFocusable(panel: HTMLElement | undefined): HTMLElement | undefined {
-  return panel?.querySelector<HTMLElement>(FOCUSABLE) ?? undefined;
+  return tabStops(panel)[0];
 }
 
 /** Holds the keyboard in `trap` until the answer is called. */
 export function holdFocusIn(trap: FocusTrap): () => void {
   activeTraps.push(trap);
-  const focusable = (): HTMLElement[] => {
-    const panel = trap.panel();
-    if (!panel) return [];
-
-    return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
-  };
   function holdKey(event: KeyboardEvent) {
     // Escape closes the surface through the client's keyboard layer, which
     // registers while the surface covers the client.
     if (event.key !== "Tab" || !holdsKeyboard(trap)) return;
-    const items = focusable();
+    const panel = trap.panel();
+    const items = tabStops(panel);
     const first = items[0];
     const last = items[items.length - 1];
     if (first === undefined || last === undefined) {
@@ -68,9 +87,8 @@ export function holdFocusIn(trap: FocusTrap): () => void {
       event.preventDefault();
       return;
     }
-    const panel = trap.panel();
     const active = document.activeElement;
-    if (inOwnedPopover(active, trap.panel())) return;
+    if (inOwnedPopover(active, panel)) return;
     const inside = panel !== undefined && active instanceof Node && panel.contains(active);
     if (!inside) {
       event.preventDefault();
@@ -91,7 +109,7 @@ export function holdFocusIn(trap: FocusTrap): () => void {
     if (!holdsKeyboard(trap)) return;
     if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
     if (inOwnedPopover(target, panel)) return;
-    (trap.fallback() ?? focusable()[0])?.focus();
+    (trap.fallback() ?? firstFocusable(panel))?.focus();
   }
   document.addEventListener("keydown", holdKey, true);
   document.addEventListener("focusin", holdFocus, true);

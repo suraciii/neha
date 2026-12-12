@@ -361,7 +361,7 @@ describe("connected Providers", () => {
     expect(card.textContent).toContain("Configured");
     expect(card.querySelector(".model-row__name")).toBeNull();
 
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Models for OpenAI" }));
     flush();
     expect(within(card).getByText("GPT-4o")).toBeTruthy();
     expect(within(card).getByText("o3")).toBeTruthy();
@@ -377,7 +377,7 @@ describe("connected Providers", () => {
     expect(card.textContent).toContain("2/3 Models enabled");
     // A Provider with every Model enabled keeps the short form.
     const all = view.container.querySelectorAll<HTMLElement>(".provider-card")[1];
-    expect(all?.textContent).toContain("1 Models");
+    expect(all?.querySelector(".provider-card__meta")?.textContent).toMatch(/1 Model$/);
   });
 
   it("says no Models are enabled rather than no Models exist", () => {
@@ -405,7 +405,9 @@ describe("connected Providers", () => {
     if (!holdingDefault || !free) throw new Error("no Provider cards");
     // OpenAI holds the Space default m1, so its pause item is disabled and
     // says why before the reader presses it.
-    fireEvent.click(within(holdingDefault).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(
+      within(holdingDefault).getByRole("button", { name: "Provider actions for OpenAI" }),
+    );
     flush();
     const blocked = within(document.body).getByRole("menuitem", {
       name: "Pause (holds the default Model)",
@@ -414,7 +416,7 @@ describe("connected Providers", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     flush();
 
-    fireEvent.click(within(free).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(free).getByRole("button", { name: "Provider actions for Anthropic" }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Pause" }));
     await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p2", { enabled: false }));
@@ -425,7 +427,7 @@ describe("connected Providers", () => {
     const view = renderSection({ onProviderEdit });
     const card = view.container.querySelector<HTMLElement>(".provider-card");
     if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
     flush();
@@ -447,7 +449,7 @@ describe("connected Providers", () => {
     const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
     const card = cards[1];
     if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
     flush();
@@ -470,7 +472,7 @@ describe("connected Providers", () => {
     const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
     const card = cards[1];
     if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
     flush();
@@ -526,7 +528,7 @@ describe("connected Providers", () => {
     const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
     const card = cards[2];
     if (!card) throw new Error("no custom Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Test connection" }));
     await waitFor(() =>
@@ -575,7 +577,7 @@ describe("connected Providers", () => {
     const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
     const card = cards[2];
     if (!card) throw new Error("no custom Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
     flush();
@@ -621,7 +623,7 @@ describe("connected Providers", () => {
     const view = renderSection({ onTest });
     const card = view.container.querySelector<HTMLElement>(".provider-card");
     if (!card) throw new Error("no catalog Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Test connection" }));
     await waitFor(() => expect(within(card).getByRole("status")).toBeTruthy());
@@ -647,7 +649,7 @@ describe("connected Providers", () => {
     const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
     const card = cards[2];
     if (!card) throw new Error("no custom Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
     flush();
@@ -673,7 +675,7 @@ describe("connected Providers", () => {
     const view = renderSection({ onTest });
     const card = view.container.querySelector<HTMLElement>(".provider-card");
     if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Test connection" }));
     await waitFor(() => expect(onTest).toHaveBeenCalledWith("p1"));
@@ -1080,7 +1082,7 @@ describe("quick add", () => {
       lastProviderDefault: null,
     });
     const view = renderSection(props);
-    flush(() => fireEvent.click(view.getByRole("button", { name: /OpenAI/ })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "OpenAI" })));
     const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
     if (!key) throw new Error("no API key field");
     flush(() => fireEvent.input(key, { target: { value: "sk-test" } }));
