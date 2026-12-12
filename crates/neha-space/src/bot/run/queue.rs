@@ -2927,6 +2927,35 @@ fn delivery_needed(
         return false;
     }
     let thread = state.run_thread_id(child);
+    // Which Run may read this result decides who suppresses its delivery: the
+    // claim reads what its claim spawned, and an ordinary result belongs to a
+    // Run outside that claim. Reading it the other way round would let a bound
+    // Task swallow ordinary work, or an ordinary Run starve the claim.
+    let (chain, claim_child) = match state.task_for_thread(child.chat, state.run_thread(child)) {
+        Some(task) => {
+            let chain = state.task_chain(task);
+            let claim_child = child
+                .subagent_parent
+                .is_some_and(|parent| chain.is_claim(parent))
+                || chain.is_child(child.id);
+            (Some(chain), claim_child)
+        }
+        None => (None, false),
+    };
+    // A delivery queued for the claim reads it before the queue binds it, so
+    // its recorded predecessor counts as membership too.
+    let in_claim = |run: &crate::state::RunView| -> bool {
+        chain.as_ref().is_some_and(|chain| {
+            chain.is_claim(run.id) || run.subagent_parent.is_some_and(|p| chain.is_claim(p))
+        })
+    };
+    let may_read = |run: &crate::state::RunView| -> bool {
+        match &chain {
+            Some(_) if claim_child => in_claim(run),
+            Some(_) => !in_claim(run) && run.origin != RunOrigin::BoardTask,
+            None => state.may_consume_deliveries(run),
+        }
+    };
     let working = active_runs.iter().any(|id| {
         state.runs.get(id).is_some_and(|run| {
             run.bot == bot
@@ -2935,7 +2964,7 @@ fn delivery_needed(
                 && run.subagent.is_none()
                 && run.status == RunStatus::Running
                 && state.run_thread_id(run) == thread
-                && state.may_consume_deliveries(run)
+                && may_read(run)
         })
     });
     let queued = active_runs.iter().any(|id| {
@@ -2947,6 +2976,7 @@ fn delivery_needed(
                 && run.status.is_active()
                 && run.status != RunStatus::Waiting
                 && state.run_thread_id(run) == thread
+                && may_read(run)
         })
     });
     // A User Run already queued behind the parent reads the finished child
