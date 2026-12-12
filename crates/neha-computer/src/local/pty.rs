@@ -7,17 +7,21 @@
 //! sandbox: only the slave's descriptors enter the child, never the sandbox's
 //! own `/dev/pts`.
 //!
-//! Linux and macOS both provide `openpty`, and the controlling terminal is
-//! claimed with `login_tty` in the child between fork and exec. Nothing here
+//! The master and the slave are opened with `O_CLOEXEC` in the opening call
+//! itself, so a concurrent spawn in another thread can never inherit either
+//! descriptor between an open and a later `fcntl`. The slave is opened with
+//! `O_NOCTTY`: the child claims it as its controlling terminal only after
+//! `setsid` in the pre-exec closure.
+//!
+//! Linux and macOS both provide the POSIX pseudo-terminal calls. Nothing here
 //! is a public API: one managed session is the only caller.
 
+use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use std::process::Stdio;
-
-use libc::c_int;
 
 /// The terminal size a session starts with.
 ///
@@ -26,6 +30,25 @@ use libc::c_int;
 /// tools the session exists for.
 const COLUMNS: u16 = 120;
 const ROWS: u16 = 40;
+
+/// Makes the slave this session's controlling terminal.
+///
+/// Darwin's `sys/ttycom.h` numbers it `_IO('t', 97)`; not every libc release
+/// declares the constant for Apple targets, so the value is written where the
+/// kernel ABI fixes it.
+#[cfg(target_os = "macos")]
+const TIOCSCTTY: libc::c_ulong = 0x2000_7461;
+#[cfg(not(target_os = "macos"))]
+const TIOCSCTTY: libc::c_ulong = libc::TIOCSCTTY as libc::c_ulong;
+
+/// Sizes the terminal in character cells.
+///
+/// Darwin's `sys/ttycom.h` numbers it `_IOW('t', 103, struct winsize)`; the
+/// constant is written here for the same reason as [`TIOCSCTTY`].
+#[cfg(target_os = "macos")]
+const TIOCSWINSZ: libc::c_ulong = 0x8008_7467;
+#[cfg(not(target_os = "macos"))]
+const TIOCSWINSZ: libc::c_ulong = libc::TIOCSWINSZ as libc::c_ulong;
 
 /// The master side of one session's terminal and the slave description.
 pub(super) struct Pty {
@@ -40,47 +63,76 @@ pub(super) struct Pty {
 impl Pty {
     /// Opens one terminal pair.
     ///
-    /// Both descriptors stay close-on-exec in the daemon, so only the child's
-    /// duplicated standard streams cross `exec`. The slave keeps a number above
-    /// two, because claiming the controlling terminal closes it afterwards.
+    /// Both descriptors stay close-on-exec in the daemon from the moment the
+    /// kernel creates them, so only the child's standard streams cross `exec`.
+    /// The slave keeps a number above two, because claiming the controlling
+    /// terminal closes it afterwards.
     pub(super) fn open() -> Result<Self, String> {
-        let mut master: c_int = -1;
-        let mut slave: c_int = -1;
-        let mut size = libc::winsize {
-            ws_row: ROWS,
-            ws_col: COLUMNS,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        // SAFETY: both pointers name writable locals, and the optional name and
-        // terminal settings are null, so the call touches only its own output.
-        let opened = unsafe {
-            libc::openpty(
-                &raw mut master,
-                &raw mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &raw mut size,
-            )
-        };
+        // SAFETY: `posix_openpt` returns a fresh descriptor that this function
+        // owns; it reads no pointer and touches only the process's descriptor
+        // table. `O_CLOEXEC` makes the close-on-exec flag atomic with creation.
+        let opened = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_CLOEXEC) };
         if opened < 0 {
             return Err(format!(
                 "cannot open a pseudo-terminal: {}",
                 io::Error::last_os_error()
             ));
         }
-        // SAFETY: `openpty` returned two fresh descriptors this function owns.
-        let master = unsafe { OwnedFd::from_raw_fd(master) };
-        // SAFETY: the same call owns the slave descriptor.
-        let mut slave = unsafe { OwnedFd::from_raw_fd(slave) };
-        set_close_on_exec(&master).map_err(|error| error.to_string())?;
-        set_close_on_exec(&slave).map_err(|error| error.to_string())?;
+        // SAFETY: the call above returned a descriptor this function owns.
+        let master = unsafe { OwnedFd::from_raw_fd(opened) };
+        // SAFETY: `grantpt` and `unlockpt` take the master this process owns
+        // and change only the slave's permissions and lock state. They are
+        // parent-side setup calls, not fork-time code.
+        if unsafe { libc::grantpt(master.as_raw_fd()) } != 0 {
+            return Err(format!(
+                "cannot grant the session's terminal: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: the same live master descriptor.
+        if unsafe { libc::unlockpt(master.as_raw_fd()) } != 0 {
+            return Err(format!(
+                "cannot unlock the session's terminal: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let slave_name = slave_name(&master).map_err(|error| error.to_string())?;
+        // SAFETY: `slave_name` is a live NUL-terminated path and the flags make
+        // a fresh close-on-exec, non-controlling descriptor this function owns.
+        let opened = unsafe {
+            libc::open(
+                slave_name.as_ptr(),
+                libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY,
+            )
+        };
+        if opened < 0 {
+            return Err(format!(
+                "cannot open the session's terminal: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: the `open` above returned a descriptor this function owns.
+        let mut slave = unsafe { OwnedFd::from_raw_fd(opened) };
+        let size = libc::winsize {
+            ws_row: ROWS,
+            ws_col: COLUMNS,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: the master is live and the size pointer names a local value
+        // that outlives the call; the kernel copies the struct.
+        if unsafe { libc::ioctl(master.as_raw_fd(), TIOCSWINSZ, &size) } < 0 {
+            return Err(format!(
+                "cannot size the session's terminal: {}",
+                io::Error::last_os_error()
+            ));
+        }
         // The daemon watches the master through a tokio readiness type, which
         // requires a non-blocking descriptor; the slave stays blocking for the
         // command, whose standard streams are its copies.
         set_nonblocking(&master).map_err(|error| error.to_string())?;
         #[cfg(target_os = "macos")]
-        let slave_path = tty_path(&slave);
+        let slave_path = slave_name.to_str().map(PathBuf::from);
         // A slave numbered below three would make the controlling-terminal
         // claim abandon a standard stream. The daemon keeps its own standard
         // streams, so this only guards a process started with them closed.
@@ -130,18 +182,60 @@ impl Pty {
     }
 }
 
+/// Names the slave device behind one open master.
+///
+/// `ptsname` writes through libc's static buffer, so the copy is taken under a
+/// process-wide lock; only the terminal-opening path calls this, once per
+/// session. Both platforms provide the call, which `openpty` used to hide.
+fn slave_name(master: &OwnedFd) -> io::Result<std::ffi::CString> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // SAFETY: the master is live, and the static buffer is safe to read while
+    // the lock keeps another call from replacing it.
+    let named = unsafe { libc::ptsname(master.as_raw_fd()) };
+    if named.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a non-null return from `ptsname` names a NUL-terminated device
+    // path in libc's static buffer, valid until the next call under this lock.
+    let bytes = unsafe { CStr::from_ptr(named) }.to_bytes();
+    std::ffi::CString::new(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the terminal path names no device",
+        )
+    })
+}
+
 /// Claims `descriptor` as this child's controlling terminal.
 ///
 /// Runs between `fork` and `exec`, after the child's standard streams are the
-/// slave. `login_tty` starts a new session, makes the terminal the controlling
-/// one, moves it onto descriptors zero through two, and closes it afterwards.
-/// It calls only `setsid`, `ioctl`, `dup2`, and `close`, which are safe there
-/// and allocate nothing.
+/// slave. The sequence is explicit instead of `login_tty`: `setsid` starts
+/// this child as a session leader, `TIOCSCTTY` makes the slave its controlling
+/// terminal, `dup2` puts it on descriptors zero through two, and `close`
+/// releases the extra descriptor. Each call is on POSIX's async-signal-safe
+/// list, allocates nothing, and touches only this forked child.
 pub(super) fn claim_controlling_terminal(descriptor: RawFd) -> io::Result<()> {
-    // SAFETY: the descriptor belongs to the spawning session and the calls
-    // inside `login_tty` only change this forked child.
-    if unsafe { libc::login_tty(descriptor) } < 0 {
+    // SAFETY: `setsid` changes only this forked child's session.
+    if unsafe { libc::setsid() } < 0 {
         return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor is the live slave this child inherited, and
+    // `TIOCSCTTY` reads no pointer from this process.
+    if unsafe { libc::ioctl(descriptor, TIOCSCTTY, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for target in 0..=2 {
+        // SAFETY: both descriptors belong to this child; `dup2` only replaces
+        // the target's entry in its descriptor table.
+        if unsafe { libc::dup2(descriptor, target) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    if descriptor > 2 {
+        // SAFETY: this child owns the extra slave descriptor and no further
+        // call in this closure uses it.
+        unsafe { libc::close(descriptor) };
     }
     Ok(())
 }
@@ -170,27 +264,6 @@ fn set_nonblocking(descriptor: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-/// Marks one descriptor close-on-exec.
-fn set_close_on_exec(descriptor: &OwnedFd) -> io::Result<()> {
-    // SAFETY: this changes only `descriptor`'s own flags.
-    let current = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFD) };
-    if current < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the same descriptor, and `FD_CLOEXEC` is a flag, not a pointer.
-    if unsafe {
-        libc::fcntl(
-            descriptor.as_raw_fd(),
-            libc::F_SETFD,
-            current | libc::FD_CLOEXEC,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 /// Duplicates one descriptor to a number above the standard streams.
 fn raise_descriptor(descriptor: &OwnedFd) -> io::Result<OwnedFd> {
     // SAFETY: the source descriptor is valid and the request duplicates it at
@@ -203,31 +276,10 @@ fn raise_descriptor(descriptor: &OwnedFd) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(raised) })
 }
 
-/// Names the terminal device behind one descriptor.
-///
-/// A platform that cannot name it returns `None`: the name serves the macOS
-/// fence's exact path grant, and a terminal session still works without it.
-#[cfg(target_os = "macos")]
-fn tty_path(descriptor: &OwnedFd) -> Option<PathBuf> {
-    let mut buffer = [0i8; 128];
-    // SAFETY: the buffer is writable and its length is exact; the call fills it
-    // with a NUL-terminated device path or fails.
-    let named =
-        unsafe { libc::ttyname_r(descriptor.as_raw_fd(), buffer.as_mut_ptr(), buffer.len()) };
-    if named != 0 {
-        return None;
-    }
-    let bytes: Vec<u8> = buffer
-        .iter()
-        .take_while(|byte| **byte != 0)
-        .map(|byte| *byte as u8)
-        .collect();
-    let path = String::from_utf8(bytes).ok()?;
-    (!path.is_empty()).then(|| PathBuf::from(path))
-}
-
 #[cfg(test)]
 mod tests {
+    use std::os::fd::AsRawFd as _;
+
     use super::Pty;
 
     #[test]
@@ -246,5 +298,16 @@ mod tests {
         // The slave is a terminal and the master is the other end of it.
         // SAFETY: both descriptors are live for this test's whole body.
         assert_eq!(unsafe { libc::isatty(pty.slave_fd()) }, 1);
+        // The close-on-exec flag is set on both descriptors as opened, not in
+        // a later pass: a concurrent exec must inherit neither.
+        for descriptor in [pty.master.as_raw_fd(), pty.slave_fd()] {
+            // SAFETY: the descriptor is live for this test's whole body.
+            let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+            assert!(flags >= 0, "the descriptor has readable flags");
+            assert!(
+                flags & libc::FD_CLOEXEC != 0,
+                "descriptor {descriptor} is close-on-exec from creation"
+            );
+        }
     }
 }

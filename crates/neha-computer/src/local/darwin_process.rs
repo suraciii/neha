@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem::{MaybeUninit, size_of_val};
 use std::time::Duration;
 
-type Birth = (u64, u64);
+pub(super) type Birth = (u64, u64);
 
 fn identity(pid: i32) -> Option<(i32, Birth)> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
