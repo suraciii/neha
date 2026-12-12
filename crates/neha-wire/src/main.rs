@@ -536,6 +536,33 @@ fn main() {
         }};
     }
     neha_space_api::with_command_results!(export_command_results, &config, &export_dir);
+    // The generator's writer leaves a trailing space before an exported type's
+    // body; the committed files carry none, so both sides of the check clean up
+    // the same way instead of depending on the writer's spacing.
+    trim_trailing_whitespace(&export_dir);
+}
+
+/// Rewrites every generated file without line-ending whitespace.
+fn trim_trailing_whitespace(dir: &str) {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("cannot read {dir}: {error}"));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|error| panic!("cannot read {dir}: {error}"))
+            .path();
+        let Some(contents) = std::fs::read_to_string(&path).ok() else {
+            continue;
+        };
+        let trimmed: String = contents
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        if trimmed != contents {
+            std::fs::write(&path, trimmed)
+                .unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+        }
+    }
 }
 
 /// Writes the `CommandResultMap` type into `commands.ts` and imports the

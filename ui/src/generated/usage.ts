@@ -4,35 +4,35 @@ import type { Role } from "./identity";
 /**
  * Usage aggregated by Bot.
  */
-export type BotUsageRow = { 
+export type BotUsageRow = {
 /**
  * Bot identifier, when recorded.
  */
-bot_id?: string, 
+bot_id?: string,
 /**
  * Current Bot name, or snapshotted name when deleted.
  */
-bot_name: string, 
+bot_name: string,
 /**
  * Whether the Bot no longer exists in the Space.
  */
-deleted: boolean, 
+deleted: boolean,
 /**
  * Distinct Run count.
  */
-runs: number, 
+runs: number,
 /**
  * Total Model call count.
  */
-calls: number, 
+calls: number,
 /**
  * Normalized token totals.
  */
-usage: Usage, 
+usage: Usage,
 /**
  * Total cost in micro-USD.
  */
-cost_micro_usd: number, 
+cost_micro_usd: number,
 /**
  * Calls that lacked pricing and contributed zero cost.
  */
@@ -41,39 +41,39 @@ unpriced_calls: number, };
 /**
  * One Computer's Hosted Compute usage over a query window.
  */
-export type ComputerUsageRow = { 
+export type ComputerUsageRow = {
 /**
  * Computer identifier, when it still exists.
  */
-computer_id?: string, 
+computer_id?: string,
 /**
  * Current Computer name, or the name snapshotted with the session.
  */
-computer_name: string, 
+computer_name: string,
 /**
  * Whether the Computer is its owner's Default Computer.
  */
-is_default: boolean, 
+is_default: boolean,
 /**
  * Whether the Computer no longer exists in the Space.
  */
-deleted: boolean, 
+deleted: boolean,
 /**
  * Distinct billed sessions.
  */
-sessions: number, 
+sessions: number,
 /**
  * Billed running seconds.
  */
-seconds: number, 
+seconds: number,
 /**
  * Recorded cost in micro-USD.
  */
-cost_micro_usd: number, 
+cost_micro_usd: number,
 /**
  * Owner of the Computer, when the Computer still exists.
  */
-owner_user_id?: string, 
+owner_user_id?: string,
 /**
  * Display name of the Computer's owner, when the owner still exists.
  */
@@ -82,43 +82,43 @@ owner_name?: string, };
 /**
  * Daily aggregated spend and token point for trend charts.
  */
-export type DailyUsagePoint = { 
+export type DailyUsagePoint = {
 /**
  * UTC calendar day (`YYYY-MM-DD`).
  */
-day: string, 
+day: string,
 /**
  * Total cost on this day in micro-USD.
  */
-cost_micro_usd: number, 
+cost_micro_usd: number,
 /**
  * Personal Provider cost on this day in micro-USD.
  */
-personal_cost_micro_usd: number, 
+personal_cost_micro_usd: number,
 /**
  * Space Provider cost on this day in micro-USD.
  */
-space_cost_micro_usd: number, 
+space_cost_micro_usd: number,
 /**
  * Deployment Provider cost on this day in micro-USD.
  */
-deployment_cost_micro_usd: number, 
+deployment_cost_micro_usd: number,
 /**
  * Hosted Compute cost on this day in micro-USD.
  */
-compute_cost_micro_usd: number, 
+compute_cost_micro_usd: number,
 /**
  * Billed Hosted Compute seconds on this day.
  */
-compute_seconds: number, 
+compute_seconds: number,
 /**
  * Total budgeted tokens on this day.
  */
-tokens: number, 
+tokens: number,
 /**
  * Number of recorded Model calls on this day.
  */
-calls: number, 
+calls: number,
 /**
  * Calls that lacked pricing and contributed zero cost.
  */
@@ -132,31 +132,31 @@ export type MemberQuotaMode = "default" | "unlimited" | "custom";
 /**
  * One User's current-month Space-provided quota status.
  */
-export type MemberQuotaStatus = { 
+export type MemberQuotaStatus = {
 /**
  * Active UTC billing month (`YYYY-MM`).
  */
-month_key: string, 
+month_key: string,
 /**
  * Current-month spend on Space-provided Models in micro-USD.
  */
-spent_micro_usd: number, 
+spent_micro_usd: number,
 /**
  * Effective monthly limit in micro-USD, or `None` when unlimited.
  */
-limit_micro_usd?: number, 
+limit_micro_usd?: number,
 /**
  * How this limit was resolved.
  */
-mode: MemberQuotaMode, 
+mode: MemberQuotaMode,
 /**
  * Next UTC monthly reset timestamp.
  */
-resets_at: string, 
+resets_at: string,
 /**
  * True when a finite positive limit has less than 20% remaining.
  */
-low_quota: boolean, 
+low_quota: boolean,
 /**
  * True when `limit_micro_usd` is finite and `spent_micro_usd >= limit`.
  */
@@ -165,67 +165,67 @@ exhausted: boolean, };
 /**
  * Space-provided usage and quota state for one Space Member.
  */
-export type MemberUsageRow = { 
+export type MemberUsageRow = {
 /**
  * Member identifier.
  */
-user_id: string, 
+user_id: string,
 /**
  * Member display name.
  */
-display_name: string, 
+display_name: string,
 /**
  * Member Space role.
  */
-role: Role, 
+role: Role,
 /**
  * Current-month Space-provided spend in micro-USD (used for quota enforcement).
  */
-month_spent_micro_usd: number, 
+month_spent_micro_usd: number,
 /**
  * Selected-period Space-provided spend in micro-USD.
  */
-period_spent_micro_usd: number, 
+period_spent_micro_usd: number,
 /**
  * Selected-period Space-owned Provider spend in micro-USD.
  */
-space_cost_micro_usd: number, 
+space_cost_micro_usd: number,
 /**
  * Selected-period Deployment hosted Provider spend in micro-USD.
  */
-deployment_cost_micro_usd: number, 
+deployment_cost_micro_usd: number,
 /**
  * Selected-period Hosted Compute spend charged to this Member in micro-USD.
  */
-compute_cost_micro_usd: number, 
+compute_cost_micro_usd: number,
 /**
  * Selected-period Hosted Compute billed seconds owned by this Member.
  */
-compute_seconds: number, 
+compute_seconds: number,
 /**
  * Selected-period Hosted Compute sessions owned by this Member.
  */
-compute_sessions: number, 
+compute_sessions: number,
 /**
  * Selected-period normalized token totals on Space-provided Models.
  */
-usage: Usage, 
+usage: Usage,
 /**
  * Selected-period call count on Space-provided Models.
  */
-calls: number, 
+calls: number,
 /**
  * Selected-period calls that lacked pricing and contributed zero cost.
  */
-unpriced_calls: number, 
+unpriced_calls: number,
 /**
  * Quota override mode (`default`, `unlimited`, `custom`).
  */
-mode: MemberQuotaMode, 
+mode: MemberQuotaMode,
 /**
  * Effective monthly limit in micro-USD, or `None` when unlimited.
  */
-effective_limit_micro_usd?: number, 
+effective_limit_micro_usd?: number,
 /**
  * Whether this Member has reached their effective monthly limit.
  */
@@ -237,28 +237,28 @@ exhausted: boolean, };
  * An explicit `$0` free Model has `Some(ModelPricing::free())`, distinct from
  * an unpriced Model whose pricing is `None`.
  */
-export type ModelPricing = { 
+export type ModelPricing = {
 /**
  * Uncached input rate in micro-USD per 1,000,000 tokens.
  */
-input: number, 
+input: number,
 /**
  * Output rate in micro-USD per 1,000,000 tokens.
  */
-output: number, 
+output: number,
 /**
  * Cache-read input rate in micro-USD per 1,000,000 tokens.
  */
-cache_read?: number, 
+cache_read?: number,
 /**
  * Cache-write input rate in micro-USD per 1,000,000 tokens.
  */
-cache_write?: number, 
+cache_write?: number,
 /**
  * Distinct reasoning output rate in micro-USD per 1,000,000 tokens, when
  * the Provider prices reasoning tokens separately from regular output.
  */
-reasoning?: number, 
+reasoning?: number,
 /**
  * Long-context rates applied when total input exceeds 200,000 tokens.
  */
@@ -267,35 +267,35 @@ context_over_200k?: TierPricing, };
 /**
  * Usage aggregated by Provider scope and Model.
  */
-export type ModelUsageRow = { 
+export type ModelUsageRow = {
 /**
  * Which Provider scope served these calls.
  */
-provider_scope: ProviderScope, 
+provider_scope: ProviderScope,
 /**
  * Provider display label captured with the calls.
  */
-provider_name: string, 
+provider_name: string,
 /**
  * Model identifier captured with the calls.
  */
-model_name: string, 
+model_name: string,
 /**
  * Number of recorded Model calls.
  */
-calls: number, 
+calls: number,
 /**
  * Normalized token totals.
  */
-usage: Usage, 
+usage: Usage,
 /**
  * Total cost in micro-USD.
  */
-cost_micro_usd: number, 
+cost_micro_usd: number,
 /**
  * Cache savings in micro-USD.
  */
-cache_savings_micro_usd: number, 
+cache_savings_micro_usd: number,
 /**
  * Count of calls lacking pricing.
  */
@@ -304,23 +304,23 @@ unpriced_calls: number, };
 /**
  * Usage aggregated by call kind.
  */
-export type OriginUsageRow = { 
+export type OriginUsageRow = {
 /**
  * Call kind (`chat`, `group`, `automation`, `board_task`, `subagent`, `compaction`).
  */
-kind: UsageCallKind, 
+kind: UsageCallKind,
 /**
  * Total Model call count.
  */
-calls: number, 
+calls: number,
 /**
  * Normalized token totals.
  */
-usage: Usage, 
+usage: Usage,
 /**
  * Total cost in micro-USD.
  */
-cost_micro_usd: number, 
+cost_micro_usd: number,
 /**
  * Calls that lacked pricing and contributed zero cost.
  */
@@ -339,19 +339,19 @@ export type ProviderScope = "personal" | "space" | "deployment";
 /**
  * The answer to `quota_status`.
  */
-export type QuotaStatusResult = { 
+export type QuotaStatusResult = {
 /**
  * The caller's current-month Space quota status.
  */
-member: MemberQuotaStatus, 
+member: MemberQuotaStatus,
 /**
  * The Space's Deployment hosted credit balance, when Deployment hosting is active.
  */
-deployment_credit?: SpaceCreditSummary, 
+deployment_credit?: SpaceCreditSummary,
 /**
  * Whether the Space allows Members to configure Personal Providers.
  */
-allow_personal_providers: boolean, 
+allow_personal_providers: boolean,
 /**
  * Whether the Operator paused Hosted Compute deployment-wide.
  */
@@ -360,39 +360,39 @@ hosted_compute_paused: boolean, };
 /**
  * One Space's Deployment hosted credit balance summary.
  */
-export type SpaceCreditSummary = { 
+export type SpaceCreditSummary = {
 /**
  * Total granted Deployment credit in micro-USD.
  */
-granted_micro_usd: number, 
+granted_micro_usd: number,
 /**
  * Total consumed Deployment spend in micro-USD.
  */
-spent_micro_usd: number, 
+spent_micro_usd: number,
 /**
  * Consumed Deployment spend attributable to Hosted Compute in micro-USD.
  */
-compute_spent_micro_usd: number, 
+compute_spent_micro_usd: number,
 /**
  * Consumed Deployment spend attributable to Models in micro-USD.
  */
-model_spent_micro_usd: number, 
+model_spent_micro_usd: number,
 /**
  * Remaining Deployment credit in micro-USD (`granted.saturating_sub(spent)`).
  */
-remaining_micro_usd: number, 
+remaining_micro_usd: number,
 /**
  * True when the Operator suspended this Space's hosted access.
  */
-suspended: boolean, 
+suspended: boolean,
 /**
  * True when the Operator globally paused hosted Models.
  */
-global_paused: boolean, 
+global_paused: boolean,
 /**
  * True when granted > 0 and remaining is below 20% of granted.
  */
-low_credit: boolean, 
+low_credit: boolean,
 /**
  * True when remaining is zero, suspended, or globally paused.
  */
@@ -401,7 +401,7 @@ exhausted: boolean, };
 /**
  * The parameters of `space_quota_default_set`.
  */
-export type SpaceQuotaDefaultSet = { 
+export type SpaceQuotaDefaultSet = {
 /**
  * Default monthly limit in micro-USD, or `None` to remove the default cap.
  */
@@ -410,27 +410,27 @@ monthly_limit_micro_usd?: number, };
 /**
  * The answer to `space_quota_get`.
  */
-export type SpaceQuotaGetResult = { 
+export type SpaceQuotaGetResult = {
 /**
  * Active UTC billing month (`YYYY-MM`).
  */
-month_key: string, 
+month_key: string,
 /**
  * Next UTC monthly reset timestamp.
  */
-resets_at: string, 
+resets_at: string,
 /**
  * Space default monthly Member limit in micro-USD, or `None` when unlimited.
  */
-default_monthly_limit_micro_usd?: number, 
+default_monthly_limit_micro_usd?: number,
 /**
  * Every current Space Member with their current-month spend and effective limit.
  */
-members: Array<MemberUsageRow>, 
+members: Array<MemberUsageRow>,
 /**
  * Space Models lacking pricing (warning when a quota is configured).
  */
-unpriced_space_models?: Array<UnpricedModelHint>, 
+unpriced_space_models?: Array<UnpricedModelHint>,
 /**
  * Space Deployment credit balance, when active.
  */
@@ -439,15 +439,15 @@ deployment_credit?: SpaceCreditSummary, };
 /**
  * The parameters of `space_quota_member_set`.
  */
-export type SpaceQuotaMemberSet = { 
+export type SpaceQuotaMemberSet = {
 /**
  * The Member whose override to update.
  */
-user: string, 
+user: string,
 /**
  * Target mode: `default` (clear override), `unlimited`, or `custom`.
  */
-mode: MemberQuotaMode, 
+mode: MemberQuotaMode,
 /**
  * Monthly limit in micro-USD; required when `mode == custom`, absent otherwise.
  */
@@ -456,19 +456,19 @@ monthly_limit_micro_usd?: number, };
 /**
  * Per-million-token rates in micro-USD applied above the long-context threshold.
  */
-export type TierPricing = { 
+export type TierPricing = {
 /**
  * Uncached input rate in micro-USD per 1,000,000 tokens.
  */
-input: number, 
+input: number,
 /**
  * Output rate in micro-USD per 1,000,000 tokens.
  */
-output: number, 
+output: number,
 /**
  * Cache-read input rate in micro-USD per 1,000,000 tokens.
  */
-cache_read?: number, 
+cache_read?: number,
 /**
  * Cache-write input rate in micro-USD per 1,000,000 tokens.
  */
@@ -477,19 +477,19 @@ cache_write?: number, };
 /**
  * One Space Model that lacks pricing while Member quotas are active.
  */
-export type UnpricedModelHint = { 
+export type UnpricedModelHint = {
 /**
  * Model identifier.
  */
-model_id: string, 
+model_id: string,
 /**
  * Provider identifier.
  */
-provider_id: string, 
+provider_id: string,
 /**
  * Provider display label.
  */
-provider_name: string, 
+provider_name: string,
 /**
  * Model identifier string.
  */
@@ -498,23 +498,23 @@ model_name: string, };
 /**
  * The normalized usage of one Model call.
  */
-export type Usage = { 
+export type Usage = {
 /**
  * Input tokens that were not cached.
  */
-uncached_input: number, 
+uncached_input: number,
 /**
  * Input tokens read from the provider's cache.
  */
-cache_read: number, 
+cache_read: number,
 /**
  * Input tokens written to the provider's cache.
  */
-cache_write: number, 
+cache_write: number,
 /**
  * Output tokens.
  */
-output: number, 
+output: number,
 /**
  * Output tokens that were reasoning.
  */
@@ -543,19 +543,19 @@ export type UsageQueryScope = "me" | "space";
 /**
  * The parameters of `usage_summary`.
  */
-export type UsageSummaryRequest = { 
+export type UsageSummaryRequest = {
 /**
  * Whether to aggregate the caller's own usage or Space-provided usage.
  */
-scope: UsageQueryScope, 
+scope: UsageQueryScope,
 /**
  * The time window to aggregate.
  */
-period: UsagePeriod, 
+period: UsagePeriod,
 /**
  * Which usage families to aggregate.
  */
-kind?: UsageKindFilter, 
+kind?: UsageKindFilter,
 /**
  * Optional Bot filter.
  */
@@ -564,111 +564,111 @@ bot?: string, };
 /**
  * The answer to `usage_summary`.
  */
-export type UsageSummaryResult = { 
+export type UsageSummaryResult = {
 /**
  * Query scope (`me` or `space`).
  */
-scope: UsageQueryScope, 
+scope: UsageQueryScope,
 /**
  * Selected time period.
  */
-period: UsagePeriod, 
+period: UsagePeriod,
 /**
  * Total cost in micro-USD for this query scope and period.
  */
-total_cost_micro_usd: number, 
+total_cost_micro_usd: number,
 /**
  * Model cost in micro-USD for this query scope and period.
  */
-model_cost_micro_usd: number, 
+model_cost_micro_usd: number,
 /**
  * Hosted Compute cost in micro-USD for this query scope and period.
  */
-compute_cost_micro_usd: number, 
+compute_cost_micro_usd: number,
 /**
  * Billed Hosted Compute seconds for this query scope and period.
  */
-compute_seconds: number, 
+compute_seconds: number,
 /**
  * Distinct Hosted Compute sessions for this query scope and period.
  */
-compute_sessions: number, 
+compute_sessions: number,
 /**
  * The Space's effective Hosted Compute hourly rate in micro-USD (`0` = Free).
  */
-compute_rate_micro_usd_per_hour: number, 
+compute_rate_micro_usd_per_hour: number,
 /**
  * Whether the Operator paused Hosted Compute deployment-wide.
  */
-hosted_compute_paused: boolean, 
+hosted_compute_paused: boolean,
 /**
  * Total prompt cache savings in micro-USD.
  */
-cache_savings_micro_usd: number, 
+cache_savings_micro_usd: number,
 /**
  * Normalized token totals.
  */
-usage: Usage, 
+usage: Usage,
 /**
  * Distinct Run count.
  */
-run_count: number, 
+run_count: number,
 /**
  * Total recorded Model call count.
  */
-call_count: number, 
+call_count: number,
 /**
  * Calls that lacked pricing and contributed zero cost.
  */
-unpriced_calls: number, 
+unpriced_calls: number,
 /**
  * Cost from Space-provided Models (Space + Deployment) in micro-USD.
  */
-space_provided_cost_micro_usd: number, 
+space_provided_cost_micro_usd: number,
 /**
  * Cost from Space-owned Providers in micro-USD.
  */
-space_owned_cost_micro_usd: number, 
+space_owned_cost_micro_usd: number,
 /**
  * Cost from Deployment hosted Providers in micro-USD.
  */
-deployment_cost_micro_usd: number, 
+deployment_cost_micro_usd: number,
 /**
  * Cost from Personal Providers in micro-USD (always 0 for `space` scope).
  */
-personal_cost_micro_usd: number, 
+personal_cost_micro_usd: number,
 /**
  * Daily trend points, oldest first.
  */
-daily: Array<DailyUsagePoint>, 
+daily: Array<DailyUsagePoint>,
 /**
  * Breakdown by Provider scope and Model, highest cost first.
  */
-by_model: Array<ModelUsageRow>, 
+by_model: Array<ModelUsageRow>,
 /**
  * Breakdown by Bot, highest cost first.
  */
-by_bot: Array<BotUsageRow>, 
+by_bot: Array<BotUsageRow>,
 /**
  * Breakdown by call kind.
  */
-by_origin: Array<OriginUsageRow>, 
+by_origin: Array<OriginUsageRow>,
 /**
  * Breakdown by Computer, highest cost first.
  */
-by_computer?: Array<ComputerUsageRow>, 
+by_computer?: Array<ComputerUsageRow>,
 /**
  * Breakdown by Member (populated for `space` scope).
  */
-by_member?: Array<MemberUsageRow>, 
+by_member?: Array<MemberUsageRow>,
 /**
  * Space Models lacking pricing (populated for `space` scope).
  */
-unpriced_space_models?: Array<UnpricedModelHint>, 
+unpriced_space_models?: Array<UnpricedModelHint>,
 /**
  * Caller's current-month Space quota status (populated for `me` scope).
  */
-my_quota?: MemberQuotaStatus, 
+my_quota?: MemberQuotaStatus,
 /**
  * Space Deployment credit balance, when active.
  */

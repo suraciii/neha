@@ -3,11 +3,11 @@
 /**
  * The result of one refresh.
  */
-export type CatalogRefresh = { 
+export type CatalogRefresh = {
 /**
  * The cache state after the refresh.
  */
-status: CatalogStatus, 
+status: CatalogStatus,
 /**
  * Whether the fetch replaced the catalog.
  */
@@ -16,43 +16,43 @@ changed: boolean, };
 /**
  * The cache state of one Space's catalog.
  */
-export type CatalogStatus = { 
+export type CatalogStatus = {
 /**
  * `"builtin"` when the seed is in use, otherwise the cache's source URL.
  */
-source: string, 
+source: string,
 /**
  * Whether the seed is in use instead of a cache.
  */
-builtin: boolean, 
+builtin: boolean,
 /**
  * The entity tag of the cached catalog, when the server named one.
  */
-etag: string | null, 
+etag: string | null,
 /**
  * When the cached catalog was fetched, in unix seconds.
  */
-fetched_at: number | null, 
+fetched_at: number | null,
 /**
  * When the cache was last confirmed current, in unix seconds.
  */
-checked_at: number | null, 
+checked_at: number | null,
 /**
  * How long ago the cache was last confirmed, in seconds.
  */
-age_seconds: number | null, 
+age_seconds: number | null,
 /**
  * Whether the cache is older than the configured refresh interval.
  */
-stale: boolean, 
+stale: boolean,
 /**
  * How many Providers the in-use catalog names.
  */
-provider_count: number, 
+provider_count: number,
 /**
  * How many Models the in-use catalog names.
  */
-model_count: number, 
+model_count: number,
 /**
  * The cache file the store reads and writes.
  */

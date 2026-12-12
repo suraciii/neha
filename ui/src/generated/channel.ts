@@ -3,11 +3,11 @@
 /**
  * The state of one QR login.
  */
-export type ChannelAuthPoll = { 
+export type ChannelAuthPoll = {
 /**
  * `wait`, `scanned`, `confirmed`, or `expired`.
  */
-status: string, 
+status: string,
 /**
  * The stored connection once confirmed.
  */
@@ -16,15 +16,15 @@ connection: ChannelSummary | null, };
 /**
  * One QR login the Settings page displays.
  */
-export type ChannelAuthStarted = { 
+export type ChannelAuthStarted = {
 /**
  * The login to poll.
  */
-auth_id: string, 
+auth_id: string,
 /**
  * The QR content to render.
  */
-qrcode_content: string, 
+qrcode_content: string,
 /**
  * How long the QR stays valid, in seconds.
  */
@@ -34,39 +34,39 @@ expires_in: number, };
  * One connection as the client reads it. The token and the context token
  * never leave the Space.
  */
-export type ChannelSummary = { 
+export type ChannelSummary = {
 /**
  * The channel kind: `weixin`.
  */
-kind: string, 
+kind: string,
 /**
  * Whether this Space holds a connection for the signed-in User.
  */
-connected: boolean, 
+connected: boolean,
 /**
  * `active`, `paused`, `reauth_required`, or `disabled`.
  */
-status: string, 
+status: string,
 /**
  * `smart` or `wechat_only`.
  */
-sync_mode: string, 
+sync_mode: string,
 /**
  * The Bot the connection posts to, when one is chosen.
  */
-target_bot_id: string | null, 
+target_bot_id: string | null,
 /**
  * The target Bot's current name, when it still exists.
  */
-target_bot_name: string | null, 
+target_bot_name: string | null,
 /**
  * Whether a proactive message may still reach WeChat.
  */
-proactive_window_active: boolean, 
+proactive_window_active: boolean,
 /**
  * When the User last wrote from WeChat, in Unix microseconds.
  */
-last_inbound_at: number | null, 
+last_inbound_at: number | null,
 /**
  * The last failure the Space recorded, when it has one.
  */
@@ -75,11 +75,11 @@ last_error: string | null, };
 /**
  * The channel list the Settings page reads.
  */
-export type ChannelsResponse = { 
+export type ChannelsResponse = {
 /**
  * Whether the operator allows the channel in this deployment.
  */
-enabled: boolean, 
+enabled: boolean,
 /**
  * The signed-in User's connections.
  */

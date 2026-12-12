@@ -7,39 +7,39 @@ import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMembe
 /**
  * One action's full input and result.
  */
-export type ActionDetail = { 
+export type ActionDetail = {
 /**
  * The action.
  */
-action: string, 
+action: string,
 /**
  * The tool's name.
  */
-tool: string, 
+tool: string,
 /**
  * The call's input.
  */
-arguments: unknown, 
+arguments: unknown,
 /**
  * The call's result.
  */
-output: string, 
+output: string,
 /**
  * The failure, when it failed.
  */
-error?: string, 
+error?: string,
 /**
  * The process exit code a `shell` call returned, when it returned one.
  */
-exit_code?: number, 
+exit_code?: number,
 /**
  * Whether the stored output dropped bytes.
  */
-truncated: boolean, 
+truncated: boolean,
 /**
  * How many bytes the stored output dropped.
  */
-omitted_bytes: number, 
+omitted_bytes: number,
 /**
  * The SHA-256 of the picture the call made, when it made one.
  */
@@ -48,25 +48,25 @@ image?: string, };
 /**
  * The parameters of `bot_create`.
  */
-export type BotCreate = { 
+export type BotCreate = {
 /**
  * The Bot's name.
  */
-name: string, 
+name: string,
 /**
  * Where the Bot works.
  *
  * An absent value means the owner's Space Computer.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * The Bot's thinking level; absent uses the Space's default.
  */
-thinking?: ThinkingLevel | null, 
+thinking?: ThinkingLevel | null,
 /**
  * The Bot's Model; absent uses the Space's default.
  */
-model?: string | null, 
+model?: string | null,
 /**
  * The picture the User chose, if any.
  *
@@ -74,7 +74,7 @@ model?: string | null,
  * the d20 dice engine). A picture set here is validated and kept with the
  * Bot.
  */
-picture?: BotPicture | null, 
+picture?: BotPicture | null,
 /**
  * The lasting instructions its owner gives it.
  */
@@ -87,43 +87,43 @@ instructions?: string | null, };
  * new built-in engine is a new variant here, which keeps server validation,
  * generated wire types, and the client engine registry exhaustively aligned.
  */
-export type BotPicture = { "engine": "dice", 
+export type BotPicture = { "engine": "dice",
 /**
  * The die colour.
  */
-colour: BotPictureColour, 
+colour: BotPictureColour,
 /**
  * The d20 result, 1 through 20.
  */
-value: number, } | { "engine": "grokbot", 
+value: number, } | { "engine": "grokbot",
 /**
  * One of the eight flat silhouettes.
  */
-shape: GrokbotShape, 
+shape: GrokbotShape,
 /**
  * Which way the Bot looks.
  */
-gaze: GrokbotGaze, 
+gaze: GrokbotGaze,
 /**
  * The coat colour.
  */
-colour: BotPictureColour, } | { "engine": "cat_ears", 
+colour: BotPictureColour, } | { "engine": "cat_ears",
 /**
  * Which silhouette cat (A1 through A8).
  */
-cat: CatEarsId, 
+cat: CatEarsId,
 /**
  * The coat colour.
  */
-colour: BotPictureColour, } | { "engine": "cat_coats", 
+colour: BotPictureColour, } | { "engine": "cat_coats",
 /**
  * Which illustrated cat (B1 through B8).
  */
-cat: CatCoatsId, } | { "engine": "pixel_guild", 
+cat: CatCoatsId, } | { "engine": "pixel_guild",
 /**
  * Which of the sixteen Guild companions (C1 through C16).
  */
-companion: PixelGuildCompanion, 
+companion: PixelGuildCompanion,
 /**
  * Which of the two outfits (`a` or `b`).
  */
@@ -142,11 +142,11 @@ export type BotResponseMode = "mentions" | "all";
 /**
  * The parameters of `bot_sharing`.
  */
-export type BotSharing = { 
+export type BotSharing = {
 /**
  * The Bot to share.
  */
-bot: string, 
+bot: string,
 /**
  * Who else may use it.
  */
@@ -161,34 +161,34 @@ access: BotAccess, };
  * that arrive together cannot lose one another's change. An update may also
  * rename the Bot; the Space records a rename as its own event.
  */
-export type BotUpdate = { 
+export type BotUpdate = {
 /**
  * The Bot to change.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer whose file access this update changes.
  *
  * Absent names the Bot's Home Computer. The Bot's owner may name a
  * Computer the Bot has a Computer Grant for.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * Its new name.
  *
  * The Space trims it and refuses an empty name; absent leaves the name
  * unchanged.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * The Bot's new picture; absent leaves it unchanged. Only the owner changes
  * it.
  */
-picture?: BotPicture | null, 
+picture?: BotPicture | null,
 /**
  * Whether it may write outside its Workspace fence.
  */
-full_access?: boolean | null, 
+full_access?: boolean | null,
 /**
  * The version of the owner's answer that allows full access.
  *
@@ -196,67 +196,67 @@ full_access?: boolean | null,
  * states: a client written before the answer was versioned never sends
  * it, so it cannot widen a Bot's access by asking for it.
  */
-full_access_consent?: number | null, 
+full_access_consent?: number | null,
 /**
  * The complete list of extra folders it may write.
  */
-grants?: Array<string> | null, 
+grants?: Array<string> | null,
 /**
  * The complete list of extra folders it may read but not write.
  */
-read_grants?: Array<string> | null, 
+read_grants?: Array<string> | null,
 /**
  * One folder to add to the grants the Bot has.
  */
-grant_add?: string | null, 
+grant_add?: string | null,
 /**
  * One folder to take away from the grants the Bot has.
  */
-grant_remove?: string | null, 
+grant_remove?: string | null,
 /**
  * One folder to add to the read-only grants the Bot has.
  */
-read_grant_add?: string | null, 
+read_grant_add?: string | null,
 /**
  * One folder to take away from the read-only grants the Bot has.
  */
-read_grant_remove?: string | null, 
+read_grant_remove?: string | null,
 /**
  * The Model the Bot uses; absent leaves it unchanged.
  */
-model?: string | null, 
+model?: string | null,
 /**
  * The Bot's thinking level; absent leaves it unchanged.
  */
-thinking?: ThinkingLevel | null, 
+thinking?: ThinkingLevel | null,
 /**
  * Whether it goes back to the Space's default Model.
  *
  * The Space refuses a reset together with a Model: a request either
  * chooses one or restores the default.
  */
-reset_model?: boolean, 
+reset_model?: boolean,
 /**
  * Whether it goes back to the Space's default thinking level.
  *
  * The Space refuses a reset together with a level.
  */
-reset_thinking?: boolean, 
+reset_thinking?: boolean,
 /**
  * The Group response mode; absent leaves it unchanged.
  */
-response_mode?: BotResponseMode | null, 
+response_mode?: BotResponseMode | null,
 /**
  * Whether the Bot may manage its owner's Bots and Groups.
  *
  * Only the owner changes this capability. A Bot's Space management tools
  * never carry it.
  */
-manage_bots?: boolean | null, 
+manage_bots?: boolean | null,
 /**
  * Its new instructions; absent leaves them unchanged.
  */
-instructions?: string | null, 
+instructions?: string | null,
 /**
  * Whether it goes back to having no instructions.
  */
@@ -279,43 +279,43 @@ export type CatEarsId = "listen" | "side" | "grin" | "wink" | "perch" | "hello" 
  * once per Message, so boxing it would add an indirection to every client
  * and server frame for no runtime benefit.
  */
-export type ClientFrame = { "type": "hello", 
+export type ClientFrame = { "type": "hello",
 /**
  * The protocol version the client speaks.
  */
-version: number, 
+version: number,
 /**
  * Optional capabilities the client understands.
  */
-capabilities?: Array<string>, 
+capabilities?: Array<string>,
 /**
  * The session's IANA time zone; an unknown name is ignored.
  */
-time_zone?: string | null, 
+time_zone?: string | null,
 /**
  * The client build identity, for diagnostics only.
  */
-release?: string | null, } | { "type": "command", 
+release?: string | null, } | { "type": "command",
 /**
  * The client's identifier for the command.
  */
-id: string, 
+id: string,
 /**
  * The command.
  */
-command: CommandCall, } | { "type": "subscribe", 
+command: CommandCall, } | { "type": "subscribe",
 /**
  * The client's identifier for the subscription.
  */
-id: string, 
+id: string,
 /**
  * The cursor to resume from; the beginning when absent.
  */
-cursor?: string | null, 
+cursor?: string | null,
 /**
  * Start at the current end of the record without reading history.
  */
-tail: boolean, 
+tail: boolean,
 /**
  * The page size the client asks for.
  */
@@ -324,663 +324,663 @@ limit?: number | null, };
 /**
  * A command and its parameters.
  */
-export type CommandCall = { "name": "notification_list" } | { "name": "notification_mute", "args": { 
+export type CommandCall = { "name": "notification_list" } | { "name": "notification_mute", "args": {
 /**
  * The Space, Group, or Bot to mute or unmute.
  */
-scope: NotificationScope, 
+scope: NotificationScope,
 /**
  * Whether notifications for this scope are muted.
  */
-muted: boolean, } } | { "name": "preference_list" } | { "name": "preference_set", "args": { 
+muted: boolean, } } | { "name": "preference_list" } | { "name": "preference_set", "args": {
 /**
  * The mode a send uses unless that send names one.
  */
-in_flight_mode: InFlightMode, } } | { "name": "preference_approval_mode_set", "args": { 
+in_flight_mode: InFlightMode, } } | { "name": "preference_approval_mode_set", "args": {
 /**
  * The mode the caller's Bots use unless a later change replaces it.
  */
-approval_mode: ApprovalMode, } } | { "name": "user_primary_bot_set", "args": { 
+approval_mode: ApprovalMode, } } | { "name": "user_primary_bot_set", "args": {
 /**
  * The Bot the caller owns, or none to clear the choice.
  */
-bot: string | null, } } | { "name": "presence_report", "args": { 
+bot: string | null, } } | { "name": "presence_report", "args": {
 /**
  * Whether the client is visible and focused.
  */
-active: boolean, 
+active: boolean,
 /**
  * The Conversation currently in view, when active.
  */
-conversation: string | null, } } | { "name": "standing_work_list", "args": { 
+conversation: string | null, } } | { "name": "standing_work_list", "args": {
 /**
  * The Bot whose Standing Work to list; absent lists every Automation
  * of the Bots the caller may use.
  */
-bot?: string, } } | { "name": "standing_work_update", "args": StandingWorkUpdate } | { "name": "standing_work_remove", "args": { 
+bot?: string, } } | { "name": "standing_work_update", "args": StandingWorkUpdate } | { "name": "standing_work_remove", "args": {
 /**
  * The Standing Work to remove.
  */
-work: string, } } | { "name": "standing_work_run", "args": { 
+work: string, } } | { "name": "standing_work_run", "args": {
 /**
  * The Standing Work to run.
  */
-work: string, } } | { "name": "standing_work_history", "args": { 
+work: string, } } | { "name": "standing_work_history", "args": {
 /**
  * The Standing Work whose history to read.
  */
-work: string, 
+work: string,
 /**
  * The maximum number of firings; absent means 20 and the cap is 20.
  */
-limit?: number | null, } } | { "name": "provider_add", "args": ProviderAdd } | { "name": "provider_connect", "args": ProviderConnect } | { "name": "provider_refresh", "args": { 
+limit?: number | null, } } | { "name": "provider_add", "args": ProviderAdd } | { "name": "provider_connect", "args": ProviderConnect } | { "name": "provider_refresh", "args": {
 /**
  * The Provider to refresh.
  */
-provider: string, } } | { "name": "provider_update", "args": ProviderUpdate } | { "name": "provider_edit", "args": ProviderEdit } | { "name": "provider_remove", "args": { 
+provider: string, } } | { "name": "provider_update", "args": ProviderUpdate } | { "name": "provider_edit", "args": ProviderEdit } | { "name": "provider_remove", "args": {
 /**
  * The Provider to remove.
  */
-provider: string, } } | { "name": "catalog_list" } | { "name": "catalog_show", "args": { 
+provider: string, } } | { "name": "catalog_list" } | { "name": "catalog_show", "args": {
 /**
  * The catalog vendor id, such as `deepseek`.
  */
-vendor: string, 
+vendor: string,
 /**
  * The protocol to resolve the Models for; absent uses the vendor's.
  */
-protocol?: ProviderProtocol | null, } } | { "name": "catalog_status" } | { "name": "catalog_refresh" } | { "name": "provider_list" } | { "name": "model_list" } | { "name": "model_default", "args": { 
+protocol?: ProviderProtocol | null, } } | { "name": "catalog_status" } | { "name": "catalog_refresh" } | { "name": "provider_list" } | { "name": "model_list" } | { "name": "model_default", "args": {
 /**
  * The Model the Space uses by default from now on.
  */
-model: string, } } | { "name": "model_thinking_set", "args": { 
+model: string, } } | { "name": "model_thinking_set", "args": {
 /**
  * The Model to change.
  */
-model: string, 
+model: string,
 /**
  * One entry per accepted level, or absent to reset the Model.
  *
  * A reset restores the defaults of the Model's protocol for a Model
  * that has a mapping, and leaves a Model that has none untouched.
  */
-levels?: Array<ThinkingLevelInput> | null, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_set_enabled", "args": ModelSetEnabled } | { "name": "model_reset", "args": { 
+levels?: Array<ThinkingLevelInput> | null, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_set_enabled", "args": ModelSetEnabled } | { "name": "model_reset", "args": {
 /**
  * The Model to reset.
  */
-model: string, 
+model: string,
 /**
  * The fields to clear; empty clears every field.
  */
-fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "provider_test", "args": ProviderTest } | { "name": "usage_summary", "args": UsageSummaryRequest } | { "name": "quota_status" } | { "name": "space_quota_get" } | { "name": "space_quota_default_set", "args": SpaceQuotaDefaultSet } | { "name": "space_quota_member_set", "args": SpaceQuotaMemberSet } | { "name": "computer_add", "args": { 
+fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "provider_test", "args": ProviderTest } | { "name": "usage_summary", "args": UsageSummaryRequest } | { "name": "quota_status" } | { "name": "space_quota_get" } | { "name": "space_quota_default_set", "args": SpaceQuotaDefaultSet } | { "name": "space_quota_member_set", "args": SpaceQuotaMemberSet } | { "name": "computer_add", "args": {
 /**
  * The pairing code the machine showed.
  */
-code: string, } } | { "name": "computer_list" } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_rename", "args": { 
+code: string, } } | { "name": "computer_list" } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_rename", "args": {
 /**
  * The Desktop.
  */
-computer: string, 
+computer: string,
 /**
  * Its new name.
  */
-name: string, } } | { "name": "computer_reset", "args": { 
+name: string, } } | { "name": "computer_reset", "args": {
 /**
  * The Hosted Computer to reset.
  */
-computer: string, } } | { "name": "computer_revoke", "args": { 
+computer: string, } } | { "name": "computer_revoke", "args": {
 /**
  * The Local Computer to revoke.
  */
-computer: string, } } | { "name": "computer_grant_add", "args": { 
+computer: string, } } | { "name": "computer_grant_add", "args": {
 /**
  * The Computer the Bot may use.
  */
-computer: string, 
+computer: string,
 /**
  * The Bot that may use it.
  */
-bot: string, } } | { "name": "computer_grant_remove", "args": { 
+bot: string, } } | { "name": "computer_grant_remove", "args": {
 /**
  * The Computer the Bot may no longer use.
  */
-computer: string, 
+computer: string,
 /**
  * The Bot that may no longer use it.
  */
-bot: string, } } | { "name": "computer_capabilities" } | { "name": "computer_wake", "args": { 
+bot: string, } } | { "name": "computer_capabilities" } | { "name": "computer_wake", "args": {
 /**
  * The Desktop.
  */
-computer: string, } } | { "name": "computer_stop", "args": { 
+computer: string, } } | { "name": "computer_stop", "args": {
 /**
  * The Desktop.
  */
-computer: string, } } | { "name": "computer_admin_inventory" } | { "name": "computer_admin_stop", "args": { 
+computer: string, } } | { "name": "computer_admin_inventory" } | { "name": "computer_admin_stop", "args": {
 /**
  * The Computer.
  */
-computer: string, } } | { "name": "computer_delete", "args": { 
+computer: string, } } | { "name": "computer_delete", "args": {
 /**
  * The Desktop.
  */
-computer: string, } } | { "name": "computer_ssh_probe", "args": ComputerSshProbe } | { "name": "computer_ssh_create", "args": ComputerSshCreate } | { "name": "computer_ssh_update", "args": ComputerSshUpdate } | { "name": "bot_create", "args": BotCreate } | { "name": "bot_update", "args": BotUpdate } | { "name": "bot_sharing", "args": BotSharing } | { "name": "bot_delete", "args": { 
+computer: string, } } | { "name": "computer_ssh_probe", "args": ComputerSshProbe } | { "name": "computer_ssh_create", "args": ComputerSshCreate } | { "name": "computer_ssh_update", "args": ComputerSshUpdate } | { "name": "bot_create", "args": BotCreate } | { "name": "bot_update", "args": BotUpdate } | { "name": "bot_sharing", "args": BotSharing } | { "name": "bot_delete", "args": {
 /**
  * The Bot to delete.
  */
-bot: string, } } | { "name": "bot_move", "args": { 
+bot: string, } } | { "name": "bot_move", "args": {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer it should work on.
  */
-computer: string, } } | { "name": "bot_list" } | { "name": "bot_show", "args": { 
+computer: string, } } | { "name": "bot_list" } | { "name": "bot_show", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_list" } | { "name": "group_show", "args": { 
+bot: string, } } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_list" } | { "name": "group_show", "args": {
 /**
  * The Group.
  */
-group: string, } } | { "name": "group_grant_set", "args": { 
+group: string, } } | { "name": "group_grant_set", "args": {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The User, Bot, or everyone the role applies to.
  */
-principal: GroupPrincipal, 
+principal: GroupPrincipal,
 /**
  * The role it holds.
  */
-role: GroupRole, } } | { "name": "group_grant_revoke", "args": { 
+role: GroupRole, } } | { "name": "group_grant_revoke", "args": {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The User, Bot, or everyone whose role is revoked.
  */
-principal: GroupPrincipal, } } | { "name": "group_bot_subscribe", "args": { 
+principal: GroupPrincipal, } } | { "name": "group_bot_subscribe", "args": {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The Bot whose subscription changes.
  */
-bot: string, 
+bot: string,
 /**
  * How it answers new Messages.
  */
-subscription: GroupBotSubscription, } } | { "name": "group_threads_list", "args": { 
+subscription: GroupBotSubscription, } } | { "name": "group_threads_list", "args": {
 /**
  * The Group or standalone Board.
  */
-group: string, } } | { "name": "group_member_add", "args": { 
+group: string, } } | { "name": "group_member_add", "args": {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The member to add.
  */
-member: GroupMemberRef, } } | { "name": "group_member_remove", "args": { 
+member: GroupMemberRef, } } | { "name": "group_member_remove", "args": {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The member to remove.
  */
-member: GroupMemberRef, } } | { "name": "group_leave", "args": { 
+member: GroupMemberRef, } } | { "name": "group_leave", "args": {
 /**
  * The Group.
  */
-group: string, } } | { "name": "group_delete", "args": { 
+group: string, } } | { "name": "group_delete", "args": {
 /**
  * The Group.
  */
-group: string, } } | { "name": "task_create", "args": { 
+group: string, } } | { "name": "task_create", "args": {
 /**
  * The Group or standalone Board.
  */
-group: string, 
+group: string,
 /**
  * The Task's first Message.
  */
-text: string, 
+text: string,
 /**
  * A named Bot, when the Task names one.
  */
-assignee?: string | null, 
+assignee?: string | null,
 /**
  * The labels a Board matches.
  */
-tags: Array<string>, 
+tags: Array<string>,
 /**
  * Tasks that must complete first.
  */
-needs: Array<string>, } } | { "name": "task_promote", "args": { 
+needs: Array<string>, } } | { "name": "task_promote", "args": {
 /**
  * The root Message.
  */
-message: string, 
+message: string,
 /**
  * A named Bot, when the Task names one.
  */
-assignee?: string | null, 
+assignee?: string | null,
 /**
  * The labels a Board matches.
  */
-tags: Array<string>, 
+tags: Array<string>,
 /**
  * Tasks that must complete first.
  */
-needs: Array<string>, 
+needs: Array<string>,
 /**
  * The destination Board. Omit to keep the Task in the original Group.
  */
-board?: string | null, } } | { "name": "task_update", "args": { 
+board?: string | null, } } | { "name": "task_update", "args": {
 /**
  * The Task.
  */
-task: string, 
+task: string,
 /**
  * Whether to remove the current assignee.
  */
-clear_assignee?: boolean | null, 
+clear_assignee?: boolean | null,
 /**
  * A named Bot, when the change names one.
  */
-assignee?: string | null, 
+assignee?: string | null,
 /**
  * The new labels, when the change replaces them.
  */
-tags?: Array<string> | null, 
+tags?: Array<string> | null,
 /**
  * The new dependencies, when the change replaces them.
  */
-needs?: Array<string> | null, } } | { "name": "task_list", "args": { 
+needs?: Array<string> | null, } } | { "name": "task_list", "args": {
 /**
  * A threaded container, when listing its own Tasks.
  */
-group?: string | null, 
+group?: string | null,
 /**
  * The Board, when a Board owns the list.
  */
-board?: string | null, } } | { "name": "task_show", "args": { 
+board?: string | null, } } | { "name": "task_show", "args": {
 /**
  * The Task.
  */
-task: string, } } | { "name": "task_cancel", "args": { 
+task: string, } } | { "name": "task_cancel", "args": {
 /**
  * The Task.
  */
-task: string, } } | { "name": "task_reopen", "args": { 
+task: string, } } | { "name": "task_reopen", "args": {
 /**
  * The Task.
  */
-task: string, } } | { "name": "board_create", "args": { 
+task: string, } } | { "name": "board_create", "args": {
 /**
  * Its name.
  */
-name: string, 
+name: string,
 /**
  * Users who may post.
  */
-users: Array<string>, 
+users: Array<string>,
 /**
  * Bots granted access to the Board.
  */
-bots: Array<string>, 
+bots: Array<string>,
 /**
  * The Bots that may claim its Tasks.
  */
-claimants: Array<string>, 
+claimants: Array<string>,
 /**
  * The labels its Tasks match.
  */
-tags: Array<string>, 
+tags: Array<string>,
 /**
  * Whether every User in the Space may read the Board.
  */
-public: boolean, } } | { "name": "board_grant_set", "args": { 
+public: boolean, } } | { "name": "board_grant_set", "args": {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * The recipient.
  */
-principal: GroupPrincipal, 
+principal: GroupPrincipal,
 /**
  * The granted role.
  */
-role: GroupRole, } } | { "name": "board_grant_revoke", "args": { 
+role: GroupRole, } } | { "name": "board_grant_revoke", "args": {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * The recipient.
  */
-principal: GroupPrincipal, } } | { "name": "board_archive", "args": { 
+principal: GroupPrincipal, } } | { "name": "board_archive", "args": {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * True to archive, false to restore.
  */
-archived: boolean, } } | { "name": "board_canvas_read", "args": { 
+archived: boolean, } } | { "name": "board_canvas_read", "args": {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * The document name. Omit for metadata only.
  */
-doc?: string | null, } } | { "name": "board_canvas_save", "args": { 
+doc?: string | null, } } | { "name": "board_canvas_save", "args": {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * The document name.
  */
-doc: string, 
+doc: string,
 /**
  * The revision the caller read, or zero for a new document.
  */
-expected_revision: number, 
+expected_revision: number,
 /**
  * The new Markdown.
  */
-content: string, } } | { "name": "board_outputs", "args": { 
+content: string, } } | { "name": "board_outputs", "args": {
 /**
  * The Board.
  */
-board: string, } } | { "name": "board_update", "args": { 
+board: string, } } | { "name": "board_update", "args": {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * Its new name.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * Its new claimants.
  */
-claimants?: Array<string> | null, 
+claimants?: Array<string> | null,
 /**
  * Its new labels.
  */
-tags?: Array<string> | null, } } | { "name": "board_delete", "args": { 
+tags?: Array<string> | null, } } | { "name": "board_delete", "args": {
 /**
  * The Board.
  */
-board: string, } } | { "name": "board_list", "args": { 
+board: string, } } | { "name": "board_list", "args": {
 /**
  * Select archived Boards instead of active Boards.
  */
-archived: boolean, } } | { "name": "board_show", "args": { 
+archived: boolean, } } | { "name": "board_show", "args": {
 /**
  * The Board.
  */
-board: string, } } | { "name": "group_canvas_save", "args": { 
+board: string, } } | { "name": "group_canvas_save", "args": {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The revision the caller read; `0` writes the first Canvas.
  */
-expected_revision: number, 
+expected_revision: number,
 /**
  * The whole Canvas, as Markdown; an empty string clears it.
  */
-content: string, } } | { "name": "chat_open", "args": { 
+content: string, } } | { "name": "chat_open", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "file_list", "args": { 
+bot: string, } } | { "name": "file_list", "args": {
 /**
  * The Chat.
  */
-chat: string, } } | { "name": "page_show", "args": { 
+chat: string, } } | { "name": "page_show", "args": {
 /**
  * The Page.
  */
-page: string, } } | { "name": "page_library", "args": { 
+page: string, } } | { "name": "page_library", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "page_sharing", "args": { 
+bot: string, } } | { "name": "page_sharing", "args": {
 /**
  * The Page.
  */
-page: string, 
+page: string,
 /**
  * Who may read it besides the owner.
  */
-access: PageAccess, } } | { "name": "page_rename", "args": { 
+access: PageAccess, } } | { "name": "page_rename", "args": {
 /**
  * The Page.
  */
-page: string, 
+page: string,
 /**
  * Its new title.
  */
-title: string, } } | { "name": "page_delete", "args": { 
+title: string, } } | { "name": "page_delete", "args": {
 /**
  * The Page.
  */
-page: string, } } | { "name": "chat_read", "args": { 
+page: string, } } | { "name": "chat_read", "args": {
 /**
  * The Chat.
  */
-chat: string, 
+chat: string,
 /**
  * Starts after this cursor.
  */
-from?: string | null, } } | { "name": "conversation_read", "args": { 
+from?: string | null, } } | { "name": "conversation_read", "args": {
 /**
  * The Conversation.
  */
-conversation: string, 
+conversation: string,
 /**
  * Starts after this cursor.
  */
-from?: string | null, 
+from?: string | null,
 /**
  * Only this Thread's root and replies, when named.
  */
-thread?: string, } } | { "name": "search", "args": Search } | { "name": "message_send", "args": MessageSend } | { "name": "run_show", "args": { 
+thread?: string, } } | { "name": "search", "args": Search } | { "name": "message_send", "args": MessageSend } | { "name": "run_show", "args": {
 /**
  * The run.
  */
-run: string, } } | { "name": "run_stop", "args": { 
+run: string, } } | { "name": "run_stop", "args": {
 /**
  * The run.
  */
-run: string, } } | { "name": "run_list", "args": RunList } | { "name": "run_trace", "args": RunTrace } | { "name": "run_item_detail", "args": RunItemDetail } | { "name": "subagent_list", "args": { 
+run: string, } } | { "name": "run_list", "args": RunList } | { "name": "run_trace", "args": RunTrace } | { "name": "run_item_detail", "args": RunItemDetail } | { "name": "subagent_list", "args": {
 /**
  * The Chat or Group.
  */
-chat: string, } } | { "name": "subagent_show", "args": { 
+chat: string, } } | { "name": "subagent_show", "args": {
 /**
  * The Subagent.
  */
-subagent: string, } } | { "name": "subagent_stop", "args": { 
+subagent: string, } } | { "name": "subagent_stop", "args": {
 /**
  * The Subagent.
  */
-subagent: string, } } | { "name": "attention_list" } | { "name": "approval_list", "args": { 
+subagent: string, } } | { "name": "attention_list" } | { "name": "approval_list", "args": {
 /**
  * Only this Chat's approvals, when named.
  */
-chat?: string | null, } } | { "name": "approval_decide", "args": { 
+chat?: string | null, } } | { "name": "approval_decide", "args": {
 /**
  * The approval.
  */
-approval: string, 
+approval: string,
 /**
  * Whether the action may run.
  */
-allow: boolean, 
+allow: boolean,
 /**
  * Whether the answer also makes a lasting rule.
  */
-lasting: boolean, } } | { "name": "question_decide", "args": { 
+lasting: boolean, } } | { "name": "question_decide", "args": {
 /**
  * The Question.
  */
-question: string, 
+question: string,
 /**
  * The acting User's answer.
  */
-decision: QuestionDecision, } } | { "name": "question_list", "args": { 
+decision: QuestionDecision, } } | { "name": "question_list", "args": {
 /**
  * The Chat or Group.
  */
-conversation: string, } } | { "name": "takeover_decide", "args": { 
+conversation: string, } } | { "name": "takeover_decide", "args": {
 /**
  * The run that asked.
  */
-run: string, 
+run: string,
 /**
  * The request the answer is for.
  *
  * A run may ask more than once, so an answer names the request it
  * answers: a delayed answer to an earlier request changes nothing.
  */
-request: string, 
+request: string,
 /**
  * Whether the User takes control of the Bot's screen. A false answer
  * continues the run without them; after an acceptance it withdraws
  * the request and continues the run the same way.
  */
-take_control: boolean, } } | { "name": "control_release", "args": { 
+take_control: boolean, } } | { "name": "control_release", "args": {
 /**
  * The Bot whose screen the caller controls.
  */
-bot: string, } } | { "name": "rule_list", "args": { 
+bot: string, } } | { "name": "rule_list", "args": {
 /**
  * Only this Bot's rules, when named.
  */
-bot?: string | null, } } | { "name": "rule_add", "args": { 
+bot?: string | null, } } | { "name": "rule_add", "args": {
 /**
  * The Bot it constrains.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer whose actions the rule covers.
  *
  * Absent covers the Bot's Home Computer only. A Computer tool rule
  * never crosses to another Computer.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * Whether matching actions ask or run without asking.
  */
-effect: RuleEffect, 
+effect: RuleEffect,
 /**
  * The tool name.
  */
-tool: string, 
+tool: string,
 /**
  * The shell command prefix a matching shell action starts with.
  */
-command_prefix?: string | null, 
+command_prefix?: string | null,
 /**
  * The path prefix a matching file action's path starts with.
  */
-path_prefix?: string | null, 
+path_prefix?: string | null,
 /**
  * The skill whose script a `run_skill_script` rule matches, by name.
  */
-skill?: string | null, 
+skill?: string | null,
 /**
  * The script a `run_skill_script` rule matches, within that skill.
  */
-script?: string | null, 
+script?: string | null,
 /**
  * The MCP server whose tool the rule matches, by name.
  */
-server?: string | null, } } | { "name": "rule_remove", "args": { 
+server?: string | null, } } | { "name": "rule_remove", "args": {
 /**
  * The rule.
  */
-rule: string, } } | { "name": "skill_add", "args": SkillAdd } | { "name": "skill_list", "args": { 
+rule: string, } } | { "name": "skill_add", "args": SkillAdd } | { "name": "skill_list", "args": {
 /**
  * Only this Bot's enabled skills, when named.
  */
-bot?: string | null, } } | { "name": "skill_detail", "args": { 
+bot?: string | null, } } | { "name": "skill_detail", "args": {
 /**
  * The skill to read.
  */
-skill: string, 
+skill: string,
 /**
  * One exact script name to read instead of the skill summary.
  */
-script?: string | null, } } | { "name": "skill_update", "args": SkillUpdate } | { "name": "skill_remove", "args": { 
+script?: string | null, } } | { "name": "skill_update", "args": SkillUpdate } | { "name": "skill_remove", "args": {
 /**
  * The skill.
  */
-skill: string, } } | { "name": "bot_skill_enable", "args": { 
+skill: string, } } | { "name": "bot_skill_enable", "args": {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The skill.
  */
-skill: string, } } | { "name": "bot_skill_disable", "args": { 
+skill: string, } } | { "name": "bot_skill_disable", "args": {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The skill.
  */
-skill: string, } } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": { 
+skill: string, } } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
 /**
  * The server whose tools to read.
  */
-server: string, } } | { "name": "mcp_app_call", "args": McpAppCall } | { "name": "mcp_app_resource", "args": McpAppResource } | { "name": "mcp_remove", "args": { 
+server: string, } } | { "name": "mcp_app_call", "args": McpAppCall } | { "name": "mcp_app_resource", "args": McpAppResource } | { "name": "mcp_remove", "args": {
 /**
  * The server.
  */
-server: string, } } | { "name": "mcp_connect", "args": { 
+server: string, } } | { "name": "mcp_connect", "args": {
 /**
  * The server.
  */
-server: string, 
+server: string,
 /**
  * The credential to attach for the caller.
  */
-credential: string | null, } } | { "name": "mcp_sign_in_start", "args": McpSignInStart } | { "name": "mcp_sign_in_status", "args": { 
+credential: string | null, } } | { "name": "mcp_sign_in_start", "args": McpSignInStart } | { "name": "mcp_sign_in_status", "args": {
 /**
  * The sign-in the start answered with.
  */
-sign_in: string, } } | { "name": "mcp_sign_in_finish", "args": { 
+sign_in: string, } } | { "name": "mcp_sign_in_finish", "args": {
 /**
  * The sign-in the start answered with.
  */
-sign_in: string, 
+sign_in: string,
 /**
  * The authorization code the loopback receiver received.
  */
-code: string, 
+code: string,
 /**
  * The state token the authorization server returned unchanged.
  */
-state: string, 
+state: string,
 /**
  * The path the loopback receiver received the callback at.
  *
@@ -990,216 +990,216 @@ state: string,
  * the registered redirect and refuses a mismatch before exchanging
  * the code. The receiver strips the query it got with the callback.
  */
-path?: string | null, 
+path?: string | null,
 /**
  * The issuer the authorization server named, when it named one.
  */
-iss?: string | null, } } | { "name": "mcp_oauth_client_set", "args": { 
+iss?: string | null, } } | { "name": "mcp_oauth_client_set", "args": {
 /**
  * The HTTP server the client belongs to.
  */
-server: string, 
+server: string,
 /**
  * The client identifier the authorization server issued.
  */
-client_id: string, 
+client_id: string,
 /**
  * The client secret, when the client is confidential.
  *
  * An empty value removes a stored secret, leaving a public client that
  * authenticates with its identifier alone.
  */
-client_secret?: string | null, 
+client_secret?: string | null,
 /**
  * The scope the client asks for; absent asks for what discovery names.
  */
-scopes?: string | null, } } | { "name": "mcp_oauth_client_clear", "args": { 
+scopes?: string | null, } } | { "name": "mcp_oauth_client_clear", "args": {
 /**
  * The server.
  */
-server: string, } } | { "name": "mcp_oauth_info", "args": { 
+server: string, } } | { "name": "mcp_oauth_info", "args": {
 /**
  * The server.
  */
-server: string, } } | { "name": "bot_mcp_enable", "args": { 
+server: string, } } | { "name": "bot_mcp_enable", "args": {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The server.
  */
-server: string, } } | { "name": "bot_mcp_disable", "args": { 
+server: string, } } | { "name": "bot_mcp_disable", "args": {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The server.
  */
-server: string, } } | { "name": "plugin_install", "args": { 
+server: string, } } | { "name": "plugin_install", "args": {
 /**
  * The source: a repository URL pinned to a commit, or a directory.
  */
-source: string, } } | { "name": "plugin_install_pinned", "args": { 
+source: string, } } | { "name": "plugin_install_pinned", "args": {
 /**
  * The source: a repository URL pinned to a commit, or a directory.
  */
-source: string, 
+source: string,
 /**
  * The digest of the package the caller read.
  */
-digest: string, } } | { "name": "plugin_detail", "args": { 
+digest: string, } } | { "name": "plugin_detail", "args": {
 /**
  * The package.
  */
-plugin: string, } } | { "name": "plugin_preview", "args": { 
+plugin: string, } } | { "name": "plugin_preview", "args": {
 /**
  * The source: a repository URL pinned to a commit, or a directory.
  */
-source: string, } } | { "name": "plugin_browse", "args": { 
+source: string, } } | { "name": "plugin_browse", "args": {
 /**
  * Ignore a cached index and read each configured index again.
  */
-refresh: boolean, } } | { "name": "plugin_preview_index", "args": { 
+refresh: boolean, } } | { "name": "plugin_preview_index", "args": {
 /**
  * The configured index base URL.
  */
-index: string, 
+index: string,
 /**
  * The package name in the index.
  */
-name: string, } } | { "name": "plugin_install_index", "args": { 
+name: string, } } | { "name": "plugin_install_index", "args": {
 /**
  * The configured index base URL.
  */
-index: string, 
+index: string,
 /**
  * The package name in the index.
  */
-name: string, 
+name: string,
 /**
  * The package content digest the preview stated.
  */
-expected_digest: string, 
+expected_digest: string,
 /**
  * The package source the preview stated.
  */
-expected_source: string, 
+expected_source: string,
 /**
  * The installed package digest the update started from, when replacing.
  */
-expected_installed_digest?: string | null, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": { 
+expected_installed_digest?: string | null, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": {
 /**
  * The package.
  */
-plugin: string, } } | { "name": "plugin_enable", "args": { 
+plugin: string, } } | { "name": "plugin_enable", "args": {
 /**
  * The package.
  */
-plugin: string, } } | { "name": "plugin_disable", "args": { 
+plugin: string, } } | { "name": "plugin_disable", "args": {
 /**
  * The package.
  */
-plugin: string, } } | { "name": "memory_list", "args": { 
+plugin: string, } } | { "name": "memory_list", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "memory_save", "args": { 
+bot: string, } } | { "name": "memory_save", "args": {
 /**
  * The Bot whose memory holds the entry.
  */
-bot: string, 
+bot: string,
 /**
  * Its kind.
  */
-kind: MemoryKind, 
+kind: MemoryKind,
 /**
  * Where it applies.
  */
-scope: MemoryScope, 
+scope: MemoryScope,
 /**
  * The Chat or Group it applies in; absent for an owner entry.
  */
-scope_id?: string | null, 
+scope_id?: string | null,
 /**
  * Its text.
  */
-text: string, 
+text: string,
 /**
  * The entry this write replaces.
  */
-replaces?: string | null, } } | { "name": "memory_remove", "args": { 
+replaces?: string | null, } } | { "name": "memory_remove", "args": {
 /**
  * The Bot the entry must belong to; the removal is refused when the
  * entry belongs to another Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The entry.
  */
-memory: string, } } | { "name": "vault_list", "args": { 
+memory: string, } } | { "name": "vault_list", "args": {
 /**
  * The Chat whose requests to list, answered or not. Without one, only
  * the requests still waiting on the caller.
  */
-chat?: string | null, } } | { "name": "vault_set", "args": VaultSet } | { "name": "vault_remove", "args": { 
+chat?: string | null, } } | { "name": "vault_set", "args": VaultSet } | { "name": "vault_remove", "args": {
 /**
  * The entry.
  */
-entry: string, } } | { "name": "vault_submit", "args": { 
+entry: string, } } | { "name": "vault_submit", "args": {
 /**
  * The request.
  */
-request: string, 
+request: string,
 /**
  * The value; the Space seals it and never records it.
  */
-value: string, } } | { "name": "vault_submit_scoped", "args": VaultSubmission } | { "name": "vault_decline", "args": { 
+value: string, } } | { "name": "vault_submit_scoped", "args": VaultSubmission } | { "name": "vault_decline", "args": {
 /**
  * The request.
  */
-request: string, } } | { "name": "vault_update", "args": VaultUpdate } | { "name": "vault_replace", "args": { 
+request: string, } } | { "name": "vault_update", "args": VaultUpdate } | { "name": "vault_replace", "args": {
 /**
  * The entry.
  */
-entry: string, 
+entry: string,
 /**
  * The single value, for an entry written before schemas existed.
  */
-value?: string | null, 
+value?: string | null,
 /**
  * The secret fields, keyed by schema field.
  */
-secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_update", "args": { 
+secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_update", "args": {
 /**
  * Whether a User who joins receives their first Bot.
  */
-welcome_bot: boolean, 
+welcome_bot: boolean,
 /**
  * Whether all Standing Work is paused; absent preserves false for old clients.
  */
-standing_work_paused: boolean, 
+standing_work_paused: boolean,
 /**
  * Whether Members may configure Personal Providers; absent keeps current value.
  */
-allow_personal_providers?: boolean | null, } } | { "name": "space_quotas_update", "args": { 
+allow_personal_providers?: boolean | null, } } | { "name": "space_quotas_update", "args": {
 /**
  * How many Desktops one User may hold.
  */
-desktops_per_user: number, 
+desktops_per_user: number,
 /**
  * How many Desktops the whole Space may hold.
  */
-desktops_per_space: number, } } | { "name": "user_set_role", "args": { 
+desktops_per_space: number, } } | { "name": "user_set_role", "args": {
 /**
  * The User.
  */
-user: string, 
+user: string,
 /**
  * The role it takes: an Admin or a Member.
  */
-role: Role, } } | { "name": "user_transfer", "args": { 
+role: Role, } } | { "name": "user_transfer", "args": {
 /**
  * The User who becomes the Owner.
  */
@@ -1208,11 +1208,11 @@ user: string, } };
 /**
  * The parameters of `computer_create`.
  */
-export type ComputerCreate = { 
+export type ComputerCreate = {
 /**
  * The Computer's name for its owner.
  */
-name: string, 
+name: string,
 /**
  * Who may use it.
  */
@@ -1221,39 +1221,39 @@ sharing: ComputerSharing, };
 /**
  * The parameters of `computer_ssh_create`.
  */
-export type ComputerSshCreate = { 
+export type ComputerSshCreate = {
 /**
  * The Computer's name for its owner.
  */
-name: string, 
+name: string,
 /**
  * The host to dial.
  */
-host: string, 
+host: string,
 /**
  * The TCP port to dial.
  */
-port: number, 
+port: number,
 /**
  * The account that signs in.
  */
-username: string, 
+username: string,
 /**
  * The credential to store, sealed beside the Record.
  */
-auth: SshAuthInput, 
+auth: SshAuthInput,
 /**
  * The host key fingerprint the owner confirmed.
  */
-host_key_fingerprint: string, 
+host_key_fingerprint: string,
 /**
  * The default remote directory; absent or empty uses the login directory.
  */
-workspace?: string | null, 
+workspace?: string | null,
 /**
  * Who may use it.
  */
-sharing: ComputerSharing, 
+sharing: ComputerSharing,
 /**
  * Whether the Space refuses every action that runs or writes there.
  */
@@ -1262,27 +1262,27 @@ read_only: boolean, };
 /**
  * The parameters of `computer_ssh_probe`.
  */
-export type ComputerSshProbe = { 
+export type ComputerSshProbe = {
 /**
  * An existing SSH Computer to re-test; absent tests a new host.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * The host to dial.
  */
-host: string, 
+host: string,
 /**
  * The TCP port to dial.
  */
-port: number, 
+port: number,
 /**
  * The account that signs in.
  */
-username: string, 
+username: string,
 /**
  * The credential to test; absent stops after the host key.
  */
-auth?: SshAuthInput | null, 
+auth?: SshAuthInput | null,
 /**
  * The host key fingerprint the caller confirmed; absent stops before
  * credentials.
@@ -1292,43 +1292,43 @@ host_key_fingerprint?: string | null, };
 /**
  * The parameters of `computer_ssh_update`.
  */
-export type ComputerSshUpdate = { 
+export type ComputerSshUpdate = {
 /**
  * The Computer to change.
  */
-computer: string, 
+computer: string,
 /**
  * Its new name; absent leaves it unchanged.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * Its new host; absent leaves it unchanged.
  */
-host?: string | null, 
+host?: string | null,
 /**
  * Its new TCP port; absent leaves it unchanged.
  */
-port?: number | null, 
+port?: number | null,
 /**
  * Its new sign-in account; absent leaves it unchanged.
  */
-username?: string | null, 
+username?: string | null,
 /**
  * Its new credential; absent keeps the stored one.
  */
-auth?: SshAuthInput | null, 
+auth?: SshAuthInput | null,
 /**
  * Its new host key fingerprint; absent keeps the stored one.
  */
-host_key_fingerprint?: string | null, 
+host_key_fingerprint?: string | null,
 /**
  * Its new default remote directory; an empty value clears it.
  */
-workspace?: string | null, 
+workspace?: string | null,
 /**
  * Who may use it now; absent leaves it unchanged.
  */
-sharing?: ComputerSharing | null, 
+sharing?: ComputerSharing | null,
 /**
  * Whether every action that runs or writes there is refused; absent
  * leaves it unchanged.
@@ -1338,11 +1338,11 @@ read_only?: boolean | null, };
 /**
  * The parameters of `computer_update`.
  */
-export type ComputerUpdate = { 
+export type ComputerUpdate = {
 /**
  * The Computer to change.
  */
-computer: string, 
+computer: string,
 /**
  * Who may use it now.
  */
@@ -1351,51 +1351,51 @@ sharing: ComputerSharing, };
 /**
  * One Run a Message queued or resumed.
  */
-export type DispatchTarget = { "kind": "queued", 
+export type DispatchTarget = { "kind": "queued",
 /**
  * The Bot that works the Run.
  */
-bot: string, 
+bot: string,
 /**
  * The Run.
  */
-run: string, 
+run: string,
 /**
  * The Run's place in the Bot's queue.
  */
-position: number, 
+position: number,
 /**
  * The normalized working directory, when the Run named one.
  */
-cwd?: string | null, } | { "kind": "steered", 
+cwd?: string | null, } | { "kind": "steered",
 /**
  * The Bot that works the Run.
  */
-bot: string, 
+bot: string,
 /**
  * The steered Run.
  */
-run: string, } | { "kind": "answered", 
+run: string, } | { "kind": "answered",
 /**
  * The Bot that asked.
  */
-bot: string, 
+bot: string,
 /**
  * The resumed Run.
  */
-run: string, 
+run: string,
 /**
  * The answered Question.
  */
-question: string, } | { "kind": "expired", 
+question: string, } | { "kind": "expired",
 /**
  * The Bot that asked.
  */
-bot: string, 
+bot: string,
 /**
  * The resumed Run.
  */
-run: string, 
+run: string,
 /**
  * The expired Question.
  */
@@ -1404,43 +1404,43 @@ question: string, };
 /**
  * One File as a client reads it.
  */
-export type FileSummary = { 
+export type FileSummary = {
 /**
  * The File.
  */
-id: string, 
+id: string,
 /**
  * The Chat it belongs to.
  */
-chat: string, 
+chat: string,
 /**
  * Its name.
  */
-name: string, 
+name: string,
 /**
  * Its media type.
  */
-media_type: string, 
+media_type: string,
 /**
  * Its size in bytes.
  */
-size: number, 
+size: number,
 /**
  * Its lowercase hex SHA-256.
  */
-sha256: string, 
+sha256: string,
 /**
  * Who sent it.
  */
-author: Author, 
+author: Author,
 /**
  * The User a Bot acted for, when a Bot sent it.
  */
-acting?: string | null, 
+acting?: string | null,
 /**
  * When the record holds it.
  */
-at: string, 
+at: string,
 /**
  * The cursor of the event that recorded it.
  */
@@ -1459,19 +1459,19 @@ export type GrokbotShape = "blob" | "pebble" | "squircle" | "tablet" | "wedge" |
 /**
  * The parameters of `group_create`.
  */
-export type GroupCreate = { 
+export type GroupCreate = {
 /**
  * The Group's name.
  */
-name: string, 
+name: string,
 /**
  * The initial User members.
  */
-users?: Array<string>, 
+users?: Array<string>,
 /**
  * The initial Bot members.
  */
-bots?: Array<string>, 
+bots?: Array<string>,
 /**
  * Whether every User in the Space may read it.
  */
@@ -1480,43 +1480,43 @@ public?: boolean, };
 /**
  * One package an index offers, as a browse page states it.
  */
-export type IndexEntryView = { 
+export type IndexEntryView = {
 /**
  * The position of the index in [`PackageBrowseView::indexes`].
  */
-index: number, 
+index: number,
 /**
  * The package's name in the index.
  */
-name: string, 
+name: string,
 /**
  * The version the index declares.
  */
-version: string | null, 
+version: string | null,
 /**
  * What the package is, clipped to what a page shows.
  */
-description: string | null, 
+description: string | null,
 /**
  * The shelf the index files it under.
  */
-category: string | null, 
+category: string | null,
 /**
  * The search words the index gives it.
  */
-keywords: Array<string>, 
+keywords: Array<string>,
 /**
  * Whether the Space holds a package under the same name.
  */
-installed: boolean, 
+installed: boolean,
 /**
  * The icon as a data URL for a built-in package; remote entries have none.
  */
-icon: string | null, 
+icon: string | null,
 /**
  * The installed package's version under the same name, when it names one.
  */
-installed_version: string | null, 
+installed_version: string | null,
 /**
  * Whether the same source identity offers a parseable newer SemVer version.
  */
@@ -1525,11 +1525,11 @@ update_available: boolean, };
 /**
  * The parameters of `mcp_add`.
  */
-export type McpAdd = { 
+export type McpAdd = {
 /**
  * The name the tool names and a User's commands use.
  */
-name: string, 
+name: string,
 /**
  * The address the server speaks Streamable HTTP at.
  *
@@ -1537,16 +1537,16 @@ name: string,
  * credential to the existing stdio server of this name, which a package
  * brought, and which only the Admin may do.
  */
-url: string, 
+url: string,
 /**
  * Where the credential touches the record.
  */
-scope: McpScope, 
+scope: McpScope,
 /**
  * The credential, which the Space stores encrypted. Absent connects the
  * server without one.
  */
-credential?: string | null, 
+credential?: string | null,
 /**
  * Probe the server without registering it or storing a credential.
  */
@@ -1558,19 +1558,19 @@ probe_only?: boolean, };
  * The Message names the Card that recorded the server and the tool; the
  * command surface never trusts a server the client names directly.
  */
-export type McpAppCall = { 
+export type McpAppCall = {
 /**
  * The Message whose `app` Card names the server and the tool.
  */
-message: string, 
+message: string,
 /**
  * The tool's original name, as the server declared it.
  */
-tool: string, 
+tool: string,
 /**
  * The tool's arguments.
  */
-arguments: unknown, 
+arguments: unknown,
 /**
  * Whether the reader confirmed a tool the server marks destructive.
  */
@@ -1579,11 +1579,11 @@ confirmed?: boolean, };
 /**
  * The parameters of `mcp_app_resource`.
  */
-export type McpAppResource = { 
+export type McpAppResource = {
 /**
  * The Message whose `app` Card names the server.
  */
-message: string, 
+message: string,
 /**
  * The `ui://` resource the app reads.
  */
@@ -1602,27 +1602,27 @@ export type McpOAuthClientSource = "space" | "deployment";
  * a command answer, and a `mcp_list` row so one value cannot disagree with
  * itself across those surfaces.
  */
-export type McpOAuthClientView = { 
+export type McpOAuthClientView = {
 /**
  * The client identifier the authorization server issued.
  */
-client_id: string, 
+client_id: string,
 /**
  * Whether the Vault holds this client's secret.
  */
-has_secret: boolean, 
+has_secret: boolean,
 /**
  * How the client authenticates at the token endpoint.
  */
-auth_method: OAuthTokenAuthMethod, 
+auth_method: OAuthTokenAuthMethod,
 /**
  * The scope the client asks for; absent asks for what discovery names.
  */
-scopes?: string, 
+scopes?: string,
 /**
  * Where the configuration came from.
  */
-source: McpOAuthClientSource, 
+source: McpOAuthClientSource,
 /**
  * One identifier for the configuration write that set it.
  *
@@ -1634,24 +1634,24 @@ generation?: string, };
 /**
  * The parameters of `mcp_sign_in_start`.
  */
-export type McpSignInStart = { 
+export type McpSignInStart = {
 /**
  * An existing server to attach a credential to; `None` registers
  * `name`/`url` after the sign-in finishes.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * The name a new server takes.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * The address a new server speaks Streamable HTTP at.
  */
-url?: string | null, 
+url?: string | null,
 /**
  * Where the credential belongs when the server is new.
  */
-scope?: McpScope | null, 
+scope?: McpScope | null,
 /**
  * The loopback redirect base a command line owns, when the flow should
  * finish there rather than in the Space's browser callback.
@@ -1666,23 +1666,23 @@ redirect_uri?: string | null, };
 /**
  * The parameters of `message_send`.
  */
-export type MessageSend = { 
+export type MessageSend = {
 /**
  * The Chat to post in.
  */
-chat: string, 
+chat: string,
 /**
  * The Message text, empty only when the Message carries a File.
  */
-text: string, 
+text: string,
 /**
  * The File the Message carries.
  */
-file?: string | null, 
+file?: string | null,
 /**
  * The directory this run works in; absent means the Bot's Workspace.
  */
-cwd?: string | null, 
+cwd?: string | null,
 /**
  * Whether the User authorizes writing in that directory for this run
  * alone.
@@ -1692,26 +1692,26 @@ cwd?: string | null,
  * request instead of recording a directory as a write root the User did
  * not name for writing.
  */
-cwd_writable?: boolean | null, 
+cwd_writable?: boolean | null,
 /**
  * The User or Bot members this Message explicitly addresses.
  */
-mentions?: Array<string>, 
+mentions?: Array<string>,
 /**
  * Whether the structured address names every Bot.
  */
-all_bots?: boolean, 
+all_bots?: boolean,
 /**
  * The Message this one replies to, within the same Conversation.
  */
-reply_to?: string | null, 
+reply_to?: string | null,
 /**
  * How this Message behaves while its Bot's Run is working.
  *
  * Absent reads the caller's recorded preference, which is `steer` until
  * the caller changes it. The override applies to this send alone.
  */
-in_flight_mode?: InFlightMode | null, 
+in_flight_mode?: InFlightMode | null,
 /**
  * The interactive apps' latest state to carry into the Runs this send
  * starts. It is Model context, never a visible Chat Message.
@@ -1721,15 +1721,15 @@ app_context?: Array<AppContextEntry>, };
 /**
  * The immutable result of a Message send.
  */
-export type MessageSendResult = { 
+export type MessageSendResult = {
 /**
  * The recorded Message.
  */
-message: string, 
+message: string,
 /**
  * The Account that sent the Message.
  */
-sender: string, 
+sender: string,
 /**
  * Every Run the Message queued or resumed.
  */
@@ -1738,11 +1738,11 @@ targets: Array<DispatchTarget>, };
 /**
  * One Model a new client declares when it connects a Provider.
  */
-export type ModelDeclaration = { 
+export type ModelDeclaration = {
 /**
  * The model name the Provider expects.
  */
-name: string, 
+name: string,
 /**
  * The fields the Admin states; the rest inherit.
  */
@@ -1751,27 +1751,27 @@ overrides?: ModelOverrides, };
 /**
  * Where each resolved Model field came from.
  */
-export type ModelFieldSources = { 
+export type ModelFieldSources = {
 /**
  * `custom`, `catalog`, `discovered`, `fallback`, or `legacy`.
  */
-context_limit: string, 
+context_limit: string,
 /**
  * See `context_limit`.
  */
-max_output: string, 
+max_output: string,
 /**
  * See `context_limit`.
  */
-reads_images: string, 
+reads_images: string,
 /**
  * See `context_limit`.
  */
-tools: string, 
+tools: string,
 /**
  * See `context_limit`.
  */
-thinking: string, 
+thinking: string,
 /**
  * `custom`, `catalog`, or `unpriced`, when recorded.
  */
@@ -1789,31 +1789,31 @@ export type ModelOverrideField = "context_limit" | "max_output" | "reads_images"
  * the conservative default, in that order. An explicit value is the Admin's
  * decision and survives a Provider refresh.
  */
-export type ModelOverrides = { 
+export type ModelOverrides = {
 /**
  * The context window in tokens, when the Admin states it.
  */
-context_limit?: number | null, 
+context_limit?: number | null,
 /**
  * The largest reply in tokens, when the Admin states it.
  */
-max_output?: number | null, 
+max_output?: number | null,
 /**
  * Whether the Model reads images, when the Admin states it.
  */
-reads_images?: boolean | null, 
+reads_images?: boolean | null,
 /**
  * Whether the Model calls tools, when the Admin states it.
  */
-tools?: boolean | null, 
+tools?: boolean | null,
 /**
  * The Model's thinking levels, when the Admin states them.
  */
-thinking?: ThinkingOverride | null, 
+thinking?: ThinkingOverride | null,
 /**
  * The Model's per-million-token pricing override in micro-USD.
  */
-pricing?: ModelPricing | null, 
+pricing?: ModelPricing | null,
 /**
  * Whether the Model is offered to readers.
  */
@@ -1822,11 +1822,11 @@ enabled?: boolean | null, };
 /**
  * The parameters of `model_set`.
  */
-export type ModelSet = { 
+export type ModelSet = {
 /**
  * The Model to change.
  */
-model: string, 
+model: string,
 /**
  * The fields the Admin states. An absent field keeps inheriting.
  */
@@ -1835,15 +1835,15 @@ overrides: ModelOverrides, };
 /**
  * The parameters of `model_set_enabled`.
  */
-export type ModelSetEnabled = { 
+export type ModelSetEnabled = {
 /**
  * The Provider whose Models change.
  */
-provider: string, 
+provider: string,
 /**
  * The Models to enable or disable.
  */
-models: Array<string>, 
+models: Array<string>,
 /**
  * Whether they become enabled or disabled.
  */
@@ -1852,11 +1852,11 @@ enabled: boolean, };
 /**
  * Where the values of one Model came from.
  */
-export type ModelSource = { "kind": "catalog", 
+export type ModelSource = { "kind": "catalog",
 /**
  * The catalog vendor.
  */
-vendor: string, 
+vendor: string,
 /**
  * The catalog Model id.
  */
@@ -1865,37 +1865,37 @@ model: string, } | { "kind": "discovered" } | { "kind": "fallback" } | { "kind":
 /**
  * A Model as the Admin declares it.
  */
-export type ModelSpec = { 
+export type ModelSpec = {
 /**
  * The model name the provider expects.
  */
-name: string, 
+name: string,
 /**
  * The context window in tokens.
  */
-context_limit: number, 
+context_limit: number,
 /**
  * The largest output in tokens.
  */
-max_output: number, 
+max_output: number,
 /**
  * Whether the Model reads images.
  */
-reads_images: boolean, 
+reads_images: boolean,
 /**
  * Whether the Model can think before it answers.
  */
-thinks?: boolean, 
+thinks?: boolean,
 /**
  * Whether the Model can call tools.
  */
-tools?: boolean, 
+tools?: boolean,
 /**
  * The value each thinking level sends to the Provider API.
  *
  * An absent mapping keeps the legacy `thinking_levels` reading below.
  */
-thinking?: Thinking | null, 
+thinking?: Thinking | null,
 /**
  * The thinking levels the Model supports; empty means every level.
  *
@@ -1910,15 +1910,15 @@ thinking_levels?: Array<ThinkingLevel>, };
  * When enabled, the built-in directory comes first, followed by the configured
  * indexes in their configured order.
  */
-export type PackageBrowseView = { 
+export type PackageBrowseView = {
 /**
  * One entry per available directory or configured index, built-in first.
  */
-indexes: Array<PackageIndexView>, 
+indexes: Array<PackageIndexView>,
 /**
  * The packages of the directories that answered, in the same order.
  */
-packages: Array<IndexEntryView>, 
+packages: Array<IndexEntryView>,
 /**
  * Whether some package the indexes offer is not in `packages`.
  */
@@ -1927,19 +1927,19 @@ truncated: boolean, };
 /**
  * One configured package index, as a browse page states it.
  */
-export type PackageIndexView = { 
+export type PackageIndexView = {
 /**
  * The configured base URL, or the built-in official directory's URI.
  */
-url: string, 
+url: string,
 /**
  * `"ready"` when the index was read, `"unavailable"` otherwise.
  */
-state: string, 
+state: string,
 /**
  * Why the index is unavailable, when it is.
  */
-error: string | null, 
+error: string | null,
 /**
  * When the index was fetched, when it was read.
  */
@@ -1948,23 +1948,23 @@ fetched_at: string | null, };
 /**
  * One MCP server a package brings, as a package view states it.
  */
-export type PackageServerView = { 
+export type PackageServerView = {
 /**
  * The server the Space registered, when the package is installed.
  */
-server: string | null, 
+server: string | null,
 /**
  * The name the Space offers it under.
  */
-name: string, 
+name: string,
 /**
  * `streamable-http` or `stdio`.
  */
-transport: string, 
+transport: string,
 /**
  * The address a `streamable-http` server is reached at.
  */
-url: string | null, 
+url: string | null,
 /**
  * The executable a `stdio` server launches.
  */
@@ -1973,15 +1973,15 @@ command: string | null, };
 /**
  * One skill a package brings, as a package view states it.
  */
-export type PackageSkillView = { 
+export type PackageSkillView = {
 /**
  * The skill the Space's library holds, when the package is installed.
  */
-skill: string | null, 
+skill: string | null,
 /**
  * Its name.
  */
-name: string, 
+name: string,
 /**
  * What it does and when to use it.
  */
@@ -1995,71 +1995,71 @@ description: string, };
  * digest of installed bytes, while a detail carries all three. Both carry the
  * content digest the install would pin.
  */
-export type PackageView = { 
+export type PackageView = {
 /**
  * The package the record holds, when it is installed.
  */
-plugin: string | null, 
+plugin: string | null,
 /**
  * Whether the Space offers it, when it is installed.
  */
-enabled: boolean | null, 
+enabled: boolean | null,
 /**
  * Its name from `plugin.json`.
  */
-name: string, 
+name: string,
 /**
  * Its version from `plugin.json`, when it names one the record holds.
  */
-version: string | null, 
+version: string | null,
 /**
  * The `description` field, when the manifest carries one.
  */
-description: string | null, 
+description: string | null,
 /**
  * The `author.name` field, when the manifest carries one.
  */
-author: string | null, 
+author: string | null,
 /**
  * The `homepage` field, when the manifest carries one.
  */
-homepage: string | null, 
+homepage: string | null,
 /**
  * The digest of the package's bytes.
  */
-digest: string, 
+digest: string,
 /**
  * The commit it was fetched at, when it came from a repository.
  */
-commit: string | null, 
+commit: string | null,
 /**
  * The source it came from, as the record would name it.
  */
-source: string, 
+source: string,
 /**
  * The Neha versions it supports, when it declares them.
  */
-engines: string | null, 
+engines: string | null,
 /**
  * Whether this Space's Neha version is inside the declared range.
  */
-compatible: boolean, 
+compatible: boolean,
 /**
  * The icon image as a data URL, when the package declares a usable one.
  */
-icon: string | null, 
+icon: string | null,
 /**
  * The preview image as a data URL, when the package declares a usable one.
  */
-preview: string | null, 
+preview: string | null,
 /**
  * The MCP servers it brings.
  */
-servers: Array<PackageServerView>, 
+servers: Array<PackageServerView>,
 /**
  * The skills it brings.
  */
-skills: Array<PackageSkillView>, 
+skills: Array<PackageSkillView>,
 /**
  * What was reported and ignored while loading, one line each.
  */
@@ -2068,15 +2068,15 @@ skipped: Array<string>, };
 /**
  * One Bot's Library: the Pages it hosts and the Files it delivered.
  */
-export type PageLibraryView = { 
+export type PageLibraryView = {
 /**
  * The Bot whose Library this is.
  */
-bot: string, 
+bot: string,
 /**
  * The Pages the caller may read.
  */
-pages: Array<PageSummary>, 
+pages: Array<PageSummary>,
 /**
  * The Files the Bot delivered in Chats the caller may read.
  */
@@ -2085,39 +2085,39 @@ files: Array<FileSummary>, };
 /**
  * One Page as a Library row reads it.
  */
-export type PageSummary = { 
+export type PageSummary = {
 /**
  * The Page.
  */
-id: string, 
+id: string,
 /**
  * The Chat the Page came from.
  */
-chat: string, 
+chat: string,
 /**
  * Its current title.
  */
-title: string, 
+title: string,
 /**
  * Its current content version.
  */
-current_version: number, 
+current_version: number,
 /**
  * The User who owns it.
  */
-owner: string, 
+owner: string,
 /**
  * The Bot that authored it.
  */
-bot: string, 
+bot: string,
 /**
  * Who may read it besides the owner.
  */
-access: PageAccess, 
+access: PageAccess,
 /**
  * Whether the viewer is not its owner.
  */
-shared: boolean, 
+shared: boolean,
 /**
  * When its current version was saved or it was renamed.
  */
@@ -2126,59 +2126,59 @@ updated: string, };
 /**
  * One Page as a client reads it.
  */
-export type PageView = { 
+export type PageView = {
 /**
  * The Page.
  */
-id: string, 
+id: string,
 /**
  * The Chat the Page came from.
  */
-chat: string, 
+chat: string,
 /**
  * The User who owns it and controls its sharing.
  */
-owner: string, 
+owner: string,
 /**
  * The Bot that authored it.
  */
-bot: string, 
+bot: string,
 /**
  * Its current title.
  */
-title: string, 
+title: string,
 /**
  * Who may read it besides the owner.
  */
-access: PageAccess, 
+access: PageAccess,
 /**
  * Whether ownership moved here after the previous owner left the Space.
  */
-read_only: boolean, 
+read_only: boolean,
 /**
  * Its current content version.
  */
-current_version: number, 
+current_version: number,
 /**
  * The current version's media type.
  */
-media_type: string, 
+media_type: string,
 /**
  * The current version's size in bytes.
  */
-size: number, 
+size: number,
 /**
  * The current version's lowercase hex SHA-256.
  */
-sha256: string, 
+sha256: string,
 /**
  * When the record first held it.
  */
-created: string, 
+created: string,
 /**
  * When its current version was saved or it was renamed.
  */
-updated: string, 
+updated: string,
 /**
  * The cursor of the latest event that changed it.
  */
@@ -2197,65 +2197,65 @@ export type PixelGuildVariant = "a" | "b";
 /**
  * The parameters of `provider_add`.
  */
-export type ProviderAdd = { 
+export type ProviderAdd = {
 /**
  * A friendly name shown beside the endpoint; absent uses the endpoint.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * The provider protocol spoken.
  */
-protocol: ProviderProtocol, 
+protocol: ProviderProtocol,
 /**
  * The base address of the provider.
  */
-base_url: string, 
+base_url: string,
 /**
  * The API key, which the Space stores encrypted.
  */
-api_key: string, 
+api_key: string,
 /**
  * The Models this Provider offers, empty only when discovery is asked.
  *
  * A client written before sparse declarations existed sends this list and
  * every value in it is read as the Admin's explicit choice.
  */
-models: Array<ModelSpec>, 
+models: Array<ModelSpec>,
 /**
  * The Models a current client declares, with only the fields the Admin
  * states. It is mutually exclusive with `models` and `discover`.
  */
-declarations?: Array<ModelDeclaration>, 
+declarations?: Array<ModelDeclaration>,
 /**
  * The Model the Space uses by default.
  */
-default_model?: string | null, 
+default_model?: string | null,
 /**
  * The Space's default thinking level.
  */
-thinking?: ThinkingLevel | null, 
+thinking?: ThinkingLevel | null,
 /**
  * A catalog vendor, when the Models should come from the catalog.
  */
-vendor?: string | null, 
+vendor?: string | null,
 /**
  * A catalog vendor whose metadata a custom endpoint's Models inherit.
  *
  * The Provider stays custom: its Models come from the endpoint, but each
  * Model name is looked up in this vendor's catalog entry.
  */
-metadata_vendor?: string | null, 
+metadata_vendor?: string | null,
 /**
  * Ask the Provider for its Models instead of naming them.
  */
-discover?: boolean, 
+discover?: boolean,
 /**
  * The discovered Models to add, by name; empty adds every discovered one.
  *
  * Only meaningful with `discover`; a name the endpoint does not offer is
  * refused rather than silently dropped.
  */
-selected_models?: Array<string>, 
+selected_models?: Array<string>,
 /**
  * The discovered Models to keep enabled; empty enables every discovered one.
  *
@@ -2263,7 +2263,7 @@ selected_models?: Array<string>,
  * (`overrides.enabled = Some(false)`) so a later refresh preserves them and
  * an Admin can enable them in place. Mutually exclusive with `selected_models`.
  */
-enabled_models?: Array<string>, 
+enabled_models?: Array<string>,
 /**
  * Connect this Provider as a Personal Provider owned by the caller.
  */
@@ -2272,46 +2272,46 @@ personal?: boolean, };
 /**
  * The parameters of `provider_connect`.
  */
-export type ProviderConnect = { 
+export type ProviderConnect = {
 /**
  * The catalog vendor id, such as `openai`.
  */
-vendor: string, 
+vendor: string,
 /**
  * A friendly name shown beside the vendor; absent uses the vendor's name.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * The API key, which the Space stores encrypted.
  */
-api_key: string, 
+api_key: string,
 /**
  * A base address that overrides the preset.
  */
-base_url?: string | null, 
+base_url?: string | null,
 /**
  * A protocol that overrides the preset.
  */
-protocol?: ProviderProtocol | null, 
+protocol?: ProviderProtocol | null,
 /**
  * The Space's default thinking level.
  */
-thinking?: ThinkingLevel | null, 
+thinking?: ThinkingLevel | null,
 /**
  * Ask the vendor's `/models` endpoint for its live Model list, falling back
  * to the catalog only when the endpoint does not expose a readable listing.
  */
-discover?: boolean, 
+discover?: boolean,
 /**
  * The Models to keep enabled; empty enables every resolved Model.
  *
  * Any other resolved Model is recorded as disabled (`overrides.enabled = Some(false)`).
  */
-enabled_models?: Array<string>, 
+enabled_models?: Array<string>,
 /**
  * The Model the Space uses by default; absent chooses automatically from enabled Models.
  */
-default_model?: string | null, 
+default_model?: string | null,
 /**
  * Connect this Provider as a Personal Provider owned by the caller.
  */
@@ -2328,39 +2328,39 @@ export type ProviderDiscoveryMode = "catalog" | "discover" | "named";
  * Every absent field stays as it was. An empty name or metadata vendor
  * clears it.
  */
-export type ProviderEdit = { 
+export type ProviderEdit = {
 /**
  * The Provider to change.
  */
-provider: string, 
+provider: string,
 /**
  * A friendly name; empty clears it.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * Whether the Provider is enabled.
  */
-enabled?: boolean | null, 
+enabled?: boolean | null,
 /**
  * The base address.
  */
-base_url?: string | null, 
+base_url?: string | null,
 /**
  * The protocol it speaks.
  */
-protocol?: ProviderProtocol | null, 
+protocol?: ProviderProtocol | null,
 /**
  * A catalog vendor whose metadata its Models inherit; empty clears it.
  */
-metadata_vendor?: string | null, 
+metadata_vendor?: string | null,
 /**
  * A replacement API key; absent keeps the saved one.
  */
-api_key?: string | null, 
+api_key?: string | null,
 /**
  * Models to add to a custom Provider, keeping every Model it already has.
  */
-add_models?: Array<ModelDeclaration>, 
+add_models?: Array<ModelDeclaration>,
 /**
  * Model names to remove from a custom Provider.
  */
@@ -2373,31 +2373,31 @@ remove_models?: Array<string>, };
  * even the API key. A discovery preview uses the key for the one `/models`
  * request only.
  */
-export type ProviderPreview = { 
+export type ProviderPreview = {
 /**
  * A catalog vendor preset to preview; optional overrides still apply.
  */
-vendor?: string | null, 
+vendor?: string | null,
 /**
  * The endpoint's base address; optional when `vendor` names a preset.
  */
-base_url: string, 
+base_url: string,
 /**
  * The protocol the endpoint speaks; optional when `vendor` names a preset.
  */
-protocol?: ProviderProtocol | null, 
+protocol?: ProviderProtocol | null,
 /**
  * The API key, used only when `discover` asks the endpoint.
  */
-api_key?: string | null, 
+api_key?: string | null,
 /**
  * A catalog vendor whose metadata the Models inherit.
  */
-metadata_vendor?: string | null, 
+metadata_vendor?: string | null,
 /**
  * The Models the Admin names, when discovery is not asked.
  */
-models?: Array<ModelDeclaration>, 
+models?: Array<ModelDeclaration>,
 /**
  * Ask the endpoint for its Model list.
  */
@@ -2415,28 +2415,28 @@ export type ProviderProtocol = "chat_completions" | "openai_responses" | "anthro
  * draft named by `base_url` (or a catalog `vendor`). It stores nothing and
  * reads only the one `/models` answer, so a failed probe never clears a key.
  */
-export type ProviderTest = { 
+export type ProviderTest = {
 /**
  * The saved Provider to test; absent tests the draft fields below.
  */
-provider?: string | null, 
+provider?: string | null,
 /**
  * A catalog vendor whose preset address and protocol the draft uses.
  */
-vendor?: string | null, 
+vendor?: string | null,
 /**
  * The draft endpoint; absent uses the vendor's preset or the saved Provider's.
  */
-base_url?: string | null, 
+base_url?: string | null,
 /**
  * The draft protocol; absent uses the saved one or the vendor's.
  */
-protocol?: ProviderProtocol | null, 
+protocol?: ProviderProtocol | null,
 /**
  * The draft key; a saved Provider reads its sealed key unless this states
  * a replacement.
  */
-api_key?: string, 
+api_key?: string,
 /**
  * A Model name to look for in the listing.
  */
@@ -2445,11 +2445,11 @@ model?: string | null, };
 /**
  * The parameters of `provider_update`.
  */
-export type ProviderUpdate = { 
+export type ProviderUpdate = {
 /**
  * The Provider whose key is replaced.
  */
-provider: string, 
+provider: string,
 /**
  * The API key, which the Space stores encrypted.
  */
@@ -2458,11 +2458,11 @@ api_key: string, };
 /**
  * The parameters of `run_item_detail`.
  */
-export type RunItemDetail = { 
+export type RunItemDetail = {
 /**
  * The Run.
  */
-run: string, 
+run: string,
 /**
  * The step or action to read.
  */
@@ -2471,15 +2471,15 @@ target: RunItemTarget, };
 /**
  * The answer to `run_item_detail`.
  */
-export type RunItemDetailResult = { 
+export type RunItemDetailResult = {
 /**
  * The Run.
  */
-run: string, 
+run: string,
 /**
  * The reasoning, when the target names a step.
  */
-reasoning?: StepReasoningDetail, 
+reasoning?: StepReasoningDetail,
 /**
  * The action, when the target names one.
  */
@@ -2488,11 +2488,11 @@ action?: ActionDetail, };
 /**
  * One entry of a Run's trace to read in full.
  */
-export type RunItemTarget = { "kind": "step", 
+export type RunItemTarget = { "kind": "step",
 /**
  * The step number.
  */
-step: number, } | { "kind": "action", 
+step: number, } | { "kind": "action",
 /**
  * The action.
  */
@@ -2505,23 +2505,23 @@ action: string, };
  * Conversation. At most one of `bot`, `chat`, and `thread` narrows the list;
  * naming none lists every Run the caller acts for.
  */
-export type RunList = { 
+export type RunList = {
 /**
  * Only this Bot's Runs, when named.
  */
-bot?: string, 
+bot?: string,
 /**
  * Only this Chat's or Group's Runs, when named.
  */
-chat?: string, 
+chat?: string,
 /**
  * Only this Thread's Runs, when named.
  */
-thread?: string, 
+thread?: string,
 /**
  * Only Runs whose cursor is older than this one, when named.
  */
-before_seq?: string, 
+before_seq?: string,
 /**
  * How many Runs the page holds; 20 by default and at most 50.
  */
@@ -2530,87 +2530,87 @@ limit?: number, };
 /**
  * One Run as a list or a details header reports it.
  */
-export type RunListItem = { 
+export type RunListItem = {
 /**
  * The Run.
  */
-run: string, 
+run: string,
 /**
  * The Chat or Group it works in.
  */
-chat: string, 
+chat: string,
 /**
  * The Bot that works it.
  */
-bot: string, 
+bot: string,
 /**
  * The Message that started it.
  */
-message: string, 
+message: string,
 /**
  * The Bot's reply Message, when it succeeded.
  */
-reply?: string, 
+reply?: string,
 /**
  * The Subagent's title, when this Run belongs to a Subagent.
  */
-title?: string, 
+title?: string,
 /**
  * Where it came from.
  */
-origin: RunOrigin, 
+origin: RunOrigin,
 /**
  * Its status.
  */
-status: RunStatus, 
+status: RunStatus,
 /**
  * When it started, when it started.
  */
-started_at?: string, 
+started_at?: string,
 /**
  * When it ended, when it ended.
  */
-finished_at?: string, 
+finished_at?: string,
 /**
  * How long it worked, in milliseconds.
  */
-duration_ms?: number, 
+duration_ms?: number,
 /**
  * The Model it used, when the Space recorded it.
  */
-model?: string, 
+model?: string,
 /**
  * The thinking level it ran at, when the Space recorded it.
  */
-thinking?: ThinkingLevel, 
+thinking?: ThinkingLevel,
 /**
  * How many external tool calls it made.
  */
-action_count: number, 
+action_count: number,
 /**
  * Whether the Provider returned reasoning for it.
  */
-has_reasoning: boolean, 
+has_reasoning: boolean,
 /**
  * Whether its details have anything to read: a call or reasoning.
  */
-has_details: boolean, 
+has_details: boolean,
 /**
  * The tokens it used.
  */
-total_tokens: number, 
+total_tokens: number,
 /**
  * Recorded cost in micro-USD for this Run, when tracked in the usage ledger.
  */
-cost_micro_usd?: number, 
+cost_micro_usd?: number,
 /**
  * Number of unpriced Model calls in this Run, when nonzero.
  */
-unpriced_calls?: number, 
+unpriced_calls?: number,
 /**
  * Which Provider scope served this Run, when recorded.
  */
-provider_scope?: ProviderScope, 
+provider_scope?: ProviderScope,
 /**
  * Why it failed, when it failed.
  */
@@ -2619,11 +2619,11 @@ error?: string, };
 /**
  * The answer to `run_list`.
  */
-export type RunListResult = { 
+export type RunListResult = {
 /**
  * The Runs, newest first.
  */
-runs: Array<RunListItem>, 
+runs: Array<RunListItem>,
 /**
  * The cursor to pass as `before_seq` for the next page, when one exists.
  */
@@ -2632,29 +2632,29 @@ next_cursor?: string, };
 /**
  * The detail one Bot reply holds, for the entry that opens it.
  */
-export type RunSummary = { 
+export type RunSummary = {
 /**
  * The Run.
  */
-run: string, 
+run: string,
 /**
  * How many external tool calls it made.
  */
-action_count: number, 
+action_count: number,
 /**
  * Whether the Provider returned reasoning for it.
  */
-has_reasoning: boolean, 
+has_reasoning: boolean,
 /**
  * Whether its details have anything to read: a call or reasoning.
  */
-has_details: boolean, 
+has_details: boolean,
 /**
  * A bounded sample of the calls of a finished Run, oldest first, so the
  * reply can list what it did without a trace read. An unfinished Run
  * carries none, and a record from before this field carries none either.
  */
-actions?: Array<RunSummaryAction>, 
+actions?: Array<RunSummaryAction>,
 /**
  * Every call of a finished Run, grouped by tool and path, so the folded
  * line's counts describe all of them even when `actions` is a sample.
@@ -2664,15 +2664,15 @@ action_counts?: Array<RunSummaryActionCount>, };
 /**
  * One external call a finished Run made, as the reply's folded line names it.
  */
-export type RunSummaryAction = { 
+export type RunSummaryAction = {
 /**
  * The tool identifier the Space recorded.
  */
-tool: string, 
+tool: string,
 /**
  * The MCP server that owns the tool, when one does.
  */
-server?: string, 
+server?: string,
 /**
  * The path a file tool reached, when it named one.
  */
@@ -2681,19 +2681,19 @@ path?: string, };
 /**
  * One tool-and-path group of the calls a finished Run made.
  */
-export type RunSummaryActionCount = { 
+export type RunSummaryActionCount = {
 /**
  * The tool identifier the Space recorded.
  */
-tool: string, 
+tool: string,
 /**
  * The MCP server that owns the tool, when one does.
  */
-server?: string, 
+server?: string,
 /**
  * The path a file tool reached, when it named one.
  */
-path?: string, 
+path?: string,
 /**
  * How many calls the Run made to this tool and path.
  */
@@ -2702,29 +2702,29 @@ count: number, };
 /**
  * The parameters of `run_trace`.
  */
-export type RunTrace = { 
+export type RunTrace = {
 /**
  * The Run.
  */
-run: string, 
+run: string,
 /**
  * The step a page starts at, or ends at when reading backward.
  */
-step_cursor?: number, 
+step_cursor?: number,
 /**
  * The call of `step_cursor`'s Step that bounds the page, when the Step is
  * too large for one page. A forward page starts at this call; a backward
  * page lists the calls before it.
  */
-action_cursor?: number, 
+action_cursor?: number,
 /**
  * Which way the page reads from `step_cursor`; forward by default.
  */
-direction?: TraceDirection, 
+direction?: TraceDirection,
 /**
  * How many steps the page holds; 20 by default and at most 30.
  */
-limit?: number, 
+limit?: number,
 /**
  * Whether the page includes the tools a reader does not act with.
  *
@@ -2735,46 +2735,46 @@ include_internal?: boolean, };
 /**
  * The answer to `run_trace`.
  */
-export type RunTraceResult = { 
+export type RunTraceResult = {
 /**
  * The Run's header.
  */
-run: RunListItem, 
+run: RunListItem,
 /**
  * Its queue position, while it waits for the Bot to finish earlier work.
  */
-position?: number, 
+position?: number,
 /**
  * The approval it waits on, while that approval is undecided.
  */
-approval?: string, 
+approval?: string,
 /**
  * The Question it waits on, while that Question is undecided.
  */
-question?: string, 
+question?: string,
 /**
  * The directory the Run works in, when it named one.
  */
-cwd?: string, 
+cwd?: string,
 /**
  * The steps the page holds, oldest first.
  */
-steps: Array<TraceStep>, 
+steps: Array<TraceStep>,
 /**
  * Whether steps older than the page exist.
  */
-has_earlier: boolean, 
+has_earlier: boolean,
 /**
  * Whether steps newer than the page exist.
  */
-has_later: boolean, 
+has_later: boolean,
 /**
  * The call to continue from when the page cut a Step.
  *
  * A forward page continues at this call; a backward page continues before
  * it.
  */
-next_action_cursor?: number, 
+next_action_cursor?: number,
 /**
  * The Subagent Runs this Run spawned, when it is a main Run.
  */
@@ -2787,32 +2787,32 @@ subagents?: Array<RunListItem>, };
  * Groups the caller belongs to, and the Bots the caller may use. Another
  * User's Chats, the Vault, and a Bot's memory are never read.
  */
-export type Search = { 
+export type Search = {
 /**
  * The words to look for.
  */
-query: string, 
+query: string,
 /**
  * Only this Chat's or Group's Messages and Files, or this Group's Canvas,
  * when named.
  */
-chat?: string | null, 
+chat?: string | null,
 /**
  * Only this Bot's Chat, and the Bot itself, when named.
  */
-bot?: string | null, 
+bot?: string | null,
 /**
  * Only Messages that carry a File.
  */
-file?: boolean, 
+file?: boolean,
 /**
  * Only what the record holds at or after this time, when named.
  */
-since?: string | null, 
+since?: string | null,
 /**
  * Only what the record holds at or before this time, when named.
  */
-until?: string | null, 
+until?: string | null,
 /**
  * Widens each kind to older matches.
  */
@@ -2821,15 +2821,15 @@ older?: boolean, };
 /**
  * The matches of one kind, newest first.
  */
-export type SearchGroup = { 
+export type SearchGroup = {
 /**
  * What the group holds.
  */
-kind: SearchKind, 
+kind: SearchKind,
 /**
  * The matches of this kind, newest first.
  */
-results: Array<SearchResult>, 
+results: Array<SearchResult>,
 /**
  * Whether older matches of this kind exist beyond `results`.
  */
@@ -2843,35 +2843,35 @@ export type SearchKind = "message" | "file" | "bot" | "group" | "board" | "canva
 /**
  * One match, and the place to open it.
  */
-export type SearchResult = { 
+export type SearchResult = {
 /**
  * The Message, File, Bot, or Group that matched.
  */
-id: string, 
+id: string,
 /**
  * The Chat or Group the result opens in.
  */
-place?: string | null, 
+place?: string | null,
 /**
  * The Message to open at, when the result is a Message or a File.
  */
-message?: string | null, 
+message?: string | null,
 /**
  * The name of a File, Bot, or Group.
  */
-title?: string | null, 
+title?: string | null,
 /**
  * What the record says around the words that matched.
  */
-snippet?: string | null, 
+snippet?: string | null,
 /**
  * Who wrote it, when a User or a Bot did.
  */
-author?: Author | null, 
+author?: Author | null,
 /**
  * The User a Bot acted for, when a Bot wrote it.
  */
-acting?: string | null, 
+acting?: string | null,
 /**
  * When the record holds it.
  */
@@ -2880,7 +2880,7 @@ at?: string | null, };
 /**
  * The answer to `search`.
  */
-export type SearchResults = { 
+export type SearchResults = {
 /**
  * The matches the search found, one group per kind, newest first.
  *
@@ -2891,80 +2891,80 @@ groups: Array<SearchGroup>, };
 /**
  * A frame the Space sends.
  */
-export type ServerFrame = { "type": "computer_changed", 
+export type ServerFrame = { "type": "computer_changed",
 /**
  * The Computer whose channel or permission observations changed.
  */
-computer: string, } | { "type": "hello", 
+computer: string, } | { "type": "hello",
 /**
  * The protocol version the Space speaks.
  */
-version: number, 
+version: number,
 /**
  * Capabilities the Space offers.
  */
-capabilities?: Array<string>, 
+capabilities?: Array<string>,
 /**
  * The client build identity the Space serves, when its entry point
  * names one.
  */
-release?: string | null, } | { "type": "accepted", 
+release?: string | null, } | { "type": "accepted",
 /**
  * The client's command identifier.
  */
-id: string, } | { "type": "committed", 
+id: string, } | { "type": "committed",
 /**
  * The client's command identifier.
  */
-id: string, 
+id: string,
 /**
  * The cursor of the command's last event.
  */
-seq: string, } | { "type": "confirmed", 
+seq: string, } | { "type": "confirmed",
 /**
  * The client's command identifier.
  */
-id: string, 
+id: string,
 /**
  * The command's result.
  */
-result: unknown, } | { "type": "error", 
+result: unknown, } | { "type": "error",
 /**
  * The client's command identifier, when the failure has one.
  */
-id?: string | null, 
+id?: string | null,
 /**
  * The stable error code.
  */
-code: ErrorCode, 
+code: ErrorCode,
 /**
  * A message for the caller.
  */
-message: string, } | { "type": "event", 
+message: string, } | { "type": "event",
 /**
  * The event.
  */
-event: Event, } | { "type": "snapshot", 
+event: Event, } | { "type": "snapshot",
 /**
  * The cursor after the page.
  */
-cursor: string, 
+cursor: string,
 /**
  * The events in order.
  */
-events: Array<Event>, } | { "type": "heartbeat", 
+events: Array<Event>, } | { "type": "heartbeat",
 /**
  * The cursor the Space has reached.
  */
-cursor: string, } | { "type": "protocol_error", 
+cursor: string, } | { "type": "protocol_error",
 /**
  * What the client should do differently.
  */
-message: string, 
+message: string,
 /**
  * The stable error code, when the failure names one.
  */
-code?: ErrorCode | null, 
+code?: ErrorCode | null,
 /**
  * The client build identity the Space serves, when known.
  */
@@ -2973,19 +2973,19 @@ release?: string | null, };
 /**
  * The parameters of `skill_add`.
  */
-export type SkillAdd = { 
+export type SkillAdd = {
 /**
  * The library that holds the skill.
  */
-library: SkillLibrary, 
+library: SkillLibrary,
 /**
  * The Bot whose library holds it, when it is a Bot's.
  */
-bot?: string | null, 
+bot?: string | null,
 /**
  * The text of its `SKILL.md`, frontmatter included.
  */
-document: string, 
+document: string,
 /**
  * The scripts it carries, each under its file name.
  */
@@ -2994,11 +2994,11 @@ scripts: Array<SkillAddScript>, };
 /**
  * A script a `skill_add` command carries.
  */
-export type SkillAddScript = { 
+export type SkillAddScript = {
 /**
  * The script's file name within the skill, one path component.
  */
-name: string, 
+name: string,
 /**
  * The script's bytes.
  */
@@ -3011,19 +3011,19 @@ content: string, };
  * assets. An absent script list keeps the recorded scripts; an empty list
  * removes them; a non-empty list replaces them.
  */
-export type SkillUpdate = { 
+export type SkillUpdate = {
 /**
  * The custom skill to change.
  */
-skill: string, 
+skill: string,
 /**
  * The description that replaces the recorded one.
  */
-description: string, 
+description: string,
 /**
  * The body that replaces the recorded one, without frontmatter.
  */
-body: string, 
+body: string,
 /**
  * The replacement scripts; absent keeps the recorded list.
  */
@@ -3033,15 +3033,15 @@ scripts?: Array<SkillAddScript> | null, };
  * A credential a create, update, or probe command carries. The Record never
  * keeps it.
  */
-export type SshAuthInput = { "private_key": { 
+export type SshAuthInput = { "private_key": {
 /**
  * The private key in OpenSSH or PEM form.
  */
-private_key: string, 
+private_key: string,
 /**
  * The passphrase that decrypts the key, when it is encrypted.
  */
-passphrase?: string | null, } } | { "password": { 
+passphrase?: string | null, } } | { "password": {
 /**
  * The password that signs in.
  */
@@ -3050,23 +3050,23 @@ password: string, } };
 /**
  * One step's full reasoning text.
  */
-export type StepReasoningDetail = { 
+export type StepReasoningDetail = {
 /**
  * The step number.
  */
-step: number, 
+step: number,
 /**
  * Whether the Provider returned normalized text.
  */
-provided: boolean, 
+provided: boolean,
 /**
  * Whether the Provider returned the reasoning redacted.
  */
-redacted: boolean, 
+redacted: boolean,
 /**
  * The text, when the Provider returned any.
  */
-text?: string, 
+text?: string,
 /**
  * How many bytes the Space dropped when it stored the text.
  */
@@ -3079,7 +3079,7 @@ omitted_bytes: number, };
  * list always serializes its `api` field, so an accepted level with a `null`
  * value reads differently from a missing level.
  */
-export type Thinking = { 
+export type Thinking = {
 /**
  * One entry per thinking level the Model accepts.
  */
@@ -3102,11 +3102,11 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "max
  * the Provider's protocol: the Space reads it as a textual effort value on an
  * OpenAI protocol and as a token budget on Anthropic Messages.
  */
-export type ThinkingLevelInput = { 
+export type ThinkingLevelInput = {
 /**
  * The level the Bot may choose.
  */
-level: ThinkingLevel, 
+level: ThinkingLevel,
 /**
  * The value the Provider API receives; empty sends no reasoning control.
  */
@@ -3115,11 +3115,11 @@ api?: string | null, };
 /**
  * One thinking level a Model offers and the value its Provider API receives.
  */
-export type ThinkingOption = { 
+export type ThinkingOption = {
 /**
  * The level the Bot may choose.
  */
-level: ThinkingLevel, 
+level: ThinkingLevel,
 /**
  * The value the Provider API receives for it.
  *
@@ -3138,56 +3138,56 @@ export type ThinkingOverride = { "mode": "disabled" } | { "mode": "mapping" } & 
  * A call's start and its result are one entry; an unfinished call reports
  * `unknown` until its result arrives.
  */
-export type TraceAction = { 
+export type TraceAction = {
 /**
  * The action.
  */
-action: string, 
+action: string,
 /**
  * The Computer the action ran on, when it is a Computer action.
  */
-computer?: string, 
+computer?: string,
 /**
  * The tool's name.
  */
-tool: string, 
+tool: string,
 /**
  * The MCP server that owns the tool, when one does. A client names an
  * external tool by its own name and a built-in one in its own language.
  */
-server?: string, 
+server?: string,
 /**
  * How it ended; unknown until it finishes.
  */
-status: ActionStatus, 
+status: ActionStatus,
 /**
  * The one-line, deterministic summary of the call.
  */
-summary: string, 
+summary: string,
 /**
  * The call's input.
  */
-arguments: TraceText, 
+arguments: TraceText,
 /**
  * The call's result.
  */
-output: TraceText, 
+output: TraceText,
 /**
  * The failure, when it failed.
  */
-error?: string, 
+error?: string,
 /**
  * The process exit code a `shell` call returned, when it returned one.
  */
-exit_code?: number, 
+exit_code?: number,
 /**
  * Whether the stored output dropped bytes.
  */
-truncated: boolean, 
+truncated: boolean,
 /**
  * How many bytes the stored output dropped.
  */
-omitted_bytes: number, 
+omitted_bytes: number,
 /**
  * The SHA-256 of the picture the call made, when it made one.
  */
@@ -3201,31 +3201,31 @@ export type TraceDirection = "forward" | "backward";
 /**
  * The reasoning one step carries.
  */
-export type TraceReasoning = { 
+export type TraceReasoning = {
 /**
  * Whether the Provider returned normalized text.
  */
-provided: boolean, 
+provided: boolean,
 /**
  * Whether the Provider returned the reasoning redacted.
  */
-redacted: boolean, 
+redacted: boolean,
 /**
  * The first non-empty words, for the folded row.
  */
-preview?: string, 
+preview?: string,
 /**
  * The text, when it fits the page.
  */
-text?: string, 
+text?: string,
 /**
  * Whether `text` carries the whole stored text.
  */
-inlined: boolean, 
+inlined: boolean,
 /**
  * How many bytes the stored text holds.
  */
-bytes: number, 
+bytes: number,
 /**
  * How many bytes the Space dropped when it stored the text.
  */
@@ -3234,23 +3234,23 @@ omitted_bytes: number, };
 /**
  * One step of a Run's trace.
  */
-export type TraceStep = { 
+export type TraceStep = {
 /**
  * The step number, starting at one.
  */
-step: number, 
+step: number,
 /**
  * How many of the Step's external calls this page omits.
  */
-omitted_actions: number, 
+omitted_actions: number,
 /**
  * The usage the Model reported, when it reported any.
  */
-usage?: Usage, 
+usage?: Usage,
 /**
  * The reasoning the Provider returned, when it returned any.
  */
-reasoning?: TraceReasoning, 
+reasoning?: TraceReasoning,
 /**
  * The external tool calls the step requested.
  */
@@ -3259,15 +3259,15 @@ actions: Array<TraceAction>, };
 /**
  * One text field of a trace entry, inlined only when it fits the page.
  */
-export type TraceText = { 
+export type TraceText = {
 /**
  * The text, when it fits the page.
  */
-text?: string, 
+text?: string,
 /**
  * Whether `text` carries the whole stored text.
  */
-inlined: boolean, 
+inlined: boolean,
 /**
  * How many bytes the stored text holds.
  */
@@ -3277,11 +3277,11 @@ bytes: number, };
  * The entry a credential request is answered with when the User already holds
  * one.
  */
-export type VaultGrant = { 
+export type VaultGrant = {
 /**
  * The entry to grant.
  */
-entry: string, 
+entry: string,
 /**
  * Whether the grant outlives the Run that asked.
  */
@@ -3293,45 +3293,45 @@ persistent: boolean, };
  * The value is sealed in the Space's store and never recorded; the metadata is
  * what the record keeps and what the client presents.
  */
-export type VaultSet = { 
+export type VaultSet = {
 /**
  * The kind of entry to save; only `secret` has an exit in this build.
  */
-kind: VaultKind, 
+kind: VaultKind,
 /**
  * The name a tool names.
  */
-name: string, 
+name: string,
 /**
  * The text the User reads for it.
  */
-label: string, 
+label: string,
 /**
  * When a Bot should use it.
  */
-hint: string, 
+hint: string,
 /**
  * The single value, which the Space seals and never records; absent for a
  * schema-shaped entry.
  */
-value?: string | null, 
+value?: string | null,
 /**
  * The built-in shape the entry takes; absent for a single value.
  */
-template?: VaultTemplate | null, 
+template?: VaultTemplate | null,
 /**
  * The fields a custom entry declares; absent for a built-in template.
  */
-schema?: VaultSchema | null, 
+schema?: VaultSchema | null,
 /**
  * The non-secret values, keyed by schema field.
  */
-values?: Record<string, unknown> | null, 
+values?: Record<string, unknown> | null,
 /**
  * The secret values, keyed by schema field; the Space seals them and never
  * records them. An empty value clears an optional field.
  */
-secrets?: Record<string, string> | null, 
+secrets?: Record<string, string> | null,
 /**
  * The Bots that may use it; absent shares it with every Bot.
  */
@@ -3344,28 +3344,28 @@ bots?: VaultBots | null, };
  * or a one-off save. The older `vault_submit` keeps its single value so a
  * client and a Space on adjacent versions still speak a shape both know.
  */
-export type VaultSubmission = { 
+export type VaultSubmission = {
 /**
  * The request.
  */
-request: string, 
+request: string,
 /**
  * The single value, when the request names only one.
  */
-value?: string | null, 
+value?: string | null,
 /**
  * The secret fields, keyed by schema field.
  */
-secrets?: Record<string, string> | null, 
+secrets?: Record<string, string> | null,
 /**
  * The non-secret values, keyed by schema field. A field the card leaves at
  * its default may be absent.
  */
-values?: Record<string, unknown> | null, 
+values?: Record<string, unknown> | null,
 /**
  * An entry the User already holds, instead of a new value.
  */
-grant?: VaultGrant | null, 
+grant?: VaultGrant | null,
 /**
  * Whether a newly saved entry lives only for the request's run.
  */
@@ -3378,28 +3378,28 @@ ephemeral?: boolean, };
  * Space refuses a request that names none of them, so the command either makes
  * a change or fails. The entry's kind and name never change.
  */
-export type VaultUpdate = { 
+export type VaultUpdate = {
 /**
  * The entry to change.
  */
-entry: string, 
+entry: string,
 /**
  * The new label; absent keeps the recorded one.
  */
-label?: string | null, 
+label?: string | null,
 /**
  * The new hint; absent keeps the recorded one.
  */
-hint?: string | null, 
+hint?: string | null,
 /**
  * The Bots that may use it; absent keeps the recorded list.
  */
-bots?: VaultBots | null, 
+bots?: VaultBots | null,
 /**
  * The non-secret values to change, keyed by schema field; absent keeps
  * them, and a null value clears an optional one.
  */
-values?: Record<string, unknown> | null, 
+values?: Record<string, unknown> | null,
 /**
  * The Bots the caller last read; a write based on another list is
  * refused.
