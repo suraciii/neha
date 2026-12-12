@@ -48,12 +48,13 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   /** Asks the person before a link spends its code. */
   async function confirmLink(origin) {
     const dialog = electron.dialog;
-    if (!dialog?.showMessageBox) return true;
+    // Without a way to ask, the shell does not spend the code.
+    if (!dialog?.showMessageBox) return false;
     const chinese = ctx.effectiveLocale?.() === "zh-CN";
     const options = {
       type: "question",
       buttons: chinese ? ["取消", "打开"] : ["Cancel", "Open"],
-      defaultId: 1,
+      defaultId: 0,
       cancelId: 0,
       noLink: true,
       title: chinese ? "在 Neha 中打开邀请" : "Open invitation in Neha",
@@ -62,10 +63,14 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
         ? `来自 ${origin}。桌面端会使用该部署中已登录的账号。`
         : `From ${origin}. The desktop app will use the account signed in there.`,
     };
-    const answer = ctx.mainWindow
-      ? await dialog.showMessageBox(ctx.mainWindow, options)
-      : await dialog.showMessageBox(options);
-    return answer.response === 1;
+    try {
+      const answer = ctx.mainWindow
+        ? await dialog.showMessageBox(ctx.mainWindow, options)
+        : await dialog.showMessageBox(options);
+      return answer.response === 1;
+    } catch {
+      return false;
+    }
   }
 
   /** Tells the person a link could not open, without repeating its code. */
@@ -84,8 +89,12 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
         ? `来自 ${origin} 的链接可能已过期。请回到邀请页面再试一次。`
         : `The link from ${origin} may have expired. Return to the invitation page and try again.`,
     };
-    if (ctx.mainWindow) await dialog.showMessageBox(ctx.mainWindow, options);
-    else await dialog.showMessageBox(options);
+    try {
+      if (ctx.mainWindow) await dialog.showMessageBox(ctx.mainWindow, options);
+      else await dialog.showMessageBox(options);
+    } catch {
+      // A dialog that cannot open leaves the log line as the only notice.
+    }
   }
 
   /** Redeems one link and opens the Space it hands over. */

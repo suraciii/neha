@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const createDesktopLink = require("../src/desktop-link");
+const selection = require("../src/selection");
 
 const CODE = "a".repeat(43);
 
@@ -36,15 +37,7 @@ function shell(handler, { confirm = 1 } = {}) {
     electron,
     lib: {
       URL,
-      selection: {
-        normalizeRemoteUrl: (value) => {
-          const parsed = new URL(value);
-          if (parsed.protocol === "http:" && parsed.hostname !== "127.0.0.1") {
-            throw new Error("an insecure address");
-          }
-          return value;
-        },
-      },
+      selection,
     },
   });
   return { link, opened, requests, dialogs };
