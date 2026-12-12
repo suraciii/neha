@@ -40,12 +40,38 @@ pub(crate) fn claim_cascade_drafts_except(
     crate::board::cascade_drafts_except(state, chain, skip)
 }
 
+/// The retryable refusal of a write that needs a Task's whole claim.
+///
+/// The record does not hold every Run of the claim, so neither its
+/// participants nor the Run that opened it can be named. Nothing is written:
+/// a write on what could be found would stop only some of the participants,
+/// or queue a delivery the reactor then refuses to bind.
+pub(crate) fn claim_unreadable() -> ApiError {
+    ApiError::unavailable("the Task's claim cannot be read from the record right now; try again")
+}
+
+/// Resolves one Task's claim, or refuses the write that needs it.
+pub(crate) async fn resolve_claim(
+    store: &crate::store::ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    task: &TaskView,
+) -> Result<crate::state::TaskChain, ApiError> {
+    let chain = crate::state::task_chain::resolve(store, state, task)
+        .await
+        .map_err(store_error)?;
+    if !chain.is_complete() {
+        return Err(claim_unreadable());
+    }
+    Ok(chain)
+}
+
 /// What the delivery queue does for one finished Subagent.
 ///
 /// The queue holds the Bot's gate when it asks, so the decision and the write
 /// that records it see the same record. The reply names no Run or Message the
 /// caller has to assemble: a `Continue` names the binding Run the next delivery
 /// Run continues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeliveryDecision {
     /// The child's Thread is not a live Board Task claim: use the ordinary rule.
     Ordinary,
@@ -886,6 +912,10 @@ pub(super) async fn task_cancel(
         if !still_bound {
             continue;
         }
+        // Cancel ends the whole claim, so it needs the whole claim: the
+        // record must name every participant and the Run that opened it
+        // before anything is written.
+        let chain = resolve_claim(context.store, context.state, &binding_task).await?;
         let result = json!({"task": task_id, "state": TaskState::Canceled});
         let (mut drafts, confirmation) = if let Some(run) = &active {
             let (drafts, confirmation) = crate::bot::commands::runs::stop_end_events(context, run)?;
@@ -898,13 +928,8 @@ pub(super) async fn task_cancel(
         };
         // Cancel always ends the Task's claim, even when the bound Run already
         // ended and has no end left to write: its live children and the delivery
-        // Runs that continue it stop in this transaction. The claim may continue
-        // through Runs only the projection holds, so it is resolved first.
+        // Runs that continue it stop in this transaction.
         {
-            let chain =
-                crate::state::task_chain::resolve(context.store, context.state, &binding_task)
-                    .await
-                    .map_err(store_error)?;
             let state = context
                 .state
                 .read()
@@ -1652,9 +1677,10 @@ pub(crate) async fn settle_from_bot(
             .get(&task_id)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Task"))?;
-        let chain = crate::state::task_chain::resolve(store, state, &view)
-            .await
-            .map_err(store_error)?;
+        // The Run gives up a claim whose participants all end with it: the
+        // record has to name them, or the Task keeps its claim until a retry
+        // can.
+        let chain = resolve_claim(store, state, &view).await?;
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         // The Run that released or failed the Task keeps its own turn: it
         // loses the binding but is not one of the lanes the settlement ends.
@@ -1740,6 +1766,11 @@ pub(crate) async fn delivery_decision_locked(
     let chain = crate::state::task_chain::resolve(&plane.store, &plane.state, &task)
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
+    // A delivery continues a claim the record can walk to its start: on a
+    // partial one the reactor would refuse the binding it implies.
+    if !chain.is_complete() {
+        return Ok(DeliveryDecision::Wait);
+    }
     let Some(binding) = chain.bound() else {
         return Ok(DeliveryDecision::Wait);
     };
@@ -1775,7 +1806,9 @@ pub(crate) async fn delivery_decision_locked(
             .map_err(store_error)?
             .map(|run| run.status),
     };
-    if bound.is_none_or(|status| status.is_active()) {
+    // Only a successful binding hands the claim to a delivery. A failed or
+    // stopped one ends the Task through the reactor instead.
+    if bound != Some(neha::record::RunStatus::Succeeded) {
         return Ok(DeliveryDecision::Wait);
     }
     let mut snapshot = crate::board::snapshot(
