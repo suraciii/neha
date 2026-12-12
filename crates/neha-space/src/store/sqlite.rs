@@ -41,7 +41,7 @@ use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
     PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend,
     Routing, RoutingIds, StoreError, StoredChannelConnection, StoredPushSubscription,
-    StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, append, aux, billing,
+    StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, append, auxiliary, billing,
     channel, projection_metadata, reads,
 };
 
@@ -384,7 +384,7 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        aux::put_secret_at(
+                        auxiliary::put_secret_at(
                             &mut exec,
                             &name,
                             &ciphertext,
@@ -409,7 +409,7 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        aux::replace_secret(&mut exec, &name, &expected, &ciphertext).await
+                        auxiliary::replace_secret(&mut exec, &name, &expected, &ciphertext).await
                     })
                 })
                 .await
@@ -419,7 +419,7 @@ impl RecordBackend for SqliteStore {
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::secret(&mut read.exec(), name).await
+            auxiliary::secret(&mut read.exec(), name).await
         })
     }
 
@@ -429,7 +429,7 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::secrets_for(&mut read.exec(), names).await
+            auxiliary::secrets_for(&mut read.exec(), names).await
         })
     }
 
@@ -444,7 +444,7 @@ impl RecordBackend for SqliteStore {
                 ));
             }
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::master_key(&mut read.exec(), space_scope).await
+            auxiliary::master_key(&mut read.exec(), space_scope).await
         })
     }
 
@@ -462,7 +462,8 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        aux::get_or_create_master_key(&mut exec, &space_scope, &ciphertext).await
+                        auxiliary::get_or_create_master_key(&mut exec, &space_scope, &ciphertext)
+                            .await
                     })
                 })
                 .await
@@ -472,7 +473,7 @@ impl RecordBackend for SqliteStore {
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::has_encrypted_rows(&mut read.exec()).await
+            auxiliary::has_encrypted_rows(&mut read.exec()).await
         })
     }
 
@@ -483,7 +484,7 @@ impl RecordBackend for SqliteStore {
                 return Err(corrupt("legacy import marker read failed for a test"));
             }
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::legacy_import_done(&mut read.exec()).await
+            auxiliary::legacy_import_done(&mut read.exec()).await
         })
     }
 
@@ -496,7 +497,7 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        aux::get_or_create_secret(&mut exec, &name, &ciphertext).await
+                        auxiliary::get_or_create_secret(&mut exec, &name, &ciphertext).await
                     })
                 })
                 .await
@@ -507,7 +508,7 @@ impl RecordBackend for SqliteStore {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
-                    Box::pin(async move { aux::delete_secret(&mut exec, &name).await })
+                    Box::pin(async move { auxiliary::delete_secret(&mut exec, &name).await })
                 })
                 .await
         })
@@ -518,7 +519,7 @@ impl RecordBackend for SqliteStore {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
-                    Box::pin(async move { aux::delete_secrets(&mut exec, &prefix).await })
+                    Box::pin(async move { auxiliary::delete_secrets(&mut exec, &prefix).await })
                 })
                 .await
         })
@@ -969,7 +970,7 @@ impl RecordBackend for SqliteStore {
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::push_subscriptions(&mut read.exec()).await
+            auxiliary::push_subscriptions(&mut read.exec()).await
         })
     }
 
@@ -985,7 +986,7 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        aux::save_push_subscriptions(&mut exec, &subscriptions).await?;
+                        auxiliary::save_push_subscriptions(&mut exec, &subscriptions).await?;
                         if refuse_before_commit {
                             return Err(StoreError::Corrupt(
                                 "a test refused this Push subscription save before commit"
@@ -1013,7 +1014,7 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        aux::import_legacy_state(&mut exec, &secrets, &subscriptions).await
+                        auxiliary::import_legacy_state(&mut exec, &secrets, &subscriptions).await
                     })
                 })
                 .await
@@ -1043,7 +1044,7 @@ impl RecordBackend for SqliteStore {
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::read_last_seq(&mut read.exec()).await
+            auxiliary::read_last_seq(&mut read.exec()).await
         })
     }
 
@@ -1095,7 +1096,7 @@ impl RecordBackend for SqliteStore {
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::command(&mut read.exec(), command).await
+            auxiliary::command(&mut read.exec(), command).await
         })
     }
 
@@ -1105,7 +1106,7 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredVaultValue>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::vault_values_for(&mut read.exec(), entries).await
+            auxiliary::vault_values_for(&mut read.exec(), entries).await
         })
     }
 
@@ -1119,7 +1120,8 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        aux::record_command_result(&mut exec, command, &fingerprint, &result).await
+                        auxiliary::record_command_result(&mut exec, command, &fingerprint, &result)
+                            .await
                     })
                 })
                 .await
@@ -1133,7 +1135,7 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::continuation(&mut read.exec(), run, step).await
+            auxiliary::continuation(&mut read.exec(), run, step).await
         })
     }
 
@@ -1144,7 +1146,7 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<Option<StoredReasoning>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::reasoning(&mut read.exec(), run, step).await
+            auxiliary::reasoning(&mut read.exec(), run, step).await
         })
     }
 
@@ -1155,7 +1157,7 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::reasoning_summaries(&mut read.exec(), run, steps).await
+            auxiliary::reasoning_summaries(&mut read.exec(), run, steps).await
         })
     }
 
@@ -1166,7 +1168,7 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<HashMap<u32, String>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::reasoning_texts(&mut read.exec(), run, steps).await
+            auxiliary::reasoning_texts(&mut read.exec(), run, steps).await
         })
     }
 
@@ -1176,7 +1178,7 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>> {
         Box::pin(async move {
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            aux::run_metadata(&mut read.exec(), runs).await
+            auxiliary::run_metadata(&mut read.exec(), runs).await
         })
     }
 
@@ -1440,9 +1442,9 @@ impl RecordBackend for SqliteStore {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { aux::claim_command(&mut exec, command, &fingerprint).await },
-                    )
+                    Box::pin(async move {
+                        auxiliary::claim_command(&mut exec, command, &fingerprint).await
+                    })
                 })
                 .await
         })
@@ -1456,7 +1458,9 @@ impl RecordBackend for SqliteStore {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
-                    Box::pin(async move { aux::settle_command(&mut exec, command, &result).await })
+                    Box::pin(
+                        async move { auxiliary::settle_command(&mut exec, command, &result).await },
+                    )
                 })
                 .await
         })
@@ -1470,7 +1474,7 @@ impl RecordBackend for SqliteStore {
                         let mut tx = conn
                             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
                             .await?;
-                        aux::invalidate_restored_credentials_in(&mut DbExec::Sqlite(&mut tx))
+                        auxiliary::invalidate_restored_credentials_in(&mut DbExec::Sqlite(&mut tx))
                             .await?;
                         tx.commit().await?;
                         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1500,7 +1504,9 @@ impl RecordBackend for SqliteStore {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
-                    Box::pin(async move { aux::set_min_reader_version(&mut exec, version).await })
+                    Box::pin(
+                        async move { auxiliary::set_min_reader_version(&mut exec, version).await },
+                    )
                 })
                 .await
         })
@@ -1573,7 +1579,7 @@ async fn rebuild_projections(
         StoreError::CommitUnknown(format!("SQLite rebuild reset failed: {error}"))
     })?;
 
-    let last = aux::read_last_seq(&mut DbExec::Sqlite(connection)).await?;
+    let last = auxiliary::read_last_seq(&mut DbExec::Sqlite(connection)).await?;
     let mut state = State::default();
     let mut wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
     let mut cursor = Seq::ZERO;

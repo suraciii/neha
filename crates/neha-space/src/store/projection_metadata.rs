@@ -23,7 +23,7 @@ use crate::state::WakeupState;
 
 #[cfg(feature = "postgres")]
 use super::{RawEventPage, reads};
-use super::{StoreError, aux};
+use super::{StoreError, auxiliary};
 
 /// Number of raw record events replayed per projection rebuild batch.
 pub(crate) const REBUILD_PAGE_SIZE: usize = 256;
@@ -65,7 +65,7 @@ pub(crate) fn verify_event_continuity(
 pub(crate) async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
-    let last_seq = aux::read_last_seq(exec).await?;
+    let last_seq = auxiliary::read_last_seq(exec).await?;
 
     let mut shape_q = exec.sql();
     shape_q
@@ -353,7 +353,7 @@ pub(crate) async fn rebuild_projections_in_tx(
     exec: &mut DbExec<'_>,
 ) -> Result<(State, Seq), StoreError> {
     writer::reset_projections(exec).await?;
-    let last = aux::read_last_seq_for_update(exec).await?;
+    let last = auxiliary::read_last_seq_for_update(exec).await?;
     let mut state = State::default();
     let mut wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
     let mut cursor = Seq::ZERO;
