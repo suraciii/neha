@@ -13,6 +13,7 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelEnabled } from "@/shared/lib/modelPresentation";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, {
   type CustomProviderInput,
@@ -187,9 +188,8 @@ export default function PersonalModelsSection(props: {
         <Show
           when={adding()}
           fallback={
-            <button
-              class="btn btn--quiet btn--wide"
-              type="button"
+            <Button
+              variant="quiet"
               onClick={() => {
                 setNote(null);
                 setAdding(true);
@@ -197,7 +197,7 @@ export default function PersonalModelsSection(props: {
             >
               <Icon name="plus" size="sm" />
               {t("settings.personalModels.add")}
-            </button>
+            </Button>
           }
         >
           <div class="model-add">

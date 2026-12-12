@@ -6,9 +6,11 @@ import type {
   RemoteAccessView,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import Checkbox from "@/shared/ui/Checkbox";
 import CheckRow from "@/shared/ui/CheckRow";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
 import Icon from "@/shared/ui/Icon";
+import StatePill from "@/shared/ui/StatePill";
 
 const DEFAULT_PORT = 7337;
 const PORT_MIN = 1024;
@@ -349,11 +351,12 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
             <h2 class="desktop__remote-title" id={titleId} tabindex="-1" ref={title}>
               {t("desktop.remoteAccess.title")}
             </h2>
-            <span class={`badge${savedEnabled() ? " badge--default" : ""}`}>
-              {t(
+            <StatePill
+              state={savedEnabled() ? "connected" : "idle"}
+              label={t(
                 savedEnabled() ? "desktop.remoteAccess.statusOn" : "desktop.remoteAccess.statusOff",
               )}
-            </span>
+            />
           </div>
         </div>
 
@@ -422,15 +425,13 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
             </div>
 
             <div class="field">
-              <label class="check">
-                <input
-                  type="checkbox"
-                  name="remote_access_prevent_sleep"
-                  checked={preventSleep()}
-                  onChange={(event) => setPreventSleep(event.currentTarget.checked)}
-                />
+              <Checkbox
+                name="remote_access_prevent_sleep"
+                checked={preventSleep()}
+                onChange={setPreventSleep}
+              >
                 <span>{t("desktop.remoteAccess.preventSleep")}</span>
-              </label>
+              </Checkbox>
               <Show when={view()?.quitOnClose === true}>
                 <span class="field__hint">{t("desktop.remoteAccess.quitNote")}</span>
               </Show>

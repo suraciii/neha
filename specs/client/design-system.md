@@ -51,16 +51,17 @@ Controls MUST follow one unified height scale across every surface rather than p
 | Step | Desktop controls | Phone (`<=900px`) |
 | --- | --- | --- |
 | 24px | Badge, State pill | 24px |
-| 28px | Chat header bar pills (state, Subagent, Stop, Attention) | 40px |
-| 32px | Compact buttons, standard square icon buttons, Filter chips, filter selects, Segmented tracks | 40px (44px Back and Close circles) |
-| 34px | Tab pills | 40px |
-| 40px | Standard buttons, single-line fields/selects, search-adjacent icon buttons | 40px |
-| 44px | Full-width authentication submits | 44px nav/attachment circles (50px phone sign-in submit) |
-| 52px / 56px | Chat/Thread header (52px); management, details, dialog header (56px) | 56px; phone Chat header uses floating controls |
+| 28px | Chat header bar pills (state, Subagent, Stop, Attention), dense icon buttons | 40px |
+| 32px | Compact buttons, standard square icon buttons, Filter chips, Tab pills, filter selects, compact search fields, Segmented tracks, roster top-bar controls | 40px (44px Back and Close circles) |
+| 36px | Standard buttons, single-line fields/selects, standard search fields, search-adjacent icon buttons | 40px |
+| 40px | Authentication and entry submits, emphasized triggers | 44px nav/attachment circles and phone sign-in submit |
+| 44px | Composer pill | 48px composer pill |
+| 52px | Chat, Thread, management, details, and dialog headers | 52px; phone Chat header uses floating controls |
 
-- **Buttons**: Text buttons use four variants — primary (ink), quiet (bordered), danger, and ghost (40px hit width); button links MUST NOT underline. Icon buttons use 28, 32, and 40px desktop steps.
-- **Inputs**: Textareas start at 88px, mono fields use 13px (16px phone), secret fields embed trailing toggles, and `<select>` inherits UI font with chevron.
-- **Control semantics**: Instant-apply booleans use Switch; form-submit booleans and multi-selects use Checkbox; 2–4 self-evident choices use SegmentedControl; choices with policy/safety notes use Radio lists. Open enums use `<select>`, and long dynamic vendor or Model lists use searchable popover pickers.
+- **Buttons**: Text buttons use five variants: primary (ink), quiet (bordered), soft (low-noise tinted fill for list actions), danger, and ghost (36px desktop / 40px phone). Button links MUST NOT underline; icon buttons use 28, 32, and 36px desktop steps.
+- **Inputs & search**: Textareas start at 88px, mono fields use 13px (16px phone), secret fields embed trailing toggles, and `<select>` inherits UI font with a chevron. `SearchInput` embeds a leading icon, clear control, and optional shortcut hint on the 32px/36px scale.
+- **Control semantics**: Instant-apply booleans use Switch (34×18 track), form-submit booleans and multi-selects use Checkbox (16px), and 2–4 self-evident choices use SegmentedControl. Choices with policy notes use 16px monochrome Radio lists, open enums use `<select>`, and long lists use searchable popover pickers.
+- **Banners**: Inline status and error feedback uses `Banner` across `info`, `warning`, `error`, and `success` tones with matching live-region roles (`alert` for error/warning, `status` for info/success).
 
 Surfaces MUST NOT invent private status or switch chips outside these five primitives:
 
@@ -69,7 +70,7 @@ Surfaces MUST NOT invent private status or switch chips outside these five primi
 | Badge | 24px pill for a non-interactive owner label, count, or tag |
 | State pill | 24px pill with semantic status dot (`--success`, attention fill/edge, `--danger`, or quiet idle) |
 | Filter chip | 32px (40px phone) toggle pill with `aria-pressed`; raised at rest, `--accent-soft` medium ink when chosen |
-| Tab pill | 34px (40px phone) 8px-corner view switch with `aria-selected`; transparent at rest, `--accent-soft` when chosen |
+| Tab pill | 32px (40px phone) 8px-corner view switch with `aria-selected` inside `role="tablist"`; transparent at rest, `--accent-soft` when chosen |
 | Segmented control | 32px (40px phone) sunken track with raised chosen item; equal-width items on phone |
 
 - **Dialogs & drawers**: Modal widths are 440px compact, 520px medium (auto height), and 1000×720 wide (Settings and Plugins), plus Search's shell. Vault Add/Edit/Replace use a 520px full-height end drawer (`>900px`; sheet `<=900px`); every footer and inline confirmation MUST put Cancel left and primary/destructive right.

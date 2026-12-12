@@ -448,7 +448,7 @@ export default function PageViewer(props: PageViewerProps) {
           >
             <div class="page-share__body">
               <div class="page-share__choices">
-                <label class="page-share__choice">
+                <label class="radio page-share__choice">
                   <input
                     type="radio"
                     name="page_access"
@@ -460,7 +460,7 @@ export default function PageViewer(props: PageViewerProps) {
                   <span class="page-share__label">{t("page.share.owner_only")}</span>
                   <span class="page-share__hint">{t("page.share.owner_only.hint")}</span>
                 </label>
-                <label class="page-share__choice">
+                <label class="radio page-share__choice">
                   <input
                     type="radio"
                     name="page_access"
@@ -472,7 +472,7 @@ export default function PageViewer(props: PageViewerProps) {
                   <span class="page-share__label">{t("page.share.people")}</span>
                   <span class="page-share__hint">{t("page.share.people.hint")}</span>
                 </label>
-                <label class="page-share__choice">
+                <label class="radio page-share__choice">
                   <input
                     type="radio"
                     name="page_access"

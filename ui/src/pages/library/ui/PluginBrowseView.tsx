@@ -6,6 +6,7 @@ import Button from "@/shared/ui/Button";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import {
   type BrowseFilter,
@@ -189,11 +190,6 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
     return (props.data?.packages ?? []).length > 0 && entries().length === 0;
   }
 
-  function clearSearch() {
-    change({ query: "" });
-    queueMicrotask(() => searchInput?.focus());
-  }
-
   createEffect(
     () => true,
     () => {
@@ -236,16 +232,17 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             </span>
           }
         >
-          <button
+          <Button
+            variant="soft"
+            size="sm"
             class="browse__action"
-            type="button"
             data-browse-action="update"
-            aria-label={`${t("plugins.update")} ${displayName(entry)}`}
+            ariaLabel={`${t("plugins.update")} ${displayName(entry)}`}
             disabled={props.busy}
             onClick={() => run(() => props.onUpdate(entry))}
           >
             {t("plugins.update")}
-          </button>
+          </Button>
         </Show>
       );
     }
@@ -255,16 +252,17 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         when={installed()}
         fallback={
           <Show when={props.isAdmin && props.packagesLoaded}>
-            <button
+            <Button
+              variant="soft"
+              size="sm"
               class="browse__action"
-              type="button"
               data-browse-action="add"
-              aria-label={`${t("plugins.add")} ${displayName(entry)}`}
+              ariaLabel={`${t("plugins.add")} ${displayName(entry)}`}
               disabled={props.busy}
               onClick={() => run(() => props.onInstall(entry))}
             >
               {t("plugins.add")}
-            </button>
+            </Button>
           </Show>
         }
       >
@@ -342,53 +340,29 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
       </Show>
 
       <div class="browse__toolbar">
-        <div class="browse__searchbox">
-          <Icon name="search" class="browse__search-icon" />
-          <input
-            ref={(element) => {
-              searchInput = element;
-            }}
-            class="browse__input"
-            name="browse_search"
-            type="search"
-            autocomplete="off"
-            spellcheck={false}
-            aria-label={t("browse.search")}
-            placeholder={searchPlaceholder()}
-            value={query()}
-            onInput={(event) => change({ query: event.currentTarget.value })}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || event.currentTarget.value === "") return;
-              event.preventDefault();
-              clearSearch();
-            }}
-          />
-          <Show when={query() !== ""}>
-            <button
-              class="browse__clear"
-              type="button"
-              aria-label={t("browse.search.clear")}
-              title={t("browse.search.clear")}
-              onClick={clearSearch}
-            >
-              <Icon name="x" size="sm" />
-            </button>
-          </Show>
-          <Show when={query() === ""}>
-            <span class="browse__shortcut" aria-hidden="true">
-              /
-            </span>
-          </Show>
-        </div>
-        <button
-          class="btn btn--quiet browse__manual"
-          type="button"
-          data-plugins-manual-add
+        <SearchInput
+          ref={(element) => {
+            searchInput = element;
+          }}
+          class="browse__search"
+          name="browse_search"
+          spellcheck={false}
+          ariaLabel={t("browse.search")}
+          placeholder={searchPlaceholder()}
+          clearLabel={t("browse.search.clear")}
+          shortcut="/"
+          value={query()}
+          onInput={(value) => change({ query: value })}
+        />
+        <Button
+          variant="quiet"
+          class="browse__manual"
+          data-plugins-manual-add=""
           onClick={props.onManualAdd}
         >
           <Icon name="plus" size="sm" />
           {t("plugins.manual.add")}
-        </button>
+        </Button>
       </div>
 
       <div class="browse__filters">

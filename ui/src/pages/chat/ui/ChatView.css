@@ -352,7 +352,7 @@
     display: none;
   }
 
-  @media (min-width: 1280px) {
+  @media (min-width: 1281px) {
     .chat--canvas {
       flex-direction: row;
     }
@@ -1136,8 +1136,8 @@
 
   .chat__empty h2 {
     max-width: 100%;
-    font-size: var(--text-display);
-    line-height: 1.2;
+    font-size: var(--text-title);
+    line-height: 1.25;
     font-weight: 600;
     overflow-wrap: anywhere;
   }
@@ -1714,7 +1714,7 @@
   }
 
   .thread-view .composer {
-    margin-bottom: max(12px, env(safe-area-inset-bottom));
+    margin-bottom: max(12px, var(--safe-bottom));
   }
 
   .composer__queue,
@@ -1796,10 +1796,10 @@
     display: flex;
     align-items: flex-end;
     gap: 6px;
-    min-height: 50px;
-    padding: 6px 6px 6px 8px;
+    min-height: var(--h-composer);
+    padding: 5px 5px 5px 8px;
     border: 1px solid var(--control-line);
-    border-radius: 25px;
+    border-radius: var(--r-pill);
     background: var(--raised);
     transition:
       background-color 140ms var(--ease-soft),
@@ -2679,10 +2679,10 @@
       display: flex;
       align-items: center;
       gap: 4px;
-      min-height: 48px;
+      min-height: var(--h-composer);
       padding: 4px 4px 4px 6px;
       border: 1px solid var(--control-line);
-      border-radius: 999px;
+      border-radius: var(--r-pill);
       background: var(--raised);
     }
 

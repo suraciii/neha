@@ -486,15 +486,12 @@
     overflow-wrap: anywhere;
   }
 
-  .credential__entries .check {
+  .credential__entries .check,
+  .credential__entries .radio {
     width: 100%;
     align-items: flex-start;
-    min-height: 36px;
+    min-height: var(--h-ctl-sm);
     padding-block: 4px;
-  }
-
-  .credential__entries .check:has(input[type="radio"]) input {
-    border-radius: var(--r-pill);
   }
 
   /* A notification opens the Chat at its Card, which takes focus: the ring says

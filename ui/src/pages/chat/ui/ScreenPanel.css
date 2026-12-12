@@ -61,17 +61,7 @@
 
   .screen__state {
     flex: none;
-    background: var(--sunken);
-    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
-  }
-
-  .screen__state--live {
-    background: var(--accent);
-    /* The badge sits on the app's accent, not on the screen picture: the ground
-     colour keeps it legible in both themes, where the screen's white ink would
-     vanish on the dark theme's light accent. */
-    color: var(--bg);
   }
 
   .screen__close {
@@ -118,6 +108,7 @@
    it reads in the display's own white ink instead of the accent, which
    vanishes on the black ground. */
 
+  .screen__viewport canvas:focus-visible,
   .screen__view canvas:focus-visible {
     outline: 2px solid var(--screen-ink);
     outline-offset: -2px;

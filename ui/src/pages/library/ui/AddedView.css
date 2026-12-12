@@ -30,8 +30,8 @@
   .added__count {
     display: inline-grid;
     place-items: center;
-    min-width: 21px;
-    height: 21px;
+    min-width: 20px;
+    height: 20px;
     padding: 0 6px;
     border-radius: var(--r-pill);
     background: var(--accent-wash);
@@ -129,7 +129,7 @@
   }
 
   .added__name {
-    font-size: 15px;
+    font-size: var(--text-md);
     font-weight: 600;
     line-height: 1.35;
     letter-spacing: -0.012em;
@@ -179,6 +179,11 @@
     background: var(--bg);
   }
 
+  .library-layer--floating .added__stack .bav {
+    --bav-ground: var(--raised);
+    background: var(--raised);
+  }
+
   .added__stack .bav + .bav {
     margin-left: -6px;
   }
@@ -216,32 +221,8 @@
   .added__signin {
     position: relative;
     z-index: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     justify-self: end;
     min-width: 62px;
-    min-height: var(--h-ctl-sm);
-    padding: 0 15px;
-    border-radius: var(--r-pill);
-    background: var(--accent-wash);
-    color: var(--ink);
-    font-size: var(--text-md);
-    font-weight: 500;
-    white-space: nowrap;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
-  }
-
-  .added__signin::after {
-    content: "";
-    position: absolute;
-    inset: -4px 0;
-  }
-
-  .added__signin:hover {
-    background: var(--accent-soft);
   }
 
   /* The row action is an invisible hit layer over the whole line. The focus
@@ -308,79 +289,9 @@
     margin-top: var(--sp-3);
   }
 
-  .added__searchbox {
-    display: flex;
-    align-items: center;
-    flex: 1;
-    gap: 8px;
-    min-width: 0;
-    height: var(--h-ctl-md);
-    padding: 0 6px 0 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-md);
-    background: var(--raised);
-    color: var(--ink-3);
-    transition: border-color 140ms var(--ease-soft);
-  }
-
-  .added__searchbox:hover {
-    border-color: var(--control-line);
-  }
-
-  .added__searchbox:focus-within {
-    border-color: var(--ink);
-  }
-
-  .added__search-icon {
-    flex: none;
-    color: var(--ink-4);
-  }
-
-  .added__input {
+  .added__search {
     flex: 1;
     min-width: 0;
-    height: 100%;
-    padding: 0;
-    border: 0;
-    outline: none;
-    appearance: none;
-    background: transparent;
-    color: var(--ink);
-    font-size: var(--text-md);
-  }
-
-  .added__input::placeholder {
-    color: var(--ink-4);
-  }
-
-  .added__input::-webkit-search-cancel-button,
-  .added__input::-webkit-search-decoration {
-    display: none;
-  }
-
-  .added__clear {
-    position: relative;
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 28px;
-    height: 28px;
-    border-radius: var(--r-pill);
-    color: var(--ink-4);
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
-  }
-
-  .added__clear::after {
-    content: "";
-    position: absolute;
-    inset: -6px;
-  }
-
-  .added__clear:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
   }
 
   .added__picker {
@@ -500,10 +411,6 @@
       padding-left: 0;
     }
 
-    .added__input {
-      font-size: 16px;
-    }
-
     .added__picker {
       height: var(--h-ctl-md);
     }
@@ -523,11 +430,5 @@
       width: 100%;
       max-width: none;
     }
-  }
-
-  html[lang="zh-CN"] .added__head h2,
-  html[lang="zh-CN"] .added__group-head h2,
-  html[lang="zh-CN"] .added__name {
-    letter-spacing: 0;
   }
 }

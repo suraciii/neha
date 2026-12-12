@@ -6,6 +6,7 @@ import { t } from "@/shared/i18n";
 import { formatModelRate } from "@/shared/lib/usage";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import StatePill from "@/shared/ui/StatePill";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import type { AdminModelView, AdminPreviewModel, AdminUpdateModelInput } from "../model/hostTypes";
@@ -183,11 +184,11 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
             <p class="host__muted">{t("host.admin.models.hint")}</p>
           </div>
           <div class="host__billing-status">
-            <span
-              class={`host__status ${paused() ? "host__status--disabled" : "host__status--active"}`}
-            >
-              {t(paused() ? "host.admin.models.paused" : "host.admin.models.active")}
-            </span>
+            <StatePill
+              class="host__status"
+              state={paused() ? "attention" : "connected"}
+              label={t(paused() ? "host.admin.models.paused" : "host.admin.models.active")}
+            />
             <InlineConfirm
               armed={props.billing.armedGlobalPause()}
               label={t(paused() ? "host.admin.models.resume" : "host.admin.models.pause")}

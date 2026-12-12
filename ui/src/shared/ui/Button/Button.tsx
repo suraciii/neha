@@ -1,9 +1,8 @@
 import type { JSX } from "@solidjs/web";
 
-// One text button for the whole client: the four variants the design system
-// names, and the three heights on the 4px grid. `sm` grows to the 40px touch
-// floor on a phone; `md` and `lg` keep their step everywhere.
-export type ButtonVariant = "primary" | "quiet" | "danger" | "ghost";
+// One text button for the whole client: primary, quiet, soft (low-noise tinted
+// fill for list/directory actions), danger, and ghost, on the 4px height grid.
+export type ButtonVariant = "primary" | "quiet" | "soft" | "danger" | "ghost";
 export type ButtonSize = "sm" | "md" | "lg";
 
 export interface ButtonProps {
@@ -12,14 +11,24 @@ export interface ButtonProps {
   size?: ButtonSize;
   wide?: boolean;
   href?: string;
+  target?: string;
+  rel?: string;
   type?: "button" | "submit" | "reset";
   form?: string;
   disabled?: boolean;
+  hidden?: boolean;
   class?: string;
   ariaLabel?: string;
+  ariaPressed?: boolean;
+  ariaExpanded?: boolean;
+  ariaControls?: string;
+  ariaDescribedBy?: string;
+  ariaBusy?: boolean;
   title?: string;
+  ref?: (element: HTMLButtonElement) => void;
   children?: JSX.Element;
   onClick?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
+  [key: `data-${string}`]: string | boolean | undefined;
 }
 
 export function buttonClass(props: ButtonProps): string {
@@ -35,12 +44,28 @@ export function buttonClass(props: ButtonProps): string {
     .join(" ");
 }
 
+function dataAttrs(props: ButtonProps): Record<string, string | boolean | undefined> {
+  const result: Record<string, string | boolean | undefined> = {};
+  for (const key of Object.keys(props)) {
+    if (key.startsWith("data-")) {
+      Object.defineProperty(result, key, {
+        enumerable: true,
+        get: () => props[key as `data-${string}`],
+      });
+    }
+  }
+  return result;
+}
+
 export default function Button(props: ButtonProps) {
   if (props.href !== undefined) {
     return (
       <a
+        {...dataAttrs(props)}
         class={buttonClass(props)}
         href={props.href}
+        target={props.target}
+        rel={props.rel}
         aria-label={props.ariaLabel}
         title={props.title}
       >
@@ -50,11 +75,23 @@ export default function Button(props: ButtonProps) {
   }
   return (
     <button
+      {...dataAttrs(props)}
+      ref={props.ref}
       class={buttonClass(props)}
       type={props.type ?? "button"}
       form={props.form}
       disabled={props.disabled}
+      hidden={props.hidden}
       aria-label={props.ariaLabel}
+      aria-pressed={
+        props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
+      }
+      aria-expanded={
+        props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
+      }
+      aria-controls={props.ariaControls}
+      aria-describedby={props.ariaDescribedBy}
+      aria-busy={props.ariaBusy ? "true" : undefined}
       title={props.title}
       onClick={props.onClick}
     >

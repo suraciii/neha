@@ -1,6 +1,7 @@
 import { Show } from "solid-js";
 import type { Account, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import HelpPopover from "@/shared/ui/HelpPopover";
 import Icon from "@/shared/ui/Icon";
@@ -81,15 +82,13 @@ export default function SetupPage(props: SetupPageProps) {
             </div>
 
             <Show when={props.error || props.readFailed}>
-              <p class="banner banner--error" role="alert">
-                <Icon name="alert" size="sm" />
+              <Banner
+                tone="error"
+                retryLabel={props.readFailed ? t("boot.retry") : undefined}
+                onRetry={props.readFailed ? props.onRetryWorkspace : undefined}
+              >
                 {props.error ?? t("roster.readFailed")}
-                <Show when={props.readFailed}>
-                  <button class="banner__retry" type="button" onClick={props.onRetryWorkspace}>
-                    {t("boot.retry")}
-                  </button>
-                </Show>
-              </p>
+              </Banner>
             </Show>
 
             <Show when={props.account.is_admin}>

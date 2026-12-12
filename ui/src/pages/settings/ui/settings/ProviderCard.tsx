@@ -13,23 +13,16 @@ import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
 import { providerTestMessage } from "@/shared/lib/providerTest";
 import ActionMenu from "@/shared/ui/ActionMenu";
+import Badge from "@/shared/ui/Badge";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ProviderMark from "@/shared/ui/ProviderMark";
+import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import StatePill from "@/shared/ui/StatePill";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import ModelRow from "./ModelRow";
-
-// A Provider's state in the connected list: available, or paused by an Admin.
-function ProviderStatus(props: { enabled: boolean }) {
-  return (
-    <span class={props.enabled ? "provider-card__state" : "provider-card__state is-paused"}>
-      <span class="dot" aria-hidden="true" />
-      {props.enabled ? t("settings.providers.configured") : t("settings.providers.paused")}
-    </span>
-  );
-}
 
 // The protocol a Provider speaks, in the reader's words.
 function protocolLabel(protocol: string): string {
@@ -117,6 +110,7 @@ export default function ProviderCard(props: {
   const [testing, setTesting] = createSignal(false);
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [saving, setSaving] = createSignal(false);
+  let menuTrigger: HTMLButtonElement | undefined;
   // A key draft belongs to the permission that opened it. When the Space stops
   // allowing Personal Provider maintenance, the draft goes with the form.
   createEffect(
@@ -392,7 +386,12 @@ export default function ProviderCard(props: {
         <div class="provider-card__identity">
           <h3 class="provider-card__name">{name()}</h3>
           <p class="provider-card__meta">
-            <ProviderStatus enabled={enabled()} />
+            <StatePill
+              state={enabled() ? "connected" : "idle"}
+              label={
+                enabled() ? t("settings.providers.configured") : t("settings.providers.paused")
+              }
+            />
             <span aria-hidden="true">·</span>
             <span>
               {enabledCount() === total()
@@ -407,106 +406,101 @@ export default function ProviderCard(props: {
           </p>
           <p class="provider-card__meta provider-card__address">
             <span class="mono">{props.provider.base_url}</span>
-            <span class="badge">{protocolLabel(props.provider.protocol)}</span>
+            <Badge>{protocolLabel(props.provider.protocol)}</Badge>
           </p>
         </div>
         <div class="provider-card__actions">
-          <Show
-            when={props.armedRemove === props.provider.id}
-            fallback={
-              <>
-                <button
-                  class="row-action provider-card__expand"
-                  type="button"
-                  aria-expanded={props.open ? "true" : "false"}
-                  aria-label={t(
-                    props.open
-                      ? "settings.models.provider.collapse"
-                      : "settings.models.provider.expand",
-                    { name: name() },
-                  )}
-                  onClick={() => props.onToggle(!props.open)}
-                >
-                  <span>
-                    {props.open ? t("settings.models.collapse") : t("settings.models.group")}
-                  </span>
-                  <Icon name={props.open ? "chevron-up" : "chevron-down"} size="sm" />
-                </button>
-                <Show when={props.admin}>
-                  <ActionMenu
-                    label={t("settings.models.provider.more", { name: name() })}
-                    items={[
-                      ...(props.maintain === false
-                        ? []
-                        : [
-                            {
-                              label: t("settings.providers.test"),
-                              icon: "wifi" as const,
-                              disabled: props.busy || testing(),
-                              onSelect: () => {
-                                props.onToggle(true);
-                                void test();
-                              },
-                            },
-                            {
-                              label: t("settings.providers.refresh"),
-                              icon: "repeat" as const,
-                              disabled: props.busy,
-                              onSelect: () => {
-                                props.onToggle(true);
-                                void refresh();
-                              },
-                            },
-                            {
-                              label: t("settings.providers.edit"),
-                              icon: "edit" as const,
-                              disabled: props.busy,
-                              onSelect: () => {
-                                props.onToggle(true);
-                                openEdit();
-                              },
-                            },
-                            {
-                              label:
-                                enabled() && props.holdsDefault
-                                  ? t("settings.providers.pause.default")
-                                  : enabled()
-                                    ? t("settings.providers.pause")
-                                    : t("settings.providers.enable"),
-                              icon: enabled() ? ("pause" as const) : ("play" as const),
-                              disabled: props.busy || (enabled() && props.holdsDefault === true),
-                              onSelect: () =>
-                                void props.onEdit(props.provider.id, { enabled: !enabled() }),
-                            },
-                          ]),
-                      {
-                        label: t("settings.providers.remove"),
-                        icon: "trash" as const,
-                        danger: true,
-                        disabled: props.busy,
-                        onSelect: () => props.onArmRemove(props.provider.id),
-                      },
-                    ]}
-                  />
-                </Show>
-              </>
-            }
+          <button
+            class="row-action provider-card__expand"
+            type="button"
+            aria-expanded={props.open ? "true" : "false"}
+            aria-label={t(
+              props.open ? "settings.models.provider.collapse" : "settings.models.provider.expand",
+              { name: name() },
+            )}
+            onClick={() => props.onToggle(!props.open)}
           >
-            <InlineConfirm
-              armed
-              label={t("settings.providers.remove")}
-              confirmLabel={t("settings.providers.remove.confirm")}
-              hint={t("settings.providers.remove.hint")}
-              disabled={props.busy}
-              actionClass="row-action row-action--danger"
-              onArm={() => props.onArmRemove(props.provider.id)}
-              onCancel={props.onCancelRemove}
-              onConfirm={async () => {
-                await props.onRemove(props.provider.id);
+            <span>{props.open ? t("settings.models.collapse") : t("settings.models.group")}</span>
+            <Icon name={props.open ? "chevron-up" : "chevron-down"} size="sm" />
+          </button>
+          <Show when={props.admin}>
+            <ActionMenu
+              label={t("settings.models.provider.more", { name: name() })}
+              onTrigger={(element) => {
+                menuTrigger = element;
               }}
+              items={[
+                ...(props.maintain === false
+                  ? []
+                  : [
+                      {
+                        label: t("settings.providers.test"),
+                        icon: "wifi" as const,
+                        disabled: props.busy || testing(),
+                        onSelect: () => {
+                          props.onToggle(true);
+                          void test();
+                        },
+                      },
+                      {
+                        label: t("settings.providers.refresh"),
+                        icon: "repeat" as const,
+                        disabled: props.busy,
+                        onSelect: () => {
+                          props.onToggle(true);
+                          void refresh();
+                        },
+                      },
+                      {
+                        label: t("settings.providers.edit"),
+                        icon: "edit" as const,
+                        disabled: props.busy,
+                        onSelect: () => {
+                          props.onToggle(true);
+                          openEdit();
+                        },
+                      },
+                      {
+                        label:
+                          enabled() && props.holdsDefault
+                            ? t("settings.providers.pause.default")
+                            : enabled()
+                              ? t("settings.providers.pause")
+                              : t("settings.providers.enable"),
+                        icon: enabled() ? ("pause" as const) : ("play" as const),
+                        disabled: props.busy || (enabled() && props.holdsDefault === true),
+                        onSelect: () =>
+                          void props.onEdit(props.provider.id, { enabled: !enabled() }),
+                      },
+                    ]),
+                {
+                  label: t("settings.providers.remove"),
+                  icon: "trash" as const,
+                  danger: true,
+                  disabled: props.busy,
+                  onSelect: () => props.onArmRemove(props.provider.id),
+                },
+              ]}
             />
           </Show>
         </div>
+        <Show when={props.admin}>
+          <InlineConfirm
+            armed={props.armedRemove === props.provider.id}
+            hiddenTrigger
+            fallback={() => menuTrigger}
+            label={t("settings.providers.remove")}
+            confirmLabel={t("settings.providers.remove.confirm")}
+            hint={t("settings.providers.remove.hint")}
+            disabled={props.busy}
+            actionClass="row-action row-action--danger"
+            onArm={() => props.onArmRemove(props.provider.id)}
+            onCancel={props.onCancelRemove}
+            onConfirm={async () => {
+              await props.onRemove(props.provider.id);
+            }}
+          />
+        </Show>
       </header>
 
       <Show when={props.open}>
@@ -600,16 +594,13 @@ export default function ProviderCard(props: {
                     value={editKey()}
                     onInput={(event) => setEditKey(event.currentTarget.value)}
                   />
-                  <button
-                    class="icon-btn provider-key-field__toggle"
-                    type="button"
-                    aria-label={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-                    title={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-                    aria-pressed={showEditKey() ? "true" : "false"}
+                  <IconButton
+                    class="provider-key-field__toggle"
+                    icon={showEditKey() ? "eye-off" : "eye"}
+                    label={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
+                    ariaPressed={showEditKey()}
                     onClick={() => setShowEditKey((shown) => !shown)}
-                  >
-                    <Icon name={showEditKey() ? "eye-off" : "eye"} size="sm" />
-                  </button>
+                  />
                 </div>
                 <span class="field__hint">{t("settings.providers.edit.hint")}</span>
               </label>
@@ -684,19 +675,14 @@ export default function ProviderCard(props: {
           </Show>
 
           <div class="provider-card__tools">
-            <label class="model-row__search">
-              <Icon name="search" size="sm" />
-              <input
-                class="input"
-                type="search"
-                name={`model_search_${props.provider.id}`}
-                aria-label={t("settings.models.search")}
-                placeholder={t("settings.models.search")}
-                autocomplete="off"
-                value={query()}
-                onInput={(event) => setQuery(event.currentTarget.value)}
-              />
-            </label>
+            <SearchInput
+              size="sm"
+              name={`model_search_${props.provider.id}`}
+              ariaLabel={t("settings.models.search")}
+              placeholder={t("settings.models.search")}
+              value={query()}
+              onInput={setQuery}
+            />
             <Show when={custom() && canMaintainModels()}>
               <button
                 class="row-action"

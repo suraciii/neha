@@ -12,6 +12,7 @@ export interface IconButtonProps {
   shape?: "square" | "circle";
   variant?: "ghost" | "outline";
   tone?: "neutral" | "danger";
+  type?: "button" | "submit" | "reset";
   disabled?: boolean;
   class?: string;
   ref?: (element: HTMLButtonElement) => void;
@@ -38,7 +39,7 @@ export default function IconButton(props: IconButtonProps) {
       ]
         .filter(Boolean)
         .join(" ")}
-      type="button"
+      type={props.type ?? "button"}
       aria-label={props.label}
       title={props.label}
       aria-pressed={

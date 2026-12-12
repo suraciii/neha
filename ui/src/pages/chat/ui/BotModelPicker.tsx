@@ -16,6 +16,7 @@ import {
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
+import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 
 const SCOPE_ORDER: ProviderScope[] = ["deployment", "space", "personal"];
@@ -334,17 +335,17 @@ export default function BotModelPicker(props: BotModelPickerProps) {
             </p>
           </Show>
           <div class="bot-model__search-row">
-            <Icon name="search" size="sm" />
-            <input
-              ref={search}
-              class="input bot-model__search"
-              type="search"
+            <SearchInput
+              ref={(el) => {
+                search = el;
+              }}
+              size="sm"
+              class="bot-model__search"
               name="bot_model_search"
-              aria-label={t("bot.model.search")}
+              ariaLabel={t("bot.model.search")}
               placeholder={t("bot.model.search")}
-              autocomplete="off"
               value={query()}
-              onInput={(event) => setQuery(event.currentTarget.value)}
+              onInput={setQuery}
               onKeyDown={onSearchKeyDown}
             />
           </div>

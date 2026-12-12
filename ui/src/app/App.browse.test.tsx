@@ -76,7 +76,7 @@ describe("Plugins Discover", () => {
     expect(document.activeElement).toBe(search);
 
     type(search, "context7");
-    const clear = view.container.querySelector<HTMLButtonElement>(".browse__clear");
+    const clear = view.container.querySelector<HTMLButtonElement>(".search-input__clear");
     if (!clear) throw new Error("no clear-search button");
     click(clear);
     expect(search.value).toBe("");

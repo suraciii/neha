@@ -1118,7 +1118,7 @@ export default function BotPanel(props: BotPanelProps) {
                           >
                             <For each={ACCESS_CHOICES}>
                               {(choice) => (
-                                <label class="bot-access__choice">
+                                <label class="radio bot-access__choice">
                                   <input
                                     type="radio"
                                     name="bot_access"

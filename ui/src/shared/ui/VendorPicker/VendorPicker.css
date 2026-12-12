@@ -54,8 +54,10 @@
   }
 
   .vendor-picker__search:focus-within {
-    border-color: var(--control-line);
+    border-color: var(--ink);
     background: var(--raised);
+    outline: 2px solid var(--accent);
+    outline-offset: 0;
   }
 
   .vendor-picker__input {

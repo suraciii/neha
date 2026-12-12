@@ -96,7 +96,7 @@ export default function SetupView(props: SetupViewProps) {
           <label class="field">
             <span class="field__label">{t("auth.displayName")}</span>
             <input
-              class="input mono"
+              class="input"
               name="display_name"
               autocomplete="name"
               maxlength={64}

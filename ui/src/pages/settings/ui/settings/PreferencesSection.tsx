@@ -10,9 +10,12 @@ import {
 } from "@/shared/i18n";
 import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import CheckRow from "@/shared/ui/CheckRow";
 import DetailRow from "@/shared/ui/DetailRow";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 
 const SENDING_CHOICES: {
@@ -84,18 +87,22 @@ export default function PreferencesSection(props: {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [approvalError, setApprovalError] = createSignal<MessageKey | null>(null);
 
+  let approvalGroup: HTMLDivElement | undefined;
+
   async function chooseInFlightMode(mode: InFlightMode) {
     const saved = await props.onInFlightMode(mode);
     setError(saved ? null : "settings.sending.error");
   }
 
-  async function chooseApprovalMode(mode: ApprovalMode, group: Element | null) {
+  async function chooseApprovalMode(mode: ApprovalMode) {
     const saved = await props.onApprovalMode(mode);
     setApprovalError(saved ? null : "settings.approvals.error");
-    if (!saved && group) {
+    if (!saved && approvalGroup) {
       // The browser already moved the native radio. Put the group back on the
       // mode the server confirmed, so a refused write cannot look applied.
-      for (const input of group.querySelectorAll<HTMLInputElement>('input[name="approval_mode"]')) {
+      for (const input of approvalGroup.querySelectorAll<HTMLInputElement>(
+        'input[name="approval_mode"]',
+      )) {
         input.checked = input.value === props.approvalMode;
       }
     }
@@ -155,12 +162,19 @@ export default function PreferencesSection(props: {
         <div class="settings-preferences__group">
           <div class="settings-preferences__group-head">
             <h3 class="panel__subtitle">{t("settings.sending.choices")}</h3>
-            <span class="badge badge--subtle">{t("settings.preferences.synced")}</span>
+            <Badge tone="subtle">{t("settings.preferences.synced")}</Badge>
           </div>
           <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
             <For each={SENDING_CHOICES}>
               {(choice) => (
-                <label class="row settings-choice">
+                <Radio
+                  class="row settings-choice"
+                  name="in_flight_mode"
+                  value={choice.value}
+                  checked={props.inFlightMode === choice.value}
+                  disabled={props.busy}
+                  onChange={() => void chooseInFlightMode(choice.value)}
+                >
                   <span class="settings-choice__icon">
                     <Icon name={choice.icon} size="sm" />
                   </span>
@@ -168,37 +182,34 @@ export default function PreferencesSection(props: {
                     <span class="row__name">{t(choice.label)}</span>
                     <span class="row__meta">{t(choice.hint)}</span>
                   </span>
-                  <input
-                    class="settings-choice__input"
-                    type="radio"
-                    name="in_flight_mode"
-                    value={choice.value}
-                    checked={props.inFlightMode === choice.value}
-                    disabled={props.busy}
-                    onChange={() => void chooseInFlightMode(choice.value)}
-                  />
-                </label>
+                </Radio>
               )}
             </For>
           </div>
-          <Show when={error()}>
-            {(key) => (
-              <p class="banner banner--error" role="alert">
-                {t(key())}
-              </p>
-            )}
-          </Show>
+          <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
         </div>
 
         <div class="settings-preferences__group">
           <div class="settings-preferences__group-head">
             <h3 class="panel__subtitle">{t("settings.approvals.choices")}</h3>
-            <span class="badge badge--subtle">{t("settings.preferences.synced")}</span>
+            <Badge tone="subtle">{t("settings.preferences.synced")}</Badge>
           </div>
-          <div class="rows" role="radiogroup" aria-label={t("settings.approvals.choices")}>
+          <div
+            ref={approvalGroup}
+            class="rows"
+            role="radiogroup"
+            aria-label={t("settings.approvals.choices")}
+          >
             <For each={APPROVAL_CHOICES}>
               {(choice) => (
-                <label class="row settings-choice">
+                <Radio
+                  class="row settings-choice"
+                  name="approval_mode"
+                  value={choice.value}
+                  checked={props.approvalMode === choice.value}
+                  disabled={props.busy}
+                  onChange={() => void chooseApprovalMode(choice.value)}
+                >
                   <span class="settings-choice__icon">
                     <Icon name={choice.icon} size="sm" />
                   </span>
@@ -206,31 +217,11 @@ export default function PreferencesSection(props: {
                     <span class="row__name">{t(choice.label)}</span>
                     <span class="row__meta">{t(choice.hint)}</span>
                   </span>
-                  <input
-                    class="settings-choice__input"
-                    type="radio"
-                    name="approval_mode"
-                    value={choice.value}
-                    checked={props.approvalMode === choice.value}
-                    disabled={props.busy}
-                    onChange={(event) =>
-                      void chooseApprovalMode(
-                        choice.value,
-                        event.currentTarget.closest('[role="radiogroup"]'),
-                      )
-                    }
-                  />
-                </label>
+                </Radio>
               )}
             </For>
           </div>
-          <Show when={approvalError()}>
-            {(key) => (
-              <p class="banner banner--error" role="alert">
-                {t(key())}
-              </p>
-            )}
-          </Show>
+          <Show when={approvalError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
           <Show when={props.approvalMode === "auto" && props.autoReviewAvailable === false}>
             <p class="panel__note" role="status">
               {t("settings.approvals.unavailable")}

@@ -46,8 +46,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 40px;
-    height: 40px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     margin-inline-start: auto;
     border-radius: 50%;
     color: var(--ink-2);
@@ -66,7 +66,7 @@
     gap: var(--sp-2);
     flex: 0 1 auto;
     min-width: 0;
-    height: 34px;
+    height: var(--h-ctl-sm);
     padding: 0 var(--sp-2) 0 var(--sp-1);
     border-radius: var(--r-md);
     color: var(--ink);
@@ -184,7 +184,7 @@
     align-items: center;
     gap: 8px;
     flex: none;
-    height: 34px;
+    height: var(--h-ctl-sm);
     margin: 0 10px var(--sp-3);
     padding: 0 10px;
     border-radius: var(--r-sm);
@@ -648,8 +648,8 @@
   .roster__account {
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     border-radius: 50%;
   }
 

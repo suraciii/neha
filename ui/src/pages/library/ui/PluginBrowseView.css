@@ -10,99 +10,9 @@
     gap: 12px;
   }
 
-  .browse__searchbox {
-    display: flex;
-    align-items: center;
-    flex: 1;
-    gap: 8px;
-    min-width: 0;
-    height: 40px;
-    padding: 0 6px 0 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-md);
-    background: var(--raised);
-    color: var(--ink-3);
-    transition: border-color 140ms var(--ease-soft);
-  }
-
-  .browse__searchbox:hover {
-    border-color: var(--control-line);
-  }
-
-  .browse__searchbox:focus-within {
-    border-color: var(--ink);
-  }
-
-  .browse__search-icon {
-    flex: none;
-    color: var(--ink-4);
-  }
-
-  .browse__input {
+  .browse__search {
     flex: 1;
     min-width: 0;
-    height: 100%;
-    padding: 0;
-    border: 0;
-    outline: none;
-    appearance: none;
-    background: transparent;
-    color: var(--ink);
-    font-size: var(--text-md);
-  }
-
-  .browse__input::placeholder {
-    color: var(--ink-4);
-  }
-
-  .browse__input::-webkit-search-cancel-button,
-  .browse__input::-webkit-search-decoration {
-    display: none;
-  }
-
-  /* The clear control draws a 28px target inside the field and extends its hit
-     area to the 40px search-adjacent step. */
-  .browse__clear {
-    position: relative;
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 28px;
-    height: 28px;
-    border-radius: var(--r-pill);
-    color: var(--ink-4);
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
-  }
-
-  .browse__clear::after {
-    content: "";
-    position: absolute;
-    inset: -6px;
-  }
-
-  .browse__clear:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .browse__shortcut {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 21px;
-    height: 20px;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    color: var(--ink-4);
-    font-family: var(--font-sans);
-    font-size: var(--text-sm);
-    line-height: 1;
-  }
-
-  .browse__searchbox:focus-within .browse__shortcut {
-    display: none;
   }
 
   .browse__manual {
@@ -152,16 +62,11 @@
     overflow: hidden;
   }
 
-  /* Discover's chips are pale buttons with one ink choice, not the bordered
-     chips of a form filter. */
   .browse__categories .chip--button {
     flex: none;
     min-width: 0;
     max-width: 220px;
     overflow: hidden;
-    border-color: transparent;
-    background: var(--accent-wash);
-    color: var(--ink-2);
   }
 
   .browse__chip-label {
@@ -172,18 +77,6 @@
     white-space: nowrap;
   }
 
-  .browse__categories .chip--button:hover {
-    border-color: transparent;
-    background: var(--accent-soft);
-    color: var(--ink);
-  }
-
-  .browse__categories .chip--button[aria-pressed="true"] {
-    border-color: transparent;
-    background: var(--ink);
-    color: var(--bg);
-  }
-
   .browse__more {
     position: relative;
     display: inline-flex;
@@ -192,18 +85,29 @@
     gap: 4px;
     min-height: var(--h-ctl-sm);
     padding: 0 var(--sp-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-pill);
-    background: var(--accent-wash);
-    color: var(--ink-2);
+    background: transparent;
+    color: var(--ink-3);
     font-size: var(--text-sm);
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
+    transition:
+      border-color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .browse__more:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
   }
 
   .browse__more.is-active {
-    background: var(--ink);
-    color: var(--bg);
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent-2);
   }
 
   /* A selected long category stays inside the same budget as the word More,
@@ -333,7 +237,7 @@
 
   .browse__name {
     overflow-wrap: anywhere;
-    font-size: 15px;
+    font-size: var(--text-md);
     font-weight: 600;
     line-height: 1.4;
     letter-spacing: -0.012em;
@@ -356,49 +260,22 @@
     flex: none;
   }
 
-  /* A row action is a pale 32px pill with a 40px hit area. Four Adds down a
-     directory must not read as four primary buttons. */
   .browse__action {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
     min-width: 62px;
-    min-height: 32px;
-    padding: 0 15px;
-    border-radius: var(--r-pill);
-    background: var(--accent-wash);
-    color: var(--ink);
-    font-size: var(--text-md);
-    font-weight: 500;
-    white-space: nowrap;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
-  }
-
-  button.browse__action::after {
-    content: "";
-    position: absolute;
-    inset: -4px 0;
-  }
-
-  .browse__action:hover:not(:disabled) {
-    background: var(--accent-soft);
-  }
-
-  .browse__action:active:not(:disabled) {
-    transform: translateY(1px);
   }
 
   /* A state is not a button: the update available line and the installed mark
-     stay quiet text at the same 32px line height. */
+     stay quiet text beside the row's content. */
   .browse__action--status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     min-width: 0;
     padding: 0 4px;
-    background: transparent;
     color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
   }
 
   .browse__no-match {
@@ -432,18 +309,6 @@
 
     .browse__more {
       min-height: var(--h-ctl-md);
-    }
-
-    .browse__action {
-      min-height: var(--h-ctl-md);
-    }
-
-    .browse__input {
-      font-size: 16px;
-    }
-
-    .browse__shortcut {
-      display: none;
     }
   }
 

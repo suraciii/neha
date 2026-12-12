@@ -15,6 +15,7 @@ import {
 import FilterChip from "@/shared/ui/FilterChip";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import StatePill from "@/shared/ui/StatePill";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import HostedComputeCard from "./HostedComputeCard";
@@ -127,7 +128,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
               <div class="host__kpis">
                 <div class="host__kpi">
                   <span class="host__kpi-label">{t("host.admin.credits.totalSpent")}</span>
-                  <strong class="host__kpi-value mono">
+                  <strong class="host__kpi-value">
                     {formatMicroUsd(data().total_spent_micro_usd)}
                   </strong>
                   <Show when={computeSplitShown()}>
@@ -148,13 +149,13 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                 </div>
                 <div class="host__kpi">
                   <span class="host__kpi-label">{t("host.admin.credits.activeExposure")}</span>
-                  <strong class="host__kpi-value mono">
+                  <strong class="host__kpi-value">
                     {formatMicroUsd(data().active_remaining_exposure_micro_usd)}
                   </strong>
                 </div>
                 <div class="host__kpi">
                   <span class="host__kpi-label">{t("host.admin.credits.deletedFrozen")}</span>
-                  <strong class="host__kpi-value mono">
+                  <strong class="host__kpi-value">
                     {formatMicroUsd(data().deleted_frozen_remaining_micro_usd)}
                   </strong>
                 </div>
@@ -169,7 +170,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                     <label class="field">
                       <span class="field__label">{t("host.admin.credits.initialCredit")}</span>
                       <input
-                        class="input mono"
+                        class="input host__num"
                         type="text"
                         name="default_initial_credit_usd"
                         inputmode="decimal"
@@ -246,7 +247,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                         <Show when={usageShowsModels()}>
                           <div class="host__kpi">
                             <span class="host__kpi-label">{t("host.admin.usage.models")}</span>
-                            <strong class="host__kpi-value mono">
+                            <strong class="host__kpi-value">
                               {formatMicroUsd(data().model_cost_micro_usd ?? 0)}
                             </strong>
                           </div>
@@ -254,7 +255,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                         <Show when={usageShowsComputers()}>
                           <div class="host__kpi">
                             <span class="host__kpi-label">{t("host.admin.usage.computers")}</span>
-                            <strong class="host__kpi-value mono">
+                            <strong class="host__kpi-value">
                               {formatMicroUsd(data().compute_cost_micro_usd ?? 0)}
                             </strong>
                             <span class="host__kpi-sub">
@@ -267,7 +268,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                         </Show>
                         <div class="host__kpi">
                           <span class="host__kpi-label">{t("host.admin.usage.total")}</span>
-                          <strong class="host__kpi-value mono">
+                          <strong class="host__kpi-value">
                             {formatMicroUsd(data().total_cost_micro_usd)}
                           </strong>
                         </div>
@@ -299,12 +300,15 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                               <For each={data().daily}>
                                 {(point) => (
                                   <tr>
-                                    <td class="mono" data-label={t("host.admin.usage.col.day")}>
+                                    <td
+                                      class="host__num"
+                                      data-label={t("host.admin.usage.col.day")}
+                                    >
                                       {point.day}
                                     </td>
                                     <Show when={usageShowsModels()}>
                                       <td
-                                        class="mono"
+                                        class="host__num"
                                         data-label={t("host.admin.usage.col.models")}
                                       >
                                         {formatMicroUsd(
@@ -318,24 +322,30 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     </Show>
                                     <Show when={usageShowsComputers()}>
                                       <td
-                                        class="mono"
+                                        class="host__num"
                                         data-label={t("host.admin.usage.col.computers")}
                                       >
                                         {formatMicroUsd(point.compute_cost_micro_usd ?? 0)}
                                       </td>
                                       <td
-                                        class="mono"
+                                        class="host__num"
                                         data-label={t("host.admin.usage.col.runtime")}
                                       >
                                         {formatComputeDuration(point.compute_seconds ?? 0)}
                                       </td>
                                     </Show>
                                     <Show when={usageShowsModels()}>
-                                      <td class="mono" data-label={t("host.admin.usage.col.calls")}>
+                                      <td
+                                        class="host__num"
+                                        data-label={t("host.admin.usage.col.calls")}
+                                      >
                                         {point.calls.toLocaleString()}
                                       </td>
                                     </Show>
-                                    <td class="mono" data-label={t("host.admin.usage.col.cost")}>
+                                    <td
+                                      class="host__num"
+                                      data-label={t("host.admin.usage.col.cost")}
+                                    >
                                       {formatMicroUsd(point.cost_micro_usd)}
                                     </td>
                                   </tr>
@@ -384,7 +394,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     </td>
                                     <Show when={usageShowsModels()}>
                                       <td
-                                        class="mono"
+                                        class="host__num"
                                         data-label={t("host.admin.usage.col.models")}
                                       >
                                         {formatMicroUsd(
@@ -397,23 +407,26 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     </Show>
                                     <Show when={usageShowsComputers()}>
                                       <td
-                                        class="mono"
+                                        class="host__num"
                                         data-label={t("host.admin.usage.col.computers")}
                                       >
                                         {formatMicroUsd(row.compute_cost_micro_usd ?? 0)}
                                       </td>
                                       <td
-                                        class="mono"
+                                        class="host__num"
                                         data-label={t("host.admin.usage.col.runtime")}
                                       >
                                         {formatComputeDuration(row.compute_seconds ?? 0)}
                                       </td>
                                     </Show>
-                                    <td class="mono" data-label={t("host.admin.usage.col.cost")}>
+                                    <td
+                                      class="host__num"
+                                      data-label={t("host.admin.usage.col.cost")}
+                                    >
                                       {formatMicroUsd(row.cost_micro_usd)}
                                     </td>
                                     <td
-                                      class="mono"
+                                      class="host__num"
                                       data-label={t("host.admin.usage.col.remaining")}
                                     >
                                       {formatMicroUsd(row.remaining_micro_usd)}
@@ -454,16 +467,22 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     >
                                       {row.computer_id}
                                     </td>
-                                    <td class="mono" data-label={t("host.admin.usage.col.runtime")}>
+                                    <td
+                                      class="host__num"
+                                      data-label={t("host.admin.usage.col.runtime")}
+                                    >
                                       {formatComputeDuration(row.seconds)}
                                     </td>
                                     <td
-                                      class="mono"
+                                      class="host__num"
                                       data-label={t("host.admin.usage.col.sessions")}
                                     >
                                       {row.sessions.toLocaleString()}
                                     </td>
-                                    <td class="mono" data-label={t("host.admin.usage.col.cost")}>
+                                    <td
+                                      class="host__num"
+                                      data-label={t("host.admin.usage.col.cost")}
+                                    >
                                       {formatMicroUsd(row.cost_micro_usd)}
                                     </td>
                                   </tr>
@@ -514,12 +533,17 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     <span class="host__email host__muted">{row.owner_email}</span>
                                   </div>
                                 </td>
-                                <td data-label={t("host.admin.credits.col.granted")} class="mono">
+                                <td
+                                  data-label={t("host.admin.credits.col.granted")}
+                                  class="host__num"
+                                >
                                   {formatMicroUsd(row.granted_micro_usd)}
                                 </td>
                                 <td data-label={t("host.admin.credits.col.spent")}>
                                   <div class="host__billing-split">
-                                    <span class="mono">{formatMicroUsd(row.spent_micro_usd)}</span>
+                                    <span class="host__num">
+                                      {formatMicroUsd(row.spent_micro_usd)}
+                                    </span>
                                     <Show
                                       when={
                                         (row.compute_spent_micro_usd ?? 0) > 0 ||
@@ -546,28 +570,29 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     </Show>
                                   </div>
                                 </td>
-                                <td data-label={t("host.admin.credits.col.remaining")} class="mono">
+                                <td
+                                  data-label={t("host.admin.credits.col.remaining")}
+                                  class="host__num"
+                                >
                                   {formatMicroUsd(row.remaining_micro_usd)}
                                 </td>
                                 <td data-label={t("host.admin.credits.col.status")}>
-                                  <span
-                                    class={`host__status ${
-                                      row.suspended || isDeleted()
-                                        ? "host__status--disabled"
-                                        : "host__status--active"
-                                    }`}
-                                  >
-                                    {row.suspended
-                                      ? t("host.admin.credits.suspended")
-                                      : statusLabel(row.space_status)}
-                                  </span>
+                                  <StatePill
+                                    class="host__status"
+                                    state={row.suspended || isDeleted() ? "failed" : "connected"}
+                                    label={
+                                      row.suspended
+                                        ? t("host.admin.credits.suspended")
+                                        : statusLabel(row.space_status)
+                                    }
+                                  />
                                 </td>
                                 <td data-label={t("host.admin.credits.col.actions")}>
                                   <div class="host__credit-actions">
                                     <Show when={!isDeleted()}>
                                       <div class="host__credit-inputs">
                                         <input
-                                          class="input mono host__credit-amount"
+                                          class="input host__credit-amount"
                                           type="text"
                                           inputmode="decimal"
                                           aria-label={`${t("host.admin.credits.grant")} ${row.space_name}`}
@@ -691,7 +716,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                             <For each={loaded().grants}>
                                               {(grant) => (
                                                 <li class="host__ledger-item">
-                                                  <span class="mono">
+                                                  <span class="host__num">
                                                     {formatSignedMicroUsd(grant.amount_micro_usd)}
                                                   </span>
                                                   <span class="host__badge badge">

@@ -56,7 +56,6 @@
 
   .setup__locale {
     height: var(--h-ctl-sm);
-    padding: 0 12px;
   }
 
   .setup__stage {
@@ -127,10 +126,10 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 48px;
+    min-height: var(--h-composer);
     padding: 6px 14px 6px 8px;
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--raised);
     color: var(--ink-4);
     user-select: none;

@@ -4,10 +4,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
 import ActionMenu from "@/shared/ui/ActionMenu";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import IconButton from "@/shared/ui/IconButton";
 import Popover from "@/shared/ui/Popover";
+import Radio from "@/shared/ui/Radio";
+import SearchInput from "@/shared/ui/SearchInput";
+import Switch from "@/shared/ui/Switch";
+import TabBar from "@/shared/ui/TabBar";
 import { element } from "@/test/view";
 
 afterEach(() => {
@@ -48,6 +55,15 @@ describe("the button primitives", () => {
     const anchor = element(link, "a");
     expect(anchor.getAttribute("href")).toBe("/settings");
     expect(anchor.className).toContain("btn--quiet");
+
+    const soft = render(() => (
+      <Button variant="soft" size="sm" data-browse-action="add">
+        Add
+      </Button>
+    ));
+    const softBtn = element(soft, "button");
+    expect(softBtn.className).toContain("btn--soft");
+    expect(softBtn.getAttribute("data-browse-action")).toBe("add");
   });
 
   it("labels an icon-only control for a reader", () => {
@@ -202,5 +218,105 @@ describe("the popover", () => {
     expect(panel.style.left).toBe("12px");
     expect(panel.style.maxWidth).toBe("366px");
     vi.restoreAllMocks();
+  });
+});
+
+describe("the unified input, choice, status, and tab primitives", () => {
+  it("SearchInput clears on button click and Escape, and focuses the field", () => {
+    const [query, setQuery] = createSignal("hello");
+    const view = render(() => (
+      <SearchInput
+        value={query()}
+        onInput={setQuery}
+        placeholder="Search"
+        clearLabel="Clear search"
+        shortcut="/"
+      />
+    ));
+    const input = element<HTMLInputElement>(view, 'input[type="search"]');
+    const clear = element<HTMLButtonElement>(view, ".search-input__clear");
+    expect(clear.getAttribute("aria-label")).toBe("Clear search");
+    flush(() => fireEvent.click(clear));
+    expect(query()).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(view.container.querySelector(".search-input__shortcut")?.textContent).toBe("/");
+
+    setQuery("again");
+    flush();
+    flush(() => fireEvent.keyDown(input, { key: "Escape" }));
+    expect(query()).toBe("");
+  });
+
+  it("renders Checkbox, Radio, and Switch with accessible semantics", () => {
+    const onCheck = vi.fn();
+    const onRadio = vi.fn();
+    const onSwitch = vi.fn();
+    const view = render(() => (
+      <div>
+        <Checkbox checked={false} onChange={onCheck}>
+          Keep awake
+        </Checkbox>
+        <Radio name="mode" value="steer" checked={true} onChange={onRadio}>
+          Steer
+        </Radio>
+        <Switch checked={true} ariaLabel="Enable plugin" onChange={onSwitch} />
+      </div>
+    ));
+    const checkbox = element<HTMLInputElement>(view, 'input[type="checkbox"]:not([role="switch"])');
+    fireEvent.click(checkbox);
+    expect(onCheck).toHaveBeenCalledWith(true);
+
+    const radio = element<HTMLInputElement>(view, 'input[type="radio"]');
+    expect(radio.checked).toBe(true);
+
+    const toggle = element<HTMLInputElement>(view, 'input[role="switch"]');
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    expect(onSwitch).toHaveBeenCalledWith(false);
+  });
+
+  it("renders Badge, Banner roles/retry, and TabBar tablist", () => {
+    const onRetry = vi.fn();
+    const onTab = vi.fn();
+    const view = render(() => (
+      <div>
+        <Badge tone="subtle">Synced</Badge>
+        <Banner tone="error" retryLabel="Retry" onRetry={onRetry}>
+          Load failed
+        </Banner>
+        <Banner tone="success">Saved</Banner>
+        <TabBar label="Sections">
+          <button
+            class="tab-pill"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            onClick={() => onTab("a")}
+          >
+            Alpha
+          </button>
+          <button
+            class="tab-pill"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            onClick={() => onTab("b")}
+          >
+            Beta
+          </button>
+        </TabBar>
+      </div>
+    ));
+    expect(element(view, ".badge--subtle").textContent).toBe("Synced");
+    const err = element(view, ".banner--error");
+    expect(err.getAttribute("role")).toBe("alert");
+    fireEvent.click(element(view, ".banner__retry"));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(element(view, ".banner--success").getAttribute("role")).toBe("status");
+
+    const tablist = element(view, '[role="tablist"]');
+    expect(tablist.tagName).toBe("DIV");
+    fireEvent.click(element(view, 'button[role="tab"][aria-selected="false"]'));
+    expect(onTab).toHaveBeenCalledWith("b");
   });
 });

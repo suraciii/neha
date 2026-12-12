@@ -295,7 +295,7 @@ export default function CredentialCard(props: CredentialCardProps) {
                 <legend class="field__label">{t("chat.credential.choose")}</legend>
                 <For each={candidates()}>
                   {(entry) => (
-                    <label class="check credential__entry-option">
+                    <label class="radio credential__entry-option">
                       <input
                         type="radio"
                         name="vault_entry"
@@ -317,7 +317,7 @@ export default function CredentialCard(props: CredentialCardProps) {
               </fieldset>
               <fieldset class="credential__entries">
                 <legend class="field__label">{t("chat.credential.grant.duration")}</legend>
-                <label class="check">
+                <label class="radio">
                   <input
                     type="radio"
                     name="vault_grant"
@@ -327,7 +327,7 @@ export default function CredentialCard(props: CredentialCardProps) {
                   />
                   <span>{t("chat.credential.grant.once")}</span>
                 </label>
-                <label class="check">
+                <label class="radio">
                   <input
                     type="radio"
                     name="vault_grant"

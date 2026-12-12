@@ -92,6 +92,8 @@
     --danger-soft: #fbe9e7;
     --danger-line: #f2c9c4;
     --success: #166f30;
+    --success-soft: #eaf6ee;
+    --success-line: #bde5ca;
 
     /* The dimmed ground a dialog covers the client with, and the two shadows the
      client raises: a popover's and the dialog's. */
@@ -142,17 +144,19 @@
     --r-pill: 999px;
     --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
 
-    /* One control height per role: the four-step 4px grid plus the 34px Tab
-       pill. Every button, icon button, field, chip, and header uses one of
-       these instead of a local height. */
+    /* One control height per role on a strict 4px grid. Desktop stays crisp
+       and compact (32px compact, 36px form controls, 40px entry submits, 44px
+       composer, 52px headers); phone viewports scale up to the 40px/44px touch
+       floor below. */
     --h-badge: 24px;
     --h-pill-bar: 28px;
     --h-ctl-sm: 32px;
-    --h-tab: 34px;
-    --h-ctl-md: 40px;
-    --h-ctl-lg: 44px;
+    --h-tab: 32px;
+    --h-ctl-md: 36px;
+    --h-ctl-lg: 40px;
+    --h-composer: 44px;
     --h-head-chat: 52px;
-    --h-head-page: 56px;
+    --h-head-page: 52px;
 
     /* Four stacking tiers, so no two overlay classes collide. */
     --z-sticky: 10;
@@ -234,6 +238,8 @@
     --danger-soft: #331a17;
     --danger-line: #5b2a24;
     --success: #3fb950;
+    --success-soft: #132919;
+    --success-line: #264d32;
 
     /* The dark-theme steps for the same eleven coat colours and eye fill. */
     --bav-eye: #ffffff;
@@ -269,9 +275,15 @@
   }
 
   @media (max-width: 900px) {
-    /* The phone keeps the same page measure with a tighter safety slot. */
+    /* Phone viewports tighten the page gutter and raise interactive controls
+       to the 40px / 44px touch target floor automatically. */
     :root {
       --gutter-page: 14px;
+      --h-ctl-sm: 40px;
+      --h-tab: 40px;
+      --h-ctl-md: 40px;
+      --h-ctl-lg: 44px;
+      --h-composer: 48px;
     }
   }
 }

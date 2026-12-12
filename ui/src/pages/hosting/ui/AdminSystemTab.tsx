@@ -200,7 +200,7 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
               <Show when={!props.singleSpace && sys().max_spaces !== null}>
                 <div class="host__system-item">
                   <dt>{t("host.admin.system.maxSpaces")}</dt>
-                  <dd class="mono">{sys().max_spaces}</dd>
+                  <dd class="host__num">{sys().max_spaces}</dd>
                 </div>
               </Show>
             </dl>

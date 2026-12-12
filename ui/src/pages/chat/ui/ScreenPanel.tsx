@@ -520,7 +520,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           {title()}
         </h2>
         <StatePill
-          class={state() === "live" ? "screen__state screen__state--live" : "screen__state"}
+          class="screen__state"
           state={state() === "live" ? "connected" : state() === "failed" ? "failed" : "idle"}
           label={t(`screen.state.${state()}`)}
         />

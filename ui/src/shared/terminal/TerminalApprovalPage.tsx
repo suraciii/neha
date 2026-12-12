@@ -5,6 +5,7 @@ import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import Brand from "@/shared/ui/Brand";
+import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import "./terminal.css";
 
@@ -297,7 +298,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
 
           <Show when={state() === "approved"}>
             <div class="terminal-approval__check" aria-hidden="true">
-              ✓
+              <Icon name="check" size="lg" />
             </div>
             <h1 class="terminal-approval__title">{t("device.approved.title")}</h1>
             <p class="terminal-approval__sub">

@@ -4,6 +4,7 @@ import { createEffect, createSignal, Show, untrack } from "solid-js";
 import { t } from "@/shared/i18n";
 import { formatHourlyRate, microUsdToInput, parseUsdInputToMicroUsd } from "@/shared/lib/usage";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import StatePill from "@/shared/ui/StatePill";
 
 export interface HostedComputeCardProps {
   rateMicroUsdPerHour: number;
@@ -51,7 +52,7 @@ export default function HostedComputeCard(props: HostedComputeCardProps) {
         <label class="field">
           <span class="field__label">{t("host.admin.compute.rate")}</span>
           <input
-            class="input mono"
+            class="input host__num"
             type="text"
             name="hosted_compute_rate_usd"
             inputmode="decimal"
@@ -74,11 +75,11 @@ export default function HostedComputeCard(props: HostedComputeCardProps) {
       </Show>
       <p class="host__muted">{t("host.admin.compute.current", { rate: currentRateLabel() })}</p>
       <div class="host__billing-status">
-        <span
-          class={`host__status ${props.paused ? "host__status--disabled" : "host__status--active"}`}
-        >
-          {t(props.paused ? "host.admin.compute.paused" : "host.admin.compute.active")}
-        </span>
+        <StatePill
+          class="host__status"
+          state={props.paused ? "attention" : "connected"}
+          label={t(props.paused ? "host.admin.compute.paused" : "host.admin.compute.active")}
+        />
         <InlineConfirm
           armed={props.armedPause}
           label={t(props.paused ? "host.admin.compute.resume" : "host.admin.compute.pause")}

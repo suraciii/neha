@@ -628,23 +628,11 @@
   }
 
   .host__status {
-    font-weight: 500;
+    flex: none;
   }
 
-  .host__table .host__status {
-    white-space: nowrap;
-  }
-
-  .host__status--pending {
-    color: var(--ink);
-  }
-
-  .host__status--used {
-    color: var(--success);
-  }
-
-  .host__status--expired {
-    color: var(--ink-4);
+  .host__num {
+    font-variant-numeric: tabular-nums;
   }
 
   .host__main--admin {
@@ -672,18 +660,18 @@
     gap: var(--sp-4);
   }
 
-  /* A management surface's title keeps the small title step; the display step
-     belongs to a standalone page, not a card head. */
+  /* A management surface's title keeps the title step; section headings step
+     down beneath it so h1 > h2 holds everywhere. */
   .host__admin-head h1 {
     margin: 0;
-    font-size: var(--text-lg);
+    font-size: var(--text-title);
     font-weight: 600;
     letter-spacing: -0.01em;
   }
 
   .host__admin h2 {
     margin: 0;
-    font-size: var(--text-title);
+    font-size: var(--text-lg);
     font-weight: 600;
     letter-spacing: -0.01em;
   }
@@ -769,22 +757,6 @@
     font-size: var(--text-sm);
     line-height: 1.4;
     text-align: left;
-  }
-
-  .host__status--active {
-    color: var(--ink);
-  }
-
-  .host__status--disabled {
-    color: var(--danger);
-  }
-
-  .host__status--deleted {
-    color: var(--danger);
-  }
-
-  .host__status--creating {
-    color: var(--ink-3);
   }
 
   /* Deployment hosted Models & Space Credits admin panels. */
@@ -995,6 +967,7 @@
 
   .host__credit-amount {
     width: 116px;
+    font-variant-numeric: tabular-nums;
   }
 
   .host__credit-note {
@@ -1027,8 +1000,8 @@
     gap: var(--sp-3);
     margin: 0;
     padding: var(--sp-3);
-    border: 1px solid var(--line);
     border-radius: var(--r-md);
+    background: var(--sunken);
   }
 
   .host__billing-discovery-tools {
@@ -1212,6 +1185,7 @@
     }
 
     .host__tabs {
+      flex-wrap: nowrap;
       overflow-x: auto;
     }
 

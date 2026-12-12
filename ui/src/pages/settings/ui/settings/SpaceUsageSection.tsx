@@ -198,9 +198,7 @@ export default function SpaceUsageSection(props: {
           fallback={
             <span>
               <Show when={hasCompute()}>
-                <span class="usage-cell__sub mono">
-                  {formatMicroUsd(row.month_spent_micro_usd)} /{" "}
-                </span>
+                <span class="usage-cell__sub">{formatMicroUsd(row.month_spent_micro_usd)} / </span>
               </Show>
               {row.effective_limit_micro_usd != null
                 ? formatMicroUsd(row.effective_limit_micro_usd)
@@ -224,7 +222,7 @@ export default function SpaceUsageSection(props: {
             </select>
             <Show when={memberMode() === "custom"}>
               <input
-                class="input input--sm mono usage-usd-input"
+                class="input input--sm usage-usd-input"
                 type="text"
                 name={`member_quota_usd_${row.user_id}`}
                 aria-label={t("settings.spaceUsage.members.limit")}
@@ -474,7 +472,7 @@ export default function SpaceUsageSection(props: {
           >
             <div class="usage-inline-form">
               <input
-                class="input mono usage-usd-input"
+                class="input usage-usd-input"
                 type="text"
                 inputmode="decimal"
                 aria-label={t("settings.spaceUsage.defaultLimit.title")}
