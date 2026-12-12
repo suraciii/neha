@@ -565,6 +565,16 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
             }),
         ),
         text("declined and continued"),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Release key",
+                "purpose": "Sign the release",
+                "kind": "secret",
+                "name": "release-key",
+            }),
+        ),
+        text("used the grant"),
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
@@ -692,11 +702,93 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
         json!("The user declined to provide the credential \"signing-key\".")
     );
     let decline_state_events = task_state_events(&running, task_decline).await;
+    // The decline resumes the Run: blocked becomes claimed in the decline's
+    // own transaction, and the completion follows when the Run ends.
     assert_eq!(
         task_states(&decline_state_events),
-        vec!["claimed", "blocked", "completed"]
+        vec!["claimed", "blocked", "claimed", "completed"]
     );
-    assert_eq!(decline_state_events[2].command, finished_events[0].command);
+    assert_eq!(
+        decline_state_events[2].command, declined_events[0].command,
+        "TaskStateChanged(Claimed) commits with VaultDeclined"
+    );
+    assert_eq!(decline_state_events[3].command, finished_events[0].command);
+
+    // Task 3: VaultRequested -> Blocked; a grant of an entry the User already
+    // holds resumes the Run the same way, in the grant's own transaction.
+    let entry = save_secret(
+        &mut owner_socket,
+        "shared-release",
+        "Shared release key",
+        "Sign the release",
+        "sk-granted-by-the-owner",
+    )
+    .await;
+    // The entry is the User's, but the Bot may not read it by itself.
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::Chosen(Vec::new())),
+            values: None,
+            expected_bots: None,
+        }),
+    )
+    .await;
+    let (task_grant, _root, run_grant) =
+        create_assigned_task(&mut owner_socket, group, bot, "sign the release").await;
+    let waiting = wait_status(&mut owner_socket, run_grant, "waiting").await;
+    let grant_request = id_of(&waiting["vault_request"]);
+    assert_eq!(
+        task_show(&mut owner_socket, task_grant).await["state"],
+        "blocked"
+    );
+    let granted = command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request: grant_request,
+            value: None,
+            secrets: None,
+            values: None,
+            grant: Some(neha::surface::VaultGrant {
+                entry,
+                persistent: false,
+            }),
+            ephemeral: false,
+        }),
+    )
+    .await;
+    assert_eq!(granted["granted"], json!(true));
+    assert_eq!(
+        wait_run(&mut owner_socket, run_grant).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        task_show(&mut owner_socket, task_grant).await["state"],
+        "completed"
+    );
+    let granted_events: Vec<Event> = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::VaultRequestGranted
+                && event.data["request"] == json!(grant_request)
+        })
+        .collect();
+    assert_eq!(granted_events.len(), 1);
+    let grant_state_events = task_state_events(&running, task_grant).await;
+    assert_eq!(
+        task_states(&grant_state_events),
+        vec!["claimed", "blocked", "claimed", "completed"]
+    );
+    assert_eq!(
+        grant_state_events[2].command, granted_events[0].command,
+        "TaskStateChanged(Claimed) commits with VaultRequestGranted"
+    );
 
     member_socket.close(None).await.unwrap();
     owner_socket.close(None).await.unwrap();

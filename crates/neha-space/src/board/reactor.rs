@@ -4,8 +4,8 @@
 //! projections and hand-assembling `TaskStateChanged` events, they emit only
 //! their own Run lifecycle events (`ApprovalRequested`, `QuestionRequested`,
 //! `VaultRequested`, `RunWaiting`, `ApprovalDecided`, `QuestionDecided`,
-//! `VaultSaved`, `RunResumed`, `RunFinished`, `RunQueued`, `RunStarted`,
-//! `RunReply`).
+//! `VaultSaved`, `VaultRequestGranted`, `VaultDeclined`, `RunResumed`,
+//! `RunFinished`, `RunQueued`, `RunStarted`, `RunReply`).
 //!
 //! [`ProjectedStore`](crate::store::ProjectedStore) runs [`commit_reactor`]
 //! inside its write lock immediately before `CommitPlan::build_with_preload`,
@@ -126,6 +126,8 @@ fn may_affect_task(draft: &EventDraft) -> bool {
             | EventKind::ApprovalDecided
             | EventKind::QuestionDecided
             | EventKind::VaultSaved
+            | EventKind::VaultRequestGranted
+            | EventKind::VaultDeclined
             | EventKind::RunResumed
             | EventKind::RunFinished
             | EventKind::RunQueued
@@ -210,6 +212,10 @@ fn collect_batch(state: &SharedState, drafts: &[EventDraft]) -> Result<Batch, St
             EventKind::ApprovalDecided
             | EventKind::QuestionDecided
             | EventKind::VaultSaved
+            // A granted or declined credential request resumes its Run like a
+            // save does; both name the Run they answer.
+            | EventKind::VaultRequestGranted
+            | EventKind::VaultDeclined
             | EventKind::RunResumed => {
                 if let Some(run) = answered_run(state, &draft.data)? {
                     batch.answered.insert(run);
