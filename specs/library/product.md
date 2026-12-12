@@ -52,6 +52,5 @@ New Chat Pages default to `Private`, Group Pages to `PageAccess::Group`, and Boa
 
 ## Gaps
 
-- Board Outputs views and `PageAccess::Board` are not yet implemented.
 - The viewer cannot select or restore Group or Board access for a Page.
 - Library pins stay per browser profile instead of syncing across devices, and opening a Page from a Bot's Library requires Bot access.

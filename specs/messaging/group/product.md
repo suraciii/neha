@@ -52,4 +52,3 @@ A **Group subscription** is a Bot's per-Group setting (`mentions` default, or `n
 ## Gaps
 
 - Group Page sharing controls are not yet implemented.
-- Promoting a Group Thread Root onto a standalone Board is not yet implemented; Boards currently attach directly to Groups.

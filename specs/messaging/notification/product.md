@@ -49,4 +49,3 @@ An **Active lease** is a desktop client's renewed, time-limited report of a focu
 - The Electron desktop shell does not use Web Push and shows native notifications only while running.
 - Electron native completion notices follow the Acting User instead of Group `@` rules, so unaddressed Group Runs can trigger native notices without Web Push.
 - A departing Member's `Automation stopped` (`standing_stopped`) notice is push-only, opens `/`, has no roster or header state, and is omitted without Web Push.
-- Board-scoped Notification routing, Board Mutes, and Board Active leases are not yet implemented.
