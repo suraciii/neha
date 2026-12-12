@@ -74,6 +74,8 @@ const core = {
   "auth.reset.hint": "Receive a verification code and choose a new password.",
   "auth.reset.mismatch": "The passwords do not match.",
   "auth.reset.newPassword": "New password",
+  "auth.reset.passwordLoginDisabled":
+    "This Deployment signs people in with an identity provider, so password reset is unavailable.",
   "auth.reset.sent": "If this email exists, a verification code has been sent.",
   "auth.reset.title": "Reset password",
   "auth.reset.unavailable":
@@ -343,6 +345,8 @@ const core = {
   "error.generic": "The Space cannot complete this request.",
   "error.invalid": "There is a problem with that value.",
   "error.password": "The password is too short. Use at least 8 characters.",
+  "error.passwordLoginDisabled":
+    "This Deployment signs people in with an identity provider, so password sign-in is turned off.",
   "error.permission": "This Space does not allow that change.",
   "error.quota": "This Space has reached its Hosted Computer limit.",
   "error.rate": "Too many sign-in attempts. Wait a few minutes.",

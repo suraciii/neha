@@ -84,7 +84,11 @@ A command that names a `<user>` reads a display name first. If the argument is a
 
 `neha invitation create [--for <label>]` prints a Space invitation link once. `neha invitation list` prints each pending Space invitation and its expiry, and `neha invitation revoke <invitation>` revokes one. Only the Space Owner and Admins MAY run these commands.
 
-`neha login [--url ROOT]` reads `/api/host/config` and prompts for the Deployment's identifier and password. In a Local Deployment, `--name` reads the username; Hosted Deployments use an email identifier. `--password` selects the default password flow, and `--code` supplies a current Authenticator code when the prompt cannot.
+`neha login [--url ROOT]` reads `/api/host/config` and prompts for the Deployment's identifier and password.
+
+When that configuration turns password sign-in off, the command MUST NOT prompt for either. It refuses and exits non-zero.
+
+The refusal names `neha login --device-code --url ROOT` as the way in, because an external identity signs in only in a browser. In a Local Deployment, `--name` reads the username; Hosted Deployments use an email identifier. `--password` selects the default password flow, and `--code` supplies a current Authenticator code when the prompt cannot.
 
 `neha login --device-code [--url ROOT]` signs in a terminal that cannot prompt for one in every Deployment. It prints the code on one line and the authentication origin's `/device?code=<code>` link on the next, each with a fixed prefix, then one sentence naming what to do and the code's limits.
 
@@ -117,7 +121,7 @@ Both commands use the saved deployment sign-in and need no selected Space.
 | The Control Plane's answer | Meaning | The command |
 | --- | --- | --- |
 | `204` | The identity is gone | Prints one confirmation sentence and exits zero |
-| `400 last_sign_in_method` | The Account would keep no usable sign-in method | Refuses and exits non-zero; says to set a password with `neha password` or add a passkey in the browser first |
+| `400 last_sign_in_method` | The Account would keep no usable sign-in method | Refuses and exits non-zero; says to add another sign-in method in the browser. It names `neha password` and a passkey when the Deployment admits password sign-in, and only a passkey or another provider when it does not |
 | `404 not_found` | No such identity belongs to the signed-in Account | Refuses and exits non-zero; says the identity does not exist or does not belong to this Account |
 
 ## Multiple Spaces

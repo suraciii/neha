@@ -57,6 +57,7 @@ export function entryError(reason: unknown, context: EntryMode, requireEmail?: b
     if (reason.code === "invitation_used") return t("auth.spaceInvite.used");
     if (reason.code === "invitation_expired") return t("auth.spaceInvite.expired");
     if (reason.code === "invitation_revoked") return t("auth.spaceInvite.revoked");
+    if (reason.code === "password_login_disabled") return t("error.passwordLoginDisabled");
     if (reason.status === 404 || reason.status === 410) {
       return context === "space-invite" || context === "register"
         ? t("auth.spaceInvite.invalid")

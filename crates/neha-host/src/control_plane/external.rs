@@ -39,8 +39,11 @@ const PENDING_LINK_KIND: &str = "host-oauth-link";
 /// How long a proved link waits for its same-origin confirmation.
 const PENDING_LINK_TTL: Duration = Duration::from_secs(120);
 
+/// The fixed marker a redacted `Debug` field prints instead of its value.
+const REDACTED: &str = "<redacted>";
+
 /// The browser's query when it starts an external sign-in.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ExternalStart {
     /// The same-origin path to land on after a successful sign-in.
     pub(crate) return_to: Option<String>,
@@ -54,8 +57,26 @@ pub(crate) struct ExternalStart {
     pub(crate) link_session: Option<Id>,
 }
 
+impl std::fmt::Debug for ExternalStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalStart")
+            // A `return_to` can carry a device code, so only its presence is
+            // printable. The invitations are the way in and never leave this
+            // type's own memory in a log line.
+            .field("return_to", &self.return_to.as_ref().map(|_| REDACTED))
+            .field("invite", &self.invite.as_ref().map(|_| REDACTED))
+            .field(
+                "space_invite",
+                &self.space_invite.as_ref().map(|_| REDACTED),
+            )
+            .field("link_account", &self.link_account)
+            .field("link_session", &self.link_session)
+            .finish()
+    }
+}
+
 /// The browser's query when the provider returns.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ExternalCallback {
     /// The one-time value this deployment issued.
     pub(crate) state: Option<String>,
@@ -65,8 +86,19 @@ pub(crate) struct ExternalCallback {
     pub(crate) error: Option<String>,
 }
 
+impl std::fmt::Debug for ExternalCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalCallback")
+            // `state` is a one-time credential and `code` redeems one.
+            .field("state", &self.state.as_ref().map(|_| REDACTED))
+            .field("code", &self.code.as_ref().map(|_| REDACTED))
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
 /// Where the browser goes next, and the cookies that answer it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct ExternalStep {
     /// One same-origin path, or one absolute provider or Space URL.
     pub(crate) location: String,
@@ -74,22 +106,54 @@ pub(crate) struct ExternalStep {
     pub(crate) cookies: Vec<String>,
 }
 
+impl std::fmt::Debug for ExternalStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalStep")
+            // The location is a provider address carrying `state` and PKCE
+            // challenges, or a same-origin path restoring an invitation in its
+            // fragment; neither belongs in a log line.
+            .field("location", &REDACTED)
+            .field("cookies", &format_args!("{} redacted", self.cookies.len()))
+            .finish()
+    }
+}
+
 impl ExternalStep {
     /// A refusal that returns the browser to the page the sign-in started from.
     ///
     /// An invitation page explains a failed sign-in in place, so the User does
-    /// not lose the invitation they were opening.
-    fn refused(secure: bool, reason: &str, page: &str, return_to: Option<&str>) -> Self {
+    /// not lose the invitation they were opening: the token rides back in the
+    /// fragment, exactly as a successful sign-in restores it, which also keeps
+    /// it out of every request log this redirect passes through.
+    fn refused(
+        secure: bool,
+        reason: &str,
+        page: &str,
+        return_to: Option<&str>,
+        fragment: Option<&str>,
+    ) -> Self {
         let mut location = format!("{page}?oauth_error={reason}");
         if let Some(return_to) = return_to.filter(|value| is_safe_return_to(value)) {
             location.push_str("&return_to=");
             location.push_str(&urlencode(return_to));
+        }
+        if let Some(fragment) = fragment {
+            location.push('#');
+            location.push_str(fragment);
         }
         Self {
             location,
             cookies: vec![clear_binding_cookie(secure)],
         }
     }
+}
+
+/// The fragment that restores the invitation one sign-in carried, if any.
+///
+/// A Space invitation wins over an Account invitation, matching the page a
+/// refusal returns the browser to.
+fn invitation_fragment(space_invite: Option<&str>, invite: Option<&str>) -> Option<String> {
+    space_invite.or(invite).map(urlencode)
 }
 
 /// The page a refusal belongs to.
@@ -161,6 +225,8 @@ impl ControlPlane {
         } else {
             refusal_page(request.invite.as_deref(), request.space_invite.as_deref())
         };
+        let fragment =
+            invitation_fragment(request.space_invite.as_deref(), request.invite.as_deref());
         let redirect_uri = provider.redirect_uri(&origin.origin);
         let (verifier, challenge) = pkce_pair();
         let state = random_token();
@@ -176,6 +242,7 @@ impl ControlPlane {
                     refusal_reason(&error),
                     page,
                     return_to.as_deref(),
+                    fragment.as_deref(),
                 ));
             }
         };
@@ -194,9 +261,14 @@ impl ControlPlane {
         };
         let location = match provider.kind {
             ExternalProviderKind::GitHub => {
-                github_authorize_url(&request_url, &GitHubEndpoints::default()).await
+                github_authorize_url(
+                    &request_url,
+                    &GitHubEndpoints::default(),
+                    transport.egress(),
+                )
+                .await
             }
-            _ => authorize_url(&request_url),
+            _ => authorize_url(&request_url, transport.egress()),
         };
         let location = match location {
             Ok(location) => location,
@@ -207,6 +279,7 @@ impl ControlPlane {
                     "failed",
                     page,
                     return_to.as_deref(),
+                    fragment.as_deref(),
                 ));
             }
         };
@@ -257,6 +330,7 @@ impl ControlPlane {
                 "failed",
                 refusal_page(None, None),
                 None,
+                None,
             ));
         };
         let Some(transport) = self.external.as_ref() else {
@@ -264,6 +338,7 @@ impl ControlPlane {
                 origin.secure,
                 "failed",
                 refusal_page(None, None),
+                None,
                 None,
             ));
         };
@@ -276,6 +351,7 @@ impl ControlPlane {
                 origin.secure,
                 "expired",
                 refusal_page(None, None),
+                None,
                 None,
             ));
         };
@@ -291,6 +367,7 @@ impl ControlPlane {
                 "expired",
                 refusal_page(None, None),
                 None,
+                None,
             ));
         };
         let Ok(pending) = serde_json::from_slice::<PendingSignIn>(&raw) else {
@@ -298,6 +375,7 @@ impl ControlPlane {
                 origin.secure,
                 "expired",
                 refusal_page(None, None),
+                None,
                 None,
             ));
         };
@@ -308,12 +386,16 @@ impl ControlPlane {
         } else {
             refusal_page(pending.invite.as_deref(), pending.space_invite.as_deref())
         };
+        let fragment =
+            invitation_fragment(pending.space_invite.as_deref(), pending.invite.as_deref());
         if pending.provider_id != provider.id {
             return Ok(ExternalStep::refused(
                 origin.secure,
                 "expired",
                 page,
                 return_to.as_deref(),
+                // An unproven browser never gets the invitation back.
+                None,
             ));
         }
         // The browser that started the trip must be the browser that finishes
@@ -331,6 +413,8 @@ impl ControlPlane {
                 "expired",
                 page,
                 return_to.as_deref(),
+                // An unproven browser never gets the invitation back.
+                None,
             ));
         }
         if let Some(error) = request.error.as_deref() {
@@ -344,6 +428,7 @@ impl ControlPlane {
                 reason,
                 page,
                 return_to.as_deref(),
+                fragment.as_deref(),
             ));
         }
         let Some(code) = request.code.as_deref() else {
@@ -352,6 +437,7 @@ impl ControlPlane {
                 "failed",
                 page,
                 return_to.as_deref(),
+                fragment.as_deref(),
             ));
         };
 
@@ -367,6 +453,7 @@ impl ControlPlane {
                     reason,
                     page,
                     return_to.as_deref(),
+                    fragment.as_deref(),
                 ));
             }
         };
@@ -381,6 +468,7 @@ impl ControlPlane {
                     reason,
                     page,
                     return_to.as_deref(),
+                    fragment.as_deref(),
                 )),
             };
         }
@@ -399,6 +487,7 @@ impl ControlPlane {
                 reason,
                 page,
                 return_to.as_deref(),
+                fragment.as_deref(),
             )),
         }
     }
@@ -436,7 +525,7 @@ impl ControlPlane {
                 .await
                 .map_err(|error| {
                     trace_provider_failure(provider, &error);
-                    "unavailable"
+                    refusal_reason(&error)
                 })?;
                 // The numeric account identifier never changes, while the
                 // login name does, so the identifier is the identity.
@@ -444,7 +533,7 @@ impl ControlPlane {
                     .await
                     .map_err(|error| {
                         trace_provider_failure(provider, &error);
-                        "unavailable"
+                        refusal_reason(&error)
                     })?;
                 let email = github_primary_verified_email(
                     transport.client(),
@@ -455,7 +544,7 @@ impl ControlPlane {
                 .await
                 .map_err(|error| {
                     trace_provider_failure(provider, &error);
-                    "unavailable"
+                    refusal_reason(&error)
                 })?;
                 Ok(Identity {
                     subject: profile.subject,
@@ -481,7 +570,7 @@ impl ControlPlane {
                 .await
                 .map_err(|error| {
                     trace_provider_failure(provider, &error);
-                    "unavailable"
+                    refusal_reason(&error)
                 })?;
                 let TokenSet {
                     id_token,
@@ -494,11 +583,7 @@ impl ControlPlane {
                     expected_issuer: &expected_issuer(provider),
                     audience: &provider.client_id,
                     nonce: pending.nonce.as_deref(),
-                    microsoft_multi_tenant: provider.kind == ExternalProviderKind::Microsoft
-                        && !matches!(
-                            provider.tenant.as_deref(),
-                            Some(tenant) if !matches!(tenant, "common" | "organizations" | "consumers")
-                        ),
+                    microsoft_tenant: provider.microsoft_tenant_mode(),
                     now: neha::time::Timestamp::now().as_microseconds() / 1_000_000,
                 };
                 verify_id_token(

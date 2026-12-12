@@ -70,4 +70,28 @@ describe("the API transport", () => {
     expect(init?.method).toBe("POST");
     expect(init?.body).toBe(JSON.stringify({ token }));
   });
+
+  it("sends an invitation in the start request body and never in its URL", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ url: "https://accounts.google.test/o/oauth2/auth" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    await expect(
+      api.startExternalSignIn({
+        providerId: "google",
+        returnTo: "/login?space=s1",
+        invite: "invitation-secret",
+      }),
+    ).resolves.toEqual({ url: "https://accounts.google.test/o/oauth2/auth" });
+
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe("/api/host/oauth/google/start");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe(
+      JSON.stringify({ return_to: "/login?space=s1", invite: "invitation-secret" }),
+    );
+  });
 });

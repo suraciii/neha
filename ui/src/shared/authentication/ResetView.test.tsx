@@ -59,4 +59,16 @@ describe("password reset", () => {
     ).toBeTruthy();
     expect(view.container.querySelector("form")).toBeNull();
   });
+
+  it("names external sign-in instead of offering a password the Deployment does not accept", () => {
+    const view = render(() => <ResetView config={{ ...config, password_login: false }} />);
+
+    expect(
+      view.getByText(
+        "This Deployment signs people in with an identity provider, so password reset is unavailable.",
+      ),
+    ).toBeTruthy();
+    expect(view.getByRole("link", { name: "Back to sign in" }).getAttribute("href")).toBe("/login");
+    expect(view.container.querySelector("form")).toBeNull();
+  });
 });

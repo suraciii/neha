@@ -5,7 +5,7 @@ use neha::id::Id;
 
 use super::{
     ApprovalsConfig, AuthConfig, Config, ConfigError, DeploymentPolicy, ExternalProvider,
-    ExternalProviderKind, PluginsConfig, S3Storage, Storage, StorageSettings,
+    ExternalProviderKind, MicrosoftTenantMode, PluginsConfig, S3Storage, Storage, StorageSettings,
     deployment_storage_lookup, host_config_storage,
 };
 use crate::home::Home;
@@ -1281,6 +1281,16 @@ fn google_provider(id: &str, secret_env: &str) -> String {
     )
 }
 
+/// One valid Microsoft provider block with the given tenant and trust flag.
+fn microsoft_provider(tenant: &str, trust_unverified_email: bool) -> String {
+    format!(
+        "[auth]\n[[auth.providers]]\nid = \"microsoft\"\nkind = \"microsoft\"\ntenant = \"{tenant}\"\nclient_id = \"microsoft-client\"\nclient_secret_env = \"NEHA_AUTH_MICROSOFT_SECRET\"\ntrust_unverified_email = {trust_unverified_email}\n"
+    )
+}
+
+/// One tenant GUID the configuration tests use.
+const TENANT_ID: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+
 /// One provider as an already-validated configuration would hold it.
 fn sample_provider(id: &str, kind: ExternalProviderKind, display_name: &str) -> ExternalProvider {
     ExternalProvider {
@@ -1331,7 +1341,7 @@ client_secret_env = "NEHA_AUTH_GITHUB_SECRET"
 [[auth.providers]]
 id = "microsoft"
 kind = "microsoft"
-tenant = "contoso.onmicrosoft.com"
+tenant = "72f988bf-86f1-41af-91ab-2d7cd011db47"
 client_id = "microsoft-client"
 client_secret_env = "NEHA_AUTH_MICROSOFT_SECRET"
 
@@ -1380,8 +1390,12 @@ trust_unverified_email = true
     let microsoft = auth.provider("microsoft").unwrap();
     assert_eq!(microsoft.kind, ExternalProviderKind::Microsoft);
     assert_eq!(microsoft.display_name, "Microsoft");
-    assert_eq!(microsoft.tenant.as_deref(), Some("contoso.onmicrosoft.com"));
+    assert_eq!(microsoft.tenant.as_deref(), Some(TENANT_ID));
     assert_eq!(microsoft.scopes, ["openid", "email", "profile"]);
+    assert_eq!(
+        microsoft.microsoft_tenant_mode(),
+        Some(MicrosoftTenantMode::Single)
+    );
 
     let oidc = auth.provider("corp-okta").unwrap();
     assert_eq!(oidc.kind, ExternalProviderKind::Oidc);
@@ -1416,18 +1430,14 @@ fn a_microsoft_tenant_defaults_to_common() {
 }
 
 #[test]
-fn a_microsoft_tenant_accepts_a_multitenant_token_or_an_identifier() {
-    for tenant in [
-        "common",
-        "organizations",
-        "consumers",
-        "72f988bf-86f1-41af-91ab-2d7cd011db47",
-        "contoso.onmicrosoft.com",
+fn a_microsoft_tenant_accepts_a_sentinel_or_a_tenant_guid() {
+    for (tenant, mode) in [
+        ("common", MicrosoftTenantMode::Common),
+        ("organizations", MicrosoftTenantMode::Organizations),
+        ("consumers", MicrosoftTenantMode::Consumers),
+        (TENANT_ID, MicrosoftTenantMode::Single),
     ] {
-        let document = format!(
-            "[auth]\n[[auth.providers]]\nid = \"microsoft\"\nkind = \"microsoft\"\ntenant = \"{tenant}\"\nclient_id = \"microsoft-client\"\nclient_secret_env = \"NEHA_AUTH_MICROSOFT_SECRET\"\n"
-        );
-        let root = auth_root(&document);
+        let root = auth_root(&microsoft_provider(tenant, false));
 
         let auth = auth_with(
             root.path(),
@@ -1435,12 +1445,151 @@ fn a_microsoft_tenant_accepts_a_multitenant_token_or_an_identifier() {
         )
         .unwrap();
 
-        assert_eq!(
-            auth.provider("microsoft").unwrap().tenant.as_deref(),
-            Some(tenant),
-            "{tenant}"
-        );
+        let provider = auth.provider("microsoft").unwrap();
+        assert_eq!(provider.tenant.as_deref(), Some(tenant), "{tenant}");
+        assert_eq!(provider.microsoft_tenant_mode(), Some(mode), "{tenant}");
     }
+}
+
+#[test]
+fn a_microsoft_tenant_is_stored_lowercase() {
+    // An Operator copying the Tenant ID from the portal pastes it in whatever
+    // case the portal showed; the signed issuer is lowercase.
+    let root = auth_root(&microsoft_provider(
+        "72F988BF-86F1-41AF-91AB-2D7CD011DB47",
+        false,
+    ));
+
+    let auth = auth_with(
+        root.path(),
+        &[("NEHA_AUTH_MICROSOFT_SECRET", "microsoft-secret")],
+    )
+    .unwrap();
+
+    let provider = auth.provider("microsoft").unwrap();
+    assert_eq!(provider.tenant.as_deref(), Some(TENANT_ID));
+    assert_eq!(
+        provider.microsoft_tenant_mode(),
+        Some(MicrosoftTenantMode::Single)
+    );
+}
+
+#[test]
+fn a_microsoft_domain_tenant_is_refused_with_the_tenant_id_to_use() {
+    let root = auth_root(&microsoft_provider("contoso.onmicrosoft.com", false));
+
+    let error = auth_with(
+        root.path(),
+        &[("NEHA_AUTH_MICROSOFT_SECRET", "microsoft-secret")],
+    )
+    .unwrap_err();
+
+    assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("auth.providers[0].tenant"), "{message}");
+    assert!(message.contains("Azure Tenant ID"), "{message}");
+}
+
+#[test]
+fn a_single_tenant_microsoft_provider_may_trust_an_unverified_email() {
+    let root = auth_root(&microsoft_provider(TENANT_ID, true));
+
+    let auth = auth_with(
+        root.path(),
+        &[("NEHA_AUTH_MICROSOFT_SECRET", "microsoft-secret")],
+    )
+    .unwrap();
+
+    let provider = auth.provider("microsoft").unwrap();
+    assert!(provider.trust_unverified_email);
+    assert_eq!(provider.tenant.as_deref(), Some(TENANT_ID));
+}
+
+#[test]
+fn a_multitenant_microsoft_provider_cannot_trust_an_unverified_email() {
+    for tenant in ["common", "organizations", "consumers"] {
+        let root = auth_root(&microsoft_provider(tenant, true));
+
+        let error = auth_with(
+            root.path(),
+            &[("NEHA_AUTH_MICROSOFT_SECRET", "microsoft-secret")],
+        )
+        .unwrap_err();
+
+        assert!(
+            matches!(error, ConfigError::Invalid(_)),
+            "{tenant}: {error}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("auth.providers[0].trust_unverified_email"),
+            "{tenant}: {message}"
+        );
+        // The refusal has to say how to sign in at all: a single tenant's GUID,
+        // or the optional claim Microsoft publishes for a verified domain.
+        assert!(message.contains("Azure Tenant ID"), "{tenant}: {message}");
+        assert!(message.contains("xms_edov"), "{tenant}: {message}");
+    }
+}
+
+#[test]
+fn a_microsoft_provider_reports_the_tenant_mode_its_tenant_names() {
+    for (tenant, mode) in [
+        (None, MicrosoftTenantMode::Common),
+        (Some("common"), MicrosoftTenantMode::Common),
+        (Some("organizations"), MicrosoftTenantMode::Organizations),
+        (Some("consumers"), MicrosoftTenantMode::Consumers),
+        (Some(TENANT_ID), MicrosoftTenantMode::Single),
+    ] {
+        let mut provider =
+            sample_provider("microsoft", ExternalProviderKind::Microsoft, "Microsoft");
+        provider.tenant = tenant.map(str::to_owned);
+
+        assert_eq!(provider.microsoft_tenant_mode(), Some(mode), "{tenant:?}");
+    }
+
+    // Only a Microsoft provider reads a tenant mode.
+    let google = sample_provider("google", ExternalProviderKind::Google, "Google");
+    assert_eq!(google.microsoft_tenant_mode(), None);
+}
+
+#[test]
+fn a_custom_scope_list_must_keep_openid() {
+    for (kind, fields) in [
+        ("google", ""),
+        ("microsoft", ""),
+        (
+            "oidc",
+            "display_name = \"Acme SSO\"\nissuer = \"https://acme.okta.com/oauth2/default\"\n",
+        ),
+    ] {
+        let document = format!(
+            "[auth]\n[[auth.providers]]\nid = \"provider\"\nkind = \"{kind}\"\n{fields}client_id = \"client\"\nclient_secret_env = \"NEHA_AUTH_PROVIDER_SECRET\"\nscopes = [\"email\", \"profile\"]\n"
+        );
+        let root = auth_root(&document);
+
+        let error = auth_with(
+            root.path(),
+            &[("NEHA_AUTH_PROVIDER_SECRET", "provider-secret")],
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, ConfigError::Invalid(_)), "{kind}: {error}");
+        let message = error.to_string();
+        assert!(
+            message.contains("auth.providers[0].scopes"),
+            "{kind}: {message}"
+        );
+        assert!(message.contains("openid"), "{kind}: {message}");
+    }
+
+    // The default set already carries `openid`, and GitHub speaks OAuth 2.0.
+    let root = auth_root(&format!(
+        "[auth]\n{}",
+        google_provider("google", "NEHA_AUTH_GOOGLE_SECRET")
+    ));
+    auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "google-secret")])
+        .expect("a default Google provider");
 }
 
 #[test]
@@ -1528,6 +1677,10 @@ fn an_issuer_must_be_https_without_a_query_fragment_or_credential() {
         "https://acme.example.com/oauth2?audience=1",
         "https://acme.example.com/oauth2#section",
         "https://user:pass@acme.example.com/oauth2",
+        // To a URL parser `//` begins another authority, so this issuer names
+        // a different host than it reads.
+        "https://acme.example.com//oauth2",
+        "https://acme.example.com/oauth2//default",
         "acme.example.com/oauth2",
         "",
     ] {
@@ -1827,25 +1980,32 @@ fn explicit_scopes_replace_the_default_set() {
 }
 
 #[test]
-fn trust_unverified_email_belongs_to_a_custom_provider_only() {
-    let document = "[auth]\n[[auth.providers]]\nid = \"google\"\nkind = \"google\"\nclient_id = \"google-client\"\nclient_secret_env = \"NEHA_AUTH_GOOGLE_SECRET\"\ntrust_unverified_email = true\n";
-    let root = auth_root(document);
+fn trust_unverified_email_is_refused_for_google_and_github() {
+    for kind in ["google", "github"] {
+        let document = format!(
+            "[auth]\n[[auth.providers]]\nid = \"provider\"\nkind = \"{kind}\"\nclient_id = \"client\"\nclient_secret_env = \"NEHA_AUTH_PROVIDER_SECRET\"\ntrust_unverified_email = true\n"
+        );
+        let root = auth_root(&document);
 
-    let error =
-        auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "google-secret")]).unwrap_err();
+        let error = auth_with(
+            root.path(),
+            &[("NEHA_AUTH_PROVIDER_SECRET", "provider-secret")],
+        )
+        .unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .contains("auth.providers[0].trust_unverified_email"),
-        "{error}"
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("only allowed when kind = \"oidc\""),
-        "{error}"
-    );
+        assert!(matches!(error, ConfigError::Invalid(_)), "{kind}: {error}");
+        let message = error.to_string();
+        assert!(
+            message.contains("auth.providers[0].trust_unverified_email"),
+            "{kind}: {message}"
+        );
+        assert!(
+            message.contains(
+                "only allowed when kind = \"oidc\" or a single-tenant kind = \"microsoft\""
+            ),
+            "{kind}: {message}"
+        );
+    }
 }
 
 #[test]

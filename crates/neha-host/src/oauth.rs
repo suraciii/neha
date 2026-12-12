@@ -33,22 +33,30 @@ pub(crate) struct ExternalSignIn {
 
 impl ExternalSignIn {
     /// Builds the transport when `[auth]` names any provider.
+    ///
+    /// A provider the Operator configured must be usable: a client the outbound
+    /// policy refuses fails the start instead of leaving every sign-in to fail
+    /// at run time.
     pub(crate) fn new(
         auth: &neha_space::config::AuthConfig,
         security: neha_space::net::SecurityPolicy,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, String> {
         if auth.providers.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut egress = security;
         // A unit test starts the deployment with an identity provider on
         // loopback, so the test build admits it the way a Local deployment's
         // own machine does.
         egress.allow_private_endpoints |= cfg!(test);
-        Some(Self {
-            client: build_client(&egress)?,
-            egress,
-        })
+        let Some(client) = build_client(&egress) else {
+            return Err(
+                "a configured identity provider needs an outbound client, and the deployment's \
+                 outbound policy built none; check NEHA_OUTBOUND_PROXY and NEHA_OUTBOUND_ALLOWLIST"
+                    .to_owned(),
+            );
+        };
+        Ok(Some(Self { client, egress }))
     }
 
     /// The one client every provider request uses.
@@ -69,8 +77,9 @@ impl ExternalSignIn {
 /// deployment's transient authentication state, which follows the Cluster rule
 /// that a ceremony survives a replica failover.
 ///
-/// It carries no `Debug`: the PKCE verifier and the browser binding are
-/// exactly what a log line must never hold, so the type refuses to be printed.
+/// It carries no derived `Debug`: the PKCE verifier and the browser binding are
+/// exactly what a log line must never hold, so its `Debug` names the fields and
+/// prints fixed placeholders instead.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct PendingSignIn {
     /// The provider this authorization belongs to.
@@ -95,6 +104,25 @@ pub(crate) struct PendingSignIn {
     pub(crate) link_session_id: Option<String>,
 }
 
+impl std::fmt::Debug for PendingSignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingSignIn")
+            .field("provider_id", &self.provider_id)
+            .field("binding", &"<redacted>")
+            .field("verifier", &"<redacted>")
+            .field("nonce", &self.nonce.as_ref().map(|_| "<redacted>"))
+            .field("return_to", &self.return_to.as_ref().map(|_| "<redacted>"))
+            .field("invite", &self.invite.as_ref().map(|_| "<redacted>"))
+            .field(
+                "space_invite",
+                &self.space_invite.as_ref().map(|_| "<redacted>"),
+            )
+            .field("link_account_id", &self.link_account_id)
+            .field("link_session_id", &self.link_session_id)
+            .finish()
+    }
+}
+
 /// One provider answer waiting to be confirmed by the signed-in browser.
 ///
 /// The provider's redirect is a cross-site navigation, and the Host Session
@@ -113,4 +141,71 @@ pub(crate) struct PendingLink {
     pub(crate) subject: String,
     /// The address the provider proved, when it proved one.
     pub(crate) email: Option<String>,
+}
+
+impl std::fmt::Debug for PendingLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingLink")
+            .field("account_id", &self.account_id)
+            .field("session_id", &self.session_id)
+            .field("provider_id", &self.provider_id)
+            // The provider's subject and the address it proved identify the
+            // person, so a log line gets neither.
+            .field("subject", &"<redacted>")
+            .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha_space::config::{AuthConfig, ExternalProvider, ExternalProviderKind};
+    use neha_space::net::SecurityPolicy;
+
+    fn provider() -> ExternalProvider {
+        ExternalProvider {
+            id: "corp".to_owned(),
+            kind: ExternalProviderKind::Oidc,
+            display_name: "Corp".to_owned(),
+            client_id: "client".to_owned(),
+            client_secret: "secret".to_owned(),
+            issuer: Some("https://idp.example".to_owned()),
+            tenant: None,
+            scopes: vec!["openid".to_owned()],
+            allowed_email_domains: Vec::new(),
+            allow_sign_up: None,
+            trust_unverified_email: false,
+        }
+    }
+
+    fn policy(proxy: Option<&str>) -> SecurityPolicy {
+        SecurityPolicy {
+            allow_private_endpoints: false,
+            outbound_proxy: proxy.map(std::sync::Arc::from),
+            ..SecurityPolicy::default()
+        }
+    }
+
+    #[test]
+    fn a_deployment_without_a_provider_builds_no_transport() {
+        assert!(
+            ExternalSignIn::new(&AuthConfig::default(), policy(None))
+                .expect("an empty list is fine")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_provider_the_outbound_policy_cannot_reach_fails_the_start() {
+        let auth = AuthConfig {
+            password_login: true,
+            providers: vec![provider()],
+        };
+        // A proxy the client cannot parse leaves no way to reach the provider,
+        // and the store must not start pretending none was configured.
+        let refused = ExternalSignIn::new(&auth, policy(Some("not a proxy address")));
+        let message = refused.err().expect("a refused start");
+        assert!(message.contains("NEHA_OUTBOUND_PROXY"), "{message}");
+    }
 }

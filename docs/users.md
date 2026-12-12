@@ -125,6 +125,25 @@ A client that signed in with your password first is its own session, so removing
 
 Your password still works if the passkey is lost. If the same device also held your Authenticator code, an Operator has to reset that, so keep the code somewhere else.
 
+## Signing in with an external account
+
+When the Operator configured a provider, the sign-in page offers one button per
+provider. Choose yours and the provider proves who you are; you never type your
+Neha password, and an Authenticator code is not asked for either.
+
+To add another way in, open Settings → Personal → Account and find External
+sign-in. Each configured provider has a row: Link starts the provider's round
+trip, and Unlink ends one you no longer want. A provider you linked also signs
+you in, so you can leave the password unused.
+
+Neha refuses to remove your last way in. Link another provider, add a passkey,
+or set a password first; the message names the methods your Deployment actually
+offers.
+
+From a terminal, `neha account identities list` prints what you linked, and
+`neha account identities unlink <id>` ends one after you confirm it. Adding a
+link needs a browser, because the provider has to ask you there.
+
 ## Sessions and passwords
 
 Open Settings → Personal → Account to see every client signed in as you: its kind, its name, when it signed in, and when it last acted. The client you are using is marked.
