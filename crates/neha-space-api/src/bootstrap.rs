@@ -1,0 +1,22 @@
+//! Unauthenticated Space bootstrap metadata (`GET /api/space/bootstrap`).
+//!
+//! Deliberately carries no `space_id`, `space_name`, or Account/Member data so
+//! an unauthenticated caller learns no tenant identity.
+
+use neha::deployment::{AddressMode, DeploymentMode, UxMode};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// The unauthenticated Deployment facts a Space browser page reads before connecting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "space.ts")]
+pub struct SpaceBootstrap {
+    /// What the Deployment's client surface offers (`single` or `multi`).
+    pub ux_mode: UxMode,
+    /// How requests reach the Control Plane and Spaces (`single_origin` or `subdomain`).
+    pub address_mode: AddressMode,
+    /// The Deployment topology (`local`, `standalone`, or `cluster`).
+    pub deployment_mode: DeploymentMode,
+    /// The Control Plane's authentication origin for this request.
+    pub root_origin: String,
+}

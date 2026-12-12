@@ -97,6 +97,7 @@ function createView(
   url,
   entry = null,
   kind = url.startsWith(ctx.UI_SCHEME) ? "trusted" : "space",
+  knownRoot = null,
 ) {
   const view = new WebContentsView({
     webPreferences: {
@@ -118,30 +119,48 @@ function createView(
   // The root page has its own view and may only return through one handoff.
   const spaceKey = kind === "space" ? selection.originKey(url) : null;
   const viewRoot = kind === "root" ? selection.normalizedRoot(url) : null;
+  const initialRoot =
+    kind === "space" &&
+    knownRoot !== null &&
+    entry?.key !== selection.LOCAL_KEY &&
+    selection.isDirectSubdomainOf(url, knownRoot)
+      ? selection.normalizedRoot(knownRoot)
+      : null;
+  const spaceRootForView = () => {
+    if (kind !== "space" || entry?.key === selection.LOCAL_KEY) return null;
+    const currentKey = entry?.key ?? spaceKey;
+    return (
+      (currentKey ? selection.savedRootFor(ctx.model, currentKey) : null) ??
+      entry?.handoffRoot ??
+      initialRoot
+    );
+  };
   const guardNavigation = (event, next, redirect) => {
     if (viewRoot !== null) {
       const handoff = selection.rootHandoff(viewRoot, next);
       if (handoff) {
         event.preventDefault();
-        void ctx.openRootHandoff(handoff).catch((error) =>
+        void ctx.openRootHandoff(handoff, viewRoot).catch((error) =>
           ctx.logLoadError("could not open the Space from Your Spaces", handoff.key, error),
         );
         return;
       }
     }
-    if (spaceKey !== null && selection.canonicalRootLogin(spaceKey, next)) {
+    const spaceRoot = spaceRootForView();
+    if (spaceKey !== null && selection.canonicalRootLogin(spaceRoot, next)) {
       event.preventDefault();
-      const root = selection.hostedRootFor(spaceKey);
-      if (root !== null && entry?.loading) {
+      const targetKey = entry?.key ?? spaceKey;
+      if (spaceRoot !== null && entry?.loading) {
         entry.rootRedirect = next;
-      } else if (root !== null && ctx.activeKey === spaceKey) {
-        void ctx.openRoot(root, next, spaceKey).catch((error) =>
-          ctx.logLoadError("could not open Your Spaces", root, error),
+      } else if (spaceRoot !== null && ctx.activeKey === targetKey) {
+        const returnKey = selection.savedRootFor(ctx.model, targetKey) === spaceRoot ? targetKey : null;
+        void ctx.openRoot(spaceRoot, next, returnKey).catch((error) =>
+          ctx.logLoadError("could not open Your Spaces", spaceRoot, error),
         );
         return;
       }
     }
-    if (!ctx.navigationAllowed(spaceKey, next, viewRoot)) {
+    if (!ctx.navigationAllowed(spaceKey, next, viewRoot, spaceRoot)) {
       event.preventDefault();
       ctx.log(`blocked a ${redirect ? "redirect" : "navigation"} to ${logs.redactUrl(next)}`);
     }
@@ -174,8 +193,9 @@ function notePage(entry, url) {
   // Only a navigation that committed reaches here: the error page a failed load
   // draws does not.
   ctx.setOnline(entry, true);
-  if (selection.canonicalRootLogin(entry.origin, url)) {
-    ctx.rememberRoot(selection.rootOriginFor(entry.origin));
+  const root = selection.savedRootFor(ctx.model, entry.key);
+  if (selection.canonicalRootLogin(root, url)) {
+    ctx.rememberRoot(root);
   }
   if (!ownsPage) return;
   entry.origin = shownOrigin;
@@ -231,7 +251,7 @@ function isExternalHttp(value) {
   }
 }
 
-function navigationAllowed(spaceKey, value, viewRoot = null) {
+function navigationAllowed(spaceKey, value, viewRoot = null, knownRoot = null) {
   if (viewRoot !== null) return selection.rootNavigationAllowed(viewRoot, value);
   let next;
   try {
@@ -244,7 +264,7 @@ function navigationAllowed(spaceKey, value, viewRoot = null) {
   if (next.origin === spaceKey) return true;
   return (
     selection.canonicalLocalRedirect(spaceKey, next.href) ||
-    selection.canonicalRootLogin(spaceKey, next.href)
+    selection.canonicalRootLogin(knownRoot, next.href)
   );
 }
 
@@ -387,7 +407,7 @@ async function openRoot(value, url = `${value}/`, returnKey = null) {
   if (target.origin !== root || target.username || target.password) {
     throw new Error("the deployment root address is not allowed");
   }
-  if (returnKey !== null && selection.hostedRootFor(returnKey) !== root) {
+  if (returnKey !== null && selection.savedRootFor(ctx.model, returnKey) !== root) {
     throw new Error("the return Space belongs to another deployment");
   }
   ctx.rememberRoot(root);
@@ -414,8 +434,8 @@ async function openRoot(value, url = `${value}/`, returnKey = null) {
 }
 
 /** Consumes a validated root handoff in its Space, keeping the code out of the model. */
-async function openRootHandoff(handoff) {
-  await ctx.showSpace(handoff.key, handoff.url, true);
+async function openRootHandoff(handoff, rootOrigin = ctx.rootOrigin) {
+  await ctx.showSpace(handoff.key, handoff.url, true, { rootOrigin });
 }
 
 /** The native menu's way back from Your Spaces to the Space that opened it. */
@@ -455,16 +475,56 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
   if (handoffUrl !== null && (handoff === null || selection.originKey(handoff) !== key)) {
     throw new Error("the Space handoff address is not allowed");
   }
-  if (handoffUrl !== null && selection.hostedRootFor(key) === null) {
-    throw new Error("the Space handoff has no deployment root");
+  let handoffRoot = null;
+  if (handoffUrl !== null) {
+    const candidate = options.rootOrigin ?? (returningFromRoot ? ctx.rootOrigin : null);
+    const validCandidate =
+      candidate !== null && candidate !== undefined ? selection.normalizedRoot(candidate) : null;
+    if (validCandidate !== null && selection.isDirectSubdomainOf(handoff, validCandidate)) {
+      handoffRoot = validCandidate;
+    } else {
+      handoffRoot = selection.savedRootFor(ctx.model, key);
+    }
+    if (handoffRoot === null) {
+      throw new Error("the Space handoff has no deployment root");
+    }
   }
   const address =
     key === selection.LOCAL_KEY ? null : (handoff ?? selection.addressOf(ctx.model, key));
   if (key !== selection.LOCAL_KEY && address === null) {
     throw new Error("that Space is not in the saved list");
   }
-  const url = key === selection.LOCAL_KEY ? await ctx.ensureLocalSpace(ctx.localComputerWanted()) : address;
   let entry = ctx.spaces.get(key);
+  if (key !== selection.LOCAL_KEY) {
+    if (handoffRoot !== null) {
+      const stamped = selection.setRemoteBootstrap(ctx.model, key, {
+        addressMode: "subdomain",
+        rootOrigin: handoffRoot,
+      });
+      if (stamped !== ctx.model) ctx.writeModel(stamped);
+    } else if (!options.bootstrapProbed && (!entry || !entry.online)) {
+      const savedEntry = ctx.model.remotes.find(
+        (remote) => selection.originKey(remote.url) === key,
+      );
+      if (savedEntry && !savedEntry.addressMode) {
+        const bootstrap = await ctx.fetchSpaceBootstrap(key);
+        if (selection.addressOf(ctx.model, key) === null) {
+          throw new Error("that Space is not in the saved list");
+        }
+        if (bootstrap !== null) {
+          const stamped = selection.setRemoteBootstrap(ctx.model, key, bootstrap);
+          if (stamped !== ctx.model) ctx.writeModel(stamped);
+        }
+      }
+    }
+  }
+  const knownRoot =
+    key === selection.LOCAL_KEY
+      ? null
+      : (handoffRoot ?? selection.savedRootFor(ctx.model, key));
+  const url =
+    key === selection.LOCAL_KEY ? await ctx.ensureLocalSpace(ctx.localComputerWanted()) : address;
+  entry = ctx.spaces.get(key);
   let fresh = false;
   if (!entry) {
     entry = {
@@ -476,7 +536,7 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
       origin: selection.originKey(url ?? key),
       online: true,
     };
-    entry.view = ctx.createView(entry.url, entry);
+    entry.view = ctx.createView(entry.url, entry, "space", knownRoot);
     ctx.watchTitle(entry);
     ctx.spaces.set(key, entry);
     fresh = true;
@@ -493,13 +553,11 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
   // view before the root can hand a code back.
   if (!fresh && handoff === null) {
     const current = entry.view.webContents.getURL();
-    if (selection.canonicalRootLogin(entry.origin, current)) {
+    const root = selection.savedRootFor(ctx.model, entry.key);
+    if (selection.canonicalRootLogin(root, current)) {
       ctx.writeModel({ ...ctx.model, last: entry.key });
-      const root = selection.hostedRootFor(entry.origin);
-      if (root !== null) {
-        await ctx.openRoot(root, current, entry.key);
-        return;
-      }
+      await ctx.openRoot(root, current, entry.key);
+      return;
     }
   }
   // A live view keeps the page it reached. Loading its address again would
@@ -507,13 +565,14 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
   // Space whose last load failed is the exception: coming back is the retry.
   if (fresh || !entry.online || handoff !== null) {
     entry.loading = true;
+    if (handoffRoot !== null) entry.handoffRoot = handoffRoot;
     const fragment =
       key === selection.LOCAL_KEY && handoffUrl === null ? options.fragment : null;
     const target = handoffUrl ?? entry.url;
     try {
       await entry.view.webContents.loadURL(
         fragment === null ? target : initialLoadUrl(target, fragment),
-        handoffUrl === null ? undefined : { httpReferrer: `${selection.hostedRootFor(key)}/` },
+        handoffUrl === null ? undefined : { httpReferrer: `${handoffRoot}/` },
       );
     } catch (error) {
       // The root redirect was prevented before the Space loaded it. The root
@@ -521,15 +580,17 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
       if (!entry.rootRedirect) throw error;
     } finally {
       entry.loading = false;
+      delete entry.handoffRoot;
     }
   }
   const rootRedirect = entry.rootRedirect;
   delete entry.rootRedirect;
   if (rootRedirect) {
-    ctx.writeModel({ ...ctx.model, last: entry.key });
-    const root = selection.hostedRootFor(entry.origin);
+    const root = selection.savedRootFor(ctx.model, entry.key) ?? knownRoot;
     if (root !== null) {
-      await ctx.openRoot(root, rootRedirect, entry.key);
+      const returnKey = selection.savedRootFor(ctx.model, entry.key) === root ? entry.key : null;
+      if (returnKey !== null) ctx.writeModel({ ...ctx.model, last: entry.key });
+      await ctx.openRoot(root, rootRedirect, returnKey);
       return;
     }
   }
@@ -537,7 +598,12 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
   // Loading the page may have settled the address to the host the Space serves,
   // which moves the entry's key: the saved last choice follows the entry.
   ctx.writeModel(
-    handoff === null ? { ...ctx.model, last: entry.key } : selection.withRemote(ctx.model, handoff),
+    handoff === null
+      ? { ...ctx.model, last: entry.key }
+      : selection.withRemote(ctx.model, handoff, {
+          addressMode: "subdomain",
+          rootOrigin: handoffRoot,
+        }),
   );
   if (key !== selection.LOCAL_KEY) ctx.log(`opened the remote Space at ${entry.key}`);
   ctx.applyWindowTitle();

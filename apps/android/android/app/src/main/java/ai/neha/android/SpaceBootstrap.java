@@ -1,0 +1,548 @@
+package ai.neha.android;
+
+import java.io.UnsupportedEncodingException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URLDecoder;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/**
+ * Bootstrap discovery, root-domain boundary, handoff, and cookie rules for the
+ * Android shell.
+ *
+ * <p>This class is plain Java with no Android or JSON library dependency so
+ * every rule compiles under Java 8 and is unit-tested without a device.
+ */
+final class SpaceBootstrap {
+
+    static final String MODE_SINGLE_ORIGIN = "single_origin";
+    static final String MODE_SUBDOMAIN = "subdomain";
+
+    private static final Pattern DNS_LABEL = Pattern.compile("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$");
+    private static final Pattern ALL_DIGITS = Pattern.compile("^[0-9]+$");
+    private static final int MAX_JSON_DEPTH = 32;
+
+    private final String addressMode;
+    private final String rootOrigin;
+
+    private SpaceBootstrap(String addressMode, String rootOrigin) {
+        this.addressMode = addressMode;
+        this.rootOrigin = rootOrigin;
+    }
+
+    /** A validated one-time handoff from a deployment root to a direct Space subdomain. */
+    static final class Handoff {
+
+        private final String origin;
+        private final String url;
+
+        Handoff(String origin, String url) {
+            this.origin = origin;
+            this.url = url;
+        }
+
+        /** The Space origin to remember; never carries {@code /__auth} or the handoff code. */
+        String origin() {
+            return origin;
+        }
+
+        /** The exact handoff URL to load once in the Space WebView. */
+        String url() {
+            return url;
+        }
+    }
+
+    String addressMode() {
+        return addressMode;
+    }
+
+    String rootOrigin() {
+        return rootOrigin;
+    }
+
+    boolean isSingleOrigin() {
+        return MODE_SINGLE_ORIGIN.equals(addressMode);
+    }
+
+    boolean isSubdomain() {
+        return MODE_SUBDOMAIN.equals(addressMode) && rootOrigin != null;
+    }
+
+    /**
+     * Validates and constructs bootstrap metadata for a Space origin.
+     *
+     * <p>Subdomain mode fails closed unless {@code rootOrigin} is a valid clean
+     * root origin and {@code spaceOrigin} is a direct single-label subdomain of it.
+     */
+    static SpaceBootstrap of(String spaceOrigin, String addressMode, String rootOrigin) {
+        String normalizedSpace = parseOrigin(spaceOrigin);
+        if (normalizedSpace == null || addressMode == null) return null;
+        if (MODE_SINGLE_ORIGIN.equals(addressMode)) {
+            return new SpaceBootstrap(MODE_SINGLE_ORIGIN, null);
+        }
+        if (MODE_SUBDOMAIN.equals(addressMode)) {
+            String normalizedRoot = normalizeRootOrigin(rootOrigin);
+            if (normalizedRoot == null || !isDirectSubdomainOf(normalizedSpace, normalizedRoot)) {
+                return null;
+            }
+            return new SpaceBootstrap(MODE_SUBDOMAIN, normalizedRoot);
+        }
+        return null;
+    }
+
+    /**
+     * Parses a bootstrap or host-config JSON response for {@code spaceOrigin}.
+     *
+     * <p>Extra fields such as {@code ux_mode} or {@code deployment_mode} are
+     * tolerated and skipped. Malformed JSON, unknown modes, or spoofed root
+     * origins return {@code null}.
+     */
+    static SpaceBootstrap parse(String spaceOrigin, String json) {
+        if (parseOrigin(spaceOrigin) == null || json == null) return null;
+        try {
+            Json parser = new Json(json);
+            parser.expect('{');
+            String addressMode = null;
+            String rootOrigin = null;
+            boolean seenAddressMode = false;
+            boolean seenRootOrigin = false;
+            parser.whitespace();
+            if (!parser.consume('}')) {
+                do {
+                    String key = parser.string();
+                    parser.expect(':');
+                    if ("address_mode".equals(key)) {
+                        if (seenAddressMode) return null;
+                        seenAddressMode = true;
+                        addressMode = parser.string();
+                    } else if ("root_origin".equals(key)) {
+                        if (seenRootOrigin) return null;
+                        seenRootOrigin = true;
+                        rootOrigin = parser.nullableString();
+                    } else {
+                        parser.skipValue(0);
+                    }
+                } while (parser.consume(','));
+                parser.expect('}');
+            }
+            parser.finish();
+            return of(spaceOrigin, addressMode, rootOrigin);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    /**
+     * Normalizes a clean deployment root origin, or returns {@code null}.
+     *
+     * <p>Accepts an HTTPS domain origin or loopback {@code http://localhost}
+     * origin with no path beyond {@code /}, no query, no fragment, and no
+     * credentials. Rejects IP literals and single-label public TLDs.
+     */
+    static String normalizeRootOrigin(String rootOrigin) {
+        if (rootOrigin == null) return null;
+        SpaceAddress parsed;
+        try {
+            parsed = SpaceAddress.parse(rootOrigin);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        if (!parsed.page().equals(parsed.origin() + "/")) return null;
+        URI uri = parseUri(parsed.origin());
+        if (uri == null) return null;
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null || host.isEmpty()) return null;
+        host = host.toLowerCase(Locale.ROOT);
+        if ("http".equals(scheme)) {
+            return "localhost".equals(host) ? parsed.origin() : null;
+        }
+        if (!"https".equals(scheme)) return null;
+        if ("localhost".equals(host)) return parsed.origin();
+        if (host.startsWith("[")) return null;
+        String[] labels = host.split("\\.", -1);
+        if (labels.length < 2) return null;
+        for (String label : labels) {
+            if (!DNS_LABEL.matcher(label).matches()) return null;
+        }
+        if (ALL_DIGITS.matcher(labels[labels.length - 1]).matches()) return null;
+        return parsed.origin();
+    }
+
+    /**
+     * Whether {@code candidateUrl} sits exactly one valid DNS label beneath
+     * {@code rootOrigin} on the same scheme and port, with no credentials.
+     */
+    static boolean isDirectSubdomainOf(String candidateUrl, String rootOrigin) {
+        String normalizedRoot = normalizeRootOrigin(rootOrigin);
+        String normalizedCandidate = parseOrigin(candidateUrl);
+        if (normalizedRoot == null || normalizedCandidate == null) return false;
+        URI rootUri = parseUri(normalizedRoot);
+        URI candidateUri = parseUri(normalizedCandidate);
+        if (rootUri == null || candidateUri == null) return false;
+        if (!rootUri.getScheme().equals(candidateUri.getScheme())) return false;
+        if (rootUri.getPort() != candidateUri.getPort()) return false;
+        String rootHost = rootUri.getHost().toLowerCase(Locale.ROOT);
+        String candidateHost = candidateUri.getHost().toLowerCase(Locale.ROOT);
+        String suffix = "." + rootHost;
+        if (!candidateHost.endsWith(suffix)) return false;
+        String label = candidateHost.substring(0, candidateHost.length() - suffix.length());
+        return DNS_LABEL.matcher(label).matches();
+    }
+
+    /** Whether {@code url} stays on the validated {@code rootOrigin} with no credentials. */
+    static boolean isRootOriginUrl(String rootOrigin, String url) {
+        String normalizedRoot = normalizeRootOrigin(rootOrigin);
+        String normalizedUrl = parseOrigin(url);
+        return normalizedRoot != null && normalizedRoot.equals(normalizedUrl);
+    }
+
+    /**
+     * Whether {@code url} is the canonical root login redirect for a Space:
+     * same origin as {@code rootOrigin}, path {@code /login}, a single nonempty
+     * {@code space} query parameter, and no fragment or credentials.
+     */
+    static boolean isCanonicalRootLogin(String rootOrigin, String url) {
+        if (url == null || url.indexOf('#') >= 0) return false;
+        if (!isRootOriginUrl(rootOrigin, url)) return false;
+        URI uri = parseUri(url.trim());
+        if (uri == null || !"/login".equals(uri.getRawPath())) return false;
+        return hasSingleNonEmptyQueryParam(uri.getRawQuery(), "space");
+    }
+
+    /**
+     * Whether a Space WebView navigation to {@code url} is an allowed handoff to
+     * its validated deployment root overlay.
+     */
+    static boolean isSpaceToRootTarget(String rootOrigin, String url) {
+        if (isCanonicalRootLogin(rootOrigin, url)) return true;
+        if (!isRootOriginUrl(rootOrigin, url)) return false;
+        URI uri = parseUri(url.trim());
+        if (uri == null) return false;
+        String path = uri.getRawPath();
+        if (path == null) return false;
+        if (path.length() > 1 && path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        return "/your-spaces".equals(path)
+            || "/account".equals(path)
+            || "/space-invite".equals(path)
+            || "/invite".equals(path)
+            || "/device".equals(path);
+    }
+
+    /**
+     * Validates a one-time Space handoff URL from {@code rootOrigin}: direct
+     * subdomain of {@code rootOrigin}, path {@code /__auth}, a single nonempty
+     * {@code code} query parameter, and no fragment or credentials.
+     */
+    static Handoff parseSpaceHandoff(String rootOrigin, String url) {
+        if (url == null || url.indexOf('#') >= 0) return null;
+        if (!isDirectSubdomainOf(url, rootOrigin)) return null;
+        SpaceAddress parsed;
+        try {
+            parsed = SpaceAddress.parse(url);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        URI uri = parseUri(url.trim());
+        if (uri == null || !"/__auth".equals(uri.getRawPath())) return null;
+        if (!hasSingleNonEmptyQueryParam(uri.getRawQuery(), "code")) return null;
+        return new Handoff(parsed.origin(), parsed.page());
+    }
+
+    /** Whether {@code url} carries the transient {@code /__auth} handoff path. */
+    static boolean isHandoffPath(String url) {
+        if (url == null) return false;
+        URI uri = parseUri(url.trim());
+        return uri != null && "/__auth".equals(uri.getRawPath());
+    }
+
+    /** Whether a cookie name belongs to a Space session rather than the deployment root. */
+    static boolean isSpaceCookieName(String name) {
+        return name != null && (
+            name.startsWith("neha_session_")
+                || name.startsWith("neha_space_")
+                || name.startsWith("__Host-neha_space_")
+        );
+    }
+
+    /** Whether a cookie name is the Host Session cookie used on SingleOrigin deployments. */
+    static boolean isHostCookieName(String name) {
+        return "neha_host".equals(name) || "__Host-neha_host".equals(name);
+    }
+
+    /** Extracts only non-empty Space session cookies from a {@code Cookie} header. */
+    static String spaceCookies(String cookieHeader) {
+        return filterCookies(cookieHeader, false);
+    }
+
+    /** Extracts only non-empty Host session cookies from a {@code Cookie} header. */
+    static String hostCookies(String cookieHeader) {
+        return filterCookies(cookieHeader, true);
+    }
+
+    /** Builds the {@code Set-Cookie} expiry header for a verified cookie on {@code origin}. */
+    static String expireCookieHeader(String origin, String name) {
+        if (name == null || name.isEmpty()) return null;
+        boolean secure = (origin != null && origin.startsWith("https://"))
+            || name.startsWith("__Host-");
+        return name + "=; Max-Age=0; Path=/" + (secure ? "; Secure" : "");
+    }
+
+    private static String filterCookies(String header, boolean hostOnly) {
+        if (header == null || header.isEmpty()) return null;
+        StringBuilder kept = new StringBuilder();
+        for (String part : header.split(";")) {
+            int equals = part.indexOf('=');
+            if (equals <= 0) continue;
+            String name = part.substring(0, equals).trim();
+            String value = part.substring(equals + 1).trim();
+            if (name.isEmpty() || value.isEmpty()) continue;
+            boolean match = hostOnly ? isHostCookieName(name) : isSpaceCookieName(name);
+            if (!match) continue;
+            if (kept.length() > 0) kept.append("; ");
+            kept.append(name).append('=').append(value);
+        }
+        return kept.length() == 0 ? null : kept.toString();
+    }
+
+    private static String parseOrigin(String url) {
+        if (url == null) return null;
+        try {
+            return SpaceAddress.parse(url).origin();
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private static boolean hasSingleNonEmptyQueryParam(String rawQuery, String paramName) {
+        if (rawQuery == null || rawQuery.isEmpty()) return false;
+        int matches = 0;
+        String matchedValue = null;
+        for (String part : rawQuery.split("&", -1)) {
+            if (part.isEmpty()) continue;
+            int equals = part.indexOf('=');
+            String rawKey = equals >= 0 ? part.substring(0, equals) : part;
+            String rawValue = equals >= 0 ? part.substring(equals + 1) : "";
+            String key = decodeQueryComponent(rawKey);
+            String value = decodeQueryComponent(rawValue);
+            if (key == null || value == null) return false;
+            if (paramName.equals(key)) {
+                matches++;
+                matchedValue = value;
+            }
+        }
+        return matches == 1 && matchedValue != null && !matchedValue.trim().isEmpty();
+    }
+
+    private static String decodeQueryComponent(String raw) {
+        try {
+            return URLDecoder.decode(raw, "UTF-8");
+        } catch (IllegalArgumentException | UnsupportedEncodingException invalid) {
+            return null;
+        }
+    }
+
+    private static URI parseUri(String value) {
+        if (value == null) return null;
+        try {
+            return new URI(value);
+        } catch (URISyntaxException invalid) {
+            return null;
+        }
+    }
+
+    /** Minimal strict RFC 8259 JSON reader with value skipping; no org.json needed. */
+    private static final class Json {
+        private final String source;
+        private int offset;
+
+        Json(String source) {
+            this.source = source;
+        }
+
+        void expect(char expected) {
+            whitespace();
+            if (offset >= source.length() || source.charAt(offset) != expected) throw invalid();
+            offset++;
+        }
+
+        boolean consume(char expected) {
+            whitespace();
+            if (offset < source.length() && source.charAt(offset) == expected) {
+                offset++;
+                return true;
+            }
+            return false;
+        }
+
+        void whitespace() {
+            while (offset < source.length()) {
+                char character = source.charAt(offset);
+                if (character != ' ' && character != '\n' && character != '\r' && character != '\t') break;
+                offset++;
+            }
+        }
+
+        String string() {
+            expect('"');
+            StringBuilder value = new StringBuilder();
+            while (offset < source.length()) {
+                char character = source.charAt(offset++);
+                if (character == '"') return value.toString();
+                if (character < 0x20) throw invalid();
+                if (character != '\\') {
+                    value.append(character);
+                    continue;
+                }
+                if (offset >= source.length()) throw invalid();
+                char escaped = source.charAt(offset++);
+                switch (escaped) {
+                    case '"':
+                        value.append('"');
+                        break;
+                    case '\\':
+                        value.append('\\');
+                        break;
+                    case '/':
+                        value.append('/');
+                        break;
+                    case 'b':
+                        value.append('\b');
+                        break;
+                    case 'f':
+                        value.append('\f');
+                        break;
+                    case 'n':
+                        value.append('\n');
+                        break;
+                    case 'r':
+                        value.append('\r');
+                        break;
+                    case 't':
+                        value.append('\t');
+                        break;
+                    case 'u':
+                        if (offset + 4 > source.length()) throw invalid();
+                        String hex = source.substring(offset, offset + 4);
+                        for (int index = 0; index < hex.length(); index++) {
+                            if (!isHex(hex.charAt(index))) throw invalid();
+                        }
+                        value.append((char) Integer.parseInt(hex, 16));
+                        offset += 4;
+                        break;
+                    default:
+                        throw invalid();
+                }
+            }
+            throw invalid();
+        }
+
+        String nullableString() {
+            whitespace();
+            if (offset < source.length() && source.charAt(offset) == 'n') {
+                literal("null");
+                return null;
+            }
+            return string();
+        }
+
+        void skipValue(int depth) {
+            if (depth > MAX_JSON_DEPTH) throw invalid();
+            whitespace();
+            if (offset >= source.length()) throw invalid();
+            char current = source.charAt(offset);
+            if (current == '"') {
+                string();
+            } else if (current == '{') {
+                offset++;
+                whitespace();
+                if (!consume('}')) {
+                    do {
+                        string();
+                        expect(':');
+                        skipValue(depth + 1);
+                    } while (consume(','));
+                    expect('}');
+                }
+            } else if (current == '[') {
+                offset++;
+                whitespace();
+                if (!consume(']')) {
+                    do {
+                        skipValue(depth + 1);
+                    } while (consume(','));
+                    expect(']');
+                }
+            } else if (current == 't') {
+                literal("true");
+            } else if (current == 'f') {
+                literal("false");
+            } else if (current == 'n') {
+                literal("null");
+            } else if (current == '-' || isDigit(current)) {
+                number();
+            } else {
+                throw invalid();
+            }
+        }
+
+        void finish() {
+            whitespace();
+            if (offset != source.length()) throw invalid();
+        }
+
+        private void literal(String expected) {
+            whitespace();
+            if (offset + expected.length() > source.length() || !source.startsWith(expected, offset)) {
+                throw invalid();
+            }
+            offset += expected.length();
+        }
+
+        private void number() {
+            whitespace();
+            if (offset < source.length() && source.charAt(offset) == '-') offset++;
+            if (offset >= source.length()) throw invalid();
+            char first = source.charAt(offset);
+            if (first == '0') {
+                offset++;
+            } else if (first >= '1' && first <= '9') {
+                do {
+                    offset++;
+                } while (offset < source.length() && isDigit(source.charAt(offset)));
+            } else {
+                throw invalid();
+            }
+            if (offset < source.length() && source.charAt(offset) == '.') {
+                offset++;
+                if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
+                while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+            }
+            if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
+                offset++;
+                if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) {
+                    offset++;
+                }
+                if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
+                while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+            }
+        }
+
+        private static boolean isDigit(char character) {
+            return character >= '0' && character <= '9';
+        }
+
+        private static boolean isHex(char character) {
+            return isDigit(character)
+                || (character >= 'a' && character <= 'f')
+                || (character >= 'A' && character <= 'F');
+        }
+
+        private static IllegalArgumentException invalid() {
+            return new IllegalArgumentException("Invalid bootstrap JSON.");
+        }
+    }
+}

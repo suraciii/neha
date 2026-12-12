@@ -436,7 +436,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                           onInput={(event) => setIdentifier(event.currentTarget.value)}
                         />
                       </label>
-                      <Show when={props.config?.email_verification === true}>
+                      <Show when={props.config?.email_delivery === true}>
                         <button
                           class="btn btn--quiet"
                           type="button"
@@ -514,7 +514,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                         class="btn btn--primary btn--wide"
                         type="submit"
                         disabled={
-                          pending() || (props.config?.email_verification === true && !codeSent())
+                          pending() || (props.config?.email_delivery === true && !codeSent())
                         }
                       >
                         {pending() ? t("auth.working") : t("auth.spaceInvite.createAccount")}

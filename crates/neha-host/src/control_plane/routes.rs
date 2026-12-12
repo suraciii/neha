@@ -1032,19 +1032,23 @@ async fn config(
     };
     let admission = hosting.admission_settings().await?;
     let ux_mode = match hosting.policy.ux_mode {
-        neha_space::config::UxMode::Single => "single",
-        neha_space::config::UxMode::Multi => "multi",
+        neha_space::config::UxMode::Single => neha::deployment::UxMode::Single,
+        neha_space::config::UxMode::Multi => neha::deployment::UxMode::Multi,
     };
     let address_mode = match &hosting.policy.address_mode {
-        neha_space::config::AddressMode::SingleOrigin { .. } => "single_origin",
-        neha_space::config::AddressMode::Subdomain { .. } => "subdomain",
+        neha_space::config::AddressMode::SingleOrigin { .. } => {
+            neha::deployment::AddressMode::SingleOrigin
+        }
+        neha_space::config::AddressMode::Subdomain { .. } => {
+            neha::deployment::AddressMode::Subdomain
+        }
     };
-    // The client hides Hosted Compute billing affordances on a Local
-    // deployment; only this deployment fact distinguishes the two.
-    let mode = match hosting.proxy.deployment() {
-        neha_space::config::DeploymentMode::Local => "local",
-        neha_space::config::DeploymentMode::Standalone
-        | neha_space::config::DeploymentMode::Cluster => "hosted",
+    let deployment_mode = match hosting.proxy.deployment() {
+        neha_space::config::DeploymentMode::Local => neha::deployment::DeploymentMode::Local,
+        neha_space::config::DeploymentMode::Standalone => {
+            neha::deployment::DeploymentMode::Standalone
+        }
+        neha_space::config::DeploymentMode::Cluster => neha::deployment::DeploymentMode::Cluster,
     };
     let email_delivery = hosting.mailer().is_some();
     // A remote client reads its own origin, never this machine's loopback
@@ -1062,9 +1066,8 @@ async fn config(
     let billing = hosting.store().deployment_config().await?;
     Ok(Json(DeploymentConfig {
         initialized,
-        ux_mode: ux_mode.to_owned(),
-        address_mode: address_mode.to_owned(),
-        mode: Some(mode.to_owned()),
+        ux_mode,
+        address_mode,
         require_email: hosting.policy.security.require_email,
         email_delivery,
         email_otp_enabled: hosting.policy.security.require_email && email_delivery,
@@ -1076,20 +1079,11 @@ async fn config(
         passkey_enabled: passkey_enabled(&request_origin),
         default_space_id,
         space_name,
-        root_origin: request_origin.clone(),
+        root_origin: request_origin,
         domain,
-        origin: request_origin,
         external_origin: hosting.external_origin().map(str::to_owned),
-        deployment_mode: Some(
-            match hosting.proxy.deployment() {
-                neha_space::config::DeploymentMode::Local => "local",
-                neha_space::config::DeploymentMode::Standalone => "standalone",
-                neha_space::config::DeploymentMode::Cluster => "cluster",
-            }
-            .to_owned(),
-        ),
+        deployment_mode: Some(deployment_mode),
         connect_enabled: Some(hosting.connect_origin().is_some()),
-        email_verification: hosting.verification_required(),
         password_login: hosting.password_login(),
         external_providers: hosting
             .external_providers()

@@ -36,7 +36,7 @@ export interface ShellContext {
   controllerDaemonLive?: (controller: any) => any;
   controllerInUse?: (controller: any, now?: any) => any;
   controllerOnline?: (controller: any) => any;
-  createView?: (url: any, entry?: any, kind?: any) => any;
+  createView?: (url: any, entry?: any, kind?: any, knownRoot?: any) => any;
   createWindow?: () => any;
   desktopUpdateAvailableMenu?: () => any;
   desktopUpdateMenuItems?: () => any;
@@ -47,6 +47,7 @@ export interface ShellContext {
   ensureLocalSpace?: (useLocalComputer: boolean) => Promise<string>;
   evictBeyondCap?: () => any;
   fail?: (error: any) => any;
+  fetchSpaceBootstrap?: (origin: any) => Promise<any>;
   finishLocalComputerPairing?: (session: any, computer: any) => Promise<any>;
   forgetComputerController?: (key: any) => Promise<any>;
   forgetOwnedPairing?: (controller: any, key: any) => Promise<any>;
@@ -73,14 +74,14 @@ export interface ShellContext {
   logLoadError?: (message: any, origin: any, error: any) => any;
   markLocalServiceStarted?: () => any;
   maybeCapture?: () => any;
-  navigationAllowed?: (spaceKey: any, value: any, viewRoot?: any) => any;
+  navigationAllowed?: (spaceKey: any, value: any, viewRoot?: any, knownRoot?: any) => any;
   navigationError?: (error: any) => any;
   notePage?: (entry: any, url: any) => any;
   openLocalSpace?: (useLocalComputer?: any) => Promise<any>;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any) => Promise<any>;
-  openRootHandoff?: (handoff: any) => Promise<any>;
+  openRootHandoff?: (handoff: any, rootOrigin?: any) => Promise<any>;
   openSavedSpace?: () => Promise<any>;
   pairingCancelled?: (controller: any) => any;
   pairingFor?: (controller: any) => any;

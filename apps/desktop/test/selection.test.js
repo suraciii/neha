@@ -11,8 +11,9 @@ const {
   emptyRemoteAccess,
   evictionVictim,
   hasOtherViewOnHost,
-  hostedRootFor,
+  isDirectSubdomainOf,
   nextAfterRemoval,
+  savedRootFor,
   savedViews,
   normalizeExternalOrigin,
   needsSpaceRestart,
@@ -26,12 +27,12 @@ const {
   readModel,
   remoteAccessConfig,
   rememberedRemoteUrl,
-  rootOriginFor,
   rootHandoff,
   rootNavigationAllowed,
   rename,
   remoteLocalComputer,
   serialize,
+  setRemoteBootstrap,
   setRemoteLocalComputer,
   setQuitOnClose,
   settledRemoteUrl,
@@ -42,6 +43,7 @@ const {
   withRemoteAccess,
   withoutRemote,
   validateRemoteAccess,
+  validateSpaceBootstrap,
 } = require("../src/selection");
 
 test("accepts an https Space and keeps its path", () => {
@@ -361,55 +363,119 @@ test("recognizes the SingleOrigin Host cookie and deployment-root entries", () =
   assert.equal(isRootEntryPath("/space-invite/"), false);
 });
 
-test("derives the deployment root from a local or hosted Space origin", () => {
-  assert.equal(rootOriginFor("http://neha-abc123.localhost:7337/invite#secret"), "http://localhost:7337");
-  assert.equal(rootOriginFor("http://neha-abc123.localhost"), "http://localhost");
-  assert.equal(rootOriginFor("http://work.localhost:7337"), "http://localhost:7337");
-  assert.equal(rootOriginFor("http://localhost:7337"), "http://localhost:7337");
-  assert.equal(rootOriginFor("https://acme.example.com:8443/chat"), "https://example.com:8443");
-  assert.equal(rootOriginFor("https://acme.example.com"), "https://example.com");
-  assert.equal(rootOriginFor("http://127.0.0.1:7337/"), "http://127.0.0.1:7337");
-  assert.equal(rootOriginFor("https://127.0.0.1:7337/"), "https://127.0.0.1:7337");
-});
+test("recognizes only direct single-label subdomains of an explicit deployment root", () => {
+  assert.equal(isDirectSubdomainOf("https://team.example.com", "https://example.com"), true);
+  assert.equal(isDirectSubdomainOf("https://team.example.com/chat", "https://example.com/"), true);
+  assert.equal(isDirectSubdomainOf("https://team.example.com:8443", "https://example.com:8443"), true);
+  assert.equal(isDirectSubdomainOf("https://team.corp.example.com", "https://corp.example.com"), true);
+  assert.equal(isDirectSubdomainOf("http://team.localhost:7337", "http://localhost:7337"), true);
+  assert.equal(isDirectSubdomainOf("http://neha-abc.localhost:7337", "http://localhost:7337"), true);
+  assert.equal(isDirectSubdomainOf("http://work.localhost", "http://localhost"), true);
 
-test("a bare domain, unrelated IP, or malformed origin has no deployment root", () => {
-  for (const value of [
-    "https://example.com",
-    "http://127.0.0.2:7337",
-    "http://[::1]:7337",
-    "ftp://acme.example.com",
-    "https://user:secret@acme.example.com",
-    "not a URL",
+  for (const [spaceUrl, rootOrigin] of [
+    ["https://example.com", "https://example.com"],
+    ["https://a.b.example.com", "https://example.com"],
+    ["https://evil.com", "https://victim.com"],
+    ["https://notexample.com", "https://example.com"],
+    ["https://team.example.com:8443", "https://example.com"],
+    ["http://team.example.com", "https://example.com"],
+    ["http://team.example.com", "http://example.com"],
+    ["https://user:secret@team.example.com", "https://example.com"],
+    ["https://-bad.example.com", "https://example.com"],
+    ["https://bad-.example.com", "https://example.com"],
+    ["http://localhost:7337", "http://localhost:7337"],
+    ["http://a.b.localhost:7337", "http://localhost:7337"],
+    ["http://team.127.0.0.1:7337", "http://127.0.0.1:7337"],
+    ["https://team.127.0.0.1", "https://127.0.0.1"],
+    ["https://team.example.com", "https://example.com/login"],
+    ["https://team.example.com.", "https://example.com."],
+    ["https://acme.com", "https://com"],
+    ["https://acme.corp", "https://corp"],
+    ["https://a.b.123", "https://b.123"],
+    ["not a URL", "https://example.com"],
+    ["https://team.example.com", null],
   ]) {
-    assert.equal(rootOriginFor(value), null, value);
+    assert.equal(isDirectSubdomainOf(spaceUrl, rootOrigin), false, `${spaceUrl} vs ${rootOrigin}`);
   }
 });
 
-test("allows only the root login page carrying a Space for that deployment", () => {
+test("validates /api/space/bootstrap responses fail-closed against the Space origin", () => {
+  // 3-label SingleOrigin Space never exposes a parent deployment root.
+  assert.deepEqual(
+    validateSpaceBootstrap("https://neha.example.com", {
+      address_mode: "single_origin",
+      root_origin: "https://neha.example.com",
+    }),
+    { addressMode: "single_origin", rootOrigin: null },
+  );
+  // Even if a single_origin response puts another origin in root_origin, it stays null.
+  assert.deepEqual(
+    validateSpaceBootstrap("https://neha.example.com", {
+      address_mode: "single_origin",
+      root_origin: "https://example.com",
+    }),
+    { addressMode: "single_origin", rootOrigin: null },
+  );
+  // Valid Subdomain Space (HTTPS and explicit *.localhost).
+  assert.deepEqual(
+    validateSpaceBootstrap("https://team.example.com", {
+      address_mode: "subdomain",
+      root_origin: "https://example.com",
+    }),
+    { addressMode: "subdomain", rootOrigin: "https://example.com" },
+  );
+  assert.deepEqual(
+    validateSpaceBootstrap("http://team.localhost:7337", {
+      address_mode: "subdomain",
+      root_origin: "http://localhost:7337/",
+    }),
+    { addressMode: "subdomain", rootOrigin: "http://localhost:7337" },
+  );
+
+  // Rejects foreign root spoofing, multi-label subdomains, and malformed bodies fail-closed.
+  for (const [spaceOrigin, body] of [
+    ["https://evil.com", { address_mode: "subdomain", root_origin: "https://victim.com" }],
+    ["https://acme.com", { address_mode: "subdomain", root_origin: "https://com" }],
+    ["https://a.b.123", { address_mode: "subdomain", root_origin: "https://b.123" }],
+    ["https://a.b.example.com", { address_mode: "subdomain", root_origin: "https://example.com" }],
+    ["https://example.com", { address_mode: "subdomain", root_origin: "https://example.com" }],
+    ["https://team.example.com:8443", { address_mode: "subdomain", root_origin: "https://example.com" }],
+    ["http://team.example.com", { address_mode: "subdomain", root_origin: "http://example.com" }],
+    ["https://team.example.com", { address_mode: "subdomain", root_origin: "https://example.com/path" }],
+    ["https://team.example.com", { address_mode: "subdomain" }],
+    ["https://team.example.com", { address_mode: "subdomain", root_origin: null }],
+    ["https://team.example.com", { address_mode: "unknown", root_origin: "https://example.com" }],
+    ["https://team.example.com", {}],
+    ["https://team.example.com", null],
+    ["https://team.example.com", "single_origin"],
+    ["ftp://team.example.com", { address_mode: "single_origin", root_origin: "ftp://team.example.com" }],
+    ["https://user@neha.example.com", { address_mode: "single_origin" }],
+  ]) {
+    assert.equal(
+      validateSpaceBootstrap(spaceOrigin, body),
+      null,
+      `${spaceOrigin} -> ${JSON.stringify(body)}`,
+    );
+  }
+});
+
+test("allows only the root login page for a Space's verified deployment root", () => {
   assert.equal(
-    canonicalRootLogin("https://acme.example.com", "https://example.com/login?space=space-123"),
+    canonicalRootLogin("https://example.com", "https://example.com/login?space=space-123"),
     true,
   );
   assert.equal(
-    canonicalRootLogin("https://acme.example.com", "https://example.com/login?next=%2F&space=space-123"),
+    canonicalRootLogin("https://example.com", "https://example.com/login?next=%2F&space=space-123"),
     true,
   );
   assert.equal(
-    canonicalRootLogin("http://neha-abc.localhost:7337", "http://localhost:7337/login?space=space-123"),
-    true,
-  );
-  assert.equal(
-    canonicalRootLogin("http://work.localhost:7337", "http://localhost:7337/login?space=space-123"),
-    true,
-  );
-  assert.equal(
-    canonicalRootLogin("http://127.0.0.1:7337", "http://127.0.0.1:7337/login?space=space-123"),
+    canonicalRootLogin("http://localhost:7337", "http://localhost:7337/login?space=space-123"),
     true,
   );
 });
 
-test("refuses every root target except the Space's fragment-free login", () => {
-  const space = "https://acme.example.com";
+test("refuses every root login target without a verified root or outside canonical /login", () => {
+  const root = "https://example.com";
   for (const target of [
     "https://example.com/",
     "https://example.com/spaces",
@@ -426,17 +492,69 @@ test("refuses every root target except the Space's fragment-free login", () => {
     "https://example.com/login?space=space-123#fragment",
     "https://example.com/login?space=space-123#",
   ]) {
-    assert.equal(canonicalRootLogin(space, target), false, target);
+    assert.equal(canonicalRootLogin(root, target), false, target);
   }
-  assert.equal(canonicalRootLogin("https://example.com", "https://example.com/login?space=space-123"), false);
+  for (const noRoot of [null, undefined, "", "http://example.com", "https://example.com/login"]) {
+    assert.equal(
+      canonicalRootLogin(noRoot, "https://example.com/login?space=space-123"),
+      false,
+      String(noRoot),
+    );
+  }
 });
 
-test("derives a hosted root only for a Space that has one", () => {
-  assert.equal(hostedRootFor("https://acme.example.com"), "https://example.com");
-  assert.equal(hostedRootFor("http://work.localhost:7337"), "http://localhost:7337");
-  assert.equal(hostedRootFor(LOCAL_KEY), null);
-  assert.equal(hostedRootFor("https://example.com"), null);
-  assert.equal(hostedRootFor("https://user:secret@acme.example.com"), null);
+test("savedRootFor returns a root only for verified subdomain remotes, never by DNS guessing", () => {
+  let model = withLocal(emptyModel(), { localComputer: false });
+  // Pre-PR5 3-label remote without addressMode has no guessed root.
+  model = withRemote(model, "https://acme.example.com/");
+  assert.equal(savedRootFor(model, "https://acme.example.com"), null);
+  assert.equal(savedRootFor(model, LOCAL_KEY), null);
+
+  // 3-label SingleOrigin Space has savedRootFor === null and persists no rootOrigin.
+  model = withRemote(model, "https://neha.example.com/", {
+    addressMode: "single_origin",
+    rootOrigin: null,
+  });
+  assert.equal(savedRootFor(model, "https://neha.example.com"), null);
+  const singleEntry = model.remotes.find((entry) => entry.url === "https://neha.example.com/");
+  assert.equal(singleEntry.addressMode, "single_origin");
+  assert.equal(Object.hasOwn(singleEntry, "rootOrigin"), false);
+
+  // Valid Subdomain Space persists addressMode + rootOrigin and returns the root.
+  model = withRemote(model, "https://team.example.com/", {
+    addressMode: "subdomain",
+    rootOrigin: "https://example.com",
+  });
+  assert.equal(savedRootFor(model, "https://team.example.com"), "https://example.com");
+
+  // Lazy bootstrap update populates a pre-PR5 entry in place.
+  model = setRemoteBootstrap(model, "https://acme.example.com", {
+    addressMode: "subdomain",
+    rootOrigin: "https://example.com",
+  });
+  assert.equal(savedRootFor(model, "https://acme.example.com"), "https://example.com");
+
+  // Round-trip through v3 serialization keeps bootstrap metadata and drops spoofed disk edits.
+  const body = serialize(model);
+  assert.equal(body.version, 3);
+  assert.deepEqual(readModel(body), model);
+
+  const tampered = readModel({
+    version: 3,
+    remotes: [
+      { url: "https://evil.com/", addressMode: "subdomain", rootOrigin: "https://victim.com" },
+      { url: "https://neha.example.com/", addressMode: "single_origin", rootOrigin: "https://example.com" },
+      { url: "https://legacy.example.com/" },
+    ],
+  });
+  assert.equal(savedRootFor(tampered, "https://evil.com"), null);
+  assert.equal(tampered.remotes[0].addressMode, undefined);
+  assert.equal(tampered.remotes[0].rootOrigin, undefined);
+  assert.equal(savedRootFor(tampered, "https://neha.example.com"), null);
+  assert.equal(tampered.remotes[1].addressMode, "single_origin");
+  assert.equal(Object.hasOwn(tampered.remotes[1], "rootOrigin"), false);
+  assert.equal(savedRootFor(tampered, "https://legacy.example.com"), null);
+  assert.equal(tampered.remotes[2].addressMode, undefined);
 });
 
 test("a root view stays on its own clean origin", () => {
@@ -466,10 +584,18 @@ test("a root view follows only one same-deployment Space handoff code", () => {
     "https://user@acme.example.com/__auth?code=one",
     "https://acme.example.com/__auth/",
     "https://studio.other.example/__auth?code=one",
+    "https://a.b.example.com/__auth?code=one",
     "https://example.com/__auth?code=one",
   ]) {
     assert.equal(rootHandoff(root, target), null, target);
   }
+  assert.deepEqual(
+    rootHandoff("http://localhost:7337", "http://work.localhost:7337/__auth?code=one"),
+    {
+      key: "http://work.localhost:7337",
+      url: "http://work.localhost:7337/__auth?code=one",
+    },
+  );
   assert.equal(
     rootHandoff("http://localhost:7337", "http://localhost:7337/__auth?code=one"),
     null,
@@ -615,12 +741,20 @@ test("adds the Account's Spaces under a root, then keeps a local removal hidden"
     { address: "studio", name: "Studio" },
   ]);
   assert.deepEqual(
-    model.remotes.map((entry) => [entry.url, entry.name, entry.catalog === true]),
+    model.remotes.map((entry) => [
+      entry.url,
+      entry.name,
+      entry.catalog === true,
+      entry.addressMode,
+      entry.rootOrigin,
+    ]),
     [
-      ["https://acme.example.com/", "Acme", false],
-      ["https://studio.example.com/", "Studio", true],
+      ["https://acme.example.com/", "Acme", false, "subdomain", "https://example.com"],
+      ["https://studio.example.com/", "Studio", true, "subdomain", "https://example.com"],
     ],
   );
+  assert.equal(savedRootFor(model, "https://acme.example.com"), "https://example.com");
+  assert.equal(savedRootFor(model, "https://studio.example.com"), "https://example.com");
   assert.deepEqual(
     spaceEntries(model).filter((entry) => entry.kind === "remote").map((entry) => entry.label),
     ["Acme", "Studio"],

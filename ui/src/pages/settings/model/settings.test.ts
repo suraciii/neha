@@ -7,6 +7,7 @@ import {
   type Commands,
   type CreatedSpaceInvitation,
   type DeploymentConfig,
+  type SpaceBootstrap,
   type SpaceInvitation,
   type SpaceMember,
   type UsageSummaryResult,
@@ -28,8 +29,6 @@ const config: DeploymentConfig = {
   default_space_id: "s1",
   root_origin: "https://neha.test",
   domain: "neha.test",
-  origin: "https://neha.test",
-  email_verification: false,
   password_login: true,
   external_providers: [],
   account: null,
@@ -78,7 +77,16 @@ function harness(
   viewer: Account = account,
   deploymentConfig: DeploymentConfig = config,
   answer?: (name: string, args: unknown) => unknown,
+  bootstrap?: SpaceBootstrap,
 ) {
+  const spaceBootstrap = vi.spyOn(api, "spaceBootstrap").mockResolvedValue(
+    bootstrap ?? {
+      ux_mode: deploymentConfig.ux_mode,
+      address_mode: deploymentConfig.address_mode,
+      deployment_mode: deploymentConfig.deployment_mode ?? "standalone",
+      root_origin: deploymentConfig.root_origin,
+    },
+  );
   const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue(deploymentConfig);
   const [state, setState] = createStore(emptySettingsState());
   const setComputers = vi.fn();
@@ -122,7 +130,7 @@ function harness(
     return () => end();
   });
   disposers.push(dispose);
-  return { settings, state, setState, command, setComputers, hostConfig };
+  return { settings, state, setState, command, setComputers, hostConfig, spaceBootstrap };
 }
 
 describe("Usage reads", () => {
@@ -289,54 +297,73 @@ describe("Space Settings requests", () => {
     expect(state.members[1]?.has_authenticator).toBe(false);
   });
 
-  it("takes deployment mode from the Control Plane config", async () => {
-    const deployment = {
-      ...config,
-      ux_mode: "multi",
-      address_mode: "subdomain",
-      require_email: true,
-      default_space_id: null,
-    } as const;
-    const { settings, state, hostConfig } = harness(account, deployment);
+  it("reads Subdomain Space topology from /api/space/bootstrap without calling /api/host/config", async () => {
+    const { settings, state, hostConfig, spaceBootstrap } = harness(
+      account,
+      config,
+      (name) => {
+        if (name === "space_settings") {
+          return {
+            your_spaces_url: null,
+            space_name: "Work",
+            welcome_bot: true,
+            standing_work_paused: false,
+          };
+        }
+        return undefined;
+      },
+      {
+        ux_mode: "multi",
+        address_mode: "subdomain",
+        deployment_mode: "cluster",
+        root_origin: "https://neha.test",
+      },
+    );
 
     expect(await settings.refreshSpacePolicies()).toBe(true);
 
+    expect(spaceBootstrap).toHaveBeenCalledOnce();
+    expect(hostConfig).not.toHaveBeenCalled();
     expect(state.deployment?.address_mode).toBe("subdomain");
-    expect(state.yourSpacesUrl).toBe("https://neha.test/your-spaces");
-    expect(state.deployment?.require_email).toBe(true);
-    expect(hostConfig).toHaveBeenCalledOnce();
-  });
-
-  it("reads a Subdomain Space context from the Control Plane config", async () => {
-    const deployment = {
-      ...config,
-      ux_mode: "multi",
-      address_mode: "subdomain",
-      require_email: true,
-      default_space_id: null,
-      space_name: "Work",
-    } as const;
-    const { settings, state, hostConfig } = harness(account, deployment);
-
-    expect(await settings.refreshSpacePolicies()).toBe(true);
-
-    expect(hostConfig).toHaveBeenCalledOnce();
-    expect(state.deployment?.address_mode).toBe("subdomain");
+    expect(state.deployment?.ux_mode).toBe("multi");
+    expect(state.deployment?.deployment_mode).toBe("cluster");
     expect(state.deployment?.root_origin).toBe("https://neha.test");
     expect(state.deployment?.space_name).toBe("Work");
+    expect(state.yourSpacesUrl).toBe("https://neha.test/your-spaces");
     expect(state.accountUrl).toBe("https://neha.test/account");
   });
 
-  it("treats an equal root origin as SingleOrigin for inline security", async () => {
+  it("falls back to Control Plane config when /api/space/bootstrap returns 404", async () => {
+    const deployment = {
+      ...config,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      require_email: true,
+      passkey_enabled: true,
+    } as const;
+    const { settings, state, hostConfig, spaceBootstrap } = harness(account, deployment);
+    spaceBootstrap.mockRejectedValueOnce(new ApiError(404, "not_found", "not found"));
+
+    expect(await settings.refreshSpacePolicies()).toBe(true);
+
+    expect(hostConfig).toHaveBeenCalledOnce();
+    expect(state.deployment?.address_mode).toBe("single_origin");
+    expect(state.deployment?.passkey_enabled).toBe(true);
+    expect(state.deployment?.require_email).toBe(true);
+    expect(state.accountUrl).toBeNull();
+  });
+
+  it("reads full Control Plane config on SingleOrigin for inline security", async () => {
     const deployment = {
       ...config,
       root_origin: location.origin,
       passkey_enabled: true,
     };
-    const { settings, state, hostConfig } = harness(account, deployment);
+    const { settings, state, hostConfig, spaceBootstrap } = harness(account, deployment);
 
     expect(await settings.refreshSpacePolicies()).toBe(true);
 
+    expect(spaceBootstrap).toHaveBeenCalledOnce();
     expect(hostConfig).toHaveBeenCalledOnce();
     expect(state.deployment?.address_mode).toBe("single_origin");
     expect(state.deployment?.ux_mode).toBe("single");

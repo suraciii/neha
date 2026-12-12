@@ -45,7 +45,10 @@ async fn self_test_mode_skips_email_codes_and_reports_reset_unavailable() {
         .json::<Value>()
         .await
         .expect("config");
-    assert_eq!(config["email_verification"], json!(false));
+    assert_eq!(config["email_delivery"], json!(false));
+    assert!(config.get("email_verification").is_none());
+    assert!(config.get("origin").is_none());
+    assert!(config.get("mode").is_none());
 
     let root_cookie = fixture.set_up().await;
     let created = fixture.create_invitation(&root_cookie, 2).await;

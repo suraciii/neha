@@ -4,6 +4,8 @@ import {
   createSignal,
   createStore,
   Errored,
+  Loading,
+  lazy,
   onCleanup,
   onSettled,
   Show,
@@ -34,7 +36,6 @@ import {
   RunDetailsView,
   WorkspaceFailure,
 } from "@/pages/chat";
-import HostApp from "@/pages/hosting";
 import { LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
 import {
@@ -56,12 +57,13 @@ import {
   type Computer,
   computerOffersScreen,
   type DeploymentConfig,
+  deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
   type InFlightMode,
   type ProviderPreviewResult,
   type ProviderProtocol,
   type ProviderTestResult,
-  type SpaceSettings,
+  type SpaceBootstrap,
   type TaskView,
   type ThinkingLevel,
 } from "@/shared/api";
@@ -88,6 +90,8 @@ import {
 } from "@/shared/lib/pwa";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { TerminalApprovalPage } from "@/shared/terminal";
+
+const HostApp = lazy(() => import("@/pages/hosting"));
 
 // A failed surface must not take the shell with it: the roster and the rest of
 // the client stay mounted while the main area offers Retry and Close. Retry
@@ -325,8 +329,8 @@ export default function App() {
   // What the deployment says about itself: whether this origin is the root or
   // one Space's subdomain, and which entry the address bar asks for.
   const [deployment, setDeployment] = createSignal<DeploymentConfig | null>(null);
-  // The root entry renders the Host pages inside this client instead of
-  // loading a second bundle: one build serves both origins.
+  // The root fallback loads the Host pages lazily on demand, keeping them out
+  // of the Space entry bundle.
   const [hostFallback, setHostFallback] = createSignal(false);
 
   // The device route owns the address bar until a decision. Reading it from the
@@ -666,90 +670,99 @@ export default function App() {
   );
 
   // The deployment decides which entry the page shows before the Space's own
-  // session: the root of a multi-Space deployment is the Host pages, an
-  // uninitialized Space is /setup, and only a Space subdomain (or a Local
-  // Space) boots the workspace directly.
+  // session: a Space origin answers `/api/space/bootstrap` without touching
+  // `/api/host/config`, a SingleOrigin Space then loads its Control Plane
+  // config, and a multi-Space root reached via `index.html` falls through to
+  // the lazy HostApp.
   async function boot(): Promise<void> {
     session.setOffline(false);
     setReady(false);
     try {
-      let config: DeploymentConfig;
-      try {
-        config = await api.deploymentConfig();
-      } catch {
-        // The configuration is unavailable. The connect page is the phone's
-        // entry: it renders from the view's own state without opening the
-        // workspace's command socket, which would fail the same way.
-        if (atConnectRoute()) {
+      // `/connect` only exists on SingleOrigin: read Control Plane config
+      // directly in one round trip and keep the offline-Local UX intact.
+      if (atConnectRoute()) {
+        try {
+          const config = await api.deploymentConfig();
+          setDeployment(config);
+          rememberDeploymentMode(config.deployment_mode);
+          if (config.account !== null) {
+            browserLocation.replace("/");
+            return;
+          }
+          setReady(true);
+          return;
+        } catch {
+          // The configuration is unavailable. The connect page is the phone's
+          // entry: it renders from the view's own state without opening the
+          // workspace's command socket, which would fail the same way.
           setReady(true);
           return;
         }
-        // Not the deployment root. A device link must not mount the approval
-        // form before the deployment is known: probe on a throwaway socket
-        // and send a signed-in Subdomain device link to the root first.
-        if (location.pathname === "/device") {
-          const probe = new Commands();
-          let discovered = false;
+      }
+
+      let bootstrap: SpaceBootstrap | null = null;
+      try {
+        bootstrap = await api.spaceBootstrap();
+      } catch (reason) {
+        if (!(reason instanceof ApiError) || (reason.status !== 404 && reason.status !== 503)) {
+          session.setOffline(true);
+          setReady(true);
+          return;
+        }
+      }
+
+      if (bootstrap !== null && bootstrap.address_mode === "subdomain") {
+        const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
+        setDeployment(derived);
+        rememberDeploymentMode(bootstrap.deployment_mode);
+        setHostFallback(false);
+        if (location.pathname === "/device" || location.pathname === "/space-invite") {
+          browserLocation.replace(
+            `${bootstrap.root_origin.replace(/\/$/, "")}${location.pathname}${location.search}${location.hash}`,
+          );
+          return;
+        }
+        await bootSpace();
+        return;
+      }
+
+      let config: DeploymentConfig;
+      try {
+        config = await api.deploymentConfig();
+      } catch (reason) {
+        if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
+          // N-1 Subdomain Space that predates `/api/space/bootstrap` and has no
+          // `/api/host/config`: fail closed on `/device` without opening a
+          // throwaway WebSocket probe, and boot the Space on normal routes.
+          if (location.pathname === "/device") {
+            session.setOffline(true);
+            setReady(true);
+            return;
+          }
+          await bootSpace();
           try {
-            const spaceSettings = await probe.command("space_settings");
+            const spaceSettings = await commands.command("space_settings");
             const derived = deploymentFromSpaceSettings(spaceSettings, location.origin);
-            discovered = true;
-            if (derived.address_mode === "subdomain") {
-              setDeployment(derived);
-              location.replace(
-                `${derived.root_origin.replace(/\/$/, "")}/device${location.search}${location.hash}`,
+            setDeployment(derived);
+            setHostFallback(false);
+            if (derived.address_mode === "subdomain" && location.pathname === "/space-invite") {
+              browserLocation.replace(
+                `${derived.root_origin.replace(/\/$/, "")}${location.pathname}${location.search}${location.hash}`,
               );
               return;
             }
           } catch {
-            // Discovery failed. Keep the approval form unmounted: a valid
-            // Space Session could otherwise preview a code on the wrong plane.
-          } finally {
-            await probe.close().catch(() => {});
+            // Settings stay unavailable; the Space still serves its own pages.
           }
-          if (!discovered) {
-            setReady(true);
-            session.setOffline(true);
-            return;
-          }
-        }
-        // A Space subdomain boots its workspace first, then reads its
-        // settings on the same Commands connection so the hello and outdated
-        // signals belong to that connection.
-        await bootSpace();
-        try {
-          const spaceSettings = await commands.command("space_settings");
-          const derived = deploymentFromSpaceSettings(spaceSettings, location.origin);
-          setDeployment(derived);
-          setHostFallback(false);
-          if (
-            derived.address_mode === "subdomain" &&
-            (location.pathname === "/device" || location.pathname === "/space-invite")
-          ) {
-            location.replace(
-              `${derived.root_origin.replace(/\/$/, "")}${location.pathname}${location.search}${location.hash}`,
-            );
-            return;
-          }
-          if (location.pathname === "/device") setPendingDeviceCode(readDeviceRoute());
-        } catch {
-          // Settings stay unavailable; the Space still serves its own pages.
-        }
-        return;
-      }
-      setDeployment(config);
-      rememberDeploymentMode(config.deployment_mode);
-      // The phone's connect entry is its own page: a signed-in browser leaves
-      // it for the workspace, and a signed-out one renders it without booting
-      // the workspace behind the deployment.
-      if (atConnectRoute()) {
-        if (config.account !== null) {
-          browserLocation.replace("/");
           return;
         }
+        session.setOffline(true);
         setReady(true);
         return;
       }
+
+      setDeployment(config);
+      rememberDeploymentMode(config.deployment_mode);
       const atDeploymentRoot = config.root_origin.replace(/\/$/, "") === location.origin;
       if (
         atDeploymentRoot &&
@@ -1862,7 +1875,9 @@ export default function App() {
 
   return (
     <Show when={hostFallback()} fallback={<SpaceClient />}>
-      <HostApp />
+      <Loading fallback={<Boot />}>
+        <HostApp />
+      </Loading>
     </Show>
   );
 }

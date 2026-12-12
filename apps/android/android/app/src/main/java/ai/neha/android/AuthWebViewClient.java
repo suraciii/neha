@@ -29,18 +29,27 @@ final class AuthWebViewClient extends WebViewClient {
         Uri url = request.getUrl();
         String scheme = lower(url.getScheme());
         if (scheme.equals("http") || scheme.equals("https")) {
-            if (activity.isSpaceAddress(url.toString())) {
+            String target = url.toString();
+            if (activity.isSpaceAddress(target)) {
                 if (isSignIn(url)) {
                     sawSignIn = true;
                     return false;
                 }
                 // A same-origin popup that is not a sign-in belongs to the
                 // Space's own client, not to this temporary window.
-                activity.openInSpace(url.toString());
+                activity.openInSpace(target);
                 activity.closeAuth();
                 return true;
             }
             if (sawSignIn) return false;
+            String rootOrigin = activity.activeRootOrigin();
+            if (request.isForMainFrame()
+                    && rootOrigin != null
+                    && SpaceBootstrap.isSpaceToRootTarget(rootOrigin, target)) {
+                activity.closeAuth();
+                activity.openRoot(rootOrigin, target);
+                return true;
+            }
             activity.openExternal(url);
             activity.closeAuth();
             return true;
@@ -58,6 +67,12 @@ final class AuthWebViewClient extends WebViewClient {
         String scheme = lower(uri.getScheme());
         if ((scheme.equals("http") || scheme.equals("https")) && !activity.isSpaceAddress(url)) {
             view.stopLoading();
+            String rootOrigin = activity.activeRootOrigin();
+            if (rootOrigin != null && SpaceBootstrap.isSpaceToRootTarget(rootOrigin, url)) {
+                activity.closeAuth();
+                activity.openRoot(rootOrigin, url);
+                return;
+            }
             activity.openExternal(uri);
             activity.closeAuth();
         }

@@ -1200,6 +1200,7 @@ impl SpaceServer {
         {
             use super::directory;
             router = router
+                .route("/api/space/bootstrap", get(space_bootstrap))
                 .route("/api/space/members", get(directory::members))
                 .route(
                     "/api/space/members/{local_user_id}/remove-impact",
@@ -1842,6 +1843,61 @@ async fn metrics(
 
 async fn health() -> &'static str {
     "ok"
+}
+
+/// Answers the unauthenticated Deployment facts a Space browser page reads
+/// before connecting: UX mode, Address mode, Deployment mode, and the Control
+/// Plane's `root_origin`.
+///
+/// Deliberately carries no `space_id`, `space_name`, or Account/Member data so
+/// an unauthenticated caller learns no tenant identity.
+async fn space_bootstrap(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+) -> Result<Json<neha_space_api::SpaceBootstrap>, ApiError> {
+    let ux_mode = match server.plane.config.policy.ux_mode {
+        crate::config::UxMode::Single => neha::deployment::UxMode::Single,
+        crate::config::UxMode::Multi => neha::deployment::UxMode::Multi,
+    };
+    let (address_mode, root_origin) = match &server.plane.config.policy.address_mode {
+        crate::config::AddressMode::SingleOrigin { .. } => {
+            let resolved = resolve_headers(&server, &headers).ok_or_else(|| {
+                ApiError::unavailable("the Deployment root origin is unavailable")
+            })?;
+            (
+                neha::deployment::AddressMode::SingleOrigin,
+                resolved.origin.trim_end_matches('/').to_owned(),
+            )
+        }
+        crate::config::AddressMode::Subdomain { .. } => {
+            let root = server
+                .authority
+                .root_origin(&server.space_id)
+                .await
+                .map_err(|_| ApiError::unavailable("the Deployment root origin is unavailable"))?
+                .ok_or_else(|| {
+                    ApiError::unavailable("the Deployment root origin is unavailable")
+                })?;
+            let root = root.trim_end_matches('/').to_owned();
+            if root.is_empty() {
+                return Err(ApiError::unavailable(
+                    "the Deployment root origin is unavailable",
+                ));
+            }
+            (neha::deployment::AddressMode::Subdomain, root)
+        }
+    };
+    let deployment_mode = match server.proxy.deployment() {
+        crate::config::DeploymentMode::Local => neha::deployment::DeploymentMode::Local,
+        crate::config::DeploymentMode::Standalone => neha::deployment::DeploymentMode::Standalone,
+        crate::config::DeploymentMode::Cluster => neha::deployment::DeploymentMode::Cluster,
+    };
+    Ok(Json(neha_space_api::SpaceBootstrap {
+        ux_mode,
+        address_mode,
+        deployment_mode,
+        root_origin,
+    }))
 }
 
 async fn api_not_found() -> Response {

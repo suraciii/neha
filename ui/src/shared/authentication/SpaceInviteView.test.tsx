@@ -20,8 +20,6 @@ const config: DeploymentConfig = {
   default_space_id: "s1",
   root_origin: "http://neha.test",
   domain: "neha.test",
-  origin: "http://neha.test",
-  email_verification: false,
   password_login: true,
   external_providers: [],
   account: null,
@@ -275,7 +273,7 @@ describe("Space invitation", () => {
       .mockResolvedValueOnce(answer({ verification_required: true }));
     const view = render(() => (
       <SpaceInviteView
-        config={{ ...config, require_email: true, email_delivery: true, email_verification: true }}
+        config={{ ...config, require_email: true, email_delivery: true }}
         token="space-secret"
         register
       />

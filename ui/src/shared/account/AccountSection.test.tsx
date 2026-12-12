@@ -26,8 +26,6 @@ const deployment: DeploymentConfig = {
   default_space_id: null,
   root_origin: "http://neha.test",
   domain: "neha.test",
-  origin: "http://neha.test",
-  email_verification: true,
   password_login: true,
   external_providers: [],
   account: null,
@@ -195,7 +193,7 @@ describe("AccountSection email change", () => {
     expect(withoutEmail.queryByText("Change email")).toBeNull();
 
     cleanup();
-    const local = renderSection({ require_email: true, mode: "local" });
+    const local = renderSection({ require_email: true, deployment_mode: "local" });
     await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
     expect(local.queryByText("Change email")).toBeNull();
   });
@@ -477,5 +475,35 @@ describe("AccountSection email change", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("AccountSection host-root surface", () => {
+  it("renders inline security on host-root while preserving real subdomain address_mode", async () => {
+    vi.spyOn(api, "passkeys").mockResolvedValue([]);
+    const view = renderSection(
+      {
+        ux_mode: "multi",
+        address_mode: "subdomain",
+        deployment_mode: "local",
+        connect_enabled: false,
+      },
+      {
+        surface: "host-root",
+        yourSpacesUrl: "http://neha.test/your-spaces",
+        accountUrl: "http://neha.test/account",
+      },
+    );
+
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    // Host-root renders inline account security and suppresses subdomain redirect links.
+    expect(view.getByText("Sessions")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Add a passkey" })).toBeTruthy();
+    expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
+    expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
+    // Because deployment.address_mode stays "subdomain" (never spoofed to
+    // "single_origin"), PhoneConnectSection does not misclassify it as a
+    // SingleOrigin Local deployment with remote access off.
+    expect(view.queryByText(/Remote access is off/)).toBeNull();
   });
 });

@@ -79,6 +79,25 @@ final class SpaceStore {
         }
     }
 
+    boolean setBootstrap(String address, SpaceBootstrap bootstrap) {
+        synchronized (LOCK) {
+            SpaceList list = read();
+            if (!list.setBootstrap(address, bootstrap)) return false;
+            save(list);
+            return true;
+        }
+    }
+
+    boolean saveSpaceWithBootstrap(String address, SpaceBootstrap bootstrap) {
+        synchronized (LOCK) {
+            SpaceList list = read();
+            if (!list.add(address)) return false;
+            if (bootstrap != null) list.setBootstrap(address, bootstrap);
+            save(list);
+            return true;
+        }
+    }
+
     private SpaceList read() {
         String saved = safeString(KEY_SPACES);
         if (saved != null && saved.length() <= MAX_JSON_LENGTH) {

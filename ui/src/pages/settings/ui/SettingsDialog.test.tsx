@@ -61,8 +61,6 @@ const deployment: DeploymentConfig = {
   default_space_id: "s1",
   root_origin: window.location.origin,
   domain: "neha.test",
-  origin: window.location.origin,
-  email_verification: false,
   password_login: true,
   external_providers: [],
   account: null,

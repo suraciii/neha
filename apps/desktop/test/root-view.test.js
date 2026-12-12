@@ -71,21 +71,17 @@ async function flush() {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-test("a Space sign-in moves through an independent root view and returns without saving the code", async (t) => {
+async function bootShell(t, { savedModel = null, onLoad = null, probeStatus = 200, onRequest = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-root-view-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const modelFile = path.join(home, "desktop-space.json");
-  fs.writeFileSync(
-    modelFile,
-    JSON.stringify({
-      version: 3,
-      remotes: [{ url: `${SPACE}/` }],
-      last: SPACE,
-    }),
-  );
+  if (savedModel !== null) {
+    fs.writeFileSync(modelFile, JSON.stringify(savedModel));
+  }
   const views = [];
   const ipc = new Map();
   const fetches = [];
+  const requests = [];
   const logLines = [];
   let menu = [];
   let windowTitle = "";
@@ -153,22 +149,7 @@ test("a Space sign-in moves through an independent root view and returns without
     WebContentsView: class {
       constructor(options) {
         this.options = options;
-        const view = fakeView((contents, url, options) => {
-          if (url === FAILED_HANDOFF) {
-            assert.equal(options?.httpReferrer, `${ROOT}/`);
-            throw new Error(`load failed at ${url}`);
-          }
-          if (url === LOGIN) {
-            const aborted = new Error("the root client replaced its login URL");
-            aborted.code = "ERR_ABORTED";
-            throw aborted;
-          }
-          if (url !== `${SPACE}/`) return;
-          let prevented = false;
-          contents.emit("will-redirect", { preventDefault: () => (prevented = true) }, LOGIN);
-          assert.equal(prevented, true, "the Space view must not load the root sign-in");
-          throw new Error("the redirect was prevented");
-        });
+        const view = fakeView(onLoad);
         view.options = options;
         this.webContents = view.webContents;
         this.setBounds = view.setBounds;
@@ -197,6 +178,17 @@ test("a Space sign-in moves through an independent root view and returns without
     logFile: () => path.join(home, "neha-desktop.log"),
     tail: () => "",
   };
+  const probeModule = {
+    probe: async (origin) => ({
+      status: typeof probeStatus === "function" ? await probeStatus(origin) : probeStatus,
+    }),
+    request: async (origin, options = {}) => {
+      requests.push({ origin, path: options.path, method: options.method ?? "GET" });
+      if (onRequest) return onRequest(origin, options);
+      return { status: 404, body: "" };
+    },
+    send: async () => ({ status: 200 }),
+  };
   class Clock extends Date {
     static now() {
       return now;
@@ -208,6 +200,7 @@ test("a Space sign-in moves through an independent root view and returns without
       if (name === "electron") return electron;
       if (name === "./selection") return selection;
       if (name === "./logs") return logs;
+      if (name === "./probe") return probeModule;
       if (name.startsWith("./")) return require(`../src/${name.slice(2)}`);
       return require(name);
     },
@@ -229,41 +222,100 @@ test("a Space sign-in moves through an independent root view and returns without
     clearTimeout,
   });
   await startup;
+  return {
+    home,
+    modelFile,
+    views,
+    ipc,
+    fetches,
+    requests,
+    logLines,
+    children,
+    defaultSession,
+    menu: () => menu,
+    windowTitle: () => windowTitle,
+    advanceNow: (ms) => {
+      now += ms;
+    },
+    readSaved: () => JSON.parse(fs.readFileSync(modelFile, "utf8")),
+  };
+}
 
-  const rootView = views.find((view) =>
+test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, and hands off cleanly", async (t) => {
+  const shell = await bootShell(t, {
+    savedModel: {
+      version: 3,
+      remotes: [{ url: `${SPACE}/` }],
+      last: SPACE,
+    },
+    onRequest: async (origin, options) => {
+      if (origin === SPACE && options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({ address_mode: "subdomain", root_origin: ROOT }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+    onLoad: (contents, url, options) => {
+      if (url === FAILED_HANDOFF) {
+        assert.equal(options?.httpReferrer, `${ROOT}/`);
+        throw new Error(`load failed at ${url}`);
+      }
+      if (url === LOGIN) {
+        const aborted = new Error("the root client replaced its login URL");
+        aborted.code = "ERR_ABORTED";
+        throw aborted;
+      }
+      if (url !== `${SPACE}/`) return;
+      let prevented = false;
+      contents.emit("will-redirect", { preventDefault: () => (prevented = true) }, LOGIN);
+      assert.equal(prevented, true, "the Space view must not load the root sign-in");
+      throw new Error("the redirect was prevented");
+    },
+  });
+
+  const bootstrapProbes = () =>
+    shell.requests.filter((req) => req.path === "/api/space/bootstrap");
+  assert.equal(bootstrapProbes().length, 1, "pre-PR5 remote probes /api/space/bootstrap once before loadURL");
+  assert.equal(bootstrapProbes()[0].origin, SPACE);
+
+  const rootView = shell.views.find((view) =>
     view.options.webPreferences.additionalArguments.includes("--neha-root"),
   );
-  const spaceView = views.find((view) =>
+  const spaceView = shell.views.find((view) =>
     view.options.webPreferences.additionalArguments.includes("--neha-space"),
   );
   assert.ok(rootView, "the root sign-in gets its own view");
   assert.ok(spaceView, "the Space keeps its own view");
-  assert.equal(rootView.options.webPreferences.session, defaultSession);
-  assert.equal(spaceView.options.webPreferences.session, defaultSession);
+  assert.equal(rootView.options.webPreferences.session, shell.defaultSession);
+  assert.equal(spaceView.options.webPreferences.session, shell.defaultSession);
   assert.equal(rootView.webContents.url, LOGIN);
-  assert.equal(windowTitle, "Your Spaces — Neha");
-  assert.equal(children.includes(rootView), true);
-  assert.equal(children.includes(spaceView), false);
+  assert.equal(shell.windowTitle(), "Your Spaces — Neha");
+  assert.equal(shell.children.includes(rootView), true);
+  assert.equal(shell.children.includes(spaceView), false);
   assert.equal(
-    views.some((view) => view.webContents.loads.includes("neha://ui/desktop.html")),
+    shell.views.some((view) => view.webContents.loads.includes("neha://ui/desktop.html")),
     false,
     "an aborted same-document root load does not fall back to the launcher",
   );
 
-  let saved = JSON.parse(fs.readFileSync(modelFile, "utf8"));
+  let saved = shell.readSaved();
   assert.equal(saved.last, SPACE, "the root never becomes the last Space");
   assert.deepEqual(saved.roots, [ROOT]);
   assert.equal(saved.remotes.length, 1);
-  assert.equal(await ipc.get("desktop:hosted-root")({ sender: rootView.webContents }), null);
-  assert.equal(await ipc.get("desktop:local-computer-id")({ sender: rootView.webContents }), null);
+  assert.equal(saved.remotes[0].addressMode, "subdomain");
+  assert.equal(saved.remotes[0].rootOrigin, ROOT);
+  assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: rootView.webContents }), null);
+  assert.equal(await shell.ipc.get("desktop:local-computer-id")({ sender: rootView.webContents }), null);
   for (const sender of [rootView.webContents, spaceView.webContents]) {
-    assert.equal(await ipc.get("updater:state")({ sender }), null);
-    assert.equal((await ipc.get("updater:check")({ sender })).ok, false);
-    assert.equal((await ipc.get("updater:install")({ sender }, { confirmed: true })).ok, false);
-    assert.equal((await ipc.get("updater:dismiss")({ sender })).ok, false);
-    assert.equal((await ipc.get("updater:release-notes")({ sender })).ok, false);
+    assert.equal(await shell.ipc.get("updater:state")({ sender }), null);
+    assert.equal((await shell.ipc.get("updater:check")({ sender })).ok, false);
+    assert.equal((await shell.ipc.get("updater:install")({ sender }, { confirmed: true })).ok, false);
+    assert.equal((await shell.ipc.get("updater:dismiss")({ sender })).ok, false);
+    assert.equal((await shell.ipc.get("updater:release-notes")({ sender })).ok, false);
   }
-  const computerDir = path.join(home, "cli");
+  const computerDir = path.join(shell.home, "cli");
   fs.mkdirSync(computerDir, { recursive: true });
   fs.writeFileSync(
     path.join(computerDir, "computer.json"),
@@ -271,10 +323,10 @@ test("a Space sign-in moves through an independent root view and returns without
       space_url: SPACE,
       computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
       token: "never expose this",
-      workspace: path.join(home, "workspace-cli"),
+      workspace: path.join(shell.home, "workspace-cli"),
     }),
   );
-  const rootList = await ipc.get("desktop:spaces-list")({ sender: rootView.webContents });
+  const rootList = await shell.ipc.get("desktop:spaces-list")({ sender: rootView.webContents });
   assert.equal(rootList.spaces.length, 0);
   assert.equal(rootList.last, null);
 
@@ -289,17 +341,23 @@ test("a Space sign-in moves through an independent root view and returns without
 
   assert.equal(spaceView.webContents.url, HANDOFF);
   assert.equal(spaceView.webContents.referrers.at(-1), `${ROOT}/`);
-  assert.equal(windowTitle, "acme.example.com — Neha");
-  assert.equal(children.includes(spaceView), true);
-  assert.equal(children.includes(rootView), false);
-  saved = JSON.parse(fs.readFileSync(modelFile, "utf8"));
+  assert.equal(shell.windowTitle(), "acme.example.com — Neha");
+  assert.equal(shell.children.includes(spaceView), true);
+  assert.equal(shell.children.includes(rootView), false);
+  saved = shell.readSaved();
   assert.equal(saved.remotes[0].url, `${SPACE}/`);
+  assert.equal(saved.remotes[0].addressMode, "subdomain");
+  assert.equal(saved.remotes[0].rootOrigin, ROOT);
   assert.equal(JSON.stringify(saved).includes("one-time"), false);
-  assert.equal(fetches.length, 1, "returning from the root syncs the catalog");
-  assert.equal(await ipc.get("desktop:hosted-root")({ sender: spaceView.webContents }), ROOT);
-  const pairedId = (id) => ipc.get("desktop:local-computer-id")({ sender: spaceView.webContents }, id);
-  assert.equal(await pairedId("0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", "the CLI pairing alone identifies this Space's Computer");
-  const desktopComputerDir = path.join(home, "computer");
+  assert.equal(shell.fetches.length, 1, "returning from the root syncs the catalog");
+  assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: spaceView.webContents }), ROOT);
+  const pairedId = (id) => shell.ipc.get("desktop:local-computer-id")({ sender: spaceView.webContents }, id);
+  assert.equal(
+    await pairedId("0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"),
+    "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "the CLI pairing alone identifies this Space's Computer",
+  );
+  const desktopComputerDir = path.join(shell.home, "computer");
   fs.mkdirSync(desktopComputerDir, { recursive: true });
   fs.writeFileSync(
     path.join(desktopComputerDir, "computer.json"),
@@ -307,7 +365,7 @@ test("a Space sign-in moves through an independent root view and returns without
       space_url: SPACE,
       computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a61",
       token: "desktop token",
-      workspace: path.join(home, "workspace-desktop"),
+      workspace: path.join(shell.home, "workspace-desktop"),
     }),
   );
   assert.equal(
@@ -321,58 +379,77 @@ test("a Space sign-in moves through an independent root view and returns without
   );
   assert.equal(await pairedId("remote"), null);
 
-  now += 1_000;
-  const opened = await ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
+  shell.advanceNow(1_000);
+  const opened = await shell.ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
   assert.equal(opened.ok, true);
-  const back = menuItem(menu, "Back to acme.example.com");
+  const back = menuItem(shell.menu(), "Back to acme.example.com");
   assert.ok(back, "the native menu offers a way back to the source Space");
   back.click();
   await flush();
-  assert.equal(windowTitle, "acme.example.com — Neha");
-  assert.equal(fetches.length, 2, "the ordinary root return syncs the catalog too");
+  assert.equal(shell.windowTitle(), "acme.example.com — Neha");
+  assert.equal(shell.fetches.length, 2, "the ordinary root return syncs the catalog too");
 
-  const addSpace = menuItem(menu, "Add a Space…");
+  const addSpace = menuItem(shell.menu(), "Add a Space…");
   addSpace.click();
   await flush();
-  const launcherView = views.find((view) =>
+  const launcherView = shell.views.find((view) =>
     view.webContents.loads.includes("neha://ui/desktop.html"),
   );
   assert.ok(launcherView, "the launcher is a trusted catalog reader");
-  const updateState = await ipc.get("updater:state")({
+  const updateState = await shell.ipc.get("updater:state")({
     sender: launcherView.webContents,
     senderFrame: launcherView.webContents.mainFrame,
   });
   assert.equal(updateState.supported, false);
   assert.equal(updateState.reason, "development");
   assert.equal(
-    await ipc.get("updater:state")({
+    await shell.ipc.get("updater:state")({
       sender: launcherView.webContents,
       senderFrame: { url: "https://untrusted.example/", processId: 1, routingId: 1 },
     }),
     null,
     "a trusted view still cannot use updater IPC from a non-neha frame",
   );
-  const updateMenu = menu.find((item) => item.label === "Neha");
+  const updateMenu = shell.menu().find((item) => item.label === "Neha");
   assert.ok(updateMenu.submenu.some((item) => item.label === "Neha v0.0.0" && item.enabled === false));
 
-  now += 1_000;
-  await ipc.get("desktop:spaces-list")({ sender: launcherView.webContents });
+  shell.advanceNow(1_000);
+  await shell.ipc.get("desktop:spaces-list")({ sender: launcherView.webContents });
   await flush();
-  assert.equal(fetches.length, 2, "ordinary catalog refreshes keep the fifteen-second throttle");
+  assert.equal(shell.fetches.length, 2, "ordinary catalog refreshes keep the fifteen-second throttle");
 
-  now += 15_000;
-  await ipc.get("desktop:spaces-list")({ sender: launcherView.webContents });
+  shell.advanceNow(15_000);
+  await shell.ipc.get("desktop:spaces-list")({ sender: launcherView.webContents });
   await flush();
-  assert.equal(fetches.length, 3, "an ordinary refresh runs after the throttle window");
+  assert.equal(shell.fetches.length, 3, "an ordinary refresh runs after the throttle window");
 
-  await ipc.get("desktop:spaces-open")({ sender: launcherView.webContents }, SPACE);
+  await shell.ipc.get("desktop:spaces-open")({ sender: launcherView.webContents }, SPACE);
   await flush();
-  await ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
+  assert.equal(bootstrapProbes().length, 1, "persisted bootstrap metadata is not re-probed");
+
+  // A brand-new Space opened through a root handoff stamps subdomain metadata directly.
+  await shell.ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
+  rootView.webContents.emit(
+    "will-navigate",
+    { preventDefault: () => {} },
+    "https://studio.example.com/__auth?code=new-space",
+  );
+  await flush();
+  saved = shell.readSaved();
+  const studio = saved.remotes.find((entry) => entry.url === "https://studio.example.com/");
+  assert.deepEqual(studio, {
+    url: "https://studio.example.com/",
+    addressMode: "subdomain",
+    rootOrigin: ROOT,
+  });
+  assert.equal(bootstrapProbes().length, 1, "root handoff stamps metadata without probing bootstrap");
+
+  await shell.ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
   rootView.webContents.emit("will-navigate", { preventDefault: () => {} }, FAILED_HANDOFF);
   await flush();
 
   assert.equal(spaceView.webContents.referrers.at(-1), `${ROOT}/`);
-  const failure = logLines.find((line) =>
+  const failure = shell.logLines.find((line) =>
     line.includes("could not open the Space from Your Spaces"),
   );
   assert.ok(failure, "the failed handoff is reported");
@@ -381,4 +458,207 @@ test("a Space sign-in moves through an independent root view and returns without
   for (const secret of ["one-time", "%63ode", "note=hidden", "__auth", "?"]) {
     assert.equal(failure.includes(secret), false, failure);
   }
+});
+
+test("a 3-label SingleOrigin Space exposes no deployment root and rejects root login redirects", async (t) => {
+  const singleSpace = "https://neha.example.com";
+  const shell = await bootShell(t, {
+    onRequest: async (origin, options) => {
+      if (origin === singleSpace && options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            address_mode: "single_origin",
+            root_origin: singleSpace,
+          }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+  });
+
+  const launcherView = shell.views.find((view) =>
+    view.webContents.loads.includes("neha://ui/desktop.html"),
+  );
+  assert.ok(launcherView);
+
+  const result = await shell.ipc.get("desktop:connect-remote")(
+    { sender: launcherView.webContents },
+    singleSpace,
+  );
+  assert.deepEqual(result, { ok: true });
+
+  const saved = shell.readSaved();
+  assert.equal(selection.savedRootFor(saved, singleSpace), null);
+  assert.deepEqual(saved.remotes, [
+    { url: `${singleSpace}/`, addressMode: "single_origin" },
+  ]);
+  assert.equal(saved.roots, undefined);
+
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(spaceView);
+  assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: spaceView.webContents }), null);
+  assert.equal(await shell.ipc.get("desktop:spaces-root")({ sender: launcherView.webContents }), null);
+  assert.equal(
+    (await shell.ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents })).ok,
+    false,
+  );
+  assert.equal(menuItem(shell.menu(), "Your Spaces"), null);
+
+  let prevented = false;
+  spaceView.webContents.emit(
+    "will-redirect",
+    { preventDefault: () => (prevented = true) },
+    `${ROOT}/login?space=space-123`,
+  );
+  await flush();
+  assert.equal(prevented, true, "SingleOrigin Space must reject redirects to parent domain login");
+  assert.equal(
+    shell.views.some((view) =>
+      view.options.webPreferences.additionalArguments.includes("--neha-root"),
+    ),
+    false,
+    "no root view may open for a SingleOrigin Space",
+  );
+  assert.ok(
+    shell.logLines.some((line) => line.includes("blocked a redirect to https://example.com")),
+  );
+});
+
+test("adding a valid Subdomain Space persists its root before loadURL so immediate 302 login and handoff work", async (t) => {
+  const teamSpace = "https://team.example.com";
+  const teamLogin = `${ROOT}/login?space=space-team`;
+  const teamHandoff = `${teamSpace}/__auth?code=team-code`;
+  let modelBeforeLoad = null;
+  let shell;
+
+  shell = await bootShell(t, {
+    probeStatus: 302,
+    onRequest: async (origin, options) => {
+      if (origin === teamSpace && options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            address_mode: "subdomain",
+            root_origin: ROOT,
+          }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+    onLoad: (contents, url) => {
+      if (url === `${teamSpace}/`) {
+        modelBeforeLoad = shell.readSaved();
+        let prevented = false;
+        contents.emit("will-redirect", { preventDefault: () => (prevented = true) }, teamLogin);
+        assert.equal(prevented, true);
+        throw new Error("the redirect was prevented");
+      }
+    },
+  });
+
+  const launcherView = shell.views.find((view) =>
+    view.webContents.loads.includes("neha://ui/desktop.html"),
+  );
+  const result = await shell.ipc.get("desktop:connect-remote")(
+    { sender: launcherView.webContents },
+    teamSpace,
+  );
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(modelBeforeLoad.remotes, [
+    { url: `${teamSpace}/`, addressMode: "subdomain", rootOrigin: ROOT },
+  ]);
+
+  const rootView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(rootView);
+  assert.equal(rootView.webContents.url, teamLogin);
+
+  rootView.webContents.emit("will-navigate", { preventDefault: () => {} }, teamHandoff);
+  await flush();
+  assert.equal(spaceView.webContents.url, teamHandoff);
+  assert.equal(spaceView.webContents.referrers.at(-1), `${ROOT}/`);
+  assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: spaceView.webContents }), ROOT);
+  assert.ok(menuItem(shell.menu(), "Your Spaces"));
+});
+
+test("spoofed root_origin and N-1 404 bootstrap fail closed without double-probing", async (t) => {
+  const evilSpace = "https://evil.com";
+  const legacySpace = "https://legacy.example.com";
+  const shell = await bootShell(t, {
+    onRequest: async (origin, options) => {
+      if (origin === evilSpace && options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            address_mode: "subdomain",
+            root_origin: "https://victim.com",
+          }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+  });
+
+  const launcherView = shell.views.find((view) =>
+    view.webContents.loads.includes("neha://ui/desktop.html"),
+  );
+
+  // Spoofed foreign root_origin is rejected fail-closed.
+  assert.deepEqual(
+    await shell.ipc.get("desktop:connect-remote")({ sender: launcherView.webContents }, evilSpace),
+    { ok: true },
+  );
+  let saved = shell.readSaved();
+  assert.equal(selection.savedRootFor(saved, evilSpace), null);
+  assert.deepEqual(saved.remotes, [{ url: `${evilSpace}/` }]);
+  const evilView = shell.views.at(-1);
+  assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: evilView.webContents }), null);
+  assert.equal(menuItem(shell.menu(), "Your Spaces"), null);
+  let prevented = false;
+  evilView.webContents.emit(
+    "will-redirect",
+    { preventDefault: () => (prevented = true) },
+    "https://victim.com/login?space=evil",
+  );
+  await flush();
+  assert.equal(prevented, true);
+  assert.equal(
+    shell.views.some((view) =>
+      view.options.webPreferences.additionalArguments.includes("--neha-root"),
+    ),
+    false,
+  );
+  assert.equal(
+    shell.requests.filter((req) => req.origin === evilSpace && req.path === "/api/space/bootstrap").length,
+    1,
+  );
+
+  // N-1 Space returning 404 falls back cleanly without probing twice or guessing a parent root.
+  assert.deepEqual(
+    await shell.ipc.get("desktop:connect-remote")({ sender: launcherView.webContents }, legacySpace),
+    { ok: true },
+  );
+  saved = shell.readSaved();
+  assert.equal(selection.savedRootFor(saved, legacySpace), null);
+  const legacyView = shell.views.at(-1);
+  assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: legacyView.webContents }), null);
+  prevented = false;
+  legacyView.webContents.emit(
+    "will-redirect",
+    { preventDefault: () => (prevented = true) },
+    `${ROOT}/login?space=legacy`,
+  );
+  await flush();
+  assert.equal(prevented, true);
+  assert.equal(
+    shell.requests.filter((req) => req.origin === legacySpace && req.path === "/api/space/bootstrap").length,
+    1,
+  );
 });

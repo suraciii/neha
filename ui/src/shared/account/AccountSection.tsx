@@ -56,6 +56,7 @@ function sessionStamp(microseconds: number): string {
 export default function AccountSection(props: {
   shown: boolean;
   hideTitle?: boolean;
+  surface?: "host-root" | "space";
   onNote: (note: Parameters<typeof t>[0] | null) => void;
   /** Reports the Account after it moves to a new email address. */
   onEmailChanged?: (account: HostAccount) => void;
@@ -98,8 +99,10 @@ export default function AccountSection(props: {
     passwordChanged,
     setPasswordChanged,
   } = props.state;
-  const inline = () => props.deployment?.address_mode === "single_origin";
-  const subdomain = () => props.deployment?.address_mode === "subdomain";
+  const manageInline = () =>
+    props.surface === "host-root" || props.deployment?.address_mode === "single_origin";
+  const showSubdomainLinks = () =>
+    props.surface !== "host-root" && props.deployment?.address_mode === "subdomain";
   const [desktopRoot, setDesktopRoot] = createSignal<string | null | undefined>(undefined);
   const [yourSpacesError, setYourSpacesError] = createSignal<string | null>(null);
   const [hostIdentity, setHostIdentity] = createSignal<
@@ -128,9 +131,9 @@ export default function AccountSection(props: {
   // address changes. A Local Deployment has no address, and a subdomain Space
   // leaves Account security to the Deployment root.
   const canChangeEmail = () =>
-    inline() &&
+    manageInline() &&
     props.deployment?.require_email === true &&
-    props.deployment?.mode !== "local" &&
+    props.deployment?.deployment_mode !== "local" &&
     (hostIdentity()?.email ?? "") !== "";
   const emailRequestReady = () =>
     !emailBusy() &&
@@ -149,7 +152,7 @@ export default function AccountSection(props: {
   }
 
   createEffect(
-    () => props.shown && inline(),
+    () => props.shown && manageInline(),
     (visible) => {
       if (visible) void refreshHostIdentity();
     },
@@ -339,9 +342,9 @@ export default function AccountSection(props: {
     }
   }
   createEffect(
-    () => props.deployment,
-    (deployment) => {
-      if (deployment?.address_mode !== "subdomain") return;
+    () => showSubdomainLinks(),
+    (linksShown) => {
+      if (!linksShown) return;
       const bridge = desktopYourSpaces();
       if (!bridge?.openYourSpaces || !bridge.hostedRoot) return;
       let active = true;
@@ -460,7 +463,7 @@ export default function AccountSection(props: {
           <span class="chip chip--default">{t("settings.members.operator")}</span>
         </Show>
 
-        <Show when={subdomain()}>
+        <Show when={showSubdomainLinks()}>
           <div class="panel__form settings-account__block">
             <h3 class="panel__subtitle">{t("settings.account.security.title")}</h3>
             <p class="panel__note">{t("settings.account.security.note")}</p>
@@ -483,7 +486,7 @@ export default function AccountSection(props: {
           </div>
         </Show>
 
-        <Show when={subdomain()}>
+        <Show when={showSubdomainLinks()}>
           <div class="panel__form settings-account__block">
             <h3 class="panel__subtitle">{t("settings.account.yourSpaces.title")}</h3>
             <p class="panel__note">{t("settings.account.yourSpaces.note")}</p>
@@ -541,7 +544,7 @@ export default function AccountSection(props: {
 
         <Show
           when={
-            inline() &&
+            manageInline() &&
             props.deployment?.email_delivery &&
             hostIdentity()?.email &&
             !hostIdentity()?.email_verified
@@ -757,11 +760,11 @@ export default function AccountSection(props: {
           </form>
         </Show>
 
-        <Show when={inline()}>
+        <Show when={manageInline()}>
           <AccountPasskeys state={props.state} onSessionExpired={props.onSessionExpired} />
         </Show>
 
-        <Show when={inline()}>
+        <Show when={manageInline()}>
           <AccountAuthenticator
             userId={props.account.id}
             users={props.users}
@@ -773,7 +776,7 @@ export default function AccountSection(props: {
           />
         </Show>
 
-        <Show when={inline()}>
+        <Show when={manageInline()}>
           <div
             class="panel__form settings-account__block"
             aria-busy={
@@ -858,7 +861,7 @@ export default function AccountSection(props: {
           </div>
         </Show>
 
-        <Show when={inline()}>
+        <Show when={manageInline()}>
           <form
             class="panel__form settings-account__block"
             onSubmit={(event) => {
