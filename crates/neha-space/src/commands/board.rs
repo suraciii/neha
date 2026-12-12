@@ -65,26 +65,26 @@ pub(crate) async fn resolve_claim(
     Ok(chain)
 }
 
+/// What a Task does with one finished child its own claim did not spawn.
+///
+/// The argument says whether the record names the child's parent as a claim
+/// Run. A claim Run's child belongs to that claim - the ended claim's stays
+/// unread - and a parent the record cannot name may belong to a cancelled
+/// claim, so neither wakes as ordinary work. A child of an ordinary Run wakes
+/// like any Chat or Group result, whatever Task lives beside it.
+fn delivery_for_orphan(parent_is_claim: Option<bool>) -> DeliveryDecision {
+    match parent_is_claim {
+        Some(false) => DeliveryDecision::Ordinary,
+        Some(true) | None => DeliveryDecision::Wait,
+    }
+}
+
 /// What the delivery queue does for one finished Subagent.
 ///
 /// The queue holds the Bot's gate when it asks, so the decision and the write
 /// that records it see the same record. The reply names no Run or Message the
 /// caller has to assemble: a `Continue` names the binding Run the next delivery
 /// Run continues.
-/// What an ended Task does with one finished child's result.
-///
-/// A child of the ended claim stays unread, and a child whose parent the record
-/// cannot name may belong to that claim, so neither becomes ordinary work. A
-/// child of an ordinary Run of the Thread wakes like any Chat or Group result.
-fn delivery_for_orphan(origin: Option<neha::record::RunOrigin>) -> DeliveryDecision {
-    match origin {
-        Some(neha::record::RunOrigin::BoardTask)
-        | Some(neha::record::RunOrigin::SubagentDelivery)
-        | None => DeliveryDecision::Wait,
-        Some(_) => DeliveryDecision::Ordinary,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeliveryDecision {
     /// The child's Thread is not a live Board Task claim: use the ordinary rule.
@@ -1723,10 +1723,10 @@ pub(crate) async fn settle_from_bot(
 ///
 /// The parent may have ended and left Hot state, so the query reads the
 /// projection row when Hot no longer holds it.
-async fn child_parent_origin(
+async fn child_parent(
     plane: &crate::commands::plane::CommandPlane,
     child: &crate::state::RunView,
-) -> Result<Option<neha::record::RunOrigin>, ApiError> {
+) -> Result<Option<crate::state::RunView>, ApiError> {
     let Some(parent) = child.subagent_parent else {
         return Ok(None);
     };
@@ -1736,17 +1736,16 @@ async fn child_parent_origin(
         .map_err(|_| ApiError::internal("state lock"))?
         .runs
         .get(&parent)
-        .map(|run| run.origin);
+        .cloned();
     if hot.is_some() {
         return Ok(hot);
     }
-    Ok(plane
+    plane
         .store
         .reader()
         .run_by_id(parent)
         .await
-        .map_err(store_error)?
-        .map(|run| run.origin))
+        .map_err(store_error)
 }
 
 /// Decides what one finished Subagent of a Board Task implies.
@@ -1777,8 +1776,9 @@ pub(crate) async fn delivery_decision_locked(
     // Chat or Group result, while a Child of the ended claim neither wakes nor
     // becomes a new delivery.
     if !crate::board::is_bound(task.state) {
+        let parent = child_parent(plane, child).await?;
         return Ok(delivery_for_orphan(
-            child_parent_origin(plane, child).await?,
+            parent.as_ref().map(crate::state::task_chain::is_claim_run),
         ));
     }
     let chain = crate::state::task_chain::resolve(&plane.store, &plane.state, &task)
@@ -1809,8 +1809,9 @@ pub(crate) async fn delivery_decision_locked(
         // An ordinary child is ordinary Group work even while a Task lives
         // beside it: its own delivery wakes it, and the Task's binding is not
         // touched.
+        let parent = child_parent(plane, child).await?;
         return Ok(delivery_for_orphan(
-            child_parent_origin(plane, child).await?,
+            parent.as_ref().map(crate::state::task_chain::is_claim_run),
         ));
     }
     // R-b: a delivery is queued only when the binding Run is terminal. A
@@ -1914,8 +1915,6 @@ pub(crate) async fn delivery_decision_locked(
 
 #[cfg(test)]
 mod tests {
-    use neha::record::RunOrigin;
-
     use super::{DeliveryDecision, delivery_for_orphan};
 
     #[test]
@@ -1923,20 +1922,13 @@ mod tests {
         // A child whose parent row is gone may belong to a cancelled claim, so
         // the ended Task neither wakes nor queues it.
         assert!(matches!(delivery_for_orphan(None), DeliveryDecision::Wait));
-        for origin in [RunOrigin::BoardTask, RunOrigin::SubagentDelivery] {
-            assert!(
-                matches!(delivery_for_orphan(Some(origin)), DeliveryDecision::Wait),
-                "a child of the ended claim stays unread: {origin:?}"
-            );
-        }
-        for origin in [RunOrigin::User, RunOrigin::StandingWork] {
-            assert!(
-                matches!(
-                    delivery_for_orphan(Some(origin)),
-                    DeliveryDecision::Ordinary
-                ),
-                "a child of an ordinary Run wakes like any result: {origin:?}"
-            );
-        }
+        assert!(
+            matches!(delivery_for_orphan(Some(true)), DeliveryDecision::Wait),
+            "a child of the claim stays unread"
+        );
+        assert!(
+            matches!(delivery_for_orphan(Some(false)), DeliveryDecision::Ordinary),
+            "a child of an ordinary Run wakes like any result"
+        );
     }
 }
