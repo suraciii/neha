@@ -12,7 +12,7 @@ use neha_computer::{ActionResult, ActionStatus, ToolOutput};
 use russh::client::Msg;
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Sig};
 
-use super::pool::Connection;
+use super::pool::{Connection, connection_failure_text};
 
 /// How long a remote command gets between `TERM` and `KILL`.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
@@ -21,42 +21,56 @@ const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 ///
 /// The command's bytes are sent on the channel's stdin, then the client sends
 /// EOF at once so the remote shell never waits for input that will not come.
+///
+/// The time limit starts before the channel is opened, so a host that stalls
+/// the channel, the `exec` request, or the stdin write cannot hold the action
+/// past its deadline: every step and the output collection share one deadline.
 pub(super) async fn run(
     connection: &Connection,
     command: String,
     stdin: Vec<u8>,
     timeout: Duration,
 ) -> ActionResult {
-    let channel = match connection.open_session().await {
-        Ok(channel) => channel,
-        Err(error) => return ActionResult::failed(error.message().to_owned()),
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut stdout = ShellStream::new();
+    let mut stderr = ShellStream::new();
+    let mut exit = None;
+
+    let channel = match tokio::time::timeout_at(deadline, connection.open_session()).await {
+        Err(_) => return timed_out(&stdout, &stderr, None, timeout),
+        Ok(Err(error)) => return ActionResult::failed(error.message().to_owned()),
+        Ok(Ok(channel)) => channel,
     };
-    if let Err(error) = channel.exec(true, command).await {
-        let _ = channel.close().await;
-        return ActionResult::failed(format!("cannot start the remote command: {error}"));
-    }
+    let channel = match tokio::time::timeout_at(deadline, channel.exec(true, command)).await {
+        Err(_) => {
+            let _ = channel.close().await;
+            return timed_out(&stdout, &stderr, None, timeout);
+        }
+        Ok(Err(error)) => {
+            let _ = channel.close().await;
+            return ActionResult::failed(format!(
+                "cannot start the remote command: {}",
+                connection_failure_text(&error)
+            ));
+        }
+        Ok(Ok(())) => channel,
+    };
     let (read, write) = channel.split();
     let mut shell = RemoteShell {
         read,
         write: Some(write),
     };
-    if let Err(error) = shell.send_input(&stdin).await {
-        shell.finish();
-        return unknown(format!(
-            "the SSH connection closed before the command could start: {error}"
-        ));
+    match tokio::time::timeout_at(deadline, shell.send_input(&stdin)).await {
+        Err(_) => return stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await,
+        Ok(Err(_)) => {
+            shell.finish();
+            return unknown("the SSH connection closed before the command could start");
+        }
+        Ok(Ok(())) => {}
     }
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut stdout = ShellStream::new();
-    let mut stderr = ShellStream::new();
-    let mut exit = None;
-    let mut timed_out = false;
     loop {
         match tokio::time::timeout_at(deadline, shell.read()).await {
-            Err(_) => {
-                timed_out = true;
-                break;
-            }
+            Err(_) => return stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await,
             Ok(Some(message)) => {
                 if collect(message, &mut stdout, &mut stderr, &mut exit) {
                     shell.finish();
@@ -68,24 +82,6 @@ pub(super) async fn run(
                 break;
             }
         }
-    }
-    if timed_out {
-        shell.interrupt().await;
-        let grace = tokio::time::Instant::now() + INTERRUPT_GRACE;
-        while let Ok(Some(message)) = tokio::time::timeout_at(grace, shell.read()).await {
-            if collect(message, &mut stdout, &mut stderr, &mut exit) {
-                break;
-            }
-        }
-        shell.kill().await;
-        let outcome = ShellOutcome {
-            exit: exit.unwrap_or(ShellExit::Missing),
-            timed_out: true,
-            stdout_lost: false,
-            drain_lost: false,
-        };
-        let output = render_shell(&stdout, &stderr, &outcome, timeout);
-        return shell_result(output, &outcome);
     }
     match exit {
         Some(exit) => {
@@ -100,6 +96,44 @@ pub(super) async fn run(
         }
         None => unknown("the SSH connection closed before the command reported an exit"),
     }
+}
+
+/// Interrupts a command that ran out of time, drains its grace period, kills
+/// it, and renders what it printed.
+async fn stop(
+    shell: &mut RemoteShell,
+    stdout: &mut ShellStream,
+    stderr: &mut ShellStream,
+    exit: &mut Option<ShellExit>,
+    timeout: Duration,
+) -> ActionResult {
+    shell.interrupt().await;
+    let grace = tokio::time::Instant::now() + INTERRUPT_GRACE;
+    while let Ok(Some(message)) = tokio::time::timeout_at(grace, shell.read()).await {
+        if collect(message, stdout, stderr, exit) {
+            break;
+        }
+    }
+    shell.kill().await;
+
+    timed_out(stdout, stderr, exit.take(), timeout)
+}
+
+/// Renders a command that ran past its deadline.
+fn timed_out(
+    stdout: &ShellStream,
+    stderr: &ShellStream,
+    exit: Option<ShellExit>,
+    timeout: Duration,
+) -> ActionResult {
+    let outcome = ShellOutcome {
+        exit: exit.unwrap_or(ShellExit::Missing),
+        timed_out: true,
+        stdout_lost: false,
+        drain_lost: false,
+    };
+    let output = render_shell(stdout, stderr, &outcome, timeout);
+    shell_result(output, &outcome)
 }
 
 /// Collects one channel message; returns whether the channel closed.

@@ -65,10 +65,6 @@ where
         "an approval must belong to a started run",
     )?;
     waits::transition(run, WaitTransition::EnterApproval(data.approval))?;
-    // The card shows the directory the run works in, so the User answers
-    // knowing where the action lands. A record written before runs named a
-    // directory has none to project.
-    let cwd = run.cwd.clone();
     let subagent_title = run.subagent_title.clone();
     super::board::apply_run_waiting(state, data.run, true);
     state.push_approval(ApprovalView {
@@ -76,6 +72,7 @@ where
         run: data.run,
         bot: data.bot,
         computer: data.computer,
+        transfer_from: data.transfer_from,
         chat: data.chat,
         thread: None,
         subagent_title,
@@ -98,7 +95,11 @@ where
         script_sha256: data.script_sha256,
         grant_folder: data.grant_folder,
         read_grant_folder: data.read_grant_folder,
-        cwd,
+        // The card shows the directory the action itself lands in, as the
+        // card recorded it: on an SSH target that is the target's own
+        // directory, which is not the Run's. A record written before runs
+        // named a directory has none to project.
+        cwd: data.cwd,
         path_style: data.path_style,
         cautions: data.cautions,
         decided: None,

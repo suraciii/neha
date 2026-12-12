@@ -172,6 +172,41 @@ fn a_key_file_from_the_environment_tests_the_sign_in() {
 }
 
 #[test]
+fn an_explicit_password_file_wins_over_the_environment_key_file() {
+    let fixture = Fixture::open();
+    let key_file = fixture.key_file();
+    let password_file = fixture.directory.path().join("password");
+    std::fs::write(&password_file, fixture.server.password()).expect("the password file");
+    let output = fixture.cli_with_env(
+        &[
+            "computer",
+            "ssh",
+            "probe",
+            &fixture.target(),
+            "--password-file",
+            password_file.to_str().expect("the password path"),
+            "--fingerprint",
+            fixture.server.fingerprint(),
+        ],
+        &[(
+            "NEHA_SSH_KEY_FILE",
+            key_file.to_str().expect("the key path"),
+        )],
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Authentication: ok"), "{stdout}");
+    assert!(
+        fixture.server.authentications() >= 1,
+        "the named password file signed in, not the environment key file"
+    );
+}
+
+#[test]
 fn an_added_ssh_computer_signs_in_with_its_key_and_lists_ready() {
     let fixture = Fixture::open();
     let id = fixture.add("Build Box");

@@ -181,6 +181,12 @@ bot: string,
  */
 computer: string, 
 /**
+ * The Computer a `transfer_file` action copies from, when its card was
+ * written; absent on every other card and in a record written before the
+ * field existed.
+ */
+transfer_from?: string, 
+/**
  * The Chat.
  */
 chat: string, 

@@ -347,9 +347,16 @@ pub(crate) fn allows_silent(state: &State, run: &crate::state::RunView) -> bool 
 /// Whether one never-returned action can be checked from a file.
 ///
 /// Only a Computer write has an effect the Space can check from outside; a
-/// server's tool or a skill's script has no file the Space may trust.
+/// server's tool or a skill's script has no file the Space may trust. A write
+/// on a granted Computer ran somewhere the Run's Home runtime cannot look:
+/// checking it would read a same-named file on another machine, so only a
+/// write on the Home Computer is verified, and a granted one keeps the
+/// unknown result instead.
 pub(crate) fn a_write_can_be_verified(action: &crate::state::ActionView) -> bool {
-    action.tool == neha_loop::tools::WRITE_FILE && action.server.is_none() && action.skill.is_none()
+    action.tool == neha_loop::tools::WRITE_FILE
+        && action.server.is_none()
+        && action.skill.is_none()
+        && action.computer.is_none()
 }
 
 /// Appends one completed step's assistant Message and tool results to a replay.

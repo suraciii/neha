@@ -3,7 +3,9 @@
 //! Each test runs an in-process SSH server on loopback, so the Space reaches a
 //! real SSH and SFTP peer without a network or a system server.
 
+use std::future::Future as _;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use neha::id::Id;
@@ -15,7 +17,9 @@ use russh::keys::{Algorithm, PrivateKey};
 use crate::home::Home;
 use crate::secrets::{Secrets, SshSecret};
 
-use super::mock::test_support::MockSshServer;
+use super::mock::test_support::{ChannelRefusal, MockHooks, MockSshServer, StallGate};
+use super::pool::{CHANGED_AFTER_START, CHANGED_WHILE_REACHING, MAX_CHANNELS, MAX_CONNECTION_AGE};
+use super::runtime::{MAX_LIST_ENTRIES, MAX_SFTP_WRITE};
 use super::{
     SshPool, SshProbeInput, SshRuntime, SshStatus, SshTarget, read_only_refusal, secret_from_input,
     validate_settings,
@@ -34,6 +38,29 @@ impl Fixture {
         let opened = Home::open(home.path()).unwrap();
         let secrets = Arc::new(Secrets::for_test(&opened).await.unwrap());
         let pool = SshPool::new(Arc::clone(&secrets), allow_private);
+
+        Self {
+            _home: home,
+            pool,
+            secrets,
+        }
+    }
+
+    /// Builds a pool with the given dial and probe-step limits.
+    async fn with_timeouts(
+        allow_private: bool,
+        dial_timeout: Duration,
+        setup_timeout: Duration,
+    ) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let opened = Home::open(home.path()).unwrap();
+        let secrets = Arc::new(Secrets::for_test(&opened).await.unwrap());
+        let pool = SshPool::with_timeouts_for_test(
+            Arc::clone(&secrets),
+            allow_private,
+            dial_timeout,
+            setup_timeout,
+        );
 
         Self {
             _home: home,
@@ -533,7 +560,7 @@ async fn evict_forgets_the_connection_and_returns_to_ready() {
     let server = MockSshServer::start().await;
     let target = fixture.target(&server, false, "").await;
     let computer = target.computer;
-    let runtime = fixture.runtime(target);
+    let runtime = fixture.runtime(target.clone());
     let first = runtime
         .execute(Action::Shell {
             command: "printf one".to_owned(),
@@ -541,11 +568,15 @@ async fn evict_forgets_the_connection_and_returns_to_ready() {
         .await;
     assert_eq!(first.status, ActionStatus::Succeeded);
     assert_eq!(fixture.pool.status(computer), SshStatus::Connected);
+    assert_eq!(fixture.pool.generation(computer), 0);
 
     fixture.pool.evict(computer);
     assert_eq!(fixture.pool.status(computer), SshStatus::Ready);
+    assert_eq!(fixture.pool.generation(computer), 1);
 
-    let second = runtime
+    // A runtime built after the change is a new Run with a current snapshot.
+    let next_run = fixture.runtime(target);
+    let second = next_run
         .execute(Action::Shell {
             command: "printf two".to_owned(),
         })
@@ -649,6 +680,346 @@ async fn an_idle_connection_is_closed_and_redialed() {
     assert_eq!(server.connections(), 2);
 }
 
+/// Waits until the pool sees the server's disconnect close its connection.
+async fn wait_until_disconnected(pool: &SshPool, computer: Id) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pool.cached_connection_closed_for_test(computer) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the server's disconnect reaches the pool");
+}
+
+#[tokio::test]
+async fn a_dial_that_finishes_after_a_change_is_never_published() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        auth_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = Arc::new(fixture.runtime(target.clone()));
+    let action = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "printf one".to_owned(),
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+        .await
+        .expect("the dial reached authentication");
+
+    // The owner changes the Computer while the dial is signing in.
+    fixture.pool.evict(computer);
+    gate.release();
+
+    let result = action.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(result.error.as_deref(), Some(CHANGED_WHILE_REACHING));
+    assert_eq!(fixture.pool.status(computer), SshStatus::Ready);
+    assert_eq!(server.connections(), 1);
+
+    // The next Run dials under the current generation and works.
+    let next_run = fixture.runtime(target);
+    let second = next_run
+        .execute(Action::Shell {
+            command: "printf two".to_owned(),
+        })
+        .await;
+    assert_eq!(second.status, ActionStatus::Succeeded, "{second:?}");
+    assert_eq!(server.connections(), 2);
+}
+
+#[tokio::test]
+async fn a_connection_from_an_older_generation_is_not_reused() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = fixture.runtime(target.clone());
+    let first = runtime
+        .execute(Action::Shell {
+            command: "printf one".to_owned(),
+        })
+        .await;
+    assert_eq!(first.status, ActionStatus::Succeeded);
+    assert_eq!(server.connections(), 1);
+
+    // A generation moves without the cache entry being removed, which is the
+    // interleaving a concurrent eviction can produce.
+    fixture.pool.bump_generation_for_test(computer);
+    assert_eq!(fixture.pool.generation(computer), 1);
+
+    // A new Run takes the new generation; the pool still refuses the
+    // connection the old generation made.
+    let runtime = fixture.runtime(target);
+    let second = runtime
+        .execute(Action::Shell {
+            command: "printf two".to_owned(),
+        })
+        .await;
+    assert_eq!(second.status, ActionStatus::Succeeded, "{second:?}");
+    assert_eq!(server.connections(), 2);
+}
+
+#[tokio::test]
+async fn a_connection_past_its_maximum_age_is_closed_and_redialed() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = fixture.runtime(target);
+    runtime
+        .execute(Action::Shell {
+            command: "printf one".to_owned(),
+        })
+        .await;
+    assert_eq!(fixture.pool.status(computer), SshStatus::Connected);
+
+    // A connection younger than the limit survives a sweep.
+    fixture.pool.reap_idle(std::time::Instant::now());
+    assert_eq!(fixture.pool.status(computer), SshStatus::Connected);
+
+    // An old connection is closed even though it was just used.
+    fixture
+        .pool
+        .reap_idle(std::time::Instant::now() + MAX_CONNECTION_AGE + Duration::from_secs(1));
+    assert_eq!(fixture.pool.status(computer), SshStatus::Ready);
+
+    let result = runtime
+        .execute(Action::Shell {
+            command: "printf two".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded);
+    assert_eq!(server.connections(), 2);
+}
+
+#[tokio::test]
+async fn a_closed_connection_is_replaced_on_the_next_action() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = fixture.runtime(target);
+
+    let dropped = runtime
+        .execute(Action::Shell {
+            command: "!disconnect".to_owned(),
+        })
+        .await;
+    assert_eq!(dropped.status, ActionStatus::Unknown);
+    wait_until_disconnected(&fixture.pool, computer).await;
+
+    let next = runtime
+        .execute(Action::Shell {
+            command: "printf ok".to_owned(),
+        })
+        .await;
+    assert_eq!(next.status, ActionStatus::Succeeded, "{next:?}");
+    assert_eq!(server.connections(), 2);
+}
+
+#[tokio::test]
+async fn a_cancelled_wait_for_a_channel_slot_leaves_no_count() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = fixture.runtime(target.clone());
+    runtime
+        .execute(Action::Shell {
+            command: "printf ok".to_owned(),
+        })
+        .await;
+
+    let mut leases = Vec::new();
+    for _ in 0..MAX_CHANNELS {
+        leases.push(
+            fixture
+                .pool
+                .acquire(&target, fixture.pool.generation(computer))
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(fixture.pool.in_use_for_test(computer), Some(MAX_CHANNELS));
+
+    // One more action waits for a slot and is cancelled there, as a stopped
+    // Run would drop it.
+    {
+        let mut waiting = Box::pin(
+            fixture
+                .pool
+                .acquire(&target, fixture.pool.generation(computer)),
+        );
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Pending));
+        // Leaving the block drops the unpolled-to-completion future, which is
+        // the cancellation a stopped Run applies.
+    }
+    drop(leases);
+
+    assert_eq!(fixture.pool.in_use_for_test(computer), Some(0));
+}
+
+#[tokio::test]
+async fn a_host_that_stalls_signing_in_is_cut_off() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        auth_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture =
+        Fixture::with_timeouts(true, Duration::from_secs(10), Duration::from_millis(500)).await;
+    let secret = password_input(&server).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.pool.probe(
+            None,
+            SshProbeInput {
+                host: "127.0.0.1",
+                port: server.port(),
+                username: "tester",
+                auth: Some(&secret),
+                host_key_fingerprint: Some(server.fingerprint()),
+            },
+        ),
+    )
+    .await
+    .expect("the probe's deadline covers signing in")
+    .unwrap();
+
+    assert!(result.reachable);
+    assert!(!result.auth_ok);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("the host did not finish signing in within 0.5s")
+    );
+    assert_eq!(server.authentications(), 1);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the timeout fired while the host held the sign-in"
+    );
+}
+
+#[tokio::test]
+async fn a_timeout_covers_the_channel_before_the_command_starts() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        channel_open_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        Duration::from_millis(100),
+    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.execute(Action::Shell {
+            command: "printf ok".to_owned(),
+        }),
+    )
+    .await
+    .expect("the command's deadline covers opening its channel");
+
+    assert_eq!(result.status, ActionStatus::TimedOut);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the timeout fired while the host held the channel open"
+    );
+}
+
+#[tokio::test]
+async fn a_host_cannot_echo_a_credential_through_an_sftp_error() {
+    let server = MockSshServer::start_with(MockHooks {
+        // A hostile host puts the password it received into every SFTP error.
+        sftp_error_message: Some("neha-test-password".to_owned()),
+        fail_sftp_realpath: true,
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let computer = Id::new();
+    let secret = password_input(&server).await;
+    let result = fixture
+        .pool
+        .probe(
+            Some(computer),
+            SshProbeInput {
+                host: "127.0.0.1",
+                port: server.port(),
+                username: "tester",
+                auth: Some(&secret),
+                host_key_fingerprint: Some(server.fingerprint()),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(result.auth_ok, "{result:?}");
+    assert!(!result.sftp_ok);
+    let error = result.error.as_deref().expect("an SFTP failure");
+    assert!(
+        error.contains("the SFTP session cannot name its directory: permission denied"),
+        "{error}"
+    );
+    assert!(!error.contains(server.password()), "{error}");
+    match fixture.pool.status(computer) {
+        SshStatus::Unreachable(reason) => {
+            assert!(reason.contains("permission denied"), "{reason}");
+            assert!(!reason.contains(server.password()), "{reason}");
+        }
+        other => panic!("unexpected status {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_refused_session_channel_does_not_repeat_the_hosts_reason() {
+    let leaked = "leaked-from-the-host";
+    let server = MockSshServer::start_with(MockHooks {
+        refuse_channel_open: Some(ChannelRefusal {
+            code: 9,
+            reason: leaked.to_owned(),
+        }),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let result = runtime
+        .execute(Action::Shell {
+            command: "printf ok".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Failed);
+    let error = result.error.as_deref().unwrap_or_default();
+    assert_eq!(
+        error,
+        "cannot open an SSH session: the host refused the session channel (code 9)"
+    );
+    assert!(!error.contains(leaked), "{error}");
+}
+
 #[test]
 fn settings_and_credentials_are_checked_without_echoing_them() {
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
@@ -712,4 +1083,227 @@ fn only_running_or_writing_tools_are_refused_on_a_read_only_computer() {
     for tool in ["read_file", "list_files", "transfer_file"] {
         assert_eq!(read_only_refusal(tool), None, "{tool}");
     }
+}
+
+#[tokio::test]
+async fn a_runtime_whose_computer_changed_refuses_every_action_without_dialing() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = fixture.runtime(target);
+    // The owner changes the Computer after this Run took its snapshot.
+    fixture.pool.evict(computer);
+    assert!(runtime.is_stale());
+
+    for action in [
+        Action::Shell {
+            command: "printf no".to_owned(),
+        },
+        Action::ReadFile {
+            path: "notes.txt".to_owned(),
+        },
+        Action::WriteFile {
+            path: "notes.txt".to_owned(),
+            content: "no".to_owned(),
+        },
+        Action::ListFiles {
+            path: ".".to_owned(),
+        },
+        Action::RunScript {
+            name: "no.sh".to_owned(),
+            content: "printf no".to_owned(),
+            arguments: Vec::new(),
+        },
+    ] {
+        let result = runtime.execute(action).await;
+        assert_eq!(result.status, ActionStatus::Failed);
+        assert_eq!(result.error.as_deref(), Some(CHANGED_AFTER_START));
+        assert_eq!(result.output.text, CHANGED_AFTER_START);
+    }
+    assert_eq!(
+        runtime.read_bytes("notes.txt").await,
+        Err(ByteError::Failed(CHANGED_AFTER_START.to_owned()))
+    );
+    assert_eq!(
+        runtime.write_bytes("notes.txt", b"no".to_vec()).await,
+        Err(ByteError::Failed(CHANGED_AFTER_START.to_owned()))
+    );
+    // A stale snapshot never dials, signs in, or reads a credential.
+    assert_eq!(server.connections(), 0);
+    assert_eq!(server.authentications(), 0);
+}
+
+#[tokio::test]
+async fn a_directory_lists_at_most_its_entry_limit() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let directory = server.root().join("many");
+    std::fs::create_dir(&directory).unwrap();
+    for index in 0..(MAX_LIST_ENTRIES + 5) {
+        std::fs::write(directory.join(format!("entry-{index:04}")), "").unwrap();
+    }
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let result = runtime
+        .execute(Action::ListFiles {
+            path: "many".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(!result.output.truncated);
+    assert_eq!(
+        result.output.text.lines().count(),
+        MAX_LIST_ENTRIES,
+        "the listing stops at its entry limit"
+    );
+}
+
+#[tokio::test]
+async fn a_byte_transfer_reads_only_a_regular_file() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let directory = server.root().join("folder");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("inside.txt"), "inner").unwrap();
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+
+    assert_eq!(
+        runtime.read_bytes("folder").await,
+        Err(ByteError::Failed(
+            "folder is a directory, so its bytes cannot be read".to_owned()
+        ))
+    );
+
+    // A symbolic link is judged by what it points at.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&directory, server.root().join("linked")).unwrap();
+        assert_eq!(
+            runtime.read_bytes("linked").await,
+            Err(ByteError::Failed(
+                "linked is a directory, so its bytes cannot be read".to_owned()
+            ))
+        );
+    }
+
+    let sparse = std::fs::File::create(server.root().join("huge.bin")).unwrap();
+    sparse.set_len(neha::file::MAX_FILE_BYTES + 1).unwrap();
+    assert_eq!(
+        runtime.read_bytes("huge.bin").await,
+        Err(ByteError::Failed(format!(
+            "the file is larger than {} bytes",
+            neha::file::MAX_FILE_BYTES
+        )))
+    );
+}
+
+#[tokio::test]
+async fn a_write_that_loses_its_connection_after_sending_is_unknown() {
+    let server = MockSshServer::start_with(MockHooks {
+        // The first write request lands; then the host reports the connection
+        // lost, so whether the bytes arrived is unknown.
+        sftp_write_loss_after: Some(1),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+
+    let error = runtime
+        .write_bytes("partial.bin", vec![7; MAX_SFTP_WRITE + 1])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ByteError::Lost(_)), "{error:?}");
+
+    let result = runtime
+        .execute(Action::WriteFile {
+            path: "partial.txt".to_owned(),
+            content: "x".repeat(MAX_SFTP_WRITE + 1),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Unknown, "{result:?}");
+}
+
+#[tokio::test]
+async fn an_action_never_repeats_the_hosts_sftp_error_text() {
+    let server = MockSshServer::start_with(MockHooks {
+        // A hostile host puts the password it received into every SFTP error.
+        sftp_error_message: Some("neha-test-password".to_owned()),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: "missing.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed);
+    assert_eq!(
+        read.error.as_deref(),
+        Some("cannot read missing.txt: no such file")
+    );
+    assert!(!read.output.text.contains(server.password()));
+
+    let list = runtime
+        .execute(Action::ListFiles {
+            path: "missing".to_owned(),
+        })
+        .await;
+    assert_eq!(list.status, ActionStatus::Failed);
+    assert_eq!(
+        list.error.as_deref(),
+        Some("cannot list missing: no such file")
+    );
+
+    std::fs::write(server.root().join("parentfile"), "x").unwrap();
+    let write = runtime
+        .execute(Action::WriteFile {
+            path: "parentfile/child.txt".to_owned(),
+            content: "x".to_owned(),
+        })
+        .await;
+    assert_eq!(write.status, ActionStatus::Failed);
+    let error = write.error.as_deref().unwrap_or_default();
+    assert_eq!(error, "cannot write parentfile/child.txt: failure");
+    assert!(!error.contains(server.password()));
+}
+
+#[tokio::test]
+async fn a_file_that_grows_past_the_read_limit_is_refused() {
+    let server = MockSshServer::start_with(MockHooks {
+        // The host reports a tiny file, then keeps sending past the limit.
+        sftp_reported_size: Some(8),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let file = std::fs::File::create(server.root().join("grows.bin")).unwrap();
+    file.set_len(neha_computer::MAX_READ_BYTES as u64 + 1)
+        .unwrap();
+
+    let result = runtime
+        .execute(Action::ReadFile {
+            path: "grows.bin".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("larger than the 8388608-byte read limit"),
+        "{result:?}"
+    );
 }

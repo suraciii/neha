@@ -949,6 +949,46 @@ pub(crate) fn path_matches_at(path: &str, prefix: &str, cwd: Option<&str>) -> bo
     path_matches_at_for(path, prefix, cwd, PathStyle::Posix)
 }
 
+/// Returns one call as an SSH Computer's own file system reads its path.
+///
+/// The host resolves a relative path against the target's base directory and
+/// folds `..` the way its file system does. The Space judges that same absolute
+/// target, so a rule's path prefix is compared with it and a lasting scope names
+/// its parent; a `..` that leaves the prefix no longer matches. A path the Space
+/// cannot name — a relative path with no base directory, or a `..` that climbs
+/// above the root — is removed from the call, so no path-prefix rule covers it
+/// and it offers no lasting scope. A call that names no path keeps its ordinary
+/// meaning, and a rule that names no prefix still matches the whole tool.
+pub(crate) fn ssh_resolved_call(call: &LoopCall, cwd: Option<&str>, style: PathStyle) -> LoopCall {
+    let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
+        return call.clone();
+    };
+    let resolved = match action_path_for(path, style) {
+        // The host reads an absolute path as written.
+        Some(path) if style.is_absolute(&path) => {
+            resolve_action_path_for(&path, None, style).and_then(|path| fold_parent(&path, style))
+        }
+        // A relative path has a base only when the target named one.
+        Some(_) => cwd
+            .and_then(|cwd| resolve_action_path_for(path, Some(cwd), style))
+            .and_then(|path| fold_parent(&path, style)),
+        None => None,
+    };
+    let mut resolved_call = call.clone();
+    let Some(arguments) = resolved_call.arguments.as_object_mut() else {
+        return resolved_call;
+    };
+    match resolved {
+        Some(path) => {
+            arguments.insert("path".to_owned(), Value::String(path));
+        }
+        None => {
+            arguments.remove("path");
+        }
+    }
+    resolved_call
+}
+
 /// Returns whether a path prefix covers another path prefix.
 ///
 /// A prefix covers every path under it: `/a` covers `/a/b` and itself, while

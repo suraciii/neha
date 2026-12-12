@@ -1627,6 +1627,22 @@ pub(crate) fn ssh_runtime(
 }
 
 impl RunRuntime {
+    /// Returns why nothing more may run on this Run's Computer.
+    ///
+    /// An SSH Computer keeps the settings and credential its Run started with,
+    /// but the owner may change them while the Run works. The pool's generation
+    /// then moved past the runtime's snapshot, and an action dispatched now
+    /// would reach a host under settings this Run never agreed to. The dispatch
+    /// checks here before it sends anything, so the refusal never dials.
+    pub(crate) fn stale_reason(&self) -> Option<String> {
+        match self {
+            Self::Ssh(runtime) => runtime
+                .is_stale()
+                .then(|| crate::ssh::CHANGED_AFTER_START.to_owned()),
+            Self::Managed(_) | Self::Remote(_) => None,
+        }
+    }
+
     /// Replaces the environment the next action sees.
     ///
     /// The Vault is resolved per action, so an entry the User removes while the
@@ -2722,6 +2738,52 @@ mod tests {
                 .bot_tokens
                 .is_empty(),
             "no run token is minted for a host that cannot carry one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_ssh_runtime_refuses_and_a_managed_one_never_goes_stale() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let secrets = std::sync::Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
+        let pool = crate::ssh::SshPool::new(secrets, true);
+        let computer = Id::new();
+        let ssh = super::RunRuntime::Ssh(crate::ssh::SshRuntime::new(
+            std::sync::Arc::clone(&pool),
+            crate::ssh::SshTarget {
+                computer,
+                config: neha::record::SshComputerConfig {
+                    host: "127.0.0.1".to_owned(),
+                    port: 2222,
+                    username: "tester".to_owned(),
+                    host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                        .to_owned(),
+                    auth_kind: neha::record::SshAuthKind::Password,
+                    read_only: false,
+                },
+                workspace: String::new(),
+            },
+            Duration::from_secs(1),
+        ));
+        assert!(
+            ssh.stale_reason().is_none(),
+            "a runtime that just took its snapshot is not stale"
+        );
+
+        // The owner's change moves the Computer to a new generation: the
+        // snapshot no longer describes the host the action would reach.
+        pool.evict(computer);
+        assert_eq!(
+            ssh.stale_reason().as_deref(),
+            Some(crate::ssh::CHANGED_AFTER_START),
+            "a stale snapshot names the change in the pool's words"
+        );
+
+        let managed =
+            super::RunRuntime::Managed(neha_computer::LocalRuntime::new(directory.path()).unwrap());
+        assert!(
+            managed.stale_reason().is_none(),
+            "a Computer inside this process has no settings snapshot to outlive"
         );
     }
 }

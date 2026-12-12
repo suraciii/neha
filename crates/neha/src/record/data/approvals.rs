@@ -284,6 +284,15 @@ pub struct ApprovalRequested {
     pub bot: Id,
     /// The Computer the run works on; a first use counts per machine.
     pub computer: Id,
+    /// The Computer a `transfer_file` action copies from, resolved when the
+    /// card was written.
+    ///
+    /// The dispatch copies from this recorded end rather than from the name the
+    /// call carried, so a Computer renamed while the card waited cannot move
+    /// the bytes to another host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transfer_from: Option<Id>,
     /// The Chat.
     pub chat: Id,
     /// The User the Bot acts for; they answer.
@@ -404,6 +413,9 @@ pub(crate) struct ApprovalRequestedWire {
     pub bot: Id,
     /// The Computer the run works on.
     pub computer: Id,
+    /// The Computer a `transfer_file` action copies from.
+    #[serde(default)]
+    pub transfer_from: Option<Id>,
     /// The Chat.
     pub chat: Id,
     /// The User the Bot acts for.
@@ -517,6 +529,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             run: wire.run,
             bot: wire.bot,
             computer: wire.computer,
+            transfer_from: wire.transfer_from,
             chat: wire.chat,
             acting: wire.acting,
             action: wire.action,
@@ -590,12 +603,13 @@ mod tests {
 
     #[test]
     fn an_approval_requested_round_trips() {
-        let ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
-        let value = serde_json::json!({
+        let ids: Vec<Id> = (0..8).map(|_| Id::new()).collect();
+        let mut value = serde_json::json!({
             "approval": ids[0],
             "run": ids[1],
             "bot": ids[2],
             "computer": ids[6],
+            "transfer_from": ids[7],
             "chat": ids[3],
             "acting": ids[4],
             "action": ids[5],
@@ -619,6 +633,7 @@ mod tests {
         };
         assert_eq!(requested.approval, ids[0]);
         assert_eq!(requested.computer, ids[6]);
+        assert_eq!(requested.transfer_from, Some(ids[7]));
         assert_eq!(requested.action, ids[5]);
         assert_eq!(requested.index, 0);
         assert_eq!(requested.step, 1);
@@ -635,9 +650,19 @@ mod tests {
         assert!(!requested.ambiguous);
         assert_eq!(requested.rule, None);
 
-        let mut unknown = value;
+        let mut unknown = value.clone();
         unknown["group"] = serde_json::json!(Id::new());
         assert!(EventKind::ApprovalRequested.decode(&unknown).is_err());
+
+        // A record written before a card recorded the copy's source has none:
+        // the dispatch falls back to the name the call carried.
+        value.as_object_mut().unwrap().remove("transfer_from");
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.transfer_from, None);
     }
 
     #[test]

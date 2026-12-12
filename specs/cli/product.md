@@ -353,7 +353,9 @@ A non-interactive run fails and names the `--fingerprint` value to pass. A probe
 
 A probe that cannot reach the host or sign in exits with a nonzero status and prints the Space's reason on standard error.
 
-An SSH credential comes from `--key-file`, `--password-file`, or a prompt that hides the input. `NEHA_SSH_KEY_FILE` names the default key file, `NEHA_SSH_PASSPHRASE` holds its passphrase, and `NEHA_SSH_PASSWORD` holds the password. A private key, passphrase, or password never comes from a command argument.
+An SSH credential comes from `--key-file`, `--password-file`, or a prompt that hides the input. An explicit option wins over an environment variable.
+
+`NEHA_SSH_KEY_FILE` names the key file when no option names one, `NEHA_SSH_PASSPHRASE` holds its passphrase, and `NEHA_SSH_PASSWORD` holds the password. A private key, passphrase, or password never comes from a command argument.
 
 `neha computer ssh add <target> --name <name>` adds an SSH Computer. The command tests the host key and the credential before it records the Computer.
 
@@ -363,7 +365,7 @@ Without `--fingerprint` it prints the fingerprint and asks `Trust this host key 
 
 `neha computer ssh update <computer>` changes one of the User's SSH Computers. `--name`, `--host`, `--port`, `--username`, `--key-file`, `--workspace`, `--read-only on|off`, `--shared`, and `--exclusive` each change their field.
 
-`--password` or `--password-file` replaces the stored key with a password. A change to `--host` or `--port` needs `--fingerprint` with the new host key, and an empty `--workspace` clears the default directory.
+`--password` or `--password-file` replaces the stored key with a password. Only one of the two MAY be given. A change to `--host` or `--port` needs `--fingerprint` with the new host key, and an empty `--workspace` clears the default directory.
 
 `neha computer wake <computer>` wakes a worker-backed Hosted Computer, and `neha computer stop <computer>` stops one. Both work on the Default Computer, and a Space refusal prints the reason on standard error and exits with status 2; another failure exits with status 1.
 

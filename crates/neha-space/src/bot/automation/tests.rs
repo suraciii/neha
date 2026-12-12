@@ -1939,6 +1939,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         run: run_id,
         bot,
         computer: Id::new(),
+        transfer_from: None,
         chat,
         thread: None,
         acting: user,

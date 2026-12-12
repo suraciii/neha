@@ -38,6 +38,14 @@ pub(crate) use neha_space_api::state::SshStatus;
 pub(crate) use pool::SshPool;
 pub(crate) use runtime::SshRuntime;
 
+/// Why an action is refused once its SSH Computer's settings or credential
+/// changed after its Run began.
+///
+/// The pool owns the sentence and the generation that decides it. The Run
+/// engine reads the same text here so a stale dispatch is refused with the
+/// words every other layer already uses.
+pub(crate) const CHANGED_AFTER_START: &str = pool::CHANGED_AFTER_START;
+
 use crate::secrets::SshSecret;
 
 /// The largest private key a create or update accepts.

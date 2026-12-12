@@ -79,9 +79,34 @@ impl SshBot {
         workspace: Workspace,
         script: Vec<ScriptedReply>,
     ) -> Self {
-        let (mut socket, _token) = admin(running, invite).await;
         let (base, provider_task) = scripted_provider(script).await;
-        command(&mut socket, Id::new(), provider_add(base)).await;
+        Self::open_with_provider(running, invite, read_only, workspace, base, provider_task).await
+    }
+
+    /// Opens a Space whose Provider holds some replies until the test opens
+    /// their gates.
+    async fn open_gated(
+        running: &Running,
+        invite: &str,
+        workspace: Workspace,
+        script: Vec<ScriptedReply>,
+    ) -> (Self, Vec<Gate>) {
+        let (base, provider_task, gates, _recorded) = gated_provider(script).await;
+        let bot =
+            Self::open_with_provider(running, invite, false, workspace, base, provider_task).await;
+        (bot, gates)
+    }
+
+    async fn open_with_provider(
+        running: &Running,
+        invite: &str,
+        read_only: bool,
+        workspace: Workspace,
+        provider: String,
+        provider_task: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        let (mut socket, _token) = admin(running, invite).await;
+        command(&mut socket, Id::new(), provider_add(provider)).await;
         let server = MockSshServer::start().await;
         let computer =
             add_ssh_computer(&mut socket, &server, "Build Box", read_only, workspace).await;
@@ -130,6 +155,22 @@ async fn answer_card(socket: &mut Socket, run: Id, reason: &str, lasting: bool) 
 /// The finished actions of one Run, in record order.
 async fn finished_actions(running: &Running, run: Id) -> Vec<neha::record::Event> {
     run_events(running, run, EventKind::ActionFinished).await
+}
+
+/// Waits until one Run has recorded the given number of finished actions.
+async fn wait_finished_actions(
+    running: &Running,
+    run: Id,
+    count: usize,
+) -> Vec<neha::record::Event> {
+    for _ in 0..500 {
+        let actions = finished_actions(running, run).await;
+        if actions.len() >= count {
+            return actions;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("run {run} never recorded {count} finished actions");
 }
 
 fn action_text(event: &neha::record::Event) -> String {
@@ -674,6 +715,358 @@ async fn list_computers_reports_an_ssh_host_and_its_read_only_capability() {
         "a read-only host says so: {granted_entry}"
     );
     assert_eq!(granted_entry["capabilities"]["grants"], false);
+
+    home.teardown(running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_granted_ssh_write_card_names_the_targets_workspace() {
+    let (_dir, running, invite) = running().await;
+    let mut home = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "report.txt", "content": "done", "computer": "Remote Box"}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let remote = MockSshServer::start().await;
+    let granted = add_ssh_computer(
+        &mut home.socket,
+        &remote,
+        "Remote Box",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    command(
+        &mut home.socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: granted,
+            bot: home.bot,
+        },
+    )
+    .await;
+
+    // The Run works in a directory on its SSH Home; the granted Computer only
+    // has its own Workspace, so the card, its recorded directory, and the
+    // lasting scope must all name that Workspace.
+    let home_directory = remote_root(&home.server);
+    let target_directory = remote_root(&remote);
+    let run = run_of(&submit_in(&mut home.socket, home.chat, "write", &home_directory).await);
+    let card = approval_for_run(&mut home.socket, run).await;
+    assert_eq!(card["reason"], "ssh_action", "{card}");
+    assert_eq!(
+        card["cwd"],
+        json!(target_directory),
+        "the card names the target's directory, not the Run's: {card}"
+    );
+    assert_eq!(
+        card["lasting_scope"],
+        json!({"files": {"path": target_directory}}),
+        "the lasting scope is the target's own directory: {card}"
+    );
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut home.socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut home.socket, run).await["status"], "succeeded");
+    assert_eq!(
+        std::fs::read_to_string(remote.root().join("report.txt")).unwrap(),
+        "done"
+    );
+
+    home.teardown(running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_card_copies_from_the_computers_it_approved_after_a_rename() {
+    let (_dir, running, invite) = running().await;
+    let transfer = json!({
+        "from_path": "note.txt",
+        "to_path": "copied.txt",
+        "from_computer": "Alpha",
+        "to_computer": "Beta",
+    });
+    let mut home = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![tool("transfer_file", transfer), text("done")],
+    )
+    .await;
+    let alpha = MockSshServer::start().await;
+    let beta = MockSshServer::start().await;
+    std::fs::write(alpha.root().join("note.txt"), "from alpha").unwrap();
+    std::fs::write(beta.root().join("note.txt"), "from beta").unwrap();
+    let alpha_computer = add_ssh_computer(
+        &mut home.socket,
+        &alpha,
+        "Alpha",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    let beta_computer = add_ssh_computer(
+        &mut home.socket,
+        &beta,
+        "Beta",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    for computer in [alpha_computer, beta_computer] {
+        command(
+            &mut home.socket,
+            Id::new(),
+            CommandCall::ComputerGrantAdd {
+                computer,
+                bot: home.bot,
+            },
+        )
+        .await;
+    }
+
+    let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
+    let card = approval_for_run(&mut home.socket, run).await;
+    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+
+    // Swap the two names while the card waits. The recorded ends must not
+    // follow the names: the copy still leaves Alpha and lands on Beta.
+    for (computer, name) in [(alpha_computer, "Beta"), (beta_computer, "Alpha")] {
+        command(
+            &mut home.socket,
+            Id::new(),
+            CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+                computer,
+                name: Some(name.to_owned()),
+                host: None,
+                port: None,
+                username: None,
+                auth: None,
+                host_key_fingerprint: None,
+                workspace: None,
+                sharing: None,
+                read_only: None,
+            }),
+        )
+        .await;
+    }
+
+    decide_approval(&mut home.socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut home.socket, run).await["status"], "succeeded");
+    assert_eq!(
+        std::fs::read_to_string(beta.root().join("copied.txt")).unwrap(),
+        "from alpha",
+        "the bytes left the Computer the card was made for"
+    );
+    assert!(
+        !alpha.root().join("copied.txt").exists(),
+        "the renamed Computer receives nothing"
+    );
+
+    home.teardown(running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ssh_home_settings_change_refuses_the_next_action() {
+    let (_dir, running, invite) = running().await;
+    let (mut bot, gates) = SshBot::open_gated(
+        &running,
+        &invite,
+        Workspace::ServerRoot,
+        vec![
+            tool("shell", json!({"command": "printf one"})),
+            hold_tool("shell", json!({"command": "printf two"})),
+            text("done"),
+        ],
+    )
+    .await;
+
+    // A lasting answer binds the first command's prefix, so the next command
+    // runs without a card and reaches the Run's own SSH runtime.
+    let run = run_of(&submit(&mut bot.socket, bot.chat, "run", None).await);
+    answer_card(&mut bot.socket, run, "ssh_action", true).await;
+    let finished = wait_finished_actions(&running, run, 1).await;
+    assert_eq!(
+        finished[0].data["status"],
+        "succeeded",
+        "{}",
+        action_text(&finished[0])
+    );
+
+    // The Run is still in flight at its held reply, so its runtime keeps the
+    // snapshot the Run began with. The owner moves the Computer now; the
+    // action that follows must not run under the old snapshot.
+    let connections = bot.server.connections();
+    let authentications = bot.server.authentications();
+    let moved = bot.server.root().join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    command(
+        &mut bot.socket,
+        Id::new(),
+        CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            computer: bot.computer,
+            name: None,
+            host: None,
+            port: None,
+            username: None,
+            auth: None,
+            host_key_fingerprint: None,
+            workspace: Some(moved.to_string_lossy().into_owned()),
+            sharing: None,
+            read_only: None,
+        }),
+    )
+    .await;
+    gates[0].open();
+
+    assert_eq!(wait_run(&mut bot.socket, run).await["status"], "succeeded");
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 2, "{finished:?}");
+    assert_eq!(finished[1].data["status"], "failed");
+    assert!(
+        action_text(&finished[1]).contains("changed after this Run began"),
+        "the stale snapshot is refused in the pool's words: {}",
+        action_text(&finished[1])
+    );
+    assert_eq!(
+        bot.server.connections(),
+        connections,
+        "the refused action never dials"
+    );
+    assert_eq!(
+        bot.server.authentications(),
+        authentications,
+        "the refused action sends no credential"
+    );
+
+    bot.teardown(running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_granted_ssh_settings_change_rebinds_the_next_action() {
+    let (_dir, running, invite) = running().await;
+    let (mut home, gates) = SshBot::open_gated(
+        &running,
+        &invite,
+        Workspace::ServerRoot,
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "one.txt", "content": "one", "computer": "Remote Box"}),
+            ),
+            text("done"),
+            tool(
+                "write_file",
+                json!({"path": "first.txt", "content": "first", "computer": "Remote Box"}),
+            ),
+            hold_tool(
+                "write_file",
+                json!({"path": "report.txt", "content": "two", "computer": "Remote Box"}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let remote = MockSshServer::start().await;
+    let granted = add_ssh_computer(
+        &mut home.socket,
+        &remote,
+        "Remote Box",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    command(
+        &mut home.socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: granted,
+            bot: home.bot,
+        },
+    )
+    .await;
+
+    // A lasting answer binds a rule to the granted Computer, so the next Run
+    // writes there without a card and keeps one bound runtime across its
+    // actions.
+    let first = run_of(&submit(&mut home.socket, home.chat, "write", None).await);
+    answer_card(&mut home.socket, first, "ssh_action", true).await;
+    assert_eq!(
+        wait_run(&mut home.socket, first).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        std::fs::read_to_string(remote.root().join("one.txt")).unwrap(),
+        "one"
+    );
+
+    // The second Run binds the granted runtime on its first write, then waits
+    // at its held reply. The owner moves the granted Computer's workspace to a
+    // directory under the approved one, so the lasting rule still covers the
+    // write; the runtime, though, is from the generation before the change.
+    let second = run_of(&submit(&mut home.socket, home.chat, "write again", None).await);
+    let finished = wait_finished_actions(&running, second, 1).await;
+    assert_eq!(
+        finished[0].data["status"],
+        "succeeded",
+        "{}",
+        action_text(&finished[0])
+    );
+    assert_eq!(
+        std::fs::read_to_string(remote.root().join("first.txt")).unwrap(),
+        "first"
+    );
+    let moved = remote.root().join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    command(
+        &mut home.socket,
+        Id::new(),
+        CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            computer: granted,
+            name: None,
+            host: None,
+            port: None,
+            username: None,
+            auth: None,
+            host_key_fingerprint: None,
+            workspace: Some(moved.to_string_lossy().into_owned()),
+            sharing: None,
+            read_only: None,
+        }),
+    )
+    .await;
+    gates[0].open();
+
+    assert_eq!(
+        wait_run(&mut home.socket, second).await["status"],
+        "succeeded"
+    );
+    let finished = finished_actions(&running, second).await;
+    assert_eq!(finished.len(), 2, "{finished:?}");
+    assert_eq!(
+        finished[1].data["status"],
+        "succeeded",
+        "{}",
+        action_text(&finished[1])
+    );
+    assert_eq!(
+        std::fs::read_to_string(moved.join("report.txt")).unwrap(),
+        "two",
+        "the action after the change runs in the new workspace"
+    );
+    assert!(
+        !remote.root().join("report.txt").exists(),
+        "the old workspace receives nothing"
+    );
 
     home.teardown(running).await;
 }

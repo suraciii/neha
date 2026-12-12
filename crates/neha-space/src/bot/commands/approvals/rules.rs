@@ -59,7 +59,7 @@ pub(crate) async fn rule_add(
     }
     // A rule covers one Computer. Absent names the Bot's Home Computer, and a
     // granted Computer is accepted only while the grant holds.
-    let (home, target) = {
+    let target = {
         let state = context
             .state
             .read()
@@ -80,7 +80,7 @@ pub(crate) async fn rule_add(
                 ));
             }
         }
-        (home, target)
+        target
     };
     let path_style = context.links.path_style(target);
     let rule = normalize_rule(input, path_style, effect)?;
@@ -129,7 +129,6 @@ pub(crate) async fn rule_add(
             &rule,
             effect,
             validated_server,
-            home,
             target,
         )?
     };
@@ -483,7 +482,6 @@ fn resolve_rule(
     rule: &NormalizedRule,
     effect: RuleEffect,
     validated_server: Option<Id>,
-    home: Id,
     target: Id,
 ) -> Result<ResolvedRule, ApiError> {
     // A script rule names the installed skill by its identifier, so a
@@ -592,7 +590,12 @@ fn resolve_rule(
                 && known.bot == bot
                 && known.effect == effect
                 && known.tool == rule.tool
-                && known.computer.unwrap_or(home) == target
+                // A rule states the Computer it covers. A record written
+                // before that dimension existed covers the Home Computer only
+                // and is not the same rule as one bound to a Computer now, so
+                // a User adding an SSH-bound rule is never answered with an
+                // older unbound rule that no longer matches it.
+                && known.computer == Some(target)
                 && known.command_prefix == rule.command_prefix
                 && known.path_prefix == rule.path_prefix
                 && known.skill == skill
@@ -714,4 +717,79 @@ pub(crate) async fn rule_remove(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use neha::record::RuleEffect;
+
+    use super::{NormalizedRule, resolve_rule};
+    use crate::state::State;
+
+    /// The rule a command asks to add, as normalization would hand it over.
+    fn requested() -> NormalizedRule {
+        NormalizedRule {
+            tool: "shell".to_owned(),
+            command_prefix: Some("git".to_owned()),
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            script_rule: false,
+        }
+    }
+
+    #[test]
+    fn a_bound_rule_is_not_the_unbound_rule_that_covers_the_same_home() {
+        let account = Id::new();
+        let bot = Id::new();
+        let home = Id::new();
+        let mut state = State::default();
+        // A record written before rules named their Computer holds no
+        // Computer. It covers a Local Home only, so it is not the rule a User
+        // asks for today, and the dedupe must not answer with it.
+        let mut legacy = crate::commands::fixtures::ask("shell", Some("git"), None);
+        legacy.effect = RuleEffect::Allow;
+        legacy.bot = bot;
+        legacy.user = account;
+        assert_eq!(legacy.computer, None);
+        state.rules.push(legacy);
+
+        let resolved = resolve_rule(
+            &state,
+            bot,
+            account,
+            &requested(),
+            RuleEffect::Allow,
+            None,
+            home,
+        )
+        .expect("the rule resolves");
+        assert!(
+            resolved.existing.is_none(),
+            "an unbound rule is not the same rule as one bound to this Home"
+        );
+
+        // The bound rule answers a retry once it is the one the record holds.
+        let bound = Id::new();
+        let mut rule = crate::commands::fixtures::ask("shell", Some("git"), None);
+        rule.rule = bound;
+        rule.effect = RuleEffect::Allow;
+        rule.bot = bot;
+        rule.user = account;
+        rule.computer = Some(home);
+        state.rules.push(rule);
+        let resolved = resolve_rule(
+            &state,
+            bot,
+            account,
+            &requested(),
+            RuleEffect::Allow,
+            None,
+            home,
+        )
+        .expect("the rule resolves");
+        assert_eq!(resolved.existing.map(|rule| rule.rule), Some(bound));
+    }
 }

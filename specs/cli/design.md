@@ -18,7 +18,7 @@ The CLI keeps no separate standalone-Space credential model. A Host Session auth
 
 The CLI never prints or accepts a Host Session token as a command argument. It stores the token only in its owner-only credential store and sends it as `Authorization: Bearer <token>` to both planes. It never uses query-token authentication.
 
-The CLI reads an SSH private key, passphrase, or password from a file, an environment variable, or a prompt that hides it. It never accepts an SSH secret as a command argument and never prints one.
+The CLI reads an SSH private key, passphrase, or password from a file, an environment variable, or a prompt that hides it. An explicit option wins over an environment variable. It never accepts an SSH secret as a command argument and never prints one.
 
 ## Account and Space surfaces
 

@@ -1241,6 +1241,12 @@ pub struct ApprovalView {
     pub bot: Id,
     /// The Computer the run works on.
     pub computer: Id,
+    /// The Computer a `transfer_file` action copies from, when its card was
+    /// written; absent on every other card and in a record written before the
+    /// field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transfer_from: Option<Id>,
     /// The Chat.
     pub chat: Id,
     /// The Thread that holds the waiting Run, when its request came from one.

@@ -3210,6 +3210,43 @@ fn a_recovery_does_not_rerun_a_write_that_may_have_happened() {
 }
 
 #[test]
+fn a_recovery_never_verifies_a_granted_computers_write_from_home() {
+    // The interrupted write ran on a granted Computer, so its effect lives on
+    // a machine the Run's Home runtime cannot see. A same-named file on Home
+    // must not count as proof that the write landed there.
+    let (first, unknown) = (Id::new(), Id::new());
+    let (state, mut run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(first, "write_file", json!({"path": "a", "content": "a"}))],
+        Some((
+            json!([{"call": "call-2", "tool": "write_file", "arguments": {"path": "b", "content": "b"}, "refused": null}]),
+            vec![(
+                unknown,
+                "write_file",
+                json!({"path": "b", "content": "b"}),
+                false,
+            )],
+        )),
+    );
+    run.actions
+        .iter_mut()
+        .find(|action| action.id == unknown)
+        .expect("the interrupted action")
+        .computer = Some(Id::new());
+
+    let error = match prepare_recovery(
+        &crate::state::SharedState::from_state(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("a write on another Computer cannot be verified from Home"),
+    };
+    assert!(error.contains("cannot be verified"), "{error}");
+}
+
+#[test]
 fn a_recovery_does_not_turn_a_recorded_unknown_result_into_success() {
     let (first, unknown) = (Id::new(), Id::new());
     let (state, mut run) = recovering_state(

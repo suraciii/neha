@@ -70,7 +70,9 @@ A Hosted or Local Computer keeps one Workspace. A Hosted Computer keeps it in de
 
 On a Hosted or Local Computer, a Workspace holds one directory for each Bot assigned to it. A Bot's actions start in its own directory. The Space or Worker creates the directory when the Bot first works there.
 
-An SSH Computer keeps no Workspace of its own. Its actions run in the remote account's own directories, and the recorded directory is the base for a relative path. The Space MUST NOT create a directory there, so the Bots on one SSH Computer share the same remote tree.
+An SSH Computer keeps no Workspace of its own. Its actions run in the remote account's own directories, and the recorded directory is the base for a relative path.
+
+The Space MUST NOT create a Workspace or a Bot directory there, so the Bots on one SSH Computer share the same remote tree. A write the Acting User approved MAY create the file's parent directories.
 
 A Local Computer keeps its Workspace under one root, and the machine's owner can choose another root for it. A Local pairing MAY record no Workspace root; the root its Computer process serves is the one its runs use.
 
@@ -124,19 +126,33 @@ An SSH Computer is a Computer the Space reaches over SSH and SFTP with no Neha p
 
 **SL1.** An SSH Computer's credential MUST live only as sealed ciphertext in the Space's secret store, one row for each Computer id. It MUST NOT reach an Event, a Bot's context, a log, model-visible text, or any Worker. It MUST NOT appear in a Vault workspace listing, and the Computer context MUST NOT depend on the Vault.
 
-**SL2.** Creating an SSH Computer MUST carry the server's host-key SHA-256 fingerprint and verify it. Every connection MUST compare the fingerprint and fail closed when it changes. The Space MUST NOT send a password or a private key before it confirms the fingerprint, so a first probe completes the handshake and asks the offered sign-in methods with `none`.
+**SL2.** Creating an SSH Computer, or moving it to another host, MUST carry the server's host-key SHA-256 fingerprint. Before the record changes, the Space MUST verify it with a handshake that sends no credential. Every connection MUST compare the fingerprint and fail closed when it changes.
+
+The Space MUST offer a stored credential only under the stored fingerprint. It MUST NOT send a password or a private key before it confirms the fingerprint, so a first probe completes the handshake and asks the offered sign-in methods with `none`.
 
 **SL3.** When `allow_private_endpoints` is false, the Space MUST resolve the domain before it opens a TCP connection and MUST keep only public addresses. It MUST connect only to an address it checked, so a later name answer cannot rebind to another address.
 
-**SL4.** A read-only SSH Computer MUST refuse `shell`, `write_file`, `run_skill_script`, and a `transfer_file` write before dispatch. By default, each of those actions MUST ask with `ssh_action`. An Always allow MUST bind its Approval rule to that `(Bot, Acting User, Computer)`, and Minimal prompts and Auto review MUST NOT skip the card.
+**SL4.** A read-only SSH Computer MUST refuse `shell`, `write_file`, `run_skill_script`, and a `transfer_file` write before dispatch. By default, each of those tool actions MUST ask with `ssh_action`. A `transfer_file` asks its one-time cross-Computer card instead.
+
+An Always allow MUST bind its Approval rule to that `(Bot, Acting User, Computer)`. A rule that names another Computer, or none, MUST NOT cover an SSH Computer. Minimal prompts and Auto review MUST NOT skip the card.
+
+A relative path on a granted SSH Computer resolves against that Computer's recorded directory. The card, the Approval rule it writes, and the action that runs MUST name the same path. A relative path that leaves that directory, or that has no base directory, MUST NOT match an Allow rule and MUST NOT become one.
 
 **SL5.** An SSH action MUST NOT open a Compute session or incur Hosted Compute.
 
 **SL6.** The runtime MUST NOT inject `NEHA_BOT_TOKEN`, a Vault environment variable, or a key file into an SSH action. A prompt for a Run whose Home Computer is an SSH Computer MUST NOT name a `neha` command.
 
-**SL7.** A Space MUST NOT pre-connect at start. An action dials on demand, and a connection idle for five minutes closes. Deleting the Computer, changing its credential or connection settings, or a member leaving MUST close the connection at once; deletion and a member leaving MUST also drop the credential.
+**SL7.** A Space MUST NOT pre-connect at start. An action dials on demand, and a connection idle for five minutes closes. Deleting the Computer, changing its credential or connection settings, or a member leaving MUST close the connection at once.
 
-An SSH action runs without a PTY. A working directory prefix is `cd -- … &&`, a script arrives over stdin with no temporary file on the host, and file bytes cross over SFTP with the Local file tools' limits. A connection that ends mid-action MUST record the action as `unknown` and MUST NOT replay it.
+Such a change MUST also stop a Run that still holds the earlier settings. Deletion and a member leaving MUST drop the credential.
+
+An SSH action runs without a PTY. A working directory prefix is `cd -- … &&`, a script arrives over stdin with no temporary file on the host, and file bytes cross over SFTP with the Local file tools' limits.
+
+The Space bounds what it reads while it reads it, so a host that keeps sending ends the action. A connection that ends mid-action MUST record the action as `unknown` and MUST NOT replay it.
+
+A User who does not own an SSH Computer reads its kind and its state. The User MUST NOT read its host, account, fingerprint, or why it is unreachable.
+
+An error text a host sends MUST NOT reach a result. The Space names the failure by its status code.
 
 ## Isolation
 
@@ -610,3 +626,5 @@ On a Local Computer, a Bot uses the machine's own logins.
 - Purged-Space epoch ConfigMap tombstones are retained.
 - Safe reclamation requires the Supervisor to verify the PostgreSQL `space_leases.fencing_token` high-water mark and prove that no delayed old-epoch request can arrive.
 - Deleting a tombstone only from Kubernetes can admit a stale Worker create after a purge.
+- The SSH client library compares the host key on the first key exchange of a connection only. The Space closes a connection before the library's time-based re-key, and a server that re-keys a live connection is not compared again.
+- A read-only SSH Computer is an application restriction. The Space refuses its execution and write actions, and nothing on the host enforces it.

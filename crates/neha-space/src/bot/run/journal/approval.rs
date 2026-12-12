@@ -31,6 +31,9 @@ pub(super) struct ApprovalCard {
     pub(super) lasting_scope_display: Option<ApprovalScope>,
     pub(super) grant_folder: Option<String>,
     pub(super) read_grant_folder: Option<String>,
+    /// The directory the action itself lands in: the Run's on its Home
+    /// Computer, and the target Computer's own base directory on an SSH one.
+    pub(super) cwd: Option<String>,
     pub(super) dispatched: Dispatched,
 }
 
@@ -140,6 +143,30 @@ pub(super) fn plan_approval(
     // has no fence to consent to, so its own guard below decides every action.
     let local = computer_view.kind == "local";
     let ssh = computer_view.kind == "ssh";
+    // The directory a relative path on the target resolves against. The Run's
+    // own directory belongs to its Home Computer; a granted Computer has none
+    // and works in its Workspace, and an SSH Home with no Run directory does
+    // the same. The card, rule matching, and a lasting scope all name this one
+    // directory, so they agree with the path the action really reaches.
+    let base_cwd: Option<String> = if ssh {
+        let workspace =
+            (!computer_view.workspace.is_empty()).then(|| computer_view.workspace.clone());
+        if computer == home {
+            log.cwd.clone().or(workspace)
+        } else {
+            workspace
+        }
+    } else {
+        log.cwd.clone()
+    };
+    // An SSH host resolves a path against that directory and folds `..`; every
+    // other Computer keeps the Run's own meaning of a path. The judged call
+    // carries the target the host reaches, so a prefix rule cannot be escaped
+    // with a parent directory the host would fold away.
+    let resolved_call =
+        ssh.then(|| crate::bot::approval::ssh_resolved_call(call, base_cwd.as_deref(), style));
+    let judged = resolved_call.as_ref().unwrap_or(call);
+    let judged_cwd = if ssh { None } else { base_cwd.as_deref() };
     // Whether this call runs or writes on an SSH Computer. Its host has no
     // fence, so every such action asks by default; a read-only host refuses it
     // outright. `read_only_refusal` is the one authority on which tools those
@@ -177,15 +204,20 @@ pub(super) fn plan_approval(
         .filter(|rule| rule.user == log.acting && rule.tool == call.tool)
         .cloned()
         .collect();
-    let matching: Vec<RuleView> = tool_rules
+    // A rule covers one Computer. A record written before this dimension
+    // existed covers a Local or Hosted Home Computer only: an SSH Computer has
+    // no fence such a rule could consent to, so no unbound rule covers it.
+    let covering: Vec<RuleView> = tool_rules
         .iter()
-        .filter(|rule| rule_matches_at_for(rule, call, log.cwd.as_deref(), script.as_ref(), style))
-        // A rule covers one Computer. A record written before this dimension
-        // existed covers the Home Computer only and never a granted one.
         .filter(|rule| match rule.computer.or(rule.app_computer) {
             Some(covered) => covered == computer,
-            None => computer == home,
+            None => !ssh && computer == home,
         })
+        .cloned()
+        .collect();
+    let matching: Vec<RuleView> = covering
+        .iter()
+        .filter(|rule| rule_matches_at_for(rule, judged, judged_cwd, script.as_ref(), style))
         .cloned()
         .collect();
     let app_tool = neha_loop::tools::APP_NAMES.contains(&call.tool.as_str());
@@ -207,7 +239,13 @@ pub(super) fn plan_approval(
     // A form a prefix cannot judge must not slip through the Hosted early
     // allow: a compound command can miss the prefix of an Ask rule it must
     // still respect. The ordinary rule logic below answers it.
-    let ambiguous_form = ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style);
+    // On an SSH Computer only a rule bound to that Computer takes part in the
+    // judgement, and the target is the path the host really reaches.
+    let ambiguous_form = if ssh {
+        ambiguous_rule_at(judged, &covering, judged_cwd, style)
+    } else {
+        ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style)
+    };
     // A copy between two filesystems is a cross-boundary move whatever the
     // Run read before: the User confirms which machine receives the bytes.
     let forced_transfer = call.tool == neha_loop::tools::TRANSFER_FILE;
@@ -420,7 +458,7 @@ pub(super) fn plan_approval(
         }));
     }
     let lasting_scope = match reason {
-        ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref(), style),
+        ApprovalReason::Rule => lasting_scope_at(judged, judged_cwd, style),
         ApprovalReason::ReadGrant => {
             // Only the machine's owner widens what every later run may read;
             // another User's first use allows this one read.
@@ -454,14 +492,14 @@ pub(super) fn plan_approval(
         }
         ApprovalReason::FirstScreenUse => Some(ApprovalScope::Screen {}),
         ApprovalReason::FirstAppControl => Some(ApprovalScope::AppControl { computer }),
-        ApprovalReason::FirstScriptRun => lasting_scope_at(call, log.cwd.as_deref(), style),
+        ApprovalReason::FirstScriptRun => lasting_scope_at(judged, judged_cwd, style),
         ApprovalReason::FirstMcpCall => None,
         ApprovalReason::SpaceManagement => None,
         ApprovalReason::Review => None,
         // An Always allow on an SSH Computer writes a rule bound to this Bot,
         // this acting User, and this Computer, so the tool scope is the
         // machine-bound range it persists.
-        ApprovalReason::SshAction => lasting_scope_at(call, log.cwd.as_deref(), style),
+        ApprovalReason::SshAction => lasting_scope_at(judged, judged_cwd, style),
         // The cross-boundary ask is a one-time confirmation for this Run and
         // never becomes a lasting rule.
         ApprovalReason::CrossComputerPivot => None,
@@ -480,6 +518,7 @@ pub(super) fn plan_approval(
         lasting_scope_display,
         grant_folder: grant.map(|(folder, _)| folder),
         read_grant_folder: read.map(|(folder, _)| folder),
+        cwd: base_cwd,
         dispatched: Dispatched {
             script: identity,
             mcp: None,
@@ -660,14 +699,14 @@ mod tests {
 
     use neha::id::Id;
     use neha::record::{
-        ApprovalReason, ComputerSharing, RuleEffect, SshAuthKind, SshComputerConfig,
+        ApprovalReason, ApprovalScope, ComputerSharing, RuleEffect, SshAuthKind, SshComputerConfig,
     };
     use serde_json::json;
 
     use super::{ApprovalPlan, plan_approval};
     use crate::bot::run::journal::{PromptParts, RunLog};
     use crate::commands::fixtures::{TestSpace, ask, bot_view, call, run_view};
-    use crate::state::{AccessView, BotView, RunStatus, RunView};
+    use crate::state::{AccessView, BotView, RunStatus, RunView, StateCollections as _};
 
     /// One Run on an SSH Home Computer, with the rule table a test may fill.
     struct Panel {
@@ -675,9 +714,15 @@ mod tests {
         bot: BotView,
         run: RunView,
         computer: Id,
+        /// The directory the Run named, when it named one.
+        cwd: Option<String>,
     }
 
     async fn panel(read_only: bool) -> Panel {
+        panel_with("ssh", read_only, None).await
+    }
+
+    async fn panel_with(kind: &str, read_only: bool, cwd: Option<&str>) -> Panel {
         let space = TestSpace::open().await;
         let owner = Id::new();
         let computer = Id::new();
@@ -691,23 +736,23 @@ mod tests {
         run.acting = owner;
         run.computer = Some(computer);
         run.status = RunStatus::Running;
+        let ssh = (kind == "ssh").then(|| SshComputerConfig {
+            host: "build.example.com".to_owned(),
+            port: 22,
+            username: "ada".to_owned(),
+            host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            auth_kind: SshAuthKind::PrivateKey,
+            read_only,
+        });
         let view = crate::entities::recorded_computer(
             computer,
             owner,
-            "ssh".to_owned(),
+            kind.to_owned(),
             "/srv".to_owned(),
             "Build Box".to_owned(),
             ComputerSharing::Shared,
             false,
-            Some(SshComputerConfig {
-                host: "build.example.com".to_owned(),
-                port: 22,
-                username: "ada".to_owned(),
-                host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-                    .to_owned(),
-                auth_kind: SshAuthKind::PrivateKey,
-                read_only,
-            }),
+            ssh,
         )
         .expect("an SSH Computer view");
         {
@@ -723,6 +768,7 @@ mod tests {
             bot,
             run,
             computer,
+            cwd: cwd.map(ToOwned::to_owned),
         }
     }
 
@@ -735,7 +781,7 @@ mod tests {
                 acting: self.bot.owner,
                 run: self.run.id,
                 chat: self.bot.chat,
-                cwd: None,
+                cwd: self.cwd.clone(),
                 access: AccessView::default(),
                 cards: Arc::new(Mutex::new(HashMap::new())),
                 attempted: Arc::new(AtomicBool::new(false)),
@@ -755,6 +801,43 @@ mod tests {
             let state = self.space.state.read().expect("the Space state");
             plan_approval(&state, &log, &call(tool, arguments)).expect("the plan resolves")
         }
+
+        /// Adds one granted SSH Computer with the given Workspace and name.
+        fn grant_ssh(&self, name: &str, workspace: &str) -> Id {
+            let id = Id::new();
+            let view = crate::entities::recorded_computer(
+                id,
+                self.bot.owner,
+                "ssh".to_owned(),
+                workspace.to_owned(),
+                name.to_owned(),
+                ComputerSharing::Shared,
+                false,
+                Some(SshComputerConfig {
+                    host: "srv.example.com".to_owned(),
+                    port: 22,
+                    username: "ada".to_owned(),
+                    host_key_fingerprint: "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                        .to_owned(),
+                    auth_kind: SshAuthKind::PrivateKey,
+                    read_only: false,
+                }),
+            )
+            .expect("a granted SSH Computer view");
+            {
+                let mut state = self.space.state.write().expect("the Space state");
+                state.computers.insert(id, view);
+                state.computer_order.push(id);
+                state.insert_computer_grant((id, self.bot.id));
+            }
+            id
+        }
+
+        /// Records a lasting first-use answer on the Home Computer.
+        fn allow_first_use(&self) {
+            let mut state = self.space.state.write().expect("the Space state");
+            state.insert_first_use_allowed((self.bot.id, self.bot.owner, self.computer));
+        }
     }
 
     /// Writes one rule about this panel's Bot, acting User, and Computer.
@@ -764,6 +847,54 @@ mod tests {
         rule.bot = panel.bot.id;
         rule.user = panel.bot.owner;
         rule.computer = Some(panel.computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+    }
+
+    /// Writes one rule a record wrote before Computers were named.
+    fn write_unbound_rule(panel: &Panel, effect: RuleEffect, prefix: &str) {
+        let mut rule = ask("shell", Some(prefix), None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        assert_eq!(rule.computer, None);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+    }
+
+    /// Writes one lasting path rule bound to `computer`.
+    fn write_path_rule(panel: &Panel, computer: Id, effect: RuleEffect, prefix: &str) {
+        let mut rule = ask("write_file", None, Some(prefix));
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+    }
+
+    /// Writes one lasting whole-tool rule bound to `computer`.
+    fn write_tool_rule(panel: &Panel, computer: Id, effect: RuleEffect) {
+        let mut rule = ask("write_file", None, None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(computer);
         panel
             .space
             .state
@@ -865,5 +996,177 @@ mod tests {
             }
             _ => panic!("an explicit Ask rule keeps its ordinary card"),
         }
+    }
+
+    #[tokio::test]
+    async fn an_unbound_allow_rule_never_covers_an_ssh_home() {
+        let panel = panel(false).await;
+        write_unbound_rule(&panel, RuleEffect::Allow, "make");
+
+        // A rule written before Computers were named covers a Local Home only.
+        // SSH has no fence such a rule could consent to, so the command still
+        // asks its own card.
+        match panel.plan("shell", json!({"command": "make all"})) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("an unbound Allow rule must not cover an SSH action"),
+        }
+
+        // The same rule on a Local Home keeps its ordinary meaning.
+        let local = panel_with("local", false, None).await;
+        write_unbound_rule(&local, RuleEffect::Allow, "make");
+        local.allow_first_use();
+        assert!(
+            matches!(
+                local.plan("shell", json!({"command": "make all"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "an unbound rule still covers a Local Home"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_granted_ssh_card_and_its_scope_use_the_targets_workspace() {
+        let panel = panel_with("ssh", false, Some("/work")).await;
+        let granted = panel.grant_ssh("Web Box", "/srv");
+
+        match panel.plan(
+            "write_file",
+            json!({"path": "report.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, granted);
+                assert_eq!(card.reason, ApprovalReason::SshAction);
+                assert_eq!(
+                    card.cwd.as_deref(),
+                    Some("/srv"),
+                    "the card names the target's directory, not the Run's"
+                );
+                assert_eq!(
+                    card.lasting_scope,
+                    Some(ApprovalScope::Files {
+                        path: "/srv".to_owned()
+                    }),
+                    "the lasting scope is the target's own directory"
+                );
+            }
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ssh_allow_rule_cannot_be_escaped_with_a_parent_directory() {
+        let panel = panel_with("ssh", false, Some("/work")).await;
+        let granted = panel.grant_ssh("Web Box", "/srv/app");
+
+        // The card and the lasting scope name the absolute directory the host
+        // reaches, never the relative root `.`.
+        match panel.plan(
+            "write_file",
+            json!({"path": "config.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.cwd.as_deref(), Some("/srv/app"));
+                assert_eq!(
+                    card.lasting_scope,
+                    Some(ApprovalScope::Files {
+                        path: "/srv/app".to_owned()
+                    })
+                );
+            }
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+
+        write_path_rule(&panel, granted, RuleEffect::Allow, "/srv/app");
+
+        assert!(
+            matches!(
+                panel.plan(
+                    "write_file",
+                    json!({"path": "config.txt", "computer": "Web Box"}),
+                ),
+                ApprovalPlan::Allow(_)
+            ),
+            "the lasting rule covers a file inside the target's Workspace"
+        );
+
+        match panel.plan(
+            "write_file",
+            json!({"path": "../secrets.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(
+                    card.reason,
+                    ApprovalReason::SshAction,
+                    "a parent directory that leaves the rule's folder asks again"
+                );
+            }
+            _ => panic!("a `..` escape must not run under the rule"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_home_keeps_its_own_reading_of_a_parent_path() {
+        let local = panel_with("local", false, None).await;
+        local.allow_first_use();
+        write_path_rule(&local, local.computer, RuleEffect::Allow, ".");
+
+        // Every other Computer keeps the baseline reading of a path: the
+        // machine's own fence, not the Approval card, judges a write that
+        // climbs out of the Workspace.
+        assert!(
+            matches!(
+                local.plan("write_file", json!({"path": "../secrets.txt"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a Local Home is unchanged by the SSH path folding"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ssh_target_without_a_base_directory_offers_no_lasting_scope() {
+        let panel = panel(false).await;
+        let granted = panel.grant_ssh("Web Box", "");
+
+        match panel.plan(
+            "write_file",
+            json!({"path": "report.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, granted);
+                assert_eq!(card.cwd, None);
+                assert_eq!(
+                    card.lasting_scope, None,
+                    "no base directory means no lasting scope, only Allow once"
+                );
+            }
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+
+        // A path rule, even the relative root `.`, cannot judge a path the
+        // Space cannot name, so it never covers a `..` escape.
+        write_path_rule(&panel, granted, RuleEffect::Allow, ".");
+        match panel.plan(
+            "write_file",
+            json!({"path": "../secrets.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("a relative rule must not cover a path with no base directory"),
+        }
+
+        // A whole-tool rule names no prefix, so it still matches the tool as
+        // the User wrote it.
+        let tool_panel = panel_with("ssh", false, None).await;
+        let granted = tool_panel.grant_ssh("Web Box", "");
+        write_tool_rule(&tool_panel, granted, RuleEffect::Allow);
+        assert!(
+            matches!(
+                tool_panel.plan(
+                    "write_file",
+                    json!({"path": "report.txt", "computer": "Web Box"}),
+                ),
+                ApprovalPlan::Allow(_)
+            ),
+            "a whole-tool rule still matches"
+        );
     }
 }

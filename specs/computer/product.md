@@ -135,6 +135,10 @@ Where the Deployment refuses private endpoints, an SSH Computer MUST name a publ
 
 Editing an SSH Computer keeps the stored credential when the new credential is blank. A change of host or port MUST confirm the new host key fingerprint. Deleting the Computer removes its credential.
 
+Saving a new SSH Computer, or moving one to another host, checks the host key before anything is recorded. A host that presents another key is refused, and no credential is sent to it.
+
+A Run that already started stops using the Computer after its owner changes its settings or credential. The Bot says so. A new Message starts again with the new settings.
+
 A User owns at most 20 SSH Computers. A create past that limit changes nothing.
 
 An SSH Computer shows Ready before its first connection and after an idle connection closes, Connected while a connection is open, and Unreachable after an attempt fails. An action on an Unreachable SSH Computer fails and names the reason.

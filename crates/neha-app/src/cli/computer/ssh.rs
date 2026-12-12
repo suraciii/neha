@@ -132,7 +132,7 @@ pub(in crate::cli) struct UpdateArgs {
     #[arg(long)]
     password: bool,
     /// Read the new password from this file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", conflicts_with = "password")]
     password_file: Option<PathBuf>,
     /// The default remote directory; an empty value clears it.
     #[arg(long, value_name = "PATH")]
@@ -490,6 +490,19 @@ fn parse_port(text: &str) -> Result<u16> {
     Ok(port)
 }
 
+/// Where one command's SSH credential comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CredentialSource {
+    /// The `--key-file` argument.
+    KeyFile(PathBuf),
+    /// The `--password-file` argument.
+    PasswordFile(PathBuf),
+    /// `NEHA_SSH_KEY_FILE`, used only when no argument names a credential.
+    EnvironmentKeyFile(PathBuf),
+    /// `NEHA_SSH_PASSWORD`, a pipe, or a hidden prompt.
+    Password,
+}
+
 impl CredentialArgs {
     /// Returns whether the caller named a credential to test.
     fn names_credential(&self) -> bool {
@@ -499,16 +512,32 @@ impl CredentialArgs {
             || env_value("NEHA_SSH_PASSWORD").is_some()
     }
 
+    /// Returns where the credential comes from.
+    ///
+    /// An explicit argument wins over `NEHA_SSH_KEY_FILE`: a password file the
+    /// caller named must not silently become the key in their environment.
+    fn source(&self, environment_key_file: Option<PathBuf>) -> CredentialSource {
+        if let Some(path) = &self.key_file {
+            return CredentialSource::KeyFile(path.clone());
+        }
+        if let Some(path) = &self.password_file {
+            return CredentialSource::PasswordFile(path.clone());
+        }
+        match environment_key_file {
+            Some(path) => CredentialSource::EnvironmentKeyFile(path),
+            None => CredentialSource::Password,
+        }
+    }
+
     /// Reads the credential the command names.
     fn build(&self) -> Result<SshAuthInput> {
-        if let Some(path) = self
-            .key_file
-            .clone()
-            .or_else(|| env_path("NEHA_SSH_KEY_FILE"))
-        {
-            return private_key_auth(&path);
+        match self.source(env_path("NEHA_SSH_KEY_FILE")) {
+            CredentialSource::KeyFile(path) | CredentialSource::EnvironmentKeyFile(path) => {
+                private_key_auth(&path)
+            }
+            CredentialSource::PasswordFile(path) => password_auth(Some(&path)),
+            CredentialSource::Password => password_auth(None),
         }
-        password_auth(self.password_file.as_deref())
     }
 }
 
@@ -927,6 +956,95 @@ mod tests {
         assert!(matches!(args.read_only, Some(ReadOnly::Off)));
         assert_eq!(args.host.as_deref(), Some("new.example.com"));
         assert!(args.password);
+
+        // An add names one credential source.
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "computer",
+                "ssh",
+                "add",
+                "ada@example.com",
+                "--name",
+                "Build Box",
+                "--key-file",
+                "/home/ada/key",
+                "--password-file",
+                "/home/ada/password",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_explicit_credential_argument_wins_over_the_environment_key_file() {
+        use std::path::PathBuf;
+
+        use super::{CredentialArgs, CredentialSource};
+
+        let source = |key_file: Option<&str>,
+                      password_file: Option<&str>,
+                      environment_key_file: Option<&str>| {
+            CredentialArgs {
+                key_file: key_file.map(PathBuf::from),
+                password_file: password_file.map(PathBuf::from),
+            }
+            .source(environment_key_file.map(PathBuf::from))
+        };
+        let environment_key = "/home/ada/.ssh/id_ed25519";
+
+        // A named password file must not silently become the environment key.
+        assert_eq!(
+            source(None, Some("/home/ada/password"), Some(environment_key)),
+            CredentialSource::PasswordFile(PathBuf::from("/home/ada/password"))
+        );
+        assert_eq!(
+            source(Some("/home/ada/key"), None, Some(environment_key)),
+            CredentialSource::KeyFile(PathBuf::from("/home/ada/key"))
+        );
+        assert_eq!(
+            source(None, None, Some(environment_key)),
+            CredentialSource::EnvironmentKeyFile(PathBuf::from(environment_key))
+        );
+        assert_eq!(source(None, None, None), CredentialSource::Password);
+    }
+
+    #[test]
+    fn an_update_takes_one_credential_source() {
+        let computer = Id::new().to_string();
+        let update = |extra: &[&str]| {
+            let mut arguments = vec!["neha", "computer", "ssh", "update", computer.as_str()];
+            arguments.extend_from_slice(extra);
+            Cli::try_parse_from(arguments)
+        };
+
+        assert!(update(&["--password"]).is_ok());
+        assert!(update(&["--password-file", "/home/ada/password"]).is_ok());
+        assert!(update(&["--key-file", "/home/ada/key"]).is_ok());
+        for (what, extra) in [
+            (
+                "a password and a password file",
+                &["--password", "--password-file", "/home/ada/password"][..],
+            ),
+            (
+                "a key and a password",
+                &["--key-file", "/home/ada/key", "--password"][..],
+            ),
+            (
+                "a key and a password file",
+                &[
+                    "--key-file",
+                    "/home/ada/key",
+                    "--password-file",
+                    "/home/ada/password",
+                ][..],
+            ),
+        ] {
+            let error = update(extra)
+                .err()
+                .unwrap_or_else(|| panic!("{what} must not parse"));
+            assert!(error.to_string().contains("cannot be used with"), "{error}");
+        }
     }
 
     #[test]

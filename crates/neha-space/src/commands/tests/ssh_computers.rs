@@ -79,17 +79,33 @@ impl Fixture {
     }
 
     fn create_call(&self, name: &str) -> CommandCall {
-        CommandCall::ComputerSshCreate(ComputerSshCreate {
+        CommandCall::ComputerSshCreate(self.create_arguments(
+            name,
+            "127.0.0.1",
+            self.server.port(),
+            self.server.fingerprint(),
+        ))
+    }
+
+    /// One create request for an explicit endpoint and confirmed host key.
+    fn create_arguments(
+        &self,
+        name: &str,
+        host: &str,
+        port: u16,
+        host_key_fingerprint: &str,
+    ) -> ComputerSshCreate {
+        ComputerSshCreate {
             name: name.to_owned(),
-            host: "127.0.0.1".to_owned(),
-            port: self.server.port(),
+            host: host.to_owned(),
+            port,
             username: "tester".to_owned(),
             auth: self.password(),
-            host_key_fingerprint: self.server.fingerprint().to_owned(),
+            host_key_fingerprint: host_key_fingerprint.to_owned(),
             workspace: Some("/srv".to_owned()),
             sharing: ComputerSharing::Shared,
             read_only: false,
-        })
+        }
     }
 
     async fn command(&self, call: CommandCall) -> Result<Outcome, ApiError> {
@@ -264,6 +280,75 @@ async fn creating_an_ssh_computer_obeys_the_outbound_address_policy() {
 }
 
 #[tokio::test]
+async fn creating_an_ssh_computer_checks_the_host_key_before_it_records_anything() {
+    let fixture = Fixture::open().await;
+    let authentications = fixture.server.authentications();
+
+    // The mock presents its own key, not the one the caller confirmed.
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerSshCreate(fixture.create_arguments(
+                "Build Box",
+                "127.0.0.1",
+                fixture.server.port(),
+                WRONG_FINGERPRINT,
+            )))
+            .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains(WRONG_FINGERPRINT),
+        "{}",
+        error.message()
+    );
+    assert!(
+        error.message().contains(fixture.server.fingerprint()),
+        "the refusal names the key the host presented: {}",
+        error.message()
+    );
+    assert_eq!(
+        fixture.server.authentications(),
+        authentications,
+        "the host key check sends no credential"
+    );
+    assert!(
+        fixture.list().await.is_empty(),
+        "a refused host key records no Computer"
+    );
+}
+
+#[tokio::test]
+async fn creating_an_ssh_computer_refuses_a_host_that_does_not_answer() {
+    let fixture = Fixture::open().await;
+    // Binding and closing a loopback port leaves an address that refuses the
+    // connection, so this reaches the transport failure without a wait.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerSshCreate(fixture.create_arguments(
+                "Build Box",
+                "127.0.0.1",
+                port,
+                fixture.server.fingerprint(),
+            )))
+            .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("127.0.0.1"),
+        "the refusal names the host: {}",
+        error.message()
+    );
+    assert!(
+        fixture.list().await.is_empty(),
+        "an unreachable host records no Computer"
+    );
+}
+
+#[tokio::test]
 async fn creating_an_ssh_computer_records_its_settings_and_seals_its_credential() {
     let fixture = Fixture::open().await;
     let command = Id::new();
@@ -420,6 +505,95 @@ async fn only_its_owner_can_probe_or_change_an_ssh_computer() {
             .await,
     );
     assert_eq!(error.code(), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn a_saved_computer_re_tests_only_against_its_saved_host_key() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let connections = fixture.server.connections();
+    let authentications = fixture.server.authentications();
+
+    // Without a credential of its own, the call would reuse the saved
+    // password; the saved pin must then still decide which host may see it.
+    let error = refused(
+        fixture
+            .command(fixture.probe_call(Some(view.id), None, Some(WRONG_FINGERPRINT.to_owned())))
+            .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        error.message(),
+        "re-testing a saved SSH Computer uses its saved host key fingerprint"
+    );
+    assert_eq!(
+        fixture.server.connections(),
+        connections,
+        "a different pin is refused before any dial"
+    );
+    assert_eq!(
+        fixture.server.authentications(),
+        authentications,
+        "a different pin never receives the saved credential"
+    );
+}
+
+#[tokio::test]
+async fn an_update_checks_a_new_host_key_before_it_records_the_change() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let other = MockSshServer::start().await;
+
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+                port: Some(other.port()),
+                host_key_fingerprint: Some(WRONG_FINGERPRINT.to_owned()),
+                ..Fixture::update(view.id)
+            }))
+            .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains(WRONG_FINGERPRINT),
+        "{}",
+        error.message()
+    );
+    assert!(
+        error.message().contains(other.fingerprint()),
+        "the refusal names the key the new host presented: {}",
+        error.message()
+    );
+    assert_eq!(
+        other.authentications(),
+        0,
+        "the host key check sends no credential"
+    );
+    let listed = fixture.list().await;
+    let recorded = listed[0]
+        .ssh
+        .as_ref()
+        .expect("the view carries its settings");
+    assert_eq!(
+        recorded.port,
+        fixture.server.port(),
+        "a refused change is not recorded"
+    );
+    assert_eq!(recorded.host_key_fingerprint, fixture.server.fingerprint());
+
+    // The same move is recorded once the key the host presents is confirmed.
+    let outcome = fixture
+        .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            port: Some(other.port()),
+            host_key_fingerprint: Some(other.fingerprint().to_owned()),
+            ..Fixture::update(view.id)
+        }))
+        .await
+        .unwrap();
+    let updated: ComputerView = serde_json::from_value(outcome.result).unwrap();
+    let recorded = updated.ssh.expect("the updated view carries its settings");
+    assert_eq!(recorded.port, other.port());
+    assert_eq!(recorded.host_key_fingerprint, other.fingerprint());
 }
 
 #[tokio::test]
@@ -802,5 +976,87 @@ async fn a_departing_members_ssh_computer_and_credential_are_removed() {
             .unwrap()
             .computers
             .contains_key(&view.id)
+    );
+}
+
+#[tokio::test]
+async fn a_member_reading_a_shared_bot_learns_nothing_about_the_ssh_endpoint() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let member = account(false);
+    let bot = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "ssh-shared-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member.id),
+                    json!({"display_name": "Eve", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": fixture.owner.id,
+                        "name": "Scout",
+                        "computer": view.id,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(fixture.owner.id),
+                    json!({"bot": bot, "access": {"kind": "everyone"}}),
+                ),
+            ],
+            json!({"owner": fixture.owner.id}),
+        )
+        .await;
+
+    let shown = fixture
+        .command_as(&member, CommandCall::BotShow { bot })
+        .await
+        .unwrap();
+    let computer = &shown.result["computer"];
+    assert!(computer.get("ssh").is_none(), "{computer}");
+    assert_eq!(computer["ssh_status"], "ready");
+    assert_eq!(computer["workspace"], "");
+    let text = computer.to_string();
+    assert!(!text.contains("127.0.0.1"), "{text}");
+    assert!(!text.contains("tester"), "{text}");
+    assert!(!text.contains(fixture.server.fingerprint()), "{text}");
+
+    // A failed attempt reaches the member as a coarse state; the owner still
+    // reads why it failed.
+    let failed = probe_result(
+        fixture
+            .command(fixture.probe_call(
+                Some(view.id),
+                Some(SshAuthInput::Password {
+                    password: "wrong-password".to_owned(),
+                }),
+                None,
+            ))
+            .await
+            .unwrap(),
+    );
+    assert!(!failed.auth_ok);
+    let shown = fixture
+        .command_as(&member, CommandCall::BotShow { bot })
+        .await
+        .unwrap();
+    assert_eq!(
+        shown.result["computer"]["ssh_status"],
+        json!({"unreachable": "the host could not be reached"})
+    );
+    let shown = fixture.command(CommandCall::BotShow { bot }).await.unwrap();
+    assert_eq!(shown.result["computer"]["ssh"]["host"], "127.0.0.1");
+    assert_eq!(
+        shown.result["computer"]["ssh_status"],
+        json!({"unreachable": "authentication failed for user tester"})
     );
 }

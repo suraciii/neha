@@ -87,7 +87,11 @@ pub(crate) struct RedactingRuntime<'a> {
     ///
     /// A slot is created only when an action names its Computer, so a Run
     /// that never leaves its Home Computer pays nothing and wakes no Worker.
-    pub(crate) granted: Mutex<HashMap<Id, Arc<RunRuntime>>>,
+    /// Each slot carries the SSH settings generation it was built from: a
+    /// granted SSH Computer's settings or credential may change while this Run
+    /// works, and an action after that change runs under the new settings
+    /// instead of the snapshot the Run began with.
+    pub(crate) granted: Mutex<HashMap<Id, (u64, Arc<RunRuntime>)>>,
     /// The Computer the last action ran on, so its picture is taken from the
     /// runtime that made it.
     pub(crate) last: Mutex<Option<Id>>,
@@ -976,6 +980,14 @@ impl RedactingRuntime<'_> {
             Ok(runtime) => runtime,
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
+        // The Home runtime keeps the SSH snapshot the Run began with. An owner
+        // who changed that Computer's settings or credential while the Run
+        // works must not see the action reach the host under the old snapshot;
+        // the granted runtimes are rebuilt above, so only this one can be
+        // stale here.
+        if let Some(reason) = runtime.stale_reason() {
+            return neha_computer::ActionResult::failed(reason);
+        }
         if let Err(error) = self.deliver_vault(&runtime, &selection, target).await {
             return neha_computer::ActionResult::failed(error);
         }
@@ -1041,17 +1053,33 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = self.grant_denial(computer) {
             return Err(reason);
         }
-        if let Ok(granted) = self.granted.lock()
-            && let Some(runtime) = granted.get(&computer)
-        {
-            return Ok(Arc::clone(runtime));
-        }
         let plane = self
             .plane
             .as_ref()
             .map(Arc::clone)
             .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
             .ok_or_else(|| "the Space has no command plane".to_owned())?;
+        // A cached runtime is reused only while its Computer still has the
+        // settings generation it was built from. A granted SSH Computer whose
+        // owner changed its settings or credential while this Run held the old
+        // snapshot is rebuilt from the state as it is now: the next action
+        // runs under the new settings instead of the snapshot the Run began
+        // with. The Home runtime is never replaced; `RunRuntime::stale_reason`
+        // refuses its actions instead.
+        if let Ok(mut granted) = self.granted.lock() {
+            let cached = granted
+                .get(&computer)
+                .map(|(generation, runtime)| (*generation, Arc::clone(runtime)));
+            match cached {
+                Some((generation, runtime)) if plane.ssh.generation(computer) == generation => {
+                    return Ok(runtime);
+                }
+                Some(_) => {
+                    granted.remove(&computer);
+                }
+                None => {}
+            }
+        }
         let (kind, owner, view) = {
             let state = self
                 .state
@@ -1087,7 +1115,10 @@ impl RedactingRuntime<'_> {
                 timeout,
             )?);
             if let Ok(mut granted) = self.granted.lock() {
-                granted.insert(computer, Arc::clone(&runtime));
+                granted.insert(
+                    computer,
+                    (plane.ssh.generation(computer), Arc::clone(&runtime)),
+                );
             }
             return Ok(runtime);
         }
@@ -1118,7 +1149,10 @@ impl RedactingRuntime<'_> {
             .with_env(self.system_env.clone());
             let runtime = Arc::new(RunRuntime::Managed(runtime));
             if let Ok(mut granted) = self.granted.lock() {
-                granted.insert(computer, Arc::clone(&runtime));
+                granted.insert(
+                    computer,
+                    (plane.ssh.generation(computer), Arc::clone(&runtime)),
+                );
             }
             return Ok(runtime);
         }
@@ -1145,7 +1179,10 @@ impl RedactingRuntime<'_> {
                 .with_env(self.system_env.clone()),
         ));
         if let Ok(mut granted) = self.granted.lock() {
-            granted.insert(computer, Arc::clone(&runtime));
+            granted.insert(
+                computer,
+                (plane.ssh.generation(computer), Arc::clone(&runtime)),
+            );
         }
         Ok(runtime)
     }
@@ -1341,11 +1378,15 @@ impl RedactingRuntime<'_> {
 
     /// Serves one cross-Computer file copy.
     ///
-    /// Both ends are resolved and re-checked here, after the approval, so a
-    /// revoked grant cannot let a copy run. The bytes never reach the Model:
-    /// only the sizes and paths it asked about are answered.
+    /// The destination is the Computer the answer selected and the source is
+    /// the one the card recorded. Only an action no card recorded falls back to
+    /// the names the call carries. Both ends are re-checked here, after the
+    /// approval, so a revoked grant cannot let a copy run. The bytes never
+    /// reach the Model: only the sizes and paths it asked about are answered.
     async fn transfer_file(
         &self,
+        destination: Option<Id>,
+        action: Id,
         call: &TransferFileCall,
     ) -> Result<neha_computer::ActionResult, LoopError> {
         let (home, from, to, to_view) = {
@@ -1362,15 +1403,29 @@ impl RedactingRuntime<'_> {
                 .get(&run.bot)
                 .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
             let home = crate::bot::computer_access::home_computer(run, bot);
-            let resolve = |named: &Option<String>| {
-                let arguments = match named {
-                    Some(named) => json!({ "computer": named }),
-                    None => json!({}),
-                };
-                crate::bot::computer_access::resolve_tool_target(&state, run, bot, &arguments)
+            // The answer named the Computer that receives the bytes. The
+            // dispatch takes the target it selected, not the name the call
+            // carried: a Computer renamed while the card waited cannot move
+            // the copy to another host.
+            let to = destination.unwrap_or(home);
+            // The source is the Computer the card resolved. Only an action no
+            // approval recorded — one a lasting rule allowed — reads the name
+            // the call carries now.
+            let recorded = state
+                .approvals
+                .iter()
+                .find(|approval| approval.run == self.run && approval.action == action)
+                .and_then(|approval| approval.transfer_from);
+            let from = match recorded {
+                Some(from) => from,
+                None => crate::bot::computer_access::resolve_named_computer(
+                    &state,
+                    run,
+                    bot,
+                    call.from_computer.as_deref(),
+                )
+                .map_err(LoopError::Record)?,
             };
-            let from = resolve(&call.from_computer).map_err(LoopError::Record)?;
-            let to = resolve(&call.to_computer).map_err(LoopError::Record)?;
             for target in [from, to] {
                 crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target)
                     .map_err(|error| LoopError::Record(error.message().to_owned()))?;
@@ -1548,7 +1603,11 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
                 .granted
                 .lock()
                 .ok()
-                .and_then(|granted| granted.get(&computer).map(Arc::clone))
+                .and_then(|granted| {
+                    granted
+                        .get(&computer)
+                        .map(|(_, runtime)| Arc::clone(runtime))
+                })
                 .and_then(|runtime| runtime.take_picture()),
             _ => self.inner.take_picture(),
         }
@@ -1607,7 +1666,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
             let target = computer.unwrap_or(self.computer);
             match call {
                 SpaceCall::ListComputers => Ok(self.list_computers()),
-                SpaceCall::TransferFile(call) => self.transfer_file(&call).await,
+                SpaceCall::TransferFile(call) => self.transfer_file(computer, action, &call).await,
                 SpaceCall::Skill { name, reference } => {
                     Ok(match self.skill_text(&name, reference.as_deref()).await {
                         Ok(body) => ActionResult::succeeded(ToolOutput::full(body)),
@@ -1820,6 +1879,12 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(runtime) => runtime,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
+                    // A script reaches the host as one delivered action, so a
+                    // stale SSH snapshot must stop it here, before anything is
+                    // sent.
+                    if let Some(reason) = runtime.stale_reason() {
+                        return Ok(ActionResult::failed(reason));
+                    }
                     if let Err(error) = self.deliver_vault(&runtime, &selection, target).await {
                         return Ok(ActionResult::failed(error));
                     }

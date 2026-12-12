@@ -1758,6 +1758,36 @@ impl Recorder for RunRecorder<'_> {
                             Some(script.sha256.clone()),
                         )
                     });
+                // A card that approves a copy records both ends now. The
+                // dispatch copies from the source this card resolved, so a
+                // Computer renamed while the card waits cannot move the bytes
+                // to another host.
+                let transfer_from = if call.tool == neha_loop::tools::TRANSFER_FILE {
+                    let state =
+                        self.log.state().read().map_err(|_| {
+                            LoopError::Record("the Space state is locked".to_owned())
+                        })?;
+                    let run = state
+                        .runs
+                        .get(&self.log.run)
+                        .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+                    let bot = state
+                        .bots
+                        .get(&run.bot)
+                        .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+                    let named = call
+                        .arguments
+                        .get("from_computer")
+                        .and_then(|value| value.as_str());
+                    match crate::bot::computer_access::resolve_named_computer(
+                        &state, run, bot, named,
+                    ) {
+                        Ok(source) => Some(source),
+                        Err(reason) => return Ok(neha_loop::Authorization::Refuse(reason)),
+                    }
+                } else {
+                    None
+                };
                 let mut data = json!({
                     "approval": approval,
                     "run": self.log.run,
@@ -1771,7 +1801,7 @@ impl Recorder for RunRecorder<'_> {
                     "call": call.call,
                     "tool": call.tool,
                     "arguments": call.arguments,
-                    "summary": approval_summary(call, self.log.cwd.as_deref(), card.path_style),
+                    "summary": approval_summary(call, card.cwd.as_deref(), card.path_style),
                     "reason": card.reason,
                     "ambiguous": card.ambiguous,
                     "skill": skill_id,
@@ -1782,12 +1812,15 @@ impl Recorder for RunRecorder<'_> {
                     "lasting_scope_display": card.lasting_scope_display,
                     "grant_folder": card.grant_folder,
                     "read_grant_folder": card.read_grant_folder,
-                    "cwd": self.log.cwd.clone(),
+                    "cwd": card.cwd,
                     "path_style": card.path_style,
                     "cautions": cautions(&call.tool),
                     "decision": self.log.decision(),
                     "expires_at": self.log.expires_at()?,
                 });
+                if let Some(source) = transfer_from {
+                    data["transfer_from"] = json!(source);
+                }
                 add_approval_skips(&mut data, skipped, handoff);
                 let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
                 self.log.append(drafts).await?;

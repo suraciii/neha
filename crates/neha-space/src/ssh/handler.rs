@@ -38,7 +38,9 @@ impl From<russh::Error> for ConnectError {
 impl fmt::Display for ConnectError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Transport(error) => write!(formatter, "{error}"),
+            // A transport error can name algorithms the host chose, so this
+            // sentence is ours alone.
+            Self::Transport(_) => formatter.write_str("the SSH connection failed"),
             Self::HostKeyMismatch { expected, actual } => write!(
                 formatter,
                 "the host key does not match the pinned fingerprint: expected {expected}, got {actual}"

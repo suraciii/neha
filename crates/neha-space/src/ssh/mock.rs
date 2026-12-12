@@ -20,14 +20,91 @@ pub mod test_support {
     use russh::server::{
         self, Auth, ChannelOpenHandle, Msg, Server as _, Session, VerifiedPublicKey,
     };
-    use russh::{Channel, ChannelId, ChannelMsg, Disconnect, Sig};
+    use russh::{Channel, ChannelId, ChannelMsg, ChannelOpenFailure, Disconnect, Sig};
     use russh_sftp::protocol::{
         Attrs, Data, File as SftpFile, FileAttributes, FileMode, Handle, Name, OpenFlags, Packet,
         Status, StatusCode, Version,
     };
     use russh_sftp::server::Handler as SftpHandler;
+    use russh_sftp::server::StatusReply;
     use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::sync::Mutex;
+    use tokio::sync::{Mutex, Notify, watch};
+
+    /// A one-way gate that holds one server step until a test opens it.
+    ///
+    /// Waiting costs nothing and no timer is involved: a test learns that the
+    /// server reached the step through [`Self::wait_entered`], and lets every
+    /// later visit through with [`Self::release`].
+    pub struct StallGate {
+        entered: Notify,
+        open: watch::Sender<bool>,
+    }
+
+    impl StallGate {
+        /// A gate that is closed until released.
+        pub fn new() -> Arc<Self> {
+            let (open, _) = watch::channel(false);
+            Arc::new(Self {
+                entered: Notify::new(),
+                open,
+            })
+        }
+
+        /// Waits until a session actually reached the held step.
+        pub async fn wait_entered(&self) {
+            self.entered.notified().await;
+        }
+
+        /// Opens the gate for the held step and every later one.
+        pub fn release(&self) {
+            let _ = self.open.send_replace(true);
+        }
+
+        /// Holds the current step until the gate is released.
+        async fn hold(&self) {
+            self.entered.notify_one();
+            let mut open = self.open.subscribe();
+            if *open.borrow() {
+                return;
+            }
+            while open.changed().await.is_ok() {
+                if *open.borrow() {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Hooks that let a test steer what the mock server does.
+    #[derive(Clone, Default)]
+    pub struct MockHooks {
+        /// Holds password authentication until the gate is released.
+        pub auth_gate: Option<Arc<StallGate>>,
+        /// Holds the reply to a session channel open until the gate is released.
+        pub channel_open_gate: Option<Arc<StallGate>>,
+        /// Refuses every session channel open with this reason.
+        pub refuse_channel_open: Option<ChannelRefusal>,
+        /// The `error_message` every SFTP status error carries.
+        pub sftp_error_message: Option<String>,
+        /// Answers this many SFTP write requests normally, then reports the
+        /// connection lost on every later write.
+        pub sftp_write_loss_after: Option<usize>,
+        /// The size the SFTP `stat` request reports instead of the file's own,
+        /// so a test can pretend a host under-reported a growing file.
+        pub sftp_reported_size: Option<u64>,
+        /// Fails the SFTP `realpath` request a probe needs for its default
+        /// directory.
+        pub fail_sftp_realpath: bool,
+    }
+
+    /// One session channel open the mock server refuses.
+    #[derive(Clone)]
+    pub struct ChannelRefusal {
+        /// The numeric SSH failure code the client maps to a fixed sentence.
+        pub code: u32,
+        /// Text the server sends; the client must never repeat it.
+        pub reason: String,
+    }
 
     /// An SSH server that accepts one generated key and one password.
     pub struct MockSshServer {
@@ -45,6 +122,11 @@ pub mod test_support {
     impl MockSshServer {
         /// Starts a server on a loopback port.
         pub async fn start() -> Self {
+            Self::start_with(MockHooks::default()).await
+        }
+
+        /// Starts a server that follows the given test hooks.
+        pub async fn start_with(hooks: MockHooks) -> Self {
             let host_key =
                 PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("a host key");
             let fingerprint = host_key
@@ -85,6 +167,7 @@ pub mod test_support {
                     root: server_root,
                     connections: server_connections,
                     authentications: server_authentications,
+                    hooks,
                 };
                 let running = server.run_on_socket(Arc::new(config), &listener);
                 ready_tx.send(address).expect("a listening test");
@@ -159,6 +242,7 @@ pub mod test_support {
         root: PathBuf,
         connections: Arc<AtomicU64>,
         authentications: Arc<AtomicU64>,
+        hooks: MockHooks,
     }
 
     impl server::Server for MockServer {
@@ -172,6 +256,7 @@ pub mod test_support {
                 root: self.root.clone(),
                 channels: Arc::new(Mutex::new(HashMap::new())),
                 authentications: Arc::clone(&self.authentications),
+                hooks: self.hooks.clone(),
             }
         }
     }
@@ -182,6 +267,7 @@ pub mod test_support {
         root: PathBuf,
         channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
         authentications: Arc<AtomicU64>,
+        hooks: MockHooks,
     }
 
     impl server::Handler for MockSession {
@@ -197,6 +283,9 @@ pub mod test_support {
             password: &str,
         ) -> Result<Auth, Self::Error> {
             self.authentications.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = self.hooks.auth_gate.clone() {
+                gate.hold().await;
+            }
             Ok(if password == self.password {
                 Auth::Accept
             } else {
@@ -222,6 +311,18 @@ pub mod test_support {
             reply: ChannelOpenHandle,
             _session: &mut Session,
         ) -> Result<(), Self::Error> {
+            if let Some(gate) = self.hooks.channel_open_gate.clone() {
+                gate.hold().await;
+            }
+            if let Some(refusal) = &self.hooks.refuse_channel_open {
+                reply
+                    .reject(ChannelOpenFailure::Other {
+                        code: refusal.code,
+                        reason: refusal.reason.clone(),
+                    })
+                    .await;
+                return Ok(());
+            }
             self.channels.lock().await.insert(channel.id(), channel);
             reply.accept().await;
             Ok(())
@@ -268,12 +369,21 @@ pub mod test_support {
             };
             session.channel_success(channel_id)?;
             let root = self.root.clone();
+            let error_message = self.hooks.sftp_error_message.clone();
+            let fail_realpath = self.hooks.fail_sftp_realpath;
+            let write_loss_after = self.hooks.sftp_write_loss_after;
+            let reported_size = self.hooks.sftp_reported_size;
             tokio::spawn(async move {
                 russh_sftp::server::run(
                     channel.into_stream(),
                     MockSftp {
                         root,
                         directories: HashMap::new(),
+                        error_message,
+                        fail_realpath,
+                        write_loss_after,
+                        reported_size,
+                        writes: 0,
                     },
                 )
                 .await;
@@ -392,13 +502,25 @@ pub mod test_support {
     struct MockSftp {
         root: PathBuf,
         directories: HashMap<String, Vec<SftpFile>>,
+        /// Text every status error carries; tests prove the client never
+        /// repeats it.
+        error_message: Option<String>,
+        /// Refuses the `realpath` request a probe's default directory needs.
+        fail_realpath: bool,
+        /// How many write requests this session answers before it reports the
+        /// connection lost.
+        write_loss_after: Option<usize>,
+        /// The size `stat` reports instead of the file's own, when set.
+        reported_size: Option<u64>,
+        /// How many write requests this session has answered.
+        writes: usize,
     }
 
     impl SftpHandler for MockSftp {
-        type Error = StatusCode;
+        type Error = StatusReply;
 
         fn unimplemented(&self) -> Self::Error {
-            StatusCode::OpUnsupported
+            self.status(StatusCode::OpUnsupported)
         }
 
         async fn init(
@@ -419,7 +541,7 @@ pub mod test_support {
             let path = self.host_path(&filename)?;
             std::fs::OpenOptions::from(pflags)
                 .open(&path)
-                .map_err(|error| status_code(&error))?;
+                .map_err(|error| self.status(status_code(&error)))?;
             Ok(Handle {
                 id,
                 handle: filename.into(),
@@ -443,16 +565,17 @@ pub mod test_support {
             len: u32,
         ) -> Result<Data, Self::Error> {
             let path = self.host_path(&handle_string(&handle))?;
-            let mut file = std::fs::File::open(&path).map_err(|error| status_code(&error))?;
+            let mut file =
+                std::fs::File::open(&path).map_err(|error| self.status(status_code(&error)))?;
             let mut buffer = vec![0_u8; len as usize];
             use std::io::{Read as _, Seek as _};
             file.seek(SeekFrom::Start(offset))
-                .map_err(|error| status_code(&error))?;
+                .map_err(|error| self.status(status_code(&error)))?;
             let read = file
                 .read(&mut buffer)
-                .map_err(|error| status_code(&error))?;
+                .map_err(|error| self.status(status_code(&error)))?;
             if read == 0 {
-                return Err(StatusCode::Eof);
+                return Err(self.status(StatusCode::Eof));
             }
             buffer.truncate(read);
             Ok(Data { id, data: buffer })
@@ -465,21 +588,30 @@ pub mod test_support {
             offset: u64,
             data: Vec<u8>,
         ) -> Result<Status, Self::Error> {
+            self.writes += 1;
+            if self
+                .write_loss_after
+                .is_some_and(|limit| self.writes > limit)
+            {
+                return Err(self.status(StatusCode::ConnectionLost));
+            }
             let path = self.host_path(&handle_string(&handle))?;
             use std::io::{Seek as _, Write as _};
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&path)
-                .map_err(|error| status_code(&error))?;
+                .map_err(|error| self.status(status_code(&error)))?;
             file.seek(SeekFrom::Start(offset))
-                .map_err(|error| status_code(&error))?;
-            file.write_all(&data).map_err(|error| status_code(&error))?;
+                .map_err(|error| self.status(status_code(&error)))?;
+            file.write_all(&data)
+                .map_err(|error| self.status(status_code(&error)))?;
             Ok(ok(id))
         }
 
         async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
             let path = self.host_path(&path)?;
-            let metadata = std::fs::symlink_metadata(&path).map_err(|error| status_code(&error))?;
+            let metadata = std::fs::symlink_metadata(&path)
+                .map_err(|error| self.status(status_code(&error)))?;
             Ok(Attrs {
                 id,
                 attrs: file_attributes(&metadata),
@@ -492,7 +624,8 @@ pub mod test_support {
             handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<Attrs, Self::Error> {
             let path = self.host_path(&handle_string(&handle))?;
-            let metadata = std::fs::metadata(&path).map_err(|error| status_code(&error))?;
+            let metadata =
+                std::fs::metadata(&path).map_err(|error| self.status(status_code(&error)))?;
             Ok(Attrs {
                 id,
                 attrs: file_attributes(&metadata),
@@ -520,7 +653,9 @@ pub mod test_support {
         async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
             let host = self.host_path(&path)?;
             let mut files = Vec::new();
-            for entry in std::fs::read_dir(&host).map_err(|error| status_code(&error))? {
+            for entry in
+                std::fs::read_dir(&host).map_err(|error| self.status(status_code(&error)))?
+            {
                 let Ok(entry) = entry else { continue };
                 let Ok(metadata) = entry.metadata() else {
                     continue;
@@ -545,13 +680,13 @@ pub mod test_support {
             let path = handle_string(&handle);
             match self.directories.remove(&path) {
                 Some(files) if !files.is_empty() => Ok(Name { id, files }),
-                _ => Err(StatusCode::Eof),
+                _ => Err(self.status(StatusCode::Eof)),
             }
         }
 
         async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
             let path = self.host_path(&filename)?;
-            std::fs::remove_file(&path).map_err(|error| status_code(&error))?;
+            std::fs::remove_file(&path).map_err(|error| self.status(status_code(&error)))?;
             Ok(ok(id))
         }
 
@@ -562,19 +697,23 @@ pub mod test_support {
             _attrs: FileAttributes,
         ) -> Result<Status, Self::Error> {
             let path = self.host_path(&path)?;
-            std::fs::create_dir(&path).map_err(|error| status_code(&error))?;
+            std::fs::create_dir(&path).map_err(|error| self.status(status_code(&error)))?;
             Ok(ok(id))
         }
 
         async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
             let path = self.host_path(&path)?;
-            std::fs::remove_dir(&path).map_err(|error| status_code(&error))?;
+            std::fs::remove_dir(&path).map_err(|error| self.status(status_code(&error)))?;
             Ok(ok(id))
         }
 
         async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+            if self.fail_realpath {
+                return Err(self.status(StatusCode::PermissionDenied));
+            }
             let host = self.host_path(&path)?;
-            let canonical = std::fs::canonicalize(&host).map_err(|error| status_code(&error))?;
+            let canonical =
+                std::fs::canonicalize(&host).map_err(|error| self.status(status_code(&error)))?;
             Ok(Name {
                 id,
                 files: vec![SftpFile::dummy(canonical.to_string_lossy().into_owned())],
@@ -583,10 +722,15 @@ pub mod test_support {
 
         async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
             let path = self.host_path(&path)?;
-            let metadata = std::fs::metadata(&path).map_err(|error| status_code(&error))?;
+            let metadata =
+                std::fs::metadata(&path).map_err(|error| self.status(status_code(&error)))?;
+            let mut attributes = file_attributes(&metadata);
+            if let Some(size) = self.reported_size {
+                attributes.size = Some(size);
+            }
             Ok(Attrs {
                 id,
-                attrs: file_attributes(&metadata),
+                attrs: attributes,
             })
         }
 
@@ -598,12 +742,13 @@ pub mod test_support {
         ) -> Result<Status, Self::Error> {
             let oldpath = self.host_path(&oldpath)?;
             let newpath = self.host_path(&newpath)?;
-            std::fs::rename(&oldpath, &newpath).map_err(|error| status_code(&error))?;
+            std::fs::rename(&oldpath, &newpath)
+                .map_err(|error| self.status(status_code(&error)))?;
             Ok(ok(id))
         }
 
         async fn readlink(&mut self, _id: u32, _path: String) -> Result<Name, Self::Error> {
-            Err(StatusCode::OpUnsupported)
+            Err(self.status(StatusCode::OpUnsupported))
         }
 
         async fn symlink(
@@ -612,7 +757,7 @@ pub mod test_support {
             _linkpath: String,
             _targetpath: String,
         ) -> Result<Status, Self::Error> {
-            Err(StatusCode::OpUnsupported)
+            Err(self.status(StatusCode::OpUnsupported))
         }
 
         async fn extended(
@@ -621,19 +766,27 @@ pub mod test_support {
             _request: String,
             _data: Vec<u8>,
         ) -> Result<Packet, Self::Error> {
-            Err(StatusCode::OpUnsupported)
+            Err(self.status(StatusCode::OpUnsupported))
         }
     }
 
     impl MockSftp {
+        /// Builds the status error every failing request answers with.
+        fn status(&self, code: StatusCode) -> StatusReply {
+            match &self.error_message {
+                Some(message) => StatusReply::new(code).with_message(message.clone()),
+                None => StatusReply::new(code),
+            }
+        }
+
         /// Maps one client path into the mock root, refusing an escape.
-        fn host_path(&self, path: &str) -> Result<PathBuf, StatusCode> {
+        fn host_path(&self, path: &str) -> Result<PathBuf, StatusReply> {
             let relative = if path.is_empty() || path == "." {
                 PathBuf::new()
             } else if path.starts_with('/') {
                 match Path::new(path).strip_prefix(&self.root) {
                     Ok(relative) => relative.to_path_buf(),
-                    Err(_) => return Err(StatusCode::PermissionDenied),
+                    Err(_) => return Err(self.status(StatusCode::PermissionDenied)),
                 }
             } else {
                 PathBuf::from(path)
@@ -643,7 +796,7 @@ pub mod test_support {
                 match component {
                     Component::Normal(part) => resolved.push(part),
                     Component::CurDir => {}
-                    _ => return Err(StatusCode::PermissionDenied),
+                    _ => return Err(self.status(StatusCode::PermissionDenied)),
                 }
             }
 

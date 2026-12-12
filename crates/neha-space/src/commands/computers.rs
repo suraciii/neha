@@ -709,13 +709,24 @@ pub(crate) async fn computer_ssh_probe(
                 ApiError::internal("an SSH Computer records its connection settings")
             })?
         };
+        // A saved Computer is always tested against its recorded host key: a
+        // caller cannot point a stored credential at a host that presents
+        // another key.
+        if host_key_fingerprint
+            .as_deref()
+            .is_some_and(|requested| requested != recorded.host_key_fingerprint.as_str())
+        {
+            return Err(ApiError::invalid_argument(
+                "re-testing a saved SSH Computer uses its saved host key fingerprint",
+            ));
+        }
         // Re-testing a recorded Computer reads what the record holds: the
         // caller does not have to repeat the endpoint, the pin, or the
         // credential.
         host = recorded.host.clone();
         port = recorded.port;
         username = recorded.username.clone();
-        host_key_fingerprint.get_or_insert(recorded.host_key_fingerprint.clone());
+        host_key_fingerprint = Some(recorded.host_key_fingerprint.clone());
     }
     let secret = match auth {
         Some(auth) => {
@@ -776,6 +787,53 @@ fn ssh_auth_kind(secret: &SshSecret) -> SshAuthKind {
         SshSecret::PrivateKey { .. } => SshAuthKind::PrivateKey,
         SshSecret::Password { .. } => SshAuthKind::Password,
     }
+}
+
+/// Completes a handshake with a host and confirms it presents the pinned key.
+///
+/// A create and a changed endpoint pass this check before anything is
+/// recorded. It sends no credential, so a host that presents another key never
+/// sees one. An unreachable host and a different key are both refused.
+async fn confirm_host_key(
+    context: &CommandContext<'_>,
+    host: &str,
+    port: u16,
+    username: &str,
+    host_key_fingerprint: &str,
+) -> Result<(), ApiError> {
+    let result = context
+        .ssh
+        .probe(
+            None,
+            SshProbeInput {
+                host,
+                port,
+                username,
+                auth: None,
+                host_key_fingerprint: Some(host_key_fingerprint),
+            },
+        )
+        .await
+        .map_err(ApiError::invalid_argument)?;
+    if !result.reachable {
+        return Err(ApiError::invalid_argument(
+            result
+                .error
+                .unwrap_or_else(|| format!("cannot reach {host}")),
+        ));
+    }
+    if let Some(reason) = result.error {
+        return Err(ApiError::invalid_argument(
+            match result.host_key_fingerprint {
+                Some(actual) => {
+                    format!("the host presented {actual}, not the confirmed {host_key_fingerprint}")
+                }
+                None => reason,
+            },
+        ));
+    }
+
+    Ok(())
 }
 
 /// Creates an SSH Computer and seals its credential beside the Record.
@@ -849,6 +907,9 @@ pub(crate) async fn computer_ssh_create(
     )
     .await
     .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    // The record may only name a host that presents the confirmed key, so the
+    // handshake is checked before anything is written. It sends no credential.
+    confirm_host_key(context, &host, port, &username, &host_key_fingerprint).await?;
     let secret = crate::ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?;
     let config = SshComputerConfig {
         host,
@@ -1008,6 +1069,12 @@ pub(crate) async fn computer_ssh_update(
         .await
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
     }
+    // A new endpoint or a new pin is confirmed the same way a new Computer is:
+    // the handshake must present the confirmed key before the change is
+    // recorded, and this check sends no credential.
+    if host_changed || host_key_fingerprint != recorded.host_key_fingerprint {
+        confirm_host_key(context, &host, port, &username, &host_key_fingerprint).await?;
+    }
     let secret = arguments
         .auth
         .as_ref()
@@ -1072,9 +1139,10 @@ pub(crate) async fn computer_ssh_update(
             data,
         ));
     }
-    // Every change to the recorded settings makes the cached connection
-    // stale, so forget it before the recorded answer reports the state the
-    // next action will find.
+    // Forget the cached connection before the update is appended, so the pool
+    // never hands an action a connection made with the settings this command
+    // is about to replace; a failed append costs only a redial. The recorded
+    // answer then reports the state the next action will find.
     context.ssh.evict(current.id);
     let mut answered = current.clone();
     answered.name = name;
@@ -2349,6 +2417,12 @@ async fn computer_delete_with_space(
     } else {
         None
     };
+    // An SSH Computer's connection is forgotten before the deletion is
+    // appended, so no action keeps a connection whose credential this command
+    // is about to drop; a failed append costs only a redial.
+    if kind == "ssh" {
+        context.ssh.evict(computer);
+    }
     let draft = EventDraft::new(
         EventKind::ComputerDeleted,
         Author::User(account.id),
@@ -2378,9 +2452,8 @@ async fn computer_delete_with_space(
             let _ = remove_computer_workspace(&workspace);
         }
     } else {
-        // The credential is gone with the record; the next connection to that
-        // identifier must not reuse this one.
-        context.ssh.evict(computer);
+        // The credential is gone with the record; refresh the answer that
+        // names the Computer.
         context.links.notify_change(computer);
     }
 
@@ -2700,7 +2773,9 @@ fn clear_workspace(path: &std::path::Path) -> std::io::Result<()> {
 /// Returns a Computer as one User reads it through a Bot.
 ///
 /// The owner's Workspace is where their machine keeps the Bot's files; a User
-/// who does not own the Computer learns that it runs there, not the path.
+/// who does not own the Computer learns that it runs there, not the path. The
+/// same rule covers an SSH Computer: a reader who is not its owner learns
+/// whether it can be reached, not how to reach it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn viewed_computer_for(
     computer: &ComputerView,
@@ -2715,6 +2790,16 @@ pub(crate) fn viewed_computer_for(
     let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
     if viewer != owner {
         view.workspace = String::new();
+        // The host, the account, the pinned key, the sign-in method, and a
+        // failure detail are the owner's alone. A reader of a shared Bot sees
+        // only the coarse state a grant needs.
+        view.ssh = None;
+        view.ssh_status = view.ssh_status.map(|status| match status {
+            SshStatus::Unreachable(_) => {
+                SshStatus::Unreachable("the host could not be reached".to_owned())
+            }
+            status => status,
+        });
     }
 
     if viewer != computer.owner || viewer != owner {

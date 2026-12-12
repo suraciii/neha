@@ -248,6 +248,15 @@ bot: string,
  */
 computer: string, 
 /**
+ * The Computer a `transfer_file` action copies from, resolved when the
+ * card was written.
+ *
+ * The dispatch copies from this recorded end rather than from the name the
+ * call carried, so a Computer renamed while the card waited cannot move
+ * the bytes to another host.
+ */
+transfer_from?: string, 
+/**
  * The Chat.
  */
 chat: string, 
