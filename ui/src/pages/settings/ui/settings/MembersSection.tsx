@@ -31,6 +31,7 @@ export default function MembersSection(
     state: ReturnType<typeof createMembersSectionState>;
     account: Account;
     members: SpaceMember[];
+    isLocalDeployment?: boolean;
     status: SettingsReadStatus;
     canManage: boolean;
     busy: boolean;
@@ -202,7 +203,7 @@ export default function MembersSection(
                         member.role === "owner" || member.role === "admin" ? member.role : "member",
                       )}
                     </span>
-                    <Show when={member.is_operator}>
+                    <Show when={member.is_operator && !props.isLocalDeployment}>
                       <span class="chip chip--default">{t("settings.members.operator")}</span>
                     </Show>
                     <Show when={member.has_authenticator}>

@@ -5,6 +5,8 @@ import {
   api,
   type DeploymentConfig,
   type HostAccount,
+  isLocalDeployment,
+  isLocalLoopbackOnly,
   type Session,
   type User,
 } from "@/shared/api";
@@ -102,6 +104,9 @@ export default function AccountSection(props: {
   } = props.state;
   const manageInline = () =>
     props.surface === "host-root" || props.deployment?.address_mode === "single_origin";
+  const localLoopbackSpace = () =>
+    props.surface !== "host-root" && isLocalLoopbackOnly(props.deployment);
+  const showInlineCredentials = () => manageInline() && !localLoopbackSpace();
   const showSubdomainLinks = () =>
     props.surface !== "host-root" && props.deployment?.address_mode === "subdomain";
   const [desktopRoot, setDesktopRoot] = createSignal<string | null | undefined>(undefined);
@@ -134,7 +139,7 @@ export default function AccountSection(props: {
   const canChangeEmail = () =>
     manageInline() &&
     props.deployment?.require_email === true &&
-    props.deployment?.deployment_mode !== "local" &&
+    !isLocalDeployment(props.deployment) &&
     (hostIdentity()?.email ?? "") !== "";
   const emailRequestReady = () =>
     !emailBusy() &&
@@ -460,7 +465,7 @@ export default function AccountSection(props: {
         <p class="settings-section__meta">
           {props.account.display_name} · {props.identity || roleLabel(props.account.role)}
         </p>
-        <Show when={props.operator}>
+        <Show when={props.operator && !isLocalDeployment(props.deployment)}>
           <span class="chip chip--default">{t("settings.members.operator")}</span>
         </Show>
 
@@ -761,11 +766,11 @@ export default function AccountSection(props: {
           </form>
         </Show>
 
-        <Show when={manageInline()}>
+        <Show when={showInlineCredentials()}>
           <AccountPasskeys state={props.state} onSessionExpired={props.onSessionExpired} />
         </Show>
 
-        <Show when={manageInline()}>
+        <Show when={showInlineCredentials()}>
           <AccountAuthenticator
             userId={props.account.id}
             users={props.users}
@@ -863,8 +868,9 @@ export default function AccountSection(props: {
         </Show>
 
         {/* A Deployment that turned password sign-in off has no password to
-            change here; it admits people another way. */}
-        <Show when={manageInline() && props.deployment?.password_login !== false}>
+            change here; it admits people another way. A loopback-only Local
+            Space keeps public-auth controls hidden until Remote Access is on. */}
+        <Show when={showInlineCredentials() && props.deployment?.password_login !== false}>
           <form
             class="panel__form settings-account__block"
             onSubmit={(event) => {
@@ -945,7 +951,7 @@ export default function AccountSection(props: {
         {/* External sign-in is managed on the entry that owns this Account. A
             Deployment that stopped configuring providers still lists links
             that outlived them, so the User can clean them up. */}
-        <Show when={manageInline()}>
+        <Show when={showInlineCredentials()}>
           <ExternalIdentities
             providers={props.deployment?.external_providers ?? []}
             passwordLogin={props.deployment?.password_login !== false}

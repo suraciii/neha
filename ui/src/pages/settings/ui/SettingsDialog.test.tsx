@@ -1184,6 +1184,74 @@ describe("SettingsDialog section boundaries", () => {
     await waitFor(() => expect(modeButtons()[1]?.getAttribute("aria-pressed")).toBe("true"));
   });
 
+  it("hides registration mode, multi-member General rows, Members nav, and Operator badges in Local loopback mode", () => {
+    const read = vi.spyOn(api, "adminAdmission");
+    const soloUsers = [users[0] as User];
+    const soloMembers = [members[0] as SpaceMember];
+    const localLoopback: DeploymentConfig = {
+      ...deployment,
+      deployment_mode: "local",
+      connect_enabled: false,
+    };
+
+    const loopbackView = renderDialog("general", {
+      state: {
+        deployment: localLoopback,
+        users: soloUsers,
+        members: soloMembers,
+      },
+      actions: { onAllowPersonalProviders: async () => true },
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(loopbackView.container.querySelector('[name="automations_running"]')).toBeTruthy();
+    expect(loopbackView.container.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(loopbackView.container.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(
+      loopbackView.container.querySelector('fieldset[aria-label="Registration mode"]'),
+    ).toBeNull();
+    expect(
+      loopbackView.container.querySelector('.settings__item[data-section="members"]'),
+    ).toBeNull();
+    loopbackView.unmount();
+
+    // Legacy invitations route falls back to Preferences while Members is hidden.
+    const fallbackView = renderDialog("invitations", {
+      state: {
+        deployment: localLoopback,
+        users: soloUsers,
+        members: soloMembers,
+      },
+    });
+    expect(
+      fallbackView.container.querySelector(".settings__pane")?.getAttribute("aria-label"),
+    ).toBe("Preferences");
+    fallbackView.unmount();
+
+    // Remote Access restores Members (without Operator chip); multiple members restore General policies.
+    const remoteView = renderDialog("members", {
+      state: {
+        deployment: { ...localLoopback, connect_enabled: true },
+        users: soloUsers,
+        members: soloMembers,
+      },
+    });
+    expect(
+      remoteView.container.querySelector('.settings__item[data-section="members"]'),
+    ).toBeTruthy();
+    expect(remoteView.container.textContent).not.toContain("Operator");
+    remoteView.unmount();
+
+    const multiLocalView = renderDialog("general", {
+      state: { deployment: localLoopback, users, members },
+      actions: { onAllowPersonalProviders: async () => true },
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(multiLocalView.container.querySelector('[name="welcome_bot"]')).toBeTruthy();
+    expect(
+      multiLocalView.container.querySelector('[name="allow_personal_providers"]'),
+    ).toBeTruthy();
+  });
+
   it("marks sibling workspace elements inert while open and restores them on unmount", async () => {
     const sibling = document.createElement("main");
     const host = document.createElement("div");

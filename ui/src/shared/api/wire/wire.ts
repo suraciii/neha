@@ -13,6 +13,7 @@
 import type { CatalogRefresh, CatalogStatus } from "@/generated/catalog";
 import type { ErrorCode } from "@/generated/error";
 import type { PathStyle } from "@/generated/folder";
+import type { DeploymentConfig } from "@/generated/host";
 import type { Account, Role } from "@/generated/identity";
 import type {
   ActionStatus,
@@ -407,6 +408,23 @@ export function computerComputeSupported(
   capability: ComputerCapability | null | undefined,
 ): boolean {
   return capability?.compute_supported === true || capability?.desktops === true;
+}
+
+// Whether the Deployment runs in Local Mode (desktop or `neha serve --local`).
+export function isLocalDeployment(deployment: DeploymentConfig | null | undefined): boolean {
+  return deployment?.deployment_mode === "local";
+}
+
+// Whether a SingleOrigin Local Space is loopback-only, with no external Remote
+// Access origin enabled. Multi-space or remotely reachable Local Spaces keep
+// full remote-facing account and membership controls.
+export function isLocalLoopbackOnly(deployment: DeploymentConfig | null | undefined): boolean {
+  return (
+    deployment?.deployment_mode === "local" &&
+    deployment.address_mode === "single_origin" &&
+    deployment.connect_enabled !== true &&
+    !deployment.external_origin
+  );
 }
 
 // A Group Approval is complete only for its Acting User. Every other member
