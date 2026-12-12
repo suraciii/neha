@@ -22,6 +22,7 @@ pub(crate) use dto::{ENTITY_DTO_VERSION, EntityKindName};
 #[cfg(test)]
 pub(crate) use hydrate::hydrate_hot_state;
 pub(crate) use hydrate::hydrate_hot_state_checked;
+pub(crate) use hydrate::recorded_computer;
 #[cfg(test)]
 pub(crate) use hydrate::verify_hot_state_parity;
 pub(crate) use materialize::EntityMaterializer;

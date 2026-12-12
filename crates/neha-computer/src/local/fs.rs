@@ -13,14 +13,13 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 
 use crate::action::{ActionResult, ByteError, ToolOutput};
-use crate::output::{HEAD_BYTES, TAIL_BYTES, truncate};
+use crate::output::{FileContent, HEAD_BYTES, MAX_READ_BYTES, TAIL_BYTES, render_file, truncate};
 use neha::folder::{PathStyle, action_path_for, has_safe_components};
 
 #[cfg(windows)]
 use super::windows_fs as win;
 use super::{LocalRuntime, MAX_WRITE_BYTES, Mode, RuntimeError};
 
-const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_LIST_ENTRIES: usize = 1000;
 /// How many entries one Bot folder scan may visit.
 pub(super) const MAX_SCAN_ENTRIES: usize = 10_000;
@@ -507,21 +506,6 @@ impl LocalRuntime {
         format!("the path escapes the workspace: {input}")
     }
 
-    /// Recognizes the raster formats a file read may turn into a picture.
-    fn image_format(bytes: &[u8]) -> Option<(&'static str, image::ImageFormat)> {
-        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            Some(("PNG", image::ImageFormat::Png))
-        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-            Some(("JPEG", image::ImageFormat::Jpeg))
-        } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-            Some(("WebP", image::ImageFormat::WebP))
-        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-            Some(("GIF", image::ImageFormat::Gif))
-        } else {
-            None
-        }
-    }
-
     pub(super) fn read_file(&self, path: &str) -> ActionResult {
         let path = match self.resolve_read(path) {
             Ok(path) => path,
@@ -552,30 +536,14 @@ impl LocalRuntime {
             }
         };
         let shown = self.relative(&path);
-        if let Some((name, format)) = Self::image_format(&bytes) {
-            if length > MAX_READ_BYTES as u64 {
-                return ActionResult::failed(format!(
-                    "the image is larger than the {MAX_READ_BYTES}-byte read limit: {shown}"
-                ));
+        match render_file(&bytes, tail.as_deref(), length, &shown) {
+            Ok(FileContent::Picture { picture, text }) => {
+                self.keep_picture(picture);
+                ActionResult::succeeded(ToolOutput::full(text))
             }
-            return match crate::picture::encode_image(&bytes, format) {
-                Ok(picture) => {
-                    let summary = format!(
-                        "image: {shown} ({name}, {}x{}, {length} bytes)",
-                        picture.display_width, picture.display_height
-                    );
-                    self.keep_picture(picture);
-                    ActionResult::succeeded(ToolOutput::full(summary))
-                }
-                Err(error) => ActionResult::failed(format!("cannot read image {shown}: {error}")),
-            };
+            Ok(FileContent::Text(output)) => ActionResult::succeeded(output),
+            Err(error) => ActionResult::failed(error),
         }
-        let output = match tail {
-            Some(tail) => join_head_and_tail(&bytes, &tail, length),
-            None => truncate(String::from_utf8_lossy(&bytes).into_owned()),
-        };
-
-        ActionResult::succeeded(output)
     }
 
     pub(super) fn write_file(&self, path: &str, content: &str) -> ActionResult {
@@ -1885,22 +1853,6 @@ fn read_head_and_tail(
     file.read_exact(&mut tail_bytes)?;
 
     Ok(Some(tail_bytes))
-}
-
-fn join_head_and_tail(head: &[u8], tail: &[u8], length: u64) -> ToolOutput {
-    let omitted = length
-        .saturating_sub(head.len() as u64)
-        .saturating_sub(tail.len() as u64);
-    let mut text = String::from_utf8_lossy(head).into_owned();
-    text.push_str(&format!("\n[... {omitted} bytes omitted ...]\n"));
-    text.push_str(&String::from_utf8_lossy(tail));
-
-    ToolOutput {
-        text,
-        truncated: true,
-        omitted_bytes: omitted,
-        shell: None,
-    }
 }
 
 #[cfg(test)]

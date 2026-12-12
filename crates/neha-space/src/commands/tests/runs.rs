@@ -2008,6 +2008,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         sandboxed: None,
         granted_bots: Vec::new(),
         home_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
     };
 
     let workers = ComputerLinks::with_hosted_workers();

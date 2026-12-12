@@ -463,6 +463,8 @@ const app = {
   "chat.approval.reason.reviewHeading": "Auto review asks before this call runs.",
   "chat.approval.reason.rule": "A rule you set asks before this action.",
   "chat.approval.reason.spaceManagement": "This manages your Bots and Groups.",
+  "chat.approval.reason.sshAction":
+    "This action runs or writes on an SSH Computer, which no fence isolates.",
   "chat.aria": "Chat with {name}",
   "chat.attach": "Attach a file",
   "chat.attachment.remove": "Remove {name}",

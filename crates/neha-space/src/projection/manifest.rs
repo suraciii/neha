@@ -35,12 +35,17 @@ use crate::schema;
 /// ran on. An upgraded Space holding version 14 or earlier rebuilds once so
 /// the new fields exist.
 ///
+/// Version 16 adds the SSH connection settings and the default remote
+/// directory a `ComputerCreated` or `ComputerUpdated` event records. An
+/// upgraded Space holding version 15 or earlier rebuilds once so the new
+/// fields exist.
+///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
 /// version 14 as soon as its schema 38 expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
 /// startup. An N-1 writer that meets version 14 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "15";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "16";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

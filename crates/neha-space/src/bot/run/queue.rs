@@ -1391,18 +1391,33 @@ fn next_work(
 /// The Computer decides whether it supports a run working directory at all;
 /// the directory itself is checked in the Computer's path style.
 fn working_directory_refusal(
+    state: crate::state::StateRef<'_>,
     links: &crate::computer_link::ComputerLinks,
     computer: Id,
     cwd: Option<&str>,
 ) -> Option<String> {
     let cwd = cwd?;
-    let access = links
-        .access_capabilities(computer)
-        .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
-    if !access.supports_cwd {
+    // An SSH Computer is dialed by this process, so its recorded view is the
+    // whole declaration; every channel-reached Computer keeps the capabilities
+    // its daemon reported.
+    let ssh = state
+        .read()
+        .ok()
+        .and_then(|state| state.computers.get(&computer).cloned())
+        .filter(|view| view.kind == "ssh");
+    let (supports_cwd, path_style) = match ssh {
+        Some(view) => (view.supports_cwd, view.path_style),
+        None => {
+            let access = links
+                .access_capabilities(computer)
+                .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+            (access.supports_cwd, access.path_style)
+        }
+    };
+    if !supports_cwd {
         return Some("this Computer does not support a run working directory".to_owned());
     }
-    crate::bot::run::admission::working_directory(cwd, access.path_style)
+    crate::bot::run::admission::working_directory(cwd, path_style)
         .err()
         .map(|error| error.to_string())
 }
@@ -1654,7 +1669,9 @@ async fn work_inner(
                             "a run resumed"
                         );
                     });
-                    match commands::resume_run(&deps, &run, recovering)
+                    // The resume's future holds a finished Run's record
+                    // reads; boxing it keeps the pump's poll frame small.
+                    match Box::pin(commands::resume_run(&deps, &run, recovering))
                         .instrument(run_span.clone())
                         .await
                     {
@@ -2005,6 +2022,7 @@ async fn work_inner(
                         continue;
                     }
                     let directory_refusal = working_directory_refusal(
+                        &deps.plane.state,
                         &deps.plane.links,
                         pending.computer,
                         pending.cwd.as_deref(),
@@ -2319,11 +2337,22 @@ pub(crate) fn bot_computer_online(
     if runtime.is_resetting(computer) {
         return false;
     }
-    let remote = state.computers.get(&computer).is_some_and(|view| {
-        view.kind == "local" || (view.kind == "hosted" && links.hosted_workers())
-    });
+    let remote = state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| reached_through_link(&view.kind, links.hosted_workers()));
 
     !remote || links.online(computer)
+}
+
+/// Whether the queue must wait for one Computer's channel.
+///
+/// A Local Computer and a worker-backed Hosted Computer answer across a
+/// channel, so a queued Run waits while the channel is down. A Hosted Computer
+/// this process runs and an SSH Computer this process dials never wait: their
+/// Run starts as soon as the queue reaches it.
+fn reached_through_link(kind: &str, hosted_workers: bool) -> bool {
+    kind == "local" || (kind == "hosted" && hosted_workers)
 }
 
 /// Returns whether the Computer a run works on can take the run now.
@@ -2345,9 +2374,10 @@ fn computer_online(
     if runtime.is_resetting(computer) {
         return false;
     }
-    let remote = state.computers.get(&computer).is_some_and(|view| {
-        view.kind == "local" || (view.kind == "hosted" && links.hosted_workers())
-    });
+    let remote = state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| reached_through_link(&view.kind, links.hosted_workers()));
 
     !remote || links.online(computer)
 }
@@ -2393,9 +2423,10 @@ fn next_queued(
     if runtime.is_resetting(computer) {
         return None;
     }
-    let remote = state.computers.get(&computer).is_some_and(|view| {
-        view.kind == "local" || (view.kind == "hosted" && links.hosted_workers())
-    });
+    let remote = state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| reached_through_link(&view.kind, links.hosted_workers()));
     if remote && !links.online(computer) {
         return None;
     }

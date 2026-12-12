@@ -78,6 +78,9 @@ pub enum ApprovalReason {
     /// It cannot be skipped by Minimal prompts or Auto review, and it never
     /// becomes a lasting rule.
     CrossComputerPivot,
+    /// An action that runs or writes on an SSH Computer, which no fence
+    /// isolates.
+    SshAction,
 }
 
 impl ApprovalReason {
@@ -96,6 +99,7 @@ impl ApprovalReason {
             Self::SpaceManagement => "space_management",
             Self::Review => "review",
             Self::CrossComputerPivot => "cross_computer_pivot",
+            Self::SshAction => "ssh_action",
         }
     }
 }

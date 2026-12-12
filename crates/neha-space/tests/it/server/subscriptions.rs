@@ -375,9 +375,9 @@ async fn the_socket_checks_the_protocol_window() {
         ServerFrame::ProtocolError { .. }
     ));
 
-    // Version 28 added closed-enum values a 27 reader cannot decode, so the
-    // shipped window is 28..=28: the previous version and a future one are
-    // both refused.
+    // Version 30 added the closed `SshAction` approval reason, so the shipped
+    // window is 30..=30: the previous version and a future one are both
+    // refused.
     for unsupported in [
         neha::surface::MIN_PROTOCOL_VERSION - 1,
         PROTOCOL_VERSION + 1,

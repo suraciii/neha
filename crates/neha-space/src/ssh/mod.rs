@@ -1,0 +1,217 @@
+//! SSH Computers: hosts the Space reaches itself, with no process installed.
+//!
+//! The Space dials an SSH Computer and keeps the connection in [`SshPool`].
+//! Every action runs through a fresh channel on that connection: there is no
+//! persistent shell, no PTY, and no directory the Space creates on the host.
+//! The host key is pinned to the fingerprint the owner confirmed, so a
+//! connection to any other key is refused before a credential is sent.
+//!
+//! A credential lives sealed in [`Secrets`](crate::secrets::Secrets) under
+//! `ssh:<computer>` and is opened only while a connection is being made. It is
+//! never in the Record, a command result, a log line, or a remote environment.
+//! The outbound policy in [`crate::net`] decides which addresses may be dialed,
+//! so a Space that reaches public hosts only cannot be pointed at a private
+//! network.
+//!
+//! A read-only SSH Computer refuses to run or write here as well as in the
+//! approval gate; [`read_only_refusal`] is the one rule both call.
+
+mod exec;
+mod handler;
+mod pool;
+mod runtime;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub(crate) mod mock;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+
+use neha::id::Id;
+use neha::record::SshComputerConfig;
+use neha::surface::SshAuthInput;
+
+pub(crate) use neha_space_api::state::SshStatus;
+pub(crate) use pool::SshPool;
+pub(crate) use runtime::SshRuntime;
+
+use crate::secrets::SshSecret;
+
+/// The largest private key a create or update accepts.
+const MAX_PRIVATE_KEY_BYTES: usize = 64 * 1024;
+/// The largest password a create or update accepts.
+const MAX_PASSWORD_BYTES: usize = 1024;
+
+/// One SSH Computer as the Space reaches it: its id and everything the record
+/// says about it.
+#[derive(Clone)]
+pub(crate) struct SshTarget {
+    /// The Computer.
+    pub(crate) computer: Id,
+    /// The recorded connection settings.
+    pub(crate) config: SshComputerConfig,
+    /// The default remote directory; empty uses the login directory.
+    pub(crate) workspace: String,
+}
+
+/// The credential-side input of a probe.
+pub(crate) struct SshProbeInput<'a> {
+    /// The host to dial.
+    pub(crate) host: &'a str,
+    /// The TCP port to dial.
+    pub(crate) port: u16,
+    /// The account that signs in.
+    pub(crate) username: &'a str,
+    /// The credential to test; absent stops after the host key.
+    pub(crate) auth: Option<&'a SshSecret>,
+    /// The fingerprint the caller confirmed; absent stops before credentials.
+    pub(crate) host_key_fingerprint: Option<&'a str>,
+}
+
+/// How an SSH attempt failed.
+///
+/// The runtime maps a refusal to a failed action, a timeout to a timed-out
+/// action, and a lost connection to an unknown one.
+#[derive(Debug)]
+pub(super) enum SshError {
+    /// The attempt was refused before or during setup: a policy, a host key,
+    /// a credential, or an address that never answered.
+    Refused(String),
+    /// The command ran past its time limit and was interrupted.
+    // The exec loop renders a timeout while it still has the output to show;
+    // this variant states the same mapping for a caller that owns no output.
+    #[allow(dead_code)]
+    TimedOut(String),
+    /// The connection went away while the command was running.
+    Lost(String),
+}
+
+impl SshError {
+    /// The sentence a person reads.
+    pub(super) fn message(&self) -> &str {
+        match self {
+            Self::Refused(message) | Self::TimedOut(message) | Self::Lost(message) => message,
+        }
+    }
+}
+
+impl fmt::Display for SshError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+/// Validates recorded settings before an SSH Computer is created or changed.
+///
+/// # Errors
+///
+/// Returns the sentence naming the first invalid setting.
+pub(crate) fn validate_settings(
+    host: &str,
+    port: u16,
+    username: &str,
+    host_key_fingerprint: &str,
+) -> Result<(), String> {
+    validate_probe_settings(host, port, username)?;
+    validate_fingerprint(host_key_fingerprint)
+}
+
+/// Validates the parts of a probe that need no host key.
+pub(super) fn validate_probe_settings(host: &str, port: u16, username: &str) -> Result<(), String> {
+    crate::net::validate_outbound_host(host).map_err(|error| error.to_string())?;
+    if port == 0 {
+        return Err("the port must be between 1 and 65535".to_owned());
+    }
+    if username.is_empty() || username.len() > 128 {
+        return Err("the username must be between 1 and 128 bytes".to_owned());
+    }
+    if username
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err("the username contains whitespace or control characters".to_owned());
+    }
+
+    Ok(())
+}
+
+/// Checks an OpenSSH `SHA256:<base64-without-padding>` fingerprint.
+fn validate_fingerprint(fingerprint: &str) -> Result<(), String> {
+    use base64::Engine as _;
+
+    let encoded = fingerprint
+        .strip_prefix("SHA256:")
+        .ok_or_else(|| "the host key fingerprint must look like SHA256:<base64>".to_owned())?;
+    let decoded = base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(encoded)
+        .map_err(|_| "the host key fingerprint must look like SHA256:<base64>".to_owned())?;
+    if decoded.len() != 32 || encoded.len() != 43 {
+        return Err("the host key fingerprint must look like SHA256:<base64>".to_owned());
+    }
+
+    Ok(())
+}
+
+/// Turns a command's credential into the sealed payload, checking that a
+/// private key opens.
+///
+/// # Errors
+///
+/// Returns a sentence naming the problem; it never repeats the credential.
+pub(crate) fn secret_from_input(auth: &SshAuthInput) -> Result<crate::secrets::SshSecret, String> {
+    match auth {
+        SshAuthInput::PrivateKey {
+            private_key,
+            passphrase,
+        } => {
+            if private_key.len() > MAX_PRIVATE_KEY_BYTES {
+                return Err(format!(
+                    "the private key is larger than {MAX_PRIVATE_KEY_BYTES} bytes"
+                ));
+            }
+            russh::keys::decode_secret_key(private_key, passphrase.as_deref()).map_err(
+                |error| match error {
+                    russh::keys::Error::KeyIsEncrypted => {
+                        "the private key is encrypted; give its passphrase".to_owned()
+                    }
+                    _ if passphrase.is_some() => {
+                        "the passphrase does not open the private key".to_owned()
+                    }
+                    _ => "the private key cannot be read".to_owned(),
+                },
+            )?;
+            Ok(SshSecret::PrivateKey {
+                private_key: private_key.clone(),
+                passphrase: passphrase.clone(),
+            })
+        }
+        SshAuthInput::Password { password } => {
+            if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+                return Err(format!(
+                    "the password must be between 1 and {MAX_PASSWORD_BYTES} bytes"
+                ));
+            }
+            Ok(SshSecret::Password {
+                password: password.clone(),
+            })
+        }
+    }
+}
+
+/// The one authority on what a read-only SSH Computer refuses.
+///
+/// `shell`, `write_file`, and `run_skill_script` run or write on the host, so
+/// the approval gate and the runtime both ask this function.
+pub(crate) fn read_only_refusal(tool: &str) -> Option<&'static str> {
+    match tool {
+        "shell" => Some("this SSH Computer is read-only, so shell is refused"),
+        "write_file" => Some("this SSH Computer is read-only, so write_file is refused"),
+        "run_skill_script" => {
+            Some("this SSH Computer is read-only, so run_skill_script is refused")
+        }
+        _ => None,
+    }
+}

@@ -38,8 +38,8 @@ pub(crate) enum ComputerUseError {
     NotGranted,
     /// A grant applies only in a private, attended Chat.
     RequiresPrivateAttendedChat,
-    /// This version grants Local Computers only.
-    NotLocal,
+    /// This version grants Local and SSH Computers only.
+    NotGrantable,
 }
 
 impl ComputerUseError {
@@ -54,7 +54,9 @@ impl ComputerUseError {
             Self::RequiresPrivateAttendedChat => {
                 "a granted Computer applies only in the owner's own Chat during an attended Run"
             }
-            Self::NotLocal => "only a Local Computer can be granted to a Bot in this version",
+            Self::NotGrantable => {
+                "only a Local Computer or an SSH Computer can be granted to a Bot in this version"
+            }
         }
     }
 }
@@ -80,8 +82,11 @@ pub(crate) fn resolve_run_computer_use(
     if computer.owner != run.acting {
         return Err(ComputerUseError::NotComputerOwner);
     }
-    if computer.kind != "local" {
-        return Err(ComputerUseError::NotLocal);
+    // A Local Computer fences its folders through its daemon; an SSH Computer
+    // has no fence at all, so its approval card is the boundary instead. A
+    // Hosted Computer is refused: a grant must never wake a billed Worker.
+    if !matches!(computer.kind.as_str(), "local" | "ssh") {
+        return Err(ComputerUseError::NotGrantable);
     }
     if !state.has_computer_grant(target, bot.id) {
         return Err(ComputerUseError::NotGranted);
@@ -271,17 +276,22 @@ pub(crate) fn is_computer_action_tool(tool: &str) -> bool {
 
 /// Whether one call must raise the one-time cross-boundary card.
 ///
-/// A granted Local Computer is the only target that asks: the Run must have
-/// read from outside it, and the call must be able to change the machine. A
-/// file copy between two filesystems always asks, whatever the Run read.
+/// A granted Computer is the only target that asks: the Run must have read
+/// from outside it, and the call must be able to change the machine. A file
+/// copy between two filesystems always asks, whatever the Run read.
+///
+/// `reaches_machine` says the target runs actions on a machine the Run reached
+/// rather than a sandbox: a Local Computer or an SSH Computer, never a Hosted
+/// one.
 #[must_use]
 pub(crate) fn requires_cross_boundary_card(
     tool: &str,
     granted: bool,
-    local: bool,
+    reaches_machine: bool,
     tainted: bool,
 ) -> bool {
-    tool == "transfer_file" || (granted && local && tainted && is_execution_or_write(tool))
+    tool == "transfer_file"
+        || (granted && reaches_machine && tainted && is_execution_or_write(tool))
 }
 
 #[cfg(test)]

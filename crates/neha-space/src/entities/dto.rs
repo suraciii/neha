@@ -267,6 +267,9 @@ pub(crate) struct ComputerDto {
     pub(crate) sharing: ComputerSharing,
     #[serde(default)]
     pub(crate) space: bool,
+    /// An SSH Computer's recorded connection settings; absent for other kinds.
+    #[serde(default)]
+    pub(crate) ssh: Option<neha::record::SshComputerConfig>,
 }
 
 impl From<&ComputerView> for ComputerDto {
@@ -275,10 +278,15 @@ impl From<&ComputerView> for ComputerDto {
             id: source.id,
             owner: source.owner,
             kind: source.kind.clone(),
-            workspace: (source.kind == "local").then(|| source.workspace.clone()),
+            // A Local and an SSH Computer keep a portable directory: the
+            // machine's Workspace and the default remote directory. A Hosted
+            // Computer's root is derived by the Space at runtime instead.
+            workspace: matches!(source.kind.as_str(), "local" | "ssh")
+                .then(|| source.workspace.clone()),
             name: source.name.clone(),
             sharing: source.sharing,
             space: source.space,
+            ssh: source.ssh.clone(),
         }
     }
 }

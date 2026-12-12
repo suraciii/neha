@@ -431,7 +431,7 @@ computer: string, } } | { "name": "computer_delete", "args": {
 /**
  * The Desktop.
  */
-computer: string, } } | { "name": "bot_create", "args": BotCreate } | { "name": "bot_update", "args": BotUpdate } | { "name": "bot_sharing", "args": BotSharing } | { "name": "bot_delete", "args": { 
+computer: string, } } | { "name": "computer_ssh_probe", "args": ComputerSshProbe } | { "name": "computer_ssh_create", "args": ComputerSshCreate } | { "name": "computer_ssh_update", "args": ComputerSshUpdate } | { "name": "bot_create", "args": BotCreate } | { "name": "bot_update", "args": BotUpdate } | { "name": "bot_sharing", "args": BotSharing } | { "name": "bot_delete", "args": { 
 /**
  * The Bot to delete.
  */
@@ -1116,6 +1116,123 @@ name: string,
  * Who may use it.
  */
 sharing: ComputerSharing, };
+
+/**
+ * The parameters of `computer_ssh_create`.
+ */
+export type ComputerSshCreate = { 
+/**
+ * The Computer's name for its owner.
+ */
+name: string, 
+/**
+ * The host to dial.
+ */
+host: string, 
+/**
+ * The TCP port to dial.
+ */
+port: number, 
+/**
+ * The account that signs in.
+ */
+username: string, 
+/**
+ * The credential to store, sealed beside the Record.
+ */
+auth: SshAuthInput, 
+/**
+ * The host key fingerprint the owner confirmed.
+ */
+host_key_fingerprint: string, 
+/**
+ * The default remote directory; absent or empty uses the login directory.
+ */
+workspace?: string | null, 
+/**
+ * Who may use it.
+ */
+sharing: ComputerSharing, 
+/**
+ * Whether the Space refuses every action that runs or writes there.
+ */
+read_only: boolean, };
+
+/**
+ * The parameters of `computer_ssh_probe`.
+ */
+export type ComputerSshProbe = { 
+/**
+ * An existing SSH Computer to re-test; absent tests a new host.
+ */
+computer?: string | null, 
+/**
+ * The host to dial.
+ */
+host: string, 
+/**
+ * The TCP port to dial.
+ */
+port: number, 
+/**
+ * The account that signs in.
+ */
+username: string, 
+/**
+ * The credential to test; absent stops after the host key.
+ */
+auth?: SshAuthInput | null, 
+/**
+ * The host key fingerprint the caller confirmed; absent stops before
+ * credentials.
+ */
+host_key_fingerprint?: string | null, };
+
+/**
+ * The parameters of `computer_ssh_update`.
+ */
+export type ComputerSshUpdate = { 
+/**
+ * The Computer to change.
+ */
+computer: string, 
+/**
+ * Its new name; absent leaves it unchanged.
+ */
+name?: string | null, 
+/**
+ * Its new host; absent leaves it unchanged.
+ */
+host?: string | null, 
+/**
+ * Its new TCP port; absent leaves it unchanged.
+ */
+port?: number | null, 
+/**
+ * Its new sign-in account; absent leaves it unchanged.
+ */
+username?: string | null, 
+/**
+ * Its new credential; absent keeps the stored one.
+ */
+auth?: SshAuthInput | null, 
+/**
+ * Its new host key fingerprint; absent keeps the stored one.
+ */
+host_key_fingerprint?: string | null, 
+/**
+ * Its new default remote directory; an empty value clears it.
+ */
+workspace?: string | null, 
+/**
+ * Who may use it now; absent leaves it unchanged.
+ */
+sharing?: ComputerSharing | null, 
+/**
+ * Whether every action that runs or writes there is refused; absent
+ * leaves it unchanged.
+ */
+read_only?: boolean | null, };
 
 /**
  * The parameters of `computer_update`.
@@ -2792,6 +2909,24 @@ body: string,
 scripts?: Array<SkillAddScript> | null, };
 
 /**
+ * A credential a create, update, or probe command carries. The Record never
+ * keeps it.
+ */
+export type SshAuthInput = { "private_key": { 
+/**
+ * The private key in OpenSSH or PEM form.
+ */
+private_key: string, 
+/**
+ * The passphrase that decrypts the key, when it is encrypted.
+ */
+passphrase?: string | null, } } | { "password": { 
+/**
+ * The password that signs in.
+ */
+password: string, } };
+
+/**
  * One step's full reasoning text.
  */
 export type StepReasoningDetail = { 
@@ -3151,4 +3286,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 29;
+export const PROTOCOL_VERSION = 30;

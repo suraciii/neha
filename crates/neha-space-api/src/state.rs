@@ -319,6 +319,20 @@ pub struct BotUsage {
     pub cache_savings_micro_usd: u64,
 }
 
+/// How an SSH Computer's last connection attempt ended in this Space process.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum SshStatus {
+    /// The Space holds no connection and can dial when work needs one.
+    Ready,
+    /// The Space holds an open, authenticated connection.
+    Connected,
+    /// The last attempt failed. The sentence names the failure and no
+    /// credential.
+    Unreachable(String),
+}
+
 /// A Computer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -327,7 +341,7 @@ pub struct ComputerView {
     pub id: Id,
     /// The User who owns it.
     pub owner: Id,
-    /// `local` or `hosted`.
+    /// `local`, `hosted`, or `ssh`.
     pub kind: String,
     /// Whether its channel is up.
     pub online: bool,
@@ -405,6 +419,13 @@ pub struct ComputerView {
     /// owner, and a reader who is not the owner never sees it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub granted_bots: Vec<Id>,
+    /// An SSH Computer's recorded connection settings; absent for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<neha::record::SshComputerConfig>,
+    /// An SSH Computer's last connection state in this Space process; absent
+    /// for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_status: Option<SshStatus>,
 }
 
 /// The live state of a Chat, projected from its runs.

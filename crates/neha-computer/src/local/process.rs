@@ -15,18 +15,19 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
-use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::io::AsyncRead;
 use tokio::process::Child;
 
-use crate::action::{ActionResult, ActionStatus, ToolOutput};
-use crate::output::{HEAD_BYTES, TAIL_BYTES};
+use crate::action::{ActionResult, ActionStatus};
+use crate::output::{
+    ShellExit, ShellOutcome, ShellStream, read_shell_stream, render_shell, shell_result,
+};
 #[cfg(windows)]
 use crate::win32::JobObject;
 
 /// The time a shell command may run before its process group is killed.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
-const MAX_SHELL_STDOUT_BYTES: usize = 1024 * 1024;
 
 /// Formats a shell spawn failure, adding the Linux cgroup PID watermark when
 /// the kernel refused the fork because that limit was reached.
@@ -130,8 +131,8 @@ pub(super) async fn run_running(
         stderr,
         wait,
     } = shell;
-    let stdout_task = stdout.map(|stdout| tokio::spawn(read_bounded(stdout)));
-    let stderr_task = stderr.map(|stderr| tokio::spawn(read_bounded(stderr)));
+    let stdout_task = stdout.map(|stdout| tokio::spawn(read_shell_stream(stdout)));
+    let stderr_task = stderr.map(|stderr| tokio::spawn(read_shell_stream(stderr)));
     let deadline = tokio::time::Instant::now() + timeout;
 
     let mut timed_out = false;
@@ -169,48 +170,23 @@ pub(super) async fn run_running(
     };
     let (stdout, stdout_lost) = drain(stdout_task, grace).await;
     let (stderr, stderr_lost) = drain(stderr_task, grace).await;
-    let output = render_shell_output(
-        &stdout,
-        &stderr,
-        status.as_ref(),
-        timeout,
+    let outcome = ShellOutcome {
+        exit: status
+            .as_ref()
+            .map_or(ShellExit::Missing, ShellExit::from_status),
         timed_out,
         stdout_lost,
-        stdout_lost || stderr_lost,
-    );
-    if timed_out {
-        return ActionResult {
-            status: ActionStatus::TimedOut,
-            output,
-            error: Some("timed out".to_owned()),
-        };
-    }
-    if canceled {
+        drain_lost: stdout_lost || stderr_lost,
+    };
+    let output = render_shell(&stdout, &stderr, &outcome, timeout);
+    if !timed_out && canceled {
         return ActionResult {
             status: ActionStatus::Failed,
             output,
             error: Some("the command was cancelled".to_owned()),
         };
     }
-    if status
-        .as_ref()
-        .is_some_and(std::process::ExitStatus::success)
-    {
-        ActionResult::succeeded(output)
-    } else {
-        let reason = status
-            .as_ref()
-            .and_then(std::process::ExitStatus::code)
-            .map_or_else(
-                || "the command was terminated by a signal".to_owned(),
-                |code| format!("the command exited with code {code}"),
-            );
-        ActionResult {
-            status: ActionStatus::Failed,
-            output,
-            error: Some(reason),
-        }
-    }
+    shell_result(output, &outcome)
 }
 
 /// Marks the shell whose process group is running until it is gone.
@@ -325,261 +301,20 @@ impl Drop for InFlight<'_> {
     }
 }
 
-impl Default for Bounded {
-    fn default() -> Self {
-        Self {
-            head: Vec::new(),
-            tail: std::collections::VecDeque::new(),
-            total: 0,
-            raw: Vec::new(),
-            raw_complete: true,
-        }
-    }
-}
-
-struct Bounded {
-    head: Vec<u8>,
-    tail: std::collections::VecDeque<u8>,
-    total: u64,
-    raw: Vec<u8>,
-    raw_complete: bool,
-}
-
-impl Bounded {
-    fn full(&self) -> Vec<u8> {
-        let mut bytes = self.head.clone();
-        bytes.extend(self.tail.iter().copied());
-        bytes
-    }
-
-    fn raw(&self) -> &[u8] {
-        &self.raw
-    }
-
-    fn prefix(&self, length: usize) -> Vec<u8> {
-        let length = length.min(self.total as usize).min(self.head.len());
-        self.head[..length].to_vec()
-    }
-
-    fn suffix(&self, length: usize) -> Vec<u8> {
-        let length = length.min(self.total as usize);
-        if length == 0 {
-            return Vec::new();
-        }
-        if length <= self.tail.len() {
-            return self
-                .tail
-                .iter()
-                .skip(self.tail.len() - length)
-                .copied()
-                .collect();
-        }
-        let from_head = length - self.tail.len();
-        let mut bytes = self.head[self.head.len() - from_head..].to_vec();
-        bytes.extend(self.tail.iter().copied());
-        bytes
-    }
-}
-
-fn render_shell_output(
-    stdout: &Bounded,
-    stderr: &Bounded,
-    status: Option<&std::process::ExitStatus>,
-    timeout: Duration,
-    timed_out: bool,
-    stdout_lost: bool,
-    drain_lost: bool,
-) -> ToolOutput {
-    let exit_code = status.and_then(std::process::ExitStatus::code);
-    let shell =
-        (!timed_out && !stdout_lost && stdout.raw_complete && exit_code.is_some()).then(|| {
-            Box::new(crate::action::ShellOutput {
-                exit_code,
-                // The Space redacts the complete stdout and computes this digest;
-                // the Computer never records or hashes plaintext itself.
-                stdout_sha256: String::new(),
-                stdout: String::from_utf8_lossy(stdout.raw()).into_owned(),
-                stdout_truncated: stdout.total > (HEAD_BYTES + TAIL_BYTES) as u64,
-                stdout_complete: stdout.raw_complete,
-            })
-        });
-    let total = stdout.total.saturating_add(stderr.total);
-    let mut text = String::new();
-    if timed_out {
-        text.push_str(&format!(
-            "the command ran past its {}s time limit and was killed\n",
-            seconds(timeout)
-        ));
-    }
-    let exit = status.map_or_else(|| "none".to_owned(), exit_status_text);
-    text.push_str(&format!("exit code: {exit}\n"));
-    if drain_lost {
-        text.push_str("[the shell's output could not be drained]\n");
-    }
-
-    if total <= (HEAD_BYTES + TAIL_BYTES) as u64 {
-        if stdout.total > 0 {
-            text.push_str("stdout:\n");
-            text.push_str(&String::from_utf8_lossy(&stdout.full()));
-            text.push('\n');
-        }
-        if stderr.total > 0 {
-            text.push_str("stderr:\n");
-            text.push_str(&String::from_utf8_lossy(&stderr.full()));
-            text.push('\n');
-        }
-        return ToolOutput {
-            text,
-            truncated: false,
-            omitted_bytes: 0,
-            shell,
-        };
-    }
-
-    // One shared budget: the first HEAD_BYTES of the output and then its
-    // last TAIL_BYTES. The omitted count is the real number of bytes
-    // between what is shown.
-    let head_stdout = HEAD_BYTES.min(stdout.total as usize);
-    let head_stderr = (HEAD_BYTES - head_stdout).min(stderr.total as usize);
-    let tail_stderr = TAIL_BYTES.min(stderr.total as usize);
-    let tail_stdout = (TAIL_BYTES - tail_stderr).min(stdout.total as usize);
-    if head_stdout > 0 {
-        text.push_str("stdout:\n");
-        text.push_str(&String::from_utf8_lossy(&stdout.prefix(head_stdout)));
-        text.push('\n');
-    }
-    if head_stderr > 0 {
-        text.push_str("stderr:\n");
-        text.push_str(&String::from_utf8_lossy(&stderr.prefix(head_stderr)));
-        text.push('\n');
-    }
-    let omitted = total
-        .saturating_sub(head_stdout as u64 + head_stderr as u64)
-        .saturating_sub(tail_stdout as u64 + tail_stderr as u64);
-    text.push_str(&format!("[... {omitted} bytes omitted ...]\n"));
-    if tail_stdout > 0 {
-        text.push_str("stdout tail:\n");
-        text.push_str(&String::from_utf8_lossy(&stdout.suffix(tail_stdout)));
-        text.push('\n');
-    }
-    if tail_stderr > 0 {
-        text.push_str("stderr tail:\n");
-        text.push_str(&String::from_utf8_lossy(&stderr.suffix(tail_stderr)));
-        text.push('\n');
-    }
-
-    ToolOutput {
-        text,
-        truncated: true,
-        omitted_bytes: omitted,
-        shell,
-    }
-}
-
-/// Formats a duration as seconds without inventing precision it does not have.
-fn seconds(duration: Duration) -> String {
-    if duration.subsec_nanos() == 0 {
-        return duration.as_secs().to_string();
-    }
-    format!("{:.3}", duration.as_secs_f64())
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
-}
-
-/// Renders an exit status, including the Unix signal and its common name.
-fn exit_status_text(status: &std::process::ExitStatus) -> String {
-    if let Some(code) = status.code() {
-        return code.to_string();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt as _;
-
-        if let Some(signal) = status.signal() {
-            return format!("none (killed by signal {signal} / {})", signal_name(signal));
-        }
-    }
-    "none".to_owned()
-}
-
-/// Returns the common name for a Unix signal number.
-#[cfg(unix)]
-fn signal_name(signal: i32) -> &'static str {
-    match signal {
-        libc::SIGHUP => "SIGHUP",
-        libc::SIGINT => "SIGINT",
-        libc::SIGQUIT => "SIGQUIT",
-        libc::SIGILL => "SIGILL",
-        libc::SIGTRAP => "SIGTRAP",
-        libc::SIGABRT => "SIGABRT",
-        libc::SIGBUS => "SIGBUS",
-        libc::SIGFPE => "SIGFPE",
-        libc::SIGKILL => "SIGKILL",
-        libc::SIGUSR1 => "SIGUSR1",
-        libc::SIGSEGV => "SIGSEGV",
-        libc::SIGPIPE => "SIGPIPE",
-        libc::SIGALRM => "SIGALRM",
-        libc::SIGTERM => "SIGTERM",
-        libc::SIGCHLD => "SIGCHLD",
-        libc::SIGCONT => "SIGCONT",
-        libc::SIGSTOP => "SIGSTOP",
-        libc::SIGTSTP => "SIGTSTP",
-        libc::SIGTTIN => "SIGTTIN",
-        libc::SIGTTOU => "SIGTTOU",
-        _ => "unknown",
-    }
-}
-
-async fn read_bounded(mut reader: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Bounded> {
-    let mut bounded = Bounded::default();
-    let mut buffer = [0_u8; 8 * 1024];
-    loop {
-        let read = reader.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        bounded.total = bounded.total.saturating_add(read as u64);
-        if bounded.raw_complete {
-            if bounded.raw.len().saturating_add(read) > MAX_SHELL_STDOUT_BYTES {
-                bounded.raw_complete = false;
-                bounded.raw.clear();
-            } else {
-                bounded.raw.extend_from_slice(&buffer[..read]);
-            }
-        }
-        let mut rest = &buffer[..read];
-        if bounded.head.len() < HEAD_BYTES {
-            let room = HEAD_BYTES - bounded.head.len();
-            let take = rest.len().min(room);
-            bounded.head.extend_from_slice(&rest[..take]);
-            rest = &rest[take..];
-        }
-        for byte in rest {
-            if bounded.tail.len() == TAIL_BYTES {
-                bounded.tail.pop_front();
-            }
-            bounded.tail.push_back(*byte);
-        }
-    }
-
-    Ok(bounded)
-}
-
 async fn drain(
-    task: Option<tokio::task::JoinHandle<std::io::Result<Bounded>>>,
+    task: Option<tokio::task::JoinHandle<std::io::Result<ShellStream>>>,
     grace: Duration,
-) -> (Bounded, bool) {
+) -> (ShellStream, bool) {
     let Some(task) = task else {
-        return (Bounded::default(), false);
+        return (ShellStream::new(), false);
     };
     let abort = task.abort_handle();
     match tokio::time::timeout(grace, task).await {
-        Ok(Ok(Ok(bounded))) => (bounded, false),
-        Ok(_) => (Bounded::default(), true),
+        Ok(Ok(Ok(stream))) => (stream, false),
+        Ok(_) => (ShellStream::new(), true),
         Err(_) => {
             abort.abort();
-            (Bounded::default(), true)
+            (ShellStream::new(), true)
         }
     }
 }
@@ -731,35 +466,17 @@ mod shell_result_tests {
 
     #[test]
     fn a_signal_exit_is_not_a_valid_check_baseline() {
-        let stdout = Bounded::default();
-        let stderr = Bounded::default();
-        let output = render_shell_output(
+        let stdout = ShellStream::new();
+        let stderr = ShellStream::new();
+        let output = render_shell(
             &stdout,
             &stderr,
-            None,
+            &ShellOutcome {
+                exit: ShellExit::NamedSignal("SIGTERM".to_owned()),
+                ..ShellOutcome::default()
+            },
             Duration::from_secs(30),
-            false,
-            false,
-            false,
         );
         assert!(output.shell.is_none());
-    }
-
-    #[test]
-    fn the_complete_stdout_stream_is_kept_for_space_redaction() {
-        let mut first = Bounded::default();
-        let mut second = Bounded::default();
-        let left = vec![b'a'; HEAD_BYTES + TAIL_BYTES + 10];
-        let mut right = left.clone();
-        right[HEAD_BYTES + 2] = b'b';
-        first.total = left.len() as u64;
-        second.total = right.len() as u64;
-        first.head.extend_from_slice(&left[..HEAD_BYTES]);
-        second.head.extend_from_slice(&right[..HEAD_BYTES]);
-        first.raw = left;
-        second.raw = right;
-        assert_eq!(first.full(), second.full());
-        assert_ne!(first.raw(), second.raw());
-        assert!(first.raw_complete && second.raw_complete);
     }
 }

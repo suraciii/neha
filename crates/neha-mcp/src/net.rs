@@ -8,6 +8,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// The sentence a deployment that reaches public hosts only shows when it
+/// refuses a private destination.
+const PUBLIC_HOSTS_ONLY: &str =
+    "this Space reaches public hosts only; pair a Local Computer for a private network";
+
 /// Resolves only public addresses, plus loopback when the destination itself
 /// is an explicit loopback literal or `localhost`.
 pub struct EgressResolver {
@@ -48,6 +53,119 @@ pub fn destination_is_allowed(host: &str, allow_loopback: bool) -> bool {
         Ok(address) => public_address(address) || (allow_loopback && address.is_loopback()),
         Err(_) => true,
     }
+}
+
+/// Why an outbound TCP destination cannot be dialed.
+///
+/// A command answers a refusal as invalid input, while a resolution failure
+/// means a host that may simply be offline: the caller reports it as
+/// unreachable instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboundAddressError {
+    message: String,
+    refusal: bool,
+}
+
+impl OutboundAddressError {
+    fn refusal(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            refusal: true,
+        }
+    }
+
+    fn unresolved(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            refusal: false,
+        }
+    }
+
+    /// Whether the destination itself was refused: a malformed host or a
+    /// private address.
+    #[must_use]
+    pub fn is_refusal(&self) -> bool {
+        self.refusal
+    }
+}
+
+impl std::fmt::Display for OutboundAddressError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for OutboundAddressError {}
+
+/// Resolves the addresses one outbound TCP connection may dial.
+///
+/// The host is checked before any lookup, and without private access every
+/// resolved address must be public. The caller connects only to the returned
+/// addresses, so no resolver can answer a second time between the policy check
+/// and the connection.
+///
+/// # Errors
+///
+/// Returns [`OutboundAddressError`] when the host is malformed or the policy
+/// refuses it, and when a valid host cannot be resolved.
+pub async fn resolve_outbound_tcp(
+    host: &str,
+    port: u16,
+    allow_private: bool,
+) -> Result<Vec<SocketAddr>, OutboundAddressError> {
+    validate_outbound_host(host)?;
+    let name = bare_host(host);
+    if !allow_private && (local_name(name) || !destination_is_allowed(host, false)) {
+        return Err(OutboundAddressError::refusal(PUBLIC_HOSTS_ONLY));
+    }
+    let addresses = tokio::net::lookup_host((name, port))
+        .await
+        .map_err(|error| {
+            OutboundAddressError::unresolved(format!("cannot resolve {host}: {error}"))
+        })?;
+    let addresses: Vec<SocketAddr> = if allow_private {
+        addresses.collect()
+    } else {
+        addresses
+            .filter(|address| public_address(address.ip()))
+            .collect()
+    };
+    if addresses.is_empty() {
+        return Err(OutboundAddressError::refusal(PUBLIC_HOSTS_ONLY));
+    }
+
+    Ok(addresses)
+}
+
+/// Checks the host spelling shared by the policy and recorded SSH settings.
+///
+/// # Errors
+///
+/// Returns [`OutboundAddressError`] naming the spelling problem.
+pub fn validate_outbound_host(host: &str) -> Result<(), OutboundAddressError> {
+    if host.is_empty() {
+        return Err(OutboundAddressError::refusal("the host is empty"));
+    }
+    if host.len() > 253 {
+        return Err(OutboundAddressError::refusal(
+            "the host is longer than 253 bytes",
+        ));
+    }
+    if host
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(OutboundAddressError::refusal(
+            "the host contains whitespace or control characters",
+        ));
+    }
+
+    Ok(())
+}
+
+/// Whether a name resolves to the local machine by definition.
+fn local_name(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost")
 }
 
 fn permitted_address(name: &str, address: IpAddr, allow_loopback: bool) -> bool {
@@ -148,7 +266,7 @@ impl Default for SecurityPolicy {
 #[cfg(test)]
 mod tests {
 
-    use super::{destination_is_allowed, permitted_address, public_address};
+    use super::{destination_is_allowed, permitted_address, public_address, resolve_outbound_tcp};
 
     #[test]
     fn the_address_policy_refuses_non_public_ranges() {
@@ -216,5 +334,31 @@ mod tests {
         assert!(!destination_is_allowed("127.0.0.1", false));
         assert!(destination_is_allowed("localhost", true));
         assert!(destination_is_allowed("service.example.com", true));
+    }
+
+    #[tokio::test]
+    async fn a_public_only_policy_refuses_a_private_destination_before_resolving_it() {
+        for host in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "localhost",
+            "[::1]",
+            "",
+            "bad host",
+            "host\nname",
+        ] {
+            let error = resolve_outbound_tcp(host, 22, false).await.expect_err(host);
+            assert!(error.is_refusal(), "{host} must be refused");
+        }
+    }
+
+    #[tokio::test]
+    async fn private_access_resolves_an_explicit_loopback_address() {
+        let addresses = resolve_outbound_tcp("127.0.0.1", 2222, true).await.unwrap();
+        assert!(addresses.contains(&"127.0.0.1:2222".parse().unwrap()));
+
+        let addresses = resolve_outbound_tcp("[::1]", 2222, true).await.unwrap();
+        assert!(addresses.contains(&"[::1]:2222".parse().unwrap()));
     }
 }

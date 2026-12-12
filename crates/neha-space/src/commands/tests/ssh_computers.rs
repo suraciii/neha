@@ -1,0 +1,806 @@
+//! Command tests for SSH Computers.
+//!
+//! Each test reaches an in-process SSH server on loopback, so the command
+//! surface is exercised against a real SSH and SFTP peer without a network.
+
+use super::super::fixtures::{TestSpace, account, refused};
+use super::super::*;
+use neha::error::ErrorCode;
+use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
+use neha::surface::SshAuthInput;
+use neha::surface::{CommandCall, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate};
+use serde_json::json;
+
+use crate::commands::responses::SshProbeResult;
+use crate::ssh::SshStatus;
+use crate::ssh::mock::test_support::MockSshServer;
+
+/// A fingerprint the mock server cannot present.
+const WRONG_FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn session() -> crate::identity::Session {
+    crate::identity::Session {
+        id: Id::new(),
+        kind: "web".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+    }
+}
+
+/// An SSH Computer's recorded settings pointing at one mock server.
+fn config(server: &MockSshServer, read_only: bool) -> SshComputerConfig {
+    SshComputerConfig {
+        host: "127.0.0.1".to_owned(),
+        port: server.port(),
+        username: "tester".to_owned(),
+        host_key_fingerprint: server.fingerprint().to_owned(),
+        auth_kind: SshAuthKind::Password,
+        read_only,
+    }
+}
+
+/// One Space, its owner, and one mock SSH host.
+struct Fixture {
+    space: TestSpace,
+    owner: Account,
+    server: MockSshServer,
+}
+
+impl Fixture {
+    async fn open() -> Self {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        space
+            .record(
+                Id::new(),
+                "ssh-setup",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                )],
+                json!({"owner": owner.id}),
+            )
+            .await;
+        let server = MockSshServer::start().await;
+        Self {
+            space,
+            owner,
+            server,
+        }
+    }
+
+    fn password(&self) -> SshAuthInput {
+        SshAuthInput::Password {
+            password: self.server.password().to_owned(),
+        }
+    }
+
+    fn create_call(&self, name: &str) -> CommandCall {
+        CommandCall::ComputerSshCreate(ComputerSshCreate {
+            name: name.to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: self.server.port(),
+            username: "tester".to_owned(),
+            auth: self.password(),
+            host_key_fingerprint: self.server.fingerprint().to_owned(),
+            workspace: Some("/srv".to_owned()),
+            sharing: ComputerSharing::Shared,
+            read_only: false,
+        })
+    }
+
+    async fn command(&self, call: CommandCall) -> Result<Outcome, ApiError> {
+        execute(
+            &self.space.context(),
+            &self.owner,
+            &session(),
+            Id::new(),
+            call,
+        )
+        .await
+    }
+
+    async fn command_as(&self, account: &Account, call: CommandCall) -> Result<Outcome, ApiError> {
+        execute(&self.space.context(), account, &session(), Id::new(), call).await
+    }
+
+    async fn create(&self, name: &str) -> ComputerView {
+        let outcome = self.command(self.create_call(name)).await.unwrap();
+        serde_json::from_value(outcome.result).unwrap()
+    }
+
+    async fn list(&self) -> Vec<ComputerView> {
+        let outcome = self.command(CommandCall::ComputerList).await.unwrap();
+        serde_json::from_value(outcome.result).unwrap()
+    }
+
+    fn probe_call(
+        &self,
+        computer: Option<Id>,
+        auth: Option<SshAuthInput>,
+        host_key_fingerprint: Option<String>,
+    ) -> CommandCall {
+        let recorded = config(&self.server, false);
+        CommandCall::ComputerSshProbe(ComputerSshProbe {
+            computer,
+            host: recorded.host,
+            port: recorded.port,
+            username: recorded.username,
+            auth,
+            host_key_fingerprint,
+        })
+    }
+
+    fn update(computer: Id) -> ComputerSshUpdate {
+        ComputerSshUpdate {
+            computer,
+            name: None,
+            host: None,
+            port: None,
+            username: None,
+            auth: None,
+            host_key_fingerprint: None,
+            workspace: None,
+            sharing: None,
+            read_only: None,
+        }
+    }
+}
+
+fn probe_result(outcome: Outcome) -> SshProbeResult {
+    serde_json::from_value(outcome.result).unwrap()
+}
+
+#[tokio::test]
+async fn a_two_step_probe_learns_the_host_key_before_it_sends_a_credential() {
+    let fixture = Fixture::open().await;
+    let authentications = fixture.server.authentications();
+    let first = probe_result(
+        fixture
+            .command(fixture.probe_call(None, None, None))
+            .await
+            .unwrap(),
+    );
+    assert!(first.reachable);
+    assert_eq!(
+        first.host_key_fingerprint.as_deref(),
+        Some(fixture.server.fingerprint())
+    );
+    assert_eq!(first.key_type.as_deref(), Some("ssh-ed25519"));
+    assert!(
+        first.methods.iter().any(|method| method == "password")
+            && first.methods.iter().any(|method| method == "publickey"),
+        "{:?}",
+        first.methods
+    );
+    assert!(!first.auth_ok);
+    assert_eq!(
+        fixture.server.authentications(),
+        authentications,
+        "the first step sends no credential"
+    );
+
+    // A credential without a confirmed pin is refused before any address is
+    // dialed.
+    let error = refused(
+        fixture
+            .command(fixture.probe_call(None, Some(fixture.password()), None))
+            .await,
+    );
+    assert!(
+        error
+            .message()
+            .contains("confirm the host key fingerprint before testing credentials"),
+        "{}",
+        error.message()
+    );
+
+    // A pin that does not match fails closed and names both fingerprints.
+    let mismatched = probe_result(
+        fixture
+            .command(fixture.probe_call(
+                None,
+                Some(fixture.password()),
+                Some(WRONG_FINGERPRINT.to_owned()),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert!(mismatched.reachable);
+    assert!(!mismatched.auth_ok);
+    assert!(!mismatched.sftp_ok);
+    let error = mismatched.error.expect("the mismatch is explained");
+    assert!(error.contains(WRONG_FINGERPRINT), "{error}");
+    assert!(error.contains(fixture.server.fingerprint()), "{error}");
+
+    // The pinned sign-in reports the sign-in, the SFTP subsystem, and the
+    // server's default directory.
+    let signed_in = probe_result(
+        fixture
+            .command(fixture.probe_call(
+                None,
+                Some(fixture.password()),
+                Some(fixture.server.fingerprint().to_owned()),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert!(signed_in.auth_ok, "{signed_in:?}");
+    assert!(signed_in.sftp_ok, "{signed_in:?}");
+    assert_eq!(signed_in.error, None);
+    let expected = std::fs::canonicalize(fixture.server.root()).unwrap();
+    assert_eq!(
+        signed_in.default_cwd.as_deref(),
+        Some(expected.to_string_lossy().as_ref())
+    );
+    assert!(
+        !serde_json::to_string(&signed_in)
+            .unwrap()
+            .contains(fixture.server.password()),
+        "a probe answer carries no credential"
+    );
+}
+
+#[tokio::test]
+async fn creating_an_ssh_computer_obeys_the_outbound_address_policy() {
+    let mut fixture = Fixture::open().await;
+    fixture
+        .space
+        .update_config(|config| config.policy.security.allow_private_endpoints = false);
+
+    let error = refused(fixture.command(fixture.create_call("Build Box")).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error
+            .message()
+            .contains("this Space reaches public hosts only"),
+        "{}",
+        error.message()
+    );
+    assert!(fixture.list().await.is_empty());
+}
+
+#[tokio::test]
+async fn creating_an_ssh_computer_records_its_settings_and_seals_its_credential() {
+    let fixture = Fixture::open().await;
+    let command = Id::new();
+    let outcome = execute(
+        &fixture.space.context(),
+        &fixture.owner,
+        &session(),
+        command,
+        fixture.create_call("Build Box"),
+    )
+    .await
+    .unwrap();
+    let view: ComputerView = serde_json::from_value(outcome.result.clone()).unwrap();
+    assert_eq!(view.kind, "ssh");
+    assert_eq!(view.workspace, "/srv");
+    assert_eq!(view.owner, fixture.owner.id);
+    assert_eq!(view.ssh_status, Some(SshStatus::Ready));
+    assert!(view.online);
+    assert_eq!(view.sandboxed, Some(false));
+    assert!(!view.supports_grants);
+    assert!(!view.supports_full_access);
+    assert!(view.supports_cwd);
+    assert_eq!(view.path_style, neha::folder::PathStyle::Posix);
+    let recorded = view.ssh.clone().expect("the view carries its settings");
+    assert_eq!(recorded.host, "127.0.0.1");
+    assert_eq!(recorded.port, fixture.server.port());
+    assert_eq!(recorded.username, "tester");
+    assert_eq!(recorded.host_key_fingerprint, fixture.server.fingerprint());
+    assert_eq!(recorded.auth_kind, SshAuthKind::Password);
+    assert!(!recorded.read_only);
+
+    let stored = fixture
+        .space
+        .plane
+        .secrets
+        .ssh_credential(view.id)
+        .await
+        .unwrap()
+        .expect("the credential is sealed beside the record");
+    assert_eq!(
+        stored,
+        crate::secrets::SshSecret::Password {
+            password: fixture.server.password().to_owned(),
+        }
+    );
+
+    let listed = fixture.list().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, view.id);
+    assert_eq!(listed[0].ssh_status, Some(SshStatus::Ready));
+
+    // The credential is in none of the command's durable facts.
+    let password = fixture.server.password();
+    assert!(!outcome.result.to_string().contains(password));
+    assert!(
+        !serde_json::to_string(&outcome.events)
+            .unwrap()
+            .contains(password)
+    );
+    let record = fixture
+        .space
+        .plane
+        .store
+        .command(command)
+        .await
+        .unwrap()
+        .expect("the command is recorded");
+    assert!(
+        !record.fingerprint.contains(password),
+        "the recorded fingerprint does not carry the credential"
+    );
+}
+
+#[tokio::test]
+async fn an_ssh_computer_has_a_per_user_limit() {
+    let fixture = Fixture::open().await;
+    let mut drafts = Vec::new();
+    for index in 0..20 {
+        drafts.push(EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(fixture.owner.id),
+            json!({
+                "computer": Id::new(),
+                "owner": fixture.owner.id,
+                "kind": "ssh",
+                "workspace": "/srv",
+                "name": format!("Build {index}"),
+                "sharing": "shared",
+                "ssh": config(&fixture.server, false),
+            }),
+        ));
+    }
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "ssh-full",
+            drafts,
+            json!({"owner": fixture.owner.id}),
+        )
+        .await;
+
+    let error = refused(fixture.command(fixture.create_call("One More")).await);
+    assert_eq!(error.code(), ErrorCode::Quota);
+    assert!(
+        error.message().contains("20 SSH Computers"),
+        "{}",
+        error.message()
+    );
+}
+
+#[tokio::test]
+async fn only_its_owner_can_probe_or_change_an_ssh_computer() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let member = account(false);
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "ssh-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({"display_name": "Eve", "is_admin": false}),
+            )],
+            json!({"user": member.id}),
+        )
+        .await;
+
+    // A Member still creates SSH Computers of their own.
+    let own = fixture
+        .command_as(&member, fixture.create_call("Eve's Box"))
+        .await
+        .unwrap();
+    let own: ComputerView = serde_json::from_value(own.result).unwrap();
+    assert_eq!(own.owner, member.id);
+
+    let error = refused(
+        fixture
+            .command_as(&member, fixture.probe_call(Some(view.id), None, None))
+            .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    let error = refused(
+        fixture
+            .command_as(
+                &member,
+                CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+                    read_only: Some(true),
+                    ..Fixture::update(view.id)
+                }),
+            )
+            .await,
+    );
+    assert_eq!(error.code(), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn a_re_test_reports_the_recorded_state_and_an_update_forgets_the_connection() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+
+    // A refused sign-in leaves the Computer unreachable in this process.
+    let failed = fixture
+        .command(fixture.probe_call(
+            Some(view.id),
+            Some(SshAuthInput::Password {
+                password: "wrong-password".to_owned(),
+            }),
+            None,
+        ))
+        .await
+        .unwrap();
+    let failed = probe_result(failed);
+    assert!(failed.reachable);
+    assert!(!failed.auth_ok);
+    assert_eq!(
+        fixture.space.plane.ssh.status(view.id),
+        SshStatus::Unreachable("authentication failed for user tester".to_owned())
+    );
+    let listed = fixture.list().await;
+    assert_eq!(
+        listed[0].ssh_status,
+        Some(SshStatus::Unreachable(
+            "authentication failed for user tester".to_owned()
+        ))
+    );
+    assert!(!listed[0].online);
+
+    // The stored settings and sealed credential re-test without the caller
+    // repeating either.
+    let retested = probe_result(
+        fixture
+            .command(fixture.probe_call(Some(view.id), None, None))
+            .await
+            .unwrap(),
+    );
+    assert!(retested.auth_ok, "{retested:?}");
+    assert_eq!(fixture.space.plane.ssh.status(view.id), SshStatus::Ready);
+
+    // A changed address without a confirmed host key is refused.
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+                host: Some("build.example.com".to_owned()),
+                ..Fixture::update(view.id)
+            }))
+            .await,
+    );
+    assert_eq!(
+        error.message(),
+        "the host or port changed; confirm the new host key fingerprint"
+    );
+
+    // An open setting changes the record; the next action dials again.
+    let outcome = fixture
+        .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            read_only: Some(true),
+            ..Fixture::update(view.id)
+        }))
+        .await
+        .unwrap();
+    let updated: ComputerView = serde_json::from_value(outcome.result).unwrap();
+    assert!(updated.ssh.as_ref().unwrap().read_only);
+    assert_eq!(updated.ssh_status, Some(SshStatus::Ready));
+    assert!(updated.online);
+    assert_eq!(fixture.space.plane.ssh.status(view.id), SshStatus::Ready);
+
+    // An empty workspace clears the recorded default remote directory.
+    let outcome = fixture
+        .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            workspace: Some("  ".to_owned()),
+            ..Fixture::update(view.id)
+        }))
+        .await
+        .unwrap();
+    let updated: ComputerView = serde_json::from_value(outcome.result).unwrap();
+    assert_eq!(updated.workspace, "");
+
+    // Changing nothing is refused like the neighbouring commands.
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+                workspace: Some(String::new()),
+                ..Fixture::update(view.id)
+            }))
+            .await,
+    );
+    assert!(
+        error.message().contains("already has those settings"),
+        "{}",
+        error.message()
+    );
+}
+
+#[tokio::test]
+async fn a_grant_reaches_an_ssh_computer_but_not_a_hosted_one() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let home = Id::new();
+    let hosted = Id::new();
+    let bot = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "ssh-grant-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "computer": home,
+                        "owner": fixture.owner.id,
+                        "kind": "local",
+                        "workspace": "/tmp/home",
+                        "name": "Home",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "computer": hosted,
+                        "owner": fixture.owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/hosted",
+                        "name": "Worker",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": fixture.owner.id,
+                        "name": "Scout",
+                        "computer": home,
+                        "chat": Id::new(),
+                    }),
+                ),
+            ],
+            json!({"owner": fixture.owner.id}),
+        )
+        .await;
+
+    let granted = fixture
+        .command(CommandCall::ComputerGrantAdd {
+            computer: view.id,
+            bot,
+        })
+        .await
+        .unwrap();
+    assert_eq!(granted.result["computer"]["id"], view.id.to_string());
+    assert!(
+        fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .has_computer_grant(view.id, bot)
+    );
+
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerGrantAdd {
+                computer: hosted,
+                bot,
+            })
+            .await,
+    );
+    assert!(
+        error
+            .message()
+            .contains("only a Local Computer or an SSH Computer can be granted"),
+        "{}",
+        error.message()
+    );
+}
+
+#[tokio::test]
+async fn deleting_an_ssh_computer_removes_its_record_and_credential() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    assert!(
+        fixture
+            .space
+            .plane
+            .secrets
+            .ssh_credential(view.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let outcome = fixture
+        .command(CommandCall::ComputerDelete { computer: view.id })
+        .await
+        .unwrap();
+    assert_eq!(outcome.result["computer"], view.id.to_string());
+    assert_eq!(outcome.result["owner"], fixture.owner.id.to_string());
+    assert!(
+        fixture
+            .space
+            .plane
+            .secrets
+            .ssh_credential(view.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "the credential goes with the record"
+    );
+    assert!(
+        !fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .contains_key(&view.id)
+    );
+    assert!(fixture.list().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_ssh_computer_with_a_home_bot_or_grant_cannot_be_deleted() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let home = Id::new();
+    let bot = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "ssh-delete-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "computer": home,
+                        "owner": fixture.owner.id,
+                        "kind": "local",
+                        "workspace": "/tmp/home",
+                        "name": "Home",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": fixture.owner.id,
+                        "name": "Scout",
+                        "computer": home,
+                        "chat": Id::new(),
+                    }),
+                ),
+            ],
+            json!({"owner": fixture.owner.id}),
+        )
+        .await;
+
+    // A Grant makes the Computer reachable to a Bot, so the deletion waits.
+    fixture
+        .command(CommandCall::ComputerGrantAdd {
+            computer: view.id,
+            bot,
+        })
+        .await
+        .unwrap();
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerDelete { computer: view.id })
+            .await,
+    );
+    assert!(
+        error.message().contains("revoke the Bot's Computer Grant"),
+        "{}",
+        error.message()
+    );
+    fixture
+        .command(CommandCall::ComputerGrantRemove {
+            computer: view.id,
+            bot,
+        })
+        .await
+        .unwrap();
+
+    // A Bot living on the Computer keeps it too.
+    let resident = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "ssh-resident",
+            vec![EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(fixture.owner.id),
+                json!({
+                    "bot": resident,
+                    "owner": fixture.owner.id,
+                    "name": "Builder",
+                    "computer": view.id,
+                    "chat": Id::new(),
+                }),
+            )],
+            json!({"owner": fixture.owner.id}),
+        )
+        .await;
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerDelete { computer: view.id })
+            .await,
+    );
+    assert!(
+        error.message().contains("move its Bots off the Computer"),
+        "{}",
+        error.message()
+    );
+}
+
+#[tokio::test]
+async fn a_departing_members_ssh_computer_and_credential_are_removed() {
+    let fixture = Fixture::open().await;
+    let member = account(false);
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "ssh-departing-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({"display_name": "Eve", "is_admin": false}),
+            )],
+            json!({"user": member.id}),
+        )
+        .await;
+    let outcome = fixture
+        .command_as(&member, fixture.create_call("Eve's Box"))
+        .await
+        .unwrap();
+    let view: ComputerView = serde_json::from_value(outcome.result).unwrap();
+
+    let context = fixture.space.context();
+    computer_delete_for_member_leave(
+        &context,
+        &member,
+        Id::new(),
+        "ssh-leave".to_owned(),
+        view.id,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        fixture
+            .space
+            .plane
+            .secrets
+            .ssh_credential(view.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .contains_key(&view.id)
+    );
+}

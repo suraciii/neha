@@ -713,6 +713,8 @@ async fn a_group_automation_never_records_the_computer_owners_amounts() {
             sandboxed: None,
             granted_bots: Vec::new(),
             home_bots: Vec::new(),
+            ssh: None,
+            ssh_status: None,
         },
     );
     // A zero monthly limit refuses admission and names the owner's amounts to
@@ -845,6 +847,8 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 sandboxed: None,
                 granted_bots: Vec::new(),
                 home_bots: Vec::new(),
+                ssh: None,
+                ssh_status: None,
             },
         );
         let (events, _) = tokio::sync::broadcast::channel(64);

@@ -2374,6 +2374,8 @@ async fn admin_inventory_lists_every_managed_computer() {
         sandboxed: None,
         granted_bots: Vec::new(),
         home_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
     };
     running
         .test_fields()
@@ -2673,6 +2675,8 @@ async fn desktops_can_be_renamed() {
         sandboxed: None,
         granted_bots: Vec::new(),
         home_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
     };
     running
         .test_fields()
@@ -2944,6 +2948,8 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         sandboxed: None,
         granted_bots: Vec::new(),
         home_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
     }
 }
 

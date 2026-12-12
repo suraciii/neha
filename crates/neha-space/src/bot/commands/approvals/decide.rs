@@ -583,6 +583,9 @@ fn check_lasting_grant(
             .computers
             .get(&view.computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+        // Only a Local Computer's daemon accepts granted folders. A Hosted
+        // Computer serves none, and an SSH Computer has no daemon to fence
+        // one, so neither can turn an answer into a lasting folder grant.
         if computer.kind != "local" {
             return Err(ApiError::invalid_argument(
                 "a Hosted Computer serves no granted folders, so the approval cannot become a lasting grant",

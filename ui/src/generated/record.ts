@@ -225,7 +225,7 @@ export type ApprovalMode = "standard" | "never_ask" | "auto";
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "read_grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review" | "cross_computer_pivot";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "read_grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review" | "cross_computer_pivot" | "ssh_action";
 
 /**
  * The data of `neha.approval.requested`.
@@ -914,7 +914,11 @@ sharing: ComputerSharing | null,
 /**
  * Whether it is its owner's Space Computer.
  */
-space: boolean, };
+space: boolean, 
+/**
+ * The connection settings of an SSH Computer; absent for other kinds.
+ */
+ssh?: SshComputerConfig | null, };
 
 /**
  * The data of `neha.computer.deleted`.
@@ -985,7 +989,17 @@ computer: string,
 /**
  * Who may use it now.
  */
-sharing: ComputerSharing, };
+sharing: ComputerSharing, 
+/**
+ * The SSH connection settings after the change; absent leaves them
+ * unchanged or names a Computer of another kind.
+ */
+ssh?: SshComputerConfig | null, 
+/**
+ * The SSH Computer's default remote directory after the change; absent
+ * leaves it unchanged.
+ */
+workspace?: string | null, };
 
 /**
  * The data of `neha.credential.expired`.
@@ -3196,6 +3210,42 @@ standing_work_paused: boolean,
  * defaults to enabled.
  */
 allow_personal_providers?: boolean | null, };
+
+/**
+ * Which credential signs in to an SSH Computer.
+ */
+export type SshAuthKind = "private_key" | "password";
+
+/**
+ * An SSH Computer's recorded connection settings. It carries no secret.
+ */
+export type SshComputerConfig = { 
+/**
+ * The host as recorded: a domain name or an IP address.
+ */
+host: string, 
+/**
+ * The TCP port, 1 through 65535.
+ */
+port: number, 
+/**
+ * The account that signs in: 1 through 128 bytes, without whitespace or
+ * control characters.
+ */
+username: string, 
+/**
+ * The server's host key fingerprint in OpenSSH form,
+ * `SHA256:<base64-without-padding>`.
+ */
+host_key_fingerprint: string, 
+/**
+ * Which credential signs in.
+ */
+auth_kind: SshAuthKind, 
+/**
+ * Whether the Space refuses every action that runs or writes there.
+ */
+read_only: boolean, };
 
 /**
  * A local wall-clock time in the Standing Work's saved IANA time zone.

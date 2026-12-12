@@ -2,7 +2,7 @@ use neha::id::Id;
 use neha::record::{
     ActionStatus, ApprovalReason, Author, BotAccess, ComputerSharing, Event, EventKind,
     KIND_VERSION, McpScope, RunOrigin, RunReply, RunStatus, RunWaitReason, SkippedCall,
-    StandingSchedule, StandingTrigger,
+    SshAuthKind, SshComputerConfig, StandingSchedule, StandingTrigger,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -11,13 +11,14 @@ use serde_json::{Value, json};
 use sqlx::{Connection as _, Row};
 
 use crate::commit::CommitPlan;
-use crate::projection::RunScope;
+use crate::projection::{HotProjectionRows, RunScope, StoredEntityRow};
 use crate::state::WakeupState;
 use crate::state::{
     AccessView, ActionView, ApprovalView, BotView, ChatStatus, ComputerView, GroupView,
     McpServerView, OverlayState, ReadSet, RuleView, RunView, StandingWorkView, State, StateAccess,
     StateCollections, StepView, TaskView, UserView, required,
 };
+use crate::store::Projection as _;
 
 use super::dto::*;
 use super::{EntityChange, EntityKindName, EntityMaterializer, EntityMutation};
@@ -374,6 +375,92 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
 }
 
 #[test]
+fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
+    let id = Id::new();
+    let owner = Id::new();
+    let config = SshComputerConfig {
+        host: "build.example.com".to_owned(),
+        port: 2222,
+        username: "ada".to_owned(),
+        host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        auth_kind: SshAuthKind::Password,
+        read_only: true,
+    };
+    let mut replayed = State::default();
+    replayed
+        .apply(&Event {
+            seq: seq(1),
+            kind: EventKind::ComputerCreated,
+            version: KIND_VERSION,
+            at: Timestamp::UNIX_EPOCH,
+            author: Author::User(owner),
+            acting: None,
+            command: Some(Id::new()),
+            data: json!({
+                "computer": id,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv",
+                "name": "Build",
+                "sharing": "shared",
+                "ssh": config,
+            }),
+        })
+        .unwrap();
+
+    let encoded = EntityPayload::Computer(ComputerDto::from(&replayed.computers[&id]))
+        .encode(&id.to_string())
+        .unwrap();
+    let settings = EntityPayload::SpaceSettings(SpaceSettingsDto {
+        singleton: (),
+        default_thinking: None,
+        welcome_bot_setting: None,
+        standing_work_paused: false,
+        allow_personal_providers_setting: None,
+        desktop_quotas: None,
+        user_order: Vec::new(),
+        computer_order: vec![id],
+        group_order: Vec::new(),
+    })
+    .encode("singleton")
+    .unwrap();
+    let hydrated = super::hydrate_hot_state(
+        &[
+            StoredEntityRow {
+                kind: EntityKindName::SpaceSettings.as_str().to_owned(),
+                entity_id: "singleton".to_owned(),
+                dto_version: ENTITY_DTO_VERSION.into(),
+                data_json: settings,
+                updated_seq: 0,
+            },
+            StoredEntityRow {
+                kind: "computer".to_owned(),
+                entity_id: id.to_string(),
+                dto_version: ENTITY_DTO_VERSION.into(),
+                data_json: encoded,
+                updated_seq: 1,
+            },
+        ],
+        &HotProjectionRows {
+            tasks: Vec::new(),
+            pages: Vec::new(),
+            approvals: Vec::new(),
+            active_runs: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let view = &hydrated.computers[&id];
+    assert_eq!(view.ssh.as_ref(), Some(&config));
+    assert_eq!(view.workspace, "/srv");
+    assert_eq!(view.sandboxed, Some(false));
+    assert!(view.supports_cwd);
+    assert!(!view.supports_grants);
+    assert!(!view.supports_full_access);
+    assert_eq!(view, &replayed.computers[&id]);
+}
+
+#[test]
 fn subagent_run_and_consumed_delivery_state_round_trip_through_materialization() {
     let mut run = run(Id::new());
     run.origin = RunOrigin::Subagent;
@@ -473,6 +560,8 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         sandboxed: Some(false),
         granted_bots: Vec::new(),
         home_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
     };
     let payload = EntityPayload::Computer(ComputerDto::from(&computer));
     let encoded = payload.encode(&id.to_string()).unwrap();

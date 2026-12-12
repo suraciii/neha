@@ -386,6 +386,50 @@ fn a_read_card_names_its_reason_and_read_scope() {
 }
 
 #[test]
+fn an_ssh_action_card_words_the_fence_it_lacks() {
+    let view = full_approval(
+        "shell",
+        ApprovalReason::SshAction,
+        json!({
+            "summary": "shell: uptime",
+            "lasting_scope": {"shell": {"prefix": "uptime"}},
+            "arguments": {"command": "uptime"},
+        }),
+    );
+    let card = ApprovalCard::from_view(&view);
+    let rendered = card.render();
+    assert!(
+        rendered.contains(
+            "reason: This action runs or writes on an SSH Computer, which no fence isolates."
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Always allow covers: shell commands starting with \"uptime\""),
+        "{rendered}"
+    );
+    assert!(card.offers_always(), "{rendered}");
+
+    // A Space that says the card can never become a lasting rule offers no
+    // Always allow.
+    let view = full_approval(
+        "write_file",
+        ApprovalReason::SshAction,
+        json!({
+            "summary": "write_file: notes.txt",
+            "lasting_scope": null,
+            "arguments": {"path": "notes.txt"},
+        }),
+    );
+    let card = ApprovalCard::from_view(&view);
+    assert!(!card.offers_always());
+    assert!(
+        card.render()
+            .contains("This action runs or writes on an SSH Computer, which no fence isolates.")
+    );
+}
+
+#[test]
 fn provider_connect_catalog_and_bot_model_parse() {
     let connect = Cli::try_parse_from([
         "neha",
@@ -664,6 +708,21 @@ fn the_bot_computer_choice_parses_local_hosted_and_an_id() {
             "{value:?}: {error}"
         );
     }
+}
+
+#[test]
+fn a_subcommand_positional_named_target_is_not_the_space_option() {
+    // `neha plugin show <target>` names a package, not a saved Space; the
+    // global --target option must keep its own argument id.
+    let cli = Cli::try_parse_from(["neha", "plugin", "show", "pack-name"]).unwrap();
+    assert_eq!(cli.target, None, "the package name became the Space option");
+    let Top::Plugin {
+        command: super::plugin::PluginCommand::Show { target },
+    } = cli.command
+    else {
+        panic!("expected plugin show");
+    };
+    assert_eq!(target, "pack-name");
 }
 
 #[test]

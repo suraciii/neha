@@ -120,9 +120,37 @@ pub(crate) async fn finish_quiet_run(
         .ok()
         .and_then(|state| state.computers.get(&pending.computer).cloned());
     let kind = computer_view.as_ref().map(|view| view.kind.clone());
-    let shared =
-        computer_view.is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    let shared = computer_view
+        .as_ref()
+        .is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
     let inner = match (kind.as_deref(), links.hosted_workers()) {
+        (Some("ssh"), _) => {
+            // An SSH Computer is dialed by this process: no channel, no local
+            // sandbox root, and no directory the Space creates there.
+            let Some(view) = computer_view.as_ref() else {
+                return finish_quiet_terminal(
+                    store,
+                    state,
+                    &pending,
+                    runs,
+                    false,
+                    "the Computer's SSH settings are missing",
+                )
+                .await;
+            };
+            match crate::bot::run::ssh_runtime(
+                Arc::clone(&plane.ssh),
+                view,
+                pending.cwd.as_deref(),
+                tool_timeout.saturating_add(TIMEOUT_GRACE),
+            ) {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    return finish_quiet_terminal(store, state, &pending, runs, false, &error)
+                        .await;
+                }
+            }
+        }
         (Some("local"), _) | (Some("hosted"), true) => {
             let Some(link) = links.link(pending.computer) else {
                 return finish_quiet_terminal(
@@ -592,7 +620,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
-    offer_multi_computer_tools(&mut offered, state, &pending);
+    offer_multi_computer_tools(&mut offered, state, pending.run, pending.bot.id);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
         plane: plane.as_ref(),
@@ -653,7 +681,9 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         &history_snapshot,
     )
     .await;
-    finish_run_with(
+    // The finish and loop futures are large in a debug build. Boxing each
+    // boundary keeps the pump's poll frames within a worker's stack.
+    Box::pin(finish_run_with(
         deps,
         FinishInput {
             pending,
@@ -667,7 +697,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             offered,
             meter: Some(meter),
         },
-    )
+    ))
     .await
 }
 
@@ -746,9 +776,40 @@ pub(crate) async fn finish_run_with(
         .ok()
         .and_then(|state| state.computers.get(&computer).cloned());
     let kind = computer_view.as_ref().map(|view| view.kind.clone());
-    let shared =
-        computer_view.is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    let shared = computer_view
+        .as_ref()
+        .is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
     let runtime = match (kind.as_deref(), links.hosted_workers()) {
+        (Some("ssh"), _) => {
+            // An SSH Computer runs off this process's own client: the Space
+            // neither waits for a channel nor creates a directory on the host,
+            // and the run's directory is the remote base directory.
+            let Some(view) = computer_view.as_ref() else {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: its SSH settings are missing.".to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
+            };
+            match crate::bot::run::ssh_runtime(
+                Arc::clone(&plane.ssh),
+                view,
+                pending.cwd.as_deref(),
+                tool_timeout.saturating_add(TIMEOUT_GRACE),
+            ) {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let outcome = RunOutcome::Reply {
+                        text: format!("I could not start my Computer: {error}."),
+                        usage: neha::usage::Usage::default(),
+                        succeeded: false,
+                    };
+                    return Box::pin(finish_completion(store, state, &pending, outcome, runs))
+                        .await;
+                }
+            }
+        }
         (Some("local"), _) | (Some("hosted"), true) => {
             if kind.as_deref() == Some("hosted") && pending.cwd.is_some() {
                 let outcome = RunOutcome::Reply {
@@ -757,7 +818,7 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, &pending, outcome, runs).await;
+                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
             }
             let Some(link) = links.link(computer) else {
                 let outcome = RunOutcome::Reply {
@@ -765,7 +826,7 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, &pending, outcome, runs).await;
+                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
             };
             RunRuntime::Remote({
                 let mut runtime = RemoteRuntime::new(
@@ -795,7 +856,7 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, &pending, outcome, runs).await;
+                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
             }
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
@@ -807,7 +868,7 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, &pending, outcome, runs).await;
+                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
             };
             let workspace = plane
                 .runtime
@@ -843,7 +904,8 @@ pub(crate) async fn finish_run_with(
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
                     };
-                    return finish_completion(store, state, &pending, outcome, runs).await;
+                    return Box::pin(finish_completion(store, state, &pending, outcome, runs))
+                        .await;
                 }
             }
         }
@@ -910,7 +972,7 @@ pub(crate) async fn finish_run_with(
         plane: Some(Arc::clone(plane)),
     };
     let meter = meter.unwrap_or_else(|| build_run_usage_meter(deps, &pending));
-    execute_run(RunExecution {
+    Box::pin(execute_run(RunExecution {
         store,
         state,
         model,
@@ -930,7 +992,7 @@ pub(crate) async fn finish_run_with(
         planner: &CommandRecovery,
         provider_protocol,
         meter: Some(meter),
-    })
+    }))
     .await
 }
 
@@ -1022,15 +1084,16 @@ pub(crate) fn offer_subagent_tools(
 pub(crate) fn offer_multi_computer_tools(
     offered: &mut OfferedTools,
     state: crate::state::StateRef<'_>,
-    pending: &PendingRun,
+    run: Id,
+    bot: Id,
 ) {
     let Ok(state) = state.read() else {
         return;
     };
-    let Some(run) = state.runs.get(&pending.run) else {
+    let Some(run) = state.runs.get(&run) else {
         return;
     };
-    let Some(bot) = state.bots.get(&pending.bot.id) else {
+    let Some(bot) = state.bots.get(&bot) else {
         return;
     };
     if crate::bot::computer_access::eligible_granted_computers(&state, run, bot).is_empty() {

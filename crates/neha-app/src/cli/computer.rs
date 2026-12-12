@@ -7,15 +7,17 @@ use neha::record::ComputerSharing;
 use neha::surface::{CommandCall, ComputerCreate, ComputerUpdate};
 use neha::time::Timestamp;
 use neha_space::commands::responses::{
-    ComputerCapability, ComputerGrantResult, ComputerMachineResult, ComputerResetResult,
-    ControlReleaseResult,
+    ComputerCapability, ComputerDeleteResult, ComputerGrantResult, ComputerMachineResult,
+    ComputerResetResult, ControlReleaseResult,
 };
-use neha_space::state::ComputerView;
+use neha_space::state::{ComputerView, SshStatus};
 
 use super::{escape_text, format_compute_price, format_duration};
 use crate::client;
 use crate::client::Credential;
 use crate::computer as computer_runtime;
+
+mod ssh;
 
 #[derive(Subcommand)]
 pub(super) enum ComputerCommand {
@@ -103,6 +105,11 @@ pub(super) enum ComputerCommand {
         #[arg(long)]
         exclusive: bool,
     },
+    /// Check, add, or change an SSH Computer.
+    Ssh {
+        #[command(subcommand)]
+        command: ssh::SshCommand,
+    },
     /// Clear a Hosted Computer's Workspace.
     Reset {
         /// The Hosted Computer identifier.
@@ -111,6 +118,15 @@ pub(super) enum ComputerCommand {
     /// Revoke a Local Computer's credential and disconnect its daemon.
     Revoke {
         /// The Local Computer identifier.
+        computer: Id,
+    },
+    /// Delete a Computer you own, with its stored credential.
+    ///
+    /// A Computer with Bots on it cannot be deleted, and an SSH Computer
+    /// waits until no Bot Grant and no Run sees it. Revoke a Local Computer
+    /// instead to keep its record.
+    Delete {
+        /// The Computer identifier.
         computer: Id,
     },
     /// Let one of your Bots use one of your Computers beside its Home Computer.
@@ -299,6 +315,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 result.sharing.as_str()
             );
         }
+        ComputerCommand::Ssh { command } => ssh::run(command).await?,
         ComputerCommand::Reset { computer } => {
             let credential = Credential::load()?;
             let result: ComputerResetResult =
@@ -314,6 +331,13 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             println!(
                 "Revoked Computer {id}. Its daemon stops and the record stays offline; pair it again to use it."
             );
+        }
+        ComputerCommand::Delete { computer } => {
+            let credential = Credential::load()?;
+            let result: ComputerDeleteResult =
+                client::command_typed(&credential, CommandCall::ComputerDelete { computer })
+                    .await?;
+            println!("Deleted Computer {}.", result.computer);
         }
         ComputerCommand::Grant { computer, bot } => {
             let credential = Credential::load()?;
@@ -456,6 +480,21 @@ fn computer_row(
     }
     let kind = &view.kind;
     let sharing = view.sharing.as_str();
+    // An SSH Computer has no Worker phase and no local Workspace on this
+    // machine; its row names the endpoint it dials and its last connection
+    // state, and marks a Computer that refuses actions that run or write.
+    if kind == "ssh" {
+        let mut row = format!(
+            "{id}  {}  ssh  {sharing}  {}  {}",
+            escape_text(&name),
+            escape_text(&computer_state(view, now_micros, worker_backed)),
+            escape_text(&ssh_endpoint(view))
+        );
+        if view.ssh.as_ref().is_some_and(|config| config.read_only) {
+            row.push_str("  [read-only]");
+        }
+        return Ok(row);
+    }
     // Only a worker-backed Hosted Computer is billed; a Local Computer is
     // never charged, so its row names no rate even while the deployment has
     // one.
@@ -477,6 +516,9 @@ fn computer_row(
 /// the time it has been awake and a drain it is serving. Every other Computer
 /// has no Worker phase: it is simply online while its channel is up.
 fn computer_state(view: &ComputerView, now_micros: i64, worker_backed: bool) -> String {
+    if view.kind == "ssh" {
+        return ssh_state(view);
+    }
     if !worker_backed || view.kind != "hosted" {
         return if view.online {
             "online".to_owned()
@@ -496,16 +538,62 @@ fn computer_state(view: &ComputerView, now_micros: i64, worker_backed: bool) -> 
 }
 
 /// Returns the state word a row or a wake/stop answer names.
-fn computer_phase(view: &ComputerView) -> &'static str {
+fn computer_phase(view: &ComputerView) -> String {
+    if view.kind == "ssh" {
+        return ssh_state(view);
+    }
     if view.kind != "hosted" {
-        return if view.online { "online" } else { "offline" };
+        return if view.online { "online" } else { "offline" }.to_owned();
     }
     if view.asleep {
-        "asleep"
+        "asleep".to_owned()
     } else if view.starting {
-        "starting"
+        "starting".to_owned()
     } else {
-        "awake"
+        "awake".to_owned()
+    }
+}
+
+/// Returns the connection state an SSH Computer's row shows.
+fn ssh_state(view: &ComputerView) -> String {
+    match &view.ssh_status {
+        Some(SshStatus::Ready) => "Ready".to_owned(),
+        Some(SshStatus::Connected) => "Connected".to_owned(),
+        Some(SshStatus::Unreachable(reason)) => {
+            format!("Unreachable: {}", one_line(reason))
+        }
+        // A Space from before the last connect attempt reports no status; the
+        // row falls back to whether the Computer is online.
+        None => {
+            if view.online {
+                "online".to_owned()
+            } else {
+                "offline".to_owned()
+            }
+        }
+    }
+}
+
+/// Returns the endpoint an SSH Computer dials.
+fn ssh_endpoint(view: &ComputerView) -> String {
+    view.ssh.as_ref().map_or_else(
+        || "unknown host".to_owned(),
+        |config| ssh::Target::from_config(config).to_string(),
+    )
+}
+
+/// Returns one line of a reason, capped so a row stays readable.
+fn one_line(reason: &str) -> String {
+    /// The longest reason a row shows, in characters.
+    const LIMIT: usize = 120;
+
+    let joined = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() <= LIMIT {
+        joined
+    } else {
+        let mut shortened: String = joined.chars().take(LIMIT - 1).collect();
+        shortened.push('…');
+        shortened
     }
 }
 
@@ -522,13 +610,13 @@ mod tests {
     use clap::Parser as _;
     use neha::folder::PathStyle;
     use neha::id::Id;
-    use neha::record::ComputerSharing;
+    use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
     use neha::time::Timestamp;
     use neha_space::commands::responses::ComputerCapability;
-    use neha_space::state::ComputerView;
+    use neha_space::state::{ComputerView, SshStatus};
 
     use super::ComputerCommand;
-    use super::{computer_row, hosted_compute_footer};
+    use super::{computer_phase, computer_row, hosted_compute_footer};
     use crate::cli::{Cli, Top};
 
     /// The instant a test's rows are rendered at.
@@ -566,6 +654,8 @@ mod tests {
             sandboxed: None,
             granted_bots: Vec::new(),
             home_bots: Vec::new(),
+            ssh: None,
+            ssh_status: None,
         }
     }
 
@@ -580,6 +670,26 @@ mod tests {
         {
             view.awake_since = Some(since);
         }
+        view
+    }
+
+    /// One SSH Computer with the endpoint and connection state a row reads.
+    fn ssh_computer(
+        host: &str,
+        port: u16,
+        status: Option<SshStatus>,
+        read_only: bool,
+    ) -> ComputerView {
+        let mut view = computer("ssh", "Build Box");
+        view.ssh = Some(SshComputerConfig {
+            host: host.to_owned(),
+            port,
+            username: "ada".to_owned(),
+            host_key_fingerprint: "SHA256:abc".to_owned(),
+            auth_kind: SshAuthKind::PrivateKey,
+            read_only,
+        });
+        view.ssh_status = status;
         view
     }
 
@@ -666,6 +776,49 @@ mod tests {
         offline.online = false;
         let row = computer_row(&offline, None, NOW, true).expect("a Computer row");
         assert!(row.contains("  offline  "), "{row}");
+    }
+
+    #[test]
+    fn an_ssh_row_names_its_endpoint_state_and_read_only_mark() {
+        let ready = ssh_computer("build.example.com", 2222, Some(SshStatus::Ready), true);
+        let row = computer_row(&ready, None, NOW, true).expect("a row");
+        assert!(
+            row.contains("  ssh  shared  Ready  ada@build.example.com:2222  [read-only]"),
+            "{row}"
+        );
+        assert_eq!(computer_phase(&ready), "Ready");
+
+        let connected = ssh_computer("build.example.com", 2222, Some(SshStatus::Connected), false);
+        let row = computer_row(&connected, None, NOW, true).expect("a row");
+        assert!(
+            row.contains("  Connected  ada@build.example.com:2222"),
+            "{row}"
+        );
+        assert_eq!(computer_phase(&connected), "Connected");
+        assert!(!row.contains("[read-only]"), "{row}");
+
+        // A reason with a line break stays on the row's one line.
+        let unreachable = ssh_computer(
+            "build.example.com",
+            2222,
+            Some(SshStatus::Unreachable(
+                "connection refused\nretry later".to_owned(),
+            )),
+            false,
+        );
+        let row = computer_row(&unreachable, None, NOW, true).expect("a row");
+        assert!(
+            row.contains("  Unreachable: connection refused retry later  "),
+            "{row}"
+        );
+        assert_eq!(
+            computer_phase(&unreachable),
+            "Unreachable: connection refused retry later"
+        );
+
+        let ipv6 = ssh_computer("::1", 22, Some(SshStatus::Ready), false);
+        let row = computer_row(&ipv6, None, NOW, false).expect("a row");
+        assert!(row.contains("  Ready  ada@[::1]:22"), "{row}");
     }
 
     #[test]

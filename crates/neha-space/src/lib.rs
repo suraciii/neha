@@ -83,6 +83,7 @@ pub use neha_mcp::package_index;
 pub use neha_mcp::plugins;
 pub mod remote;
 pub mod screens;
+pub(crate) mod ssh;
 pub use neha_mcp::skills;
 pub use neha_mcp::stdio;
 mod vault;
@@ -159,6 +160,7 @@ pub mod test_support {
     pub use super::commands::test_support as commands;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
+    pub use super::ssh::mock::test_support as ssh;
 
     /// The entity/projection writer manifest a current Space signs.
     ///

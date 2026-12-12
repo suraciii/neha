@@ -126,7 +126,9 @@ pub(super) fn plan_approval(
         .ok_or_else(|| LoopError::Record("the run has no Computer".to_owned()))?;
     // A granted Local Computer that is offline answers before a card: an
     // answer could not run, and the Model must say so instead of asking the
-    // User to approve a command the machine will never see.
+    // User to approve a command the machine will never see. An SSH Computer
+    // is never offline in that sense: the Space dials it when the action runs,
+    // and a host that cannot answer fails the action instead of the Card.
     if computer != home && computer_view.kind == "local" && !log.links().online(computer) {
         return Ok(ApprovalPlan::Refuse(format!(
             "{} is offline, so nothing can run there now",
@@ -134,7 +136,26 @@ pub(super) fn plan_approval(
         )));
     }
     let style = log.links().path_style(computer);
+    // First-use answers belong to a Local Computer's file fence. An SSH host
+    // has no fence to consent to, so its own guard below decides every action.
     let local = computer_view.kind == "local";
+    let ssh = computer_view.kind == "ssh";
+    // Whether this call runs or writes on an SSH Computer. Its host has no
+    // fence, so every such action asks by default; a read-only host refuses it
+    // outright. `read_only_refusal` is the one authority on which tools those
+    // are, and the runtime repeats its refusal at dispatch.
+    let ssh_guard = ssh && crate::ssh::read_only_refusal(&call.tool).is_some();
+    let ssh_read_only = ssh
+        && computer_view
+            .ssh
+            .as_ref()
+            .is_some_and(|config| config.read_only);
+    if ssh_read_only && ssh_guard {
+        return Ok(ApprovalPlan::Refuse(format!(
+            "{} is a read-only SSH Computer, so {} is refused; use read_file or list_files",
+            computer_view.name, call.tool
+        )));
+    }
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
     // beside the lasting first-use allowance and never writes one.
     let first_use = local
@@ -209,11 +230,12 @@ pub(super) fn plan_approval(
             computer: (computer != home).then_some(computer),
         }));
     }
-    if !local && !explicit_ask && !ambiguous_form && !forced_transfer {
+    if !local && !ssh_guard && !explicit_ask && !ambiguous_form && !forced_transfer {
         // A Hosted Computer is an isolated sandbox, so its built-in actions
         // never ask by themselves. A User who wants to be asked writes an
         // explicit Ask rule for the tool, which still asks through the ordinary
-        // rule logic below.
+        // rule logic below. An SSH Computer is no sandbox: its guard keeps the
+        // ordinary rule logic in charge of every execution and write.
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
@@ -280,11 +302,51 @@ pub(super) fn plan_approval(
     let cross_boundary = crate::bot::computer_access::requires_cross_boundary_card(
         &call.tool,
         granted,
-        local,
+        local || ssh,
         crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
     );
     let (reason, rule, ambiguous) = if cross_boundary {
+        // A Granted SSH Computer joins the cross-boundary guard: the Run read
+        // elsewhere, so this execution or write must be confirmed once before
+        // it reaches the host. The pivot outranks the ordinary SSH card and
+        // can never become a lasting rule.
         (ApprovalReason::CrossComputerPivot, None, false)
+    } else if ssh_guard && !explicit_ask && !ambiguous_form {
+        // On an SSH Computer an execution or write asks every time by itself.
+        // A lasting Allow rule bound to this (Bot, acting User, Computer) is
+        // the one answer that covers it; a User's Ask rule or a form the prefix
+        // cannot judge keeps its ordinary card below.
+        match decisive_rule(&matching) {
+            Some(Decision::Wait) => {
+                let rule = matching
+                    .iter()
+                    .filter(|rule| rule.effect == RuleEffect::Ask)
+                    .max_by_key(|rule| rule_specificity(rule))
+                    .map(|rule| rule.rule);
+                (ApprovalReason::Rule, rule, false)
+            }
+            Some(Decision::Allow) => {
+                return Ok(ApprovalPlan::Allow(Dispatched {
+                    script: identity,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                }));
+            }
+            None => (ApprovalReason::SshAction, None, false),
+        }
+    } else if ssh_guard {
+        // A User's Ask rule, or a command form no prefix can judge, still asks
+        // through the ordinary rule card rather than the SSH by-default one.
+        let rule = (!ambiguous_form)
+            .then(|| {
+                matching
+                    .iter()
+                    .filter(|rule| rule.effect == RuleEffect::Ask)
+                    .max_by_key(|rule| rule_specificity(rule))
+                    .map(|rule| rule.rule)
+            })
+            .flatten();
+        (ApprovalReason::Rule, rule, ambiguous_form)
     } else if read.is_some() {
         (ApprovalReason::ReadGrant, None, false)
     } else if grant.is_some() {
@@ -337,6 +399,9 @@ pub(super) fn plan_approval(
     if never_ask
         && !explicit_ask
         && !ambiguous_form
+        // Minimal prompts skip routine first-use cards only. An SSH Computer
+        // is no sandbox, so every execution and write on it keeps its card.
+        && !matches!(reason, ApprovalReason::SshAction)
         && grant.is_none()
         && read.is_none()
         && match reason {
@@ -393,6 +458,10 @@ pub(super) fn plan_approval(
         ApprovalReason::FirstMcpCall => None,
         ApprovalReason::SpaceManagement => None,
         ApprovalReason::Review => None,
+        // An Always allow on an SSH Computer writes a rule bound to this Bot,
+        // this acting User, and this Computer, so the tool scope is the
+        // machine-bound range it persists.
+        ApprovalReason::SshAction => lasting_scope_at(call, log.cwd.as_deref(), style),
         // The cross-boundary ask is a one-time confirmation for this Run and
         // never becomes a lasting rule.
         ApprovalReason::CrossComputerPivot => None,
@@ -453,11 +522,24 @@ fn transfer_precheck(
     if source == destination {
         return Some("transfer_file needs two different Computers".to_owned());
     }
+    // A read-only SSH Computer cannot receive a file: no answer could make the
+    // host write it, so the check runs before the User is asked.
+    if let Some(view) = state.computers.get(&destination)
+        && view.kind == "ssh"
+        && view.ssh.as_ref().is_some_and(|config| config.read_only)
+    {
+        return Some(format!(
+            "{} is a read-only SSH Computer, so it cannot receive a file",
+            view.name
+        ));
+    }
     if from_path.split(['/', '\\']).any(|part| part == "..")
         || to_path.split(['/', '\\']).any(|part| part == "..")
     {
         return Some("transfer_file does not copy through a parent directory".to_owned());
     }
+    // An SSH Computer has no daemon that could wait for a channel: the Run
+    // dials it when the copy runs, so an offline-looking status blocks nothing.
     if source != home
         && state
             .computers
@@ -506,56 +588,282 @@ fn transfer_precheck(
         }
     }
 
-    let destination_access = run
-        .access
-        .as_ref()
-        .map(|access| access.scoped(home, destination))
-        .unwrap_or_default();
-    let destination_style = log.links().path_style(destination);
-    if let Some(isolation) = log.links().read_isolation(destination)
-        && isolation
-            .denied
-            .iter()
-            .any(|root| crate::bot::approval::under_root_for(to_path, root, destination_style))
-    {
-        return Some(format!(
-            "{to_path} is a protected path on that Computer, so it cannot receive a file"
-        ));
-    }
-    if !destination_access.full_access {
-        let style = destination_style;
-        let mut roots = destination_access.grants.clone();
-        if destination_access.cwd_writable
-            && destination == home
-            && let Some(cwd) = log.cwd.as_deref()
-        {
-            roots.push(cwd.to_owned());
-        }
-        if let Some(computer) = state.computers.get(&destination)
-            && !computer.workspace.is_empty()
-        {
-            let separator = if style == neha::folder::PathStyle::Windows {
-                '\\'
-            } else {
-                '/'
-            };
-            roots.push(format!(
-                "{}{separator}{}",
-                computer.workspace.trim_end_matches(['/', '\\']),
-                bot.id
-            ));
-        }
-        let absolute =
-            to_path.starts_with('/') || to_path.starts_with('\\') || to_path.get(1..2) == Some(":");
-        if absolute
-            && !roots
+    // An SSH Computer's host has no daemon fence: the approval card is the
+    // boundary, and the runtime writes whatever path the User approved. A
+    // Local Computer keeps its write-root check.
+    let destination_is_ssh = state
+        .computers
+        .get(&destination)
+        .is_some_and(|view| view.kind == "ssh");
+    if !destination_is_ssh {
+        let destination_access = run
+            .access
+            .as_ref()
+            .map(|access| access.scoped(home, destination))
+            .unwrap_or_default();
+        let destination_style = log.links().path_style(destination);
+        if let Some(isolation) = log.links().read_isolation(destination)
+            && isolation
+                .denied
                 .iter()
-                .any(|root| crate::bot::approval::under_root_for(to_path, root, style))
+                .any(|root| crate::bot::approval::under_root_for(to_path, root, destination_style))
         {
             return Some(format!(
-                "the Bot may not write {to_path} on that Computer; grant the folder before transferring"
+                "{to_path} is a protected path on that Computer, so it cannot receive a file"
             ));
+        }
+        if !destination_access.full_access {
+            let style = destination_style;
+            let mut roots = destination_access.grants.clone();
+            if destination_access.cwd_writable
+                && destination == home
+                && let Some(cwd) = log.cwd.as_deref()
+            {
+                roots.push(cwd.to_owned());
+            }
+            if let Some(computer) = state.computers.get(&destination)
+                && !computer.workspace.is_empty()
+            {
+                let separator = if style == neha::folder::PathStyle::Windows {
+                    '\\'
+                } else {
+                    '/'
+                };
+                roots.push(format!(
+                    "{}{separator}{}",
+                    computer.workspace.trim_end_matches(['/', '\\']),
+                    bot.id
+                ));
+            }
+            let absolute = to_path.starts_with('/')
+                || to_path.starts_with('\\')
+                || to_path.get(1..2) == Some(":");
+            if absolute
+                && !roots
+                    .iter()
+                    .any(|root| crate::bot::approval::under_root_for(to_path, root, style))
+            {
+                return Some(format!(
+                    "the Bot may not write {to_path} on that Computer; grant the folder before transferring"
+                ));
+            }
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use neha::id::Id;
+    use neha::record::{
+        ApprovalReason, ComputerSharing, RuleEffect, SshAuthKind, SshComputerConfig,
+    };
+    use serde_json::json;
+
+    use super::{ApprovalPlan, plan_approval};
+    use crate::bot::run::journal::{PromptParts, RunLog};
+    use crate::commands::fixtures::{TestSpace, ask, bot_view, call, run_view};
+    use crate::state::{AccessView, BotView, RunStatus, RunView};
+
+    /// One Run on an SSH Home Computer, with the rule table a test may fill.
+    struct Panel {
+        space: TestSpace,
+        bot: BotView,
+        run: RunView,
+        computer: Id,
+    }
+
+    async fn panel(read_only: bool) -> Panel {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let mut bot = bot_view();
+        bot.owner = owner;
+        bot.computer = computer;
+        bot.chat = Id::new();
+        let mut run = run_view(None);
+        run.bot = bot.id;
+        run.chat = bot.chat;
+        run.acting = owner;
+        run.computer = Some(computer);
+        run.status = RunStatus::Running;
+        let view = crate::entities::recorded_computer(
+            computer,
+            owner,
+            "ssh".to_owned(),
+            "/srv".to_owned(),
+            "Build Box".to_owned(),
+            ComputerSharing::Shared,
+            false,
+            Some(SshComputerConfig {
+                host: "build.example.com".to_owned(),
+                port: 22,
+                username: "ada".to_owned(),
+                host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                    .to_owned(),
+                auth_kind: SshAuthKind::PrivateKey,
+                read_only,
+            }),
+        )
+        .expect("an SSH Computer view");
+        {
+            let mut state = space.state.write().expect("the Space state");
+            state.computers.insert(computer, view);
+            state.computer_order.push(computer);
+            state.bots.insert(bot.id, bot.clone());
+            state.runs.insert(run.id, run.clone());
+        }
+
+        Panel {
+            space,
+            bot,
+            run,
+            computer,
+        }
+    }
+
+    impl Panel {
+        fn plan(&self, tool: &str, arguments: serde_json::Value) -> ApprovalPlan {
+            let log = RunLog {
+                plane: self.space.plane.as_ref(),
+                deps: self.space.deps(),
+                bot: self.bot.id,
+                acting: self.bot.owner,
+                run: self.run.id,
+                chat: self.bot.chat,
+                cwd: None,
+                access: AccessView::default(),
+                cards: Arc::new(Mutex::new(HashMap::new())),
+                attempted: Arc::new(AtomicBool::new(false)),
+                parts: PromptParts {
+                    bot_name: "Scout".to_owned(),
+                    bot: self.bot.id,
+                    chat: self.bot.chat,
+                    run: self.run.id,
+                    acting: self.bot.owner,
+                    skills: String::new(),
+                    unavailable_mcps: Vec::new(),
+                    prerequisite_previews: HashMap::new(),
+                    runtime: self.space.plane.runtime.clone(),
+                },
+                history_cursors: Vec::new(),
+            };
+            let state = self.space.state.read().expect("the Space state");
+            plan_approval(&state, &log, &call(tool, arguments)).expect("the plan resolves")
+        }
+    }
+
+    /// Writes one rule about this panel's Bot, acting User, and Computer.
+    fn write_rule(panel: &Panel, effect: RuleEffect, prefix: &str) {
+        let mut rule = ask("shell", Some(prefix), None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(panel.computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+    }
+
+    #[tokio::test]
+    async fn a_writable_ssh_command_asks_ssh_action_by_default() {
+        let panel = panel(false).await;
+
+        match panel.plan("shell", json!({"command": "make"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::SshAction);
+                assert_eq!(card.computer, panel.computer);
+                assert!(
+                    card.lasting_scope.is_some(),
+                    "the card offers a machine-bound lasting answer"
+                );
+            }
+            _ => panic!("a writable SSH command asks before it runs"),
+        }
+
+        // A write asks the same way: the guard covers every tool the one
+        // refusal authority names.
+        match panel.plan(
+            "write_file",
+            json!({"path": "build.txt", "content": "done"}),
+        ) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_ssh_computer_refuses_a_shell_before_any_card_and_still_reads() {
+        let panel = panel(true).await;
+
+        match panel.plan("shell", json!({"command": "make"})) {
+            ApprovalPlan::Refuse(reason) => assert!(
+                reason.contains("Build Box is a read-only SSH Computer, so shell is refused"),
+                "{reason}"
+            ),
+            _ => panic!("a read-only SSH Computer must refuse the shell outright"),
+        }
+        match panel.plan(
+            "write_file",
+            json!({"path": "build.txt", "content": "done"}),
+        ) {
+            ApprovalPlan::Refuse(reason) => assert!(
+                reason.contains("so write_file is refused"),
+                "a read-only host refuses the write outright: {reason}"
+            ),
+            _ => panic!("a read-only SSH Computer must refuse the write outright"),
+        }
+        assert!(
+            matches!(
+                panel.plan("read_file", json!({"path": "notes.txt"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a read-only host still lets the Bot read"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bound_allow_rule_covers_a_writable_ssh_command() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Allow, "make");
+
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "make all"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a lasting Allow rule bound to the Computer runs the command unasked"
+        );
+
+        // A command under another prefix is not covered by the rule.
+        match panel.plan("shell", json!({"command": "rm -rf build"})) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("a command outside the rule prefix asks again"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_explicit_ask_rule_keeps_its_rule_card_on_ssh() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Ask, "make");
+
+        match panel.plan("shell", json!({"command": "make all"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Rule);
+                assert!(
+                    card.rule.is_some(),
+                    "the card names the Ask rule it answers"
+                );
+            }
+            _ => panic!("an explicit Ask rule keeps its ordinary card"),
+        }
+    }
 }

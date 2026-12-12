@@ -451,6 +451,7 @@ const app: Record<AppKey, string> = {
   "chat.approval.reason.reviewHeading": "自动审批认为这个调用需要你确认。",
   "chat.approval.reason.rule": "你设置的规则要求先确认这个动作。",
   "chat.approval.reason.spaceManagement": "这个动作会管理你的 Bot 与群组。",
+  "chat.approval.reason.sshAction": "这个动作会在 SSH 计算机上执行或写入，那里没有隔离围栏。",
   "chat.aria": "与 {name} 的聊天",
   "chat.attach": "添加附件",
   "chat.attachment.remove": "移除 {name}",

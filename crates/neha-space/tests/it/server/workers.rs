@@ -120,6 +120,8 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
             sandboxed: None,
             granted_bots: Vec::new(),
             home_bots: Vec::new(),
+            ssh: None,
+            ssh_status: None,
         },
     );
 

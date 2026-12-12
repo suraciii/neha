@@ -1,6 +1,7 @@
 //! The CLI's integration tests, one binary.
 
 mod cli;
+mod cli_ssh;
 mod diagnostics;
 
 #[cfg(unix)]

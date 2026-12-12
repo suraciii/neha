@@ -1159,7 +1159,7 @@ async fn reset_password(email: &str, server: Option<&str>, code: Option<&str>) -
 
 /// Reads a secret without echoing it on a terminal; a pipe also works for
 /// scripts. An explicit code wins over the environment, as it does for input.
-fn read_secret_input(
+pub(super) fn read_secret_input(
     prompt: &str,
     variable: &str,
     explicit: Option<&str>,

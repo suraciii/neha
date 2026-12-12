@@ -1678,13 +1678,18 @@ pub struct BotDeleted {
     pub groups: Vec<Id>,
 }
 
-/// What a Computer is: the machine Neha runs on, or the Space itself.
+/// What a Computer is: the machine Neha runs on, the Space itself, or a host
+/// the Space dials over SSH.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComputerKind {
     /// The machine the User runs Neha on.
     Local,
     /// A Computer the Space runs itself.
     Hosted,
+    /// A Computer the Space dials over SSH.
+    ///
+    /// The host runs no Neha: the Space reaches it with an SSH connection.
+    Ssh,
 }
 
 impl ComputerKind {
@@ -1694,6 +1699,7 @@ impl ComputerKind {
         match self {
             Self::Local => "local",
             Self::Hosted => "hosted",
+            Self::Ssh => "ssh",
         }
     }
 
@@ -1708,6 +1714,7 @@ impl ComputerKind {
         match kind {
             "local" | "real" => Some(Self::Local),
             "hosted" | "managed" => Some(Self::Hosted),
+            "ssh" => Some(Self::Ssh),
             _ => None,
         }
     }
@@ -1759,6 +1766,39 @@ pub struct PlatformPermission {
     pub state: String,
 }
 
+/// Which credential signs in to an SSH Computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum SshAuthKind {
+    /// A private key, with an optional passphrase.
+    PrivateKey,
+    /// A password.
+    Password,
+}
+
+/// An SSH Computer's recorded connection settings. It carries no secret.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SshComputerConfig {
+    /// The host as recorded: a domain name or an IP address.
+    pub host: String,
+    /// The TCP port, 1 through 65535.
+    pub port: u16,
+    /// The account that signs in: 1 through 128 bytes, without whitespace or
+    /// control characters.
+    pub username: String,
+    /// The server's host key fingerprint in OpenSSH form,
+    /// `SHA256:<base64-without-padding>`.
+    pub host_key_fingerprint: String,
+    /// Which credential signs in.
+    pub auth_kind: SshAuthKind,
+    /// Whether the Space refuses every action that runs or writes there.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
 /// The data of `neha.computer.created`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -1784,6 +1824,9 @@ pub struct ComputerCreated {
     /// Whether it is its owner's Space Computer.
     #[serde(default)]
     pub space: bool,
+    /// The connection settings of an SSH Computer; absent for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshComputerConfig>,
 }
 
 /// The data of `neha.computer.updated`.
@@ -1795,6 +1838,14 @@ pub struct ComputerUpdated {
     pub computer: Id,
     /// Who may use it now.
     pub sharing: ComputerSharing,
+    /// The SSH connection settings after the change; absent leaves them
+    /// unchanged or names a Computer of another kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshComputerConfig>,
+    /// The SSH Computer's default remote directory after the change; absent
+    /// leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// The data of `neha.computer.renamed`.

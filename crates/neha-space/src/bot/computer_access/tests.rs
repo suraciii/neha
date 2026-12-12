@@ -39,6 +39,8 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             sandboxed: None,
             home_bots: Vec::new(),
             granted_bots: Vec::new(),
+            ssh: None,
+            ssh_status: None,
         },
     );
     state.computer_order.push(id);
@@ -292,8 +294,34 @@ fn taint_tracks_mcp_and_other_computers() {
 }
 
 #[test]
-fn the_cross_boundary_card_covers_only_writes_on_a_granted_local_machine() {
-    // A tainted Run writing or executing on a granted Local Computer asks.
+fn a_grant_reaches_an_ssh_computer() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let build = computer(&mut state, owner, "Build Box");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    let view = state.computers.get_mut(&build).unwrap();
+    view.kind = "ssh".to_owned();
+    state.computer_grants.insert((build, bot.id));
+
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, build),
+        Ok(ComputerUseKind::Granted)
+    );
+
+    // An SSH Computer still needs the grant itself.
+    state.computer_grants.clear();
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, build),
+        Err(ComputerUseError::NotGranted)
+    );
+}
+
+#[test]
+fn the_cross_boundary_card_covers_only_writes_on_a_granted_machine() {
+    // A tainted Run writing or executing on a granted Local or SSH Computer
+    // asks.
     for tool in ["shell", "write_file", "run_skill_script", "app_click"] {
         assert!(
             requires_cross_boundary_card(tool, true, true, true),
@@ -307,8 +335,8 @@ fn the_cross_boundary_card_covers_only_writes_on_a_granted_local_machine() {
             "{tool} must not ask"
         );
     }
-    // The same call on the Home Computer, on a Hosted Computer, or from an
-    // untainted Run asks nothing.
+    // The same call on the Home Computer, on a Hosted Computer (which no fence
+    // reaches), or from an untainted Run asks nothing.
     assert!(!requires_cross_boundary_card("shell", false, true, true));
     assert!(!requires_cross_boundary_card("shell", true, false, true));
     assert!(!requires_cross_boundary_card("shell", true, true, false));

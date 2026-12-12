@@ -249,7 +249,7 @@ fn a_local_computer_cannot_change_sharing_on_replay() {
             2,
         ))
         .unwrap_err();
-    assert_eq!(error, "only a Hosted Computer changes sharing");
+    assert_eq!(error, "only a Hosted or SSH Computer changes its settings");
 }
 
 #[test]

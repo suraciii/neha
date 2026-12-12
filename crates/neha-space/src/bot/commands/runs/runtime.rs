@@ -976,14 +976,8 @@ impl RedactingRuntime<'_> {
             Ok(runtime) => runtime,
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
-        runtime.set_env(selection.environment.clone());
-        runtime.set_secret_files(selection.secret_files.clone());
-        // A refused call never reaches here, so the audit marks only the
-        // actions that actually run.
-        if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
-            return neha_computer::ActionResult::failed(format!(
-                "the Vault's use could not be recorded: {error}"
-            ));
+        if let Err(error) = self.deliver_vault(&runtime, &selection, target).await {
+            return neha_computer::ActionResult::failed(error);
         }
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
@@ -1014,6 +1008,28 @@ impl RedactingRuntime<'_> {
         self.finalize_result(result, &selection).await
     }
 
+    /// Hands one action its Vault entries and records their use.
+    ///
+    /// An SSH Computer receives no credential from the Space: its actions run
+    /// with the remote account's own rights, so nothing is delivered there and
+    /// no use is recorded for it. Elsewhere a refused call never reaches here,
+    /// so the audit marks only the actions that actually run.
+    async fn deliver_vault(
+        &self,
+        runtime: &RunRuntime,
+        selection: &VaultSelection,
+        target: Id,
+    ) -> Result<(), String> {
+        if self.is_ssh_computer(target) {
+            return Ok(());
+        }
+        runtime.set_env(selection.environment.clone());
+        runtime.set_secret_files(selection.secret_files.clone());
+        self.audit_vault_use(&selection.entries, target)
+            .await
+            .map_err(|error| format!("the Vault's use could not be recorded: {error}"))
+    }
+
     /// Returns the runtime for one Computer, binding a granted one on first use.
     async fn runtime_for(&self, computer: Id) -> Result<Arc<RunRuntime>, String> {
         if computer == self.computer {
@@ -1036,7 +1052,7 @@ impl RedactingRuntime<'_> {
             .map(Arc::clone)
             .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
             .ok_or_else(|| "the Space has no command plane".to_owned())?;
-        let (kind, owner) = {
+        let (kind, owner, view) = {
             let state = self
                 .state
                 .read()
@@ -1045,7 +1061,7 @@ impl RedactingRuntime<'_> {
                 .computers
                 .get(&computer)
                 .ok_or_else(|| "that Computer does not exist".to_owned())?;
-            (view.kind.clone(), view.owner)
+            (view.kind.clone(), view.owner, view.clone())
         };
         if plane
             .runtime
@@ -1054,6 +1070,26 @@ impl RedactingRuntime<'_> {
             .unwrap_or(true)
         {
             return Err("the Computer is resetting".to_owned());
+        }
+        // An SSH Computer has no channel to bind and no directory to prepare:
+        // the Space dials it when an action runs, with the configured remote
+        // workspace as the base directory.
+        if kind == "ssh" {
+            let timeout = self
+                .deps
+                .map(|deps| deps.tool_timeout)
+                .unwrap_or_default()
+                .saturating_add(crate::remote::TIMEOUT_GRACE);
+            let runtime = Arc::new(crate::bot::run::ssh_runtime(
+                Arc::clone(&plane.ssh),
+                &view,
+                None,
+                timeout,
+            )?);
+            if let Ok(mut granted) = self.granted.lock() {
+                granted.insert(computer, Arc::clone(&runtime));
+            }
+            return Ok(runtime);
         }
         // A Hosted Computer this process runs has no channel of its own: it is
         // a sandbox directory, and its runtime is built like the Home
@@ -1121,6 +1157,16 @@ impl RedactingRuntime<'_> {
     /// temporary frame names the file's own directory, so both cases write
     /// exactly the path the User approved.
     async fn write_transfer(&self, computer: Id, path: &str, bytes: Vec<u8>) -> Result<(), String> {
+        // An SSH Computer has no daemon to receive a write frame. The approval
+        // card is its boundary, and its own runtime writes the approved path.
+        if self.is_ssh_computer(computer) {
+            return self
+                .runtime_for(computer)
+                .await?
+                .write_bytes(path, bytes)
+                .await
+                .map_err(|error| error.to_string());
+        }
         let access = self
             .log
             .as_ref()
@@ -1174,6 +1220,16 @@ impl RedactingRuntime<'_> {
             .map_err(|error| error.to_string())
     }
 
+    /// Whether the Space dials one Computer itself instead of through a channel.
+    fn is_ssh_computer(&self, computer: Id) -> bool {
+        self.state.read().is_ok_and(|state| {
+            state
+                .computers
+                .get(&computer)
+                .is_some_and(|view| view.kind == "ssh")
+        })
+    }
+
     /// Answers `list_computers` from the projection and the live links.
     fn list_computers(&self) -> neha_computer::ActionResult {
         let Ok(state) = self.state.read() else {
@@ -1186,6 +1242,14 @@ impl RedactingRuntime<'_> {
             return neha_computer::ActionResult::failed("the Bot is gone");
         };
         let home = crate::bot::computer_access::home_computer(run, bot);
+        // An SSH Computer is dialed by this process, so only the pool knows
+        // whether its last attempt in this process worked. A fixture with no
+        // command plane falls back to the projection's recorded answer.
+        let ssh = self
+            .plane
+            .as_ref()
+            .map(Arc::clone)
+            .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)));
         let mut computers = Vec::new();
         for (role, id) in std::iter::once(("home", home)).chain(
             crate::bot::computer_access::eligible_granted_computers(&state, run, bot)
@@ -1200,20 +1264,29 @@ impl RedactingRuntime<'_> {
                 ("hosted", Some(log)) => !log.links().hosted_workers() || log.links().online(id),
                 _ => view.online,
             };
-            let status = if online {
-                "online"
-            } else if matches!(
-                self.plane
-                    .as_ref()
-                    .and_then(|plane| plane.worker_runtime.as_ref())
-                    .map(|worker| worker.phase(id)),
-                Some(crate::workers::WorkerPhase::Starting)
-            ) {
-                "starting"
-            } else if view.kind == "hosted" {
-                "asleep"
-            } else {
-                "offline"
+            let status = match view.kind.as_str() {
+                "ssh" => match ssh.as_ref().map(|plane| plane.ssh.status(id)) {
+                    Some(crate::ssh::SshStatus::Connected) => "online",
+                    Some(crate::ssh::SshStatus::Ready) => "ready",
+                    Some(crate::ssh::SshStatus::Unreachable(_)) => "unreachable",
+                    None if online => "online",
+                    None => "offline",
+                },
+                "hosted" if !online => {
+                    if matches!(
+                        self.plane
+                            .as_ref()
+                            .and_then(|plane| plane.worker_runtime.as_ref())
+                            .map(|worker| worker.phase(id)),
+                        Some(crate::workers::WorkerPhase::Starting)
+                    ) {
+                        "starting"
+                    } else {
+                        "asleep"
+                    }
+                }
+                _ if online => "online",
+                _ => "offline",
             };
             let (screen, _) = self
                 .log
@@ -1230,11 +1303,14 @@ impl RedactingRuntime<'_> {
                 "name": view.name,
                 "role": role,
                 "kind": view.kind,
-                "path_style": self
-                    .log
-                    .as_ref()
-                    .map(|log| log.links().path_style(id))
-                    .unwrap_or_default(),
+                "path_style": match view.kind.as_str() {
+                    "ssh" => view.path_style,
+                    _ => self
+                        .log
+                        .as_ref()
+                        .map(|log| log.links().path_style(id))
+                        .unwrap_or_default(),
+                },
                 "status": status,
                 "capabilities": {
                     "screen": screen,
@@ -1249,6 +1325,12 @@ impl RedactingRuntime<'_> {
                         }),
                     "grants": capabilities.grants,
                     "full_access": capabilities.full_access,
+                    // A read-only SSH Computer refuses execution and writes;
+                    // every other Computer answers false.
+                    "read_only": view
+                        .ssh
+                        .as_ref()
+                        .is_some_and(|config| config.read_only),
                 }
             }));
         }
@@ -1266,7 +1348,7 @@ impl RedactingRuntime<'_> {
         &self,
         call: &TransferFileCall,
     ) -> Result<neha_computer::ActionResult, LoopError> {
-        let (home, from, to) = {
+        let (home, from, to, to_view) = {
             let state = self
                 .state
                 .read()
@@ -1293,17 +1375,27 @@ impl RedactingRuntime<'_> {
                 crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target)
                     .map_err(|error| LoopError::Record(error.message().to_owned()))?;
             }
-            (home, from, to)
+            (home, from, to, state.computers.get(&to).cloned())
         };
         if from == to {
             return Ok(neha_computer::ActionResult::failed(
                 "transfer_file needs two different Computers",
             ));
         }
+        let destination_is_ssh = to_view.as_ref().is_some_and(|view| view.kind == "ssh");
+        if let Some(view) = to_view.as_ref().filter(|view| view.kind == "ssh")
+            && view.ssh.as_ref().is_some_and(|config| config.read_only)
+        {
+            return Ok(neha_computer::ActionResult::failed(format!(
+                "{} is a read-only SSH Computer, so it cannot receive a file",
+                view.name
+            )));
+        }
         // The destination write fence is checked before any bytes cross: the
         // channel's write frame carries no folder roots, so the Space must
-        // refuse a path outside the Bot's grants itself.
-        if let Some(log) = self.log.as_ref() {
+        // refuse a path outside the Bot's grants itself. An SSH Computer has no
+        // daemon fence, so the approved card is its boundary.
+        if !destination_is_ssh && let Some(log) = self.log.as_ref() {
             let access = log.access.scoped(home, to);
             if !access.full_access {
                 let style = log.links().path_style(to);
@@ -1728,12 +1820,8 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(runtime) => runtime,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
-                    runtime.set_env(selection.environment.clone());
-                    runtime.set_secret_files(selection.secret_files.clone());
-                    if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
-                        return Ok(ActionResult::failed(format!(
-                            "the Vault's use could not be recorded: {error}"
-                        )));
+                    if let Err(error) = self.deliver_vault(&runtime, &selection, target).await {
+                        return Ok(ActionResult::failed(error));
                     }
                     if let Some(reason) = self.grant_denial(target) {
                         return Ok(ActionResult::failed(reason));
