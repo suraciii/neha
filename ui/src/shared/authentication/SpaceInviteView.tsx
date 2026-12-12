@@ -51,6 +51,8 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   // the browser returns there so the approval can finish; otherwise the join
   // opens the Space and the desktop would wait out its request.
   const deviceCode = new URLSearchParams(window.location.search).get("device")?.trim() ?? "";
+  const deviceReturnTo = () =>
+    deviceCode === "" ? undefined : `/device?code=${encodeURIComponent(deviceCode)}`;
   // A Deployment that turned password sign-in off creates this invitation's
   // Account through an identity provider instead of the password forms.
   const passwordLogin = () => props.config?.password_login !== false;
@@ -346,6 +348,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
               <ExternalProviders
                 providers={props.config?.external_providers ?? []}
                 spaceInvite={props.token === "" ? undefined : props.token}
+                returnTo={deviceReturnTo()}
                 disabled={pending()}
               />
               <Show

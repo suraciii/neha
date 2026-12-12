@@ -297,9 +297,11 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                 </p>
               )}
             </Show>
-            <p class="terminal-approval__sub">
-              {isDesktop() ? t("device.approval.subDesktop") : t("device.approval.sub")}
-            </p>
+            <Show when={!previewPending()}>
+              <p class="terminal-approval__sub">
+                {isDesktop() ? t("device.approval.subDesktop") : t("device.approval.sub")}
+              </p>
+            </Show>
             <div class="terminal-approval__code">{formatDeviceCode(code())}</div>
             <Show when={previewPending()}>
               <p class="terminal-approval__note">{t("device.approval.checking")}</p>

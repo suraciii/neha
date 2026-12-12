@@ -929,7 +929,13 @@ impl ControlPlane {
     ) -> ExternalStep {
         let mut step = self.signed_in(account, token, pending, headers);
         if let Some(space_invite) = pending.space_invite.as_deref() {
-            step.location = format!("/space-invite#{}", urlencode(space_invite));
+            // A sign-in the Desktop started names its approval page as the
+            // return target: approving there both joins this Account and
+            // signs the computer in. Otherwise the invitation page reviews
+            // the join first.
+            if pending.return_to.is_none() {
+                step.location = format!("/space-invite#{}", urlencode(space_invite));
+            }
         } else if let Some(invite) = pending.invite.as_deref() {
             step.location = format!("/invite#{}", urlencode(invite));
         }
