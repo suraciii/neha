@@ -1002,7 +1002,15 @@ pub(super) async fn serve_channel(
     shutdown_screens(&desktops, &screens, &draining, &controls).await;
     // Every session this channel started ends with it: a Space that left must
     // not leave a dev server or an interactive CLI running on the machine.
-    processes.shutdown_and_wait().await;
+    let unconfirmed = processes.shutdown_and_wait().await;
+    if unconfirmed > 0 {
+        // The runtime is about to stop scheduling, so a tree this Computer
+        // could not confirm ended is reported instead of silently forgotten.
+        return Err(std::io::Error::other(format!(
+            "{unconfirmed} managed session trees did not confirm their exit"
+        ))
+        .into());
+    }
 
     if panic {
         return Err(ChannelPanic.into());
