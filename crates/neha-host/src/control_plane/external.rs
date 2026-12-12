@@ -156,6 +156,22 @@ fn invitation_fragment(space_invite: Option<&str>, invite: Option<&str>) -> Opti
     space_invite.or(invite).map(urlencode)
 }
 
+/// The invitation page a sign-in returns to, keeping its approval code.
+///
+/// The invitation token stays in the fragment. A Desktop-started sign-in also
+/// names its approval page, whose code rides in the query so the invitation
+/// page can return there after accepting or recovering a display name.
+fn invitation_page(space_invite: &str, return_to: Option<&str>) -> String {
+    let fragment = format!("/space-invite#{}", urlencode(space_invite));
+    let Some(code) = return_to.and_then(|value| value.strip_prefix("/device?code=")) else {
+        return fragment;
+    };
+    if code.is_empty() || code.contains('&') || code.contains('#') || code.contains('?') {
+        return fragment;
+    }
+    format!("/space-invite?device={code}#{}", urlencode(space_invite))
+}
+
 /// The page a refusal belongs to.
 fn refusal_page(invite: Option<&str>, space_invite: Option<&str>) -> &'static str {
     if space_invite.is_some() {
@@ -835,9 +851,13 @@ impl ControlPlane {
             // collision sends the User back to the invitation page that can
             // change it.
             let joined = self.enter_joined_space(&account, &session, space_id).await;
-            let target = pending.return_to.clone().unwrap_or_else(|| {
-                joined.unwrap_or_else(|| format!("/space-invite#{}", urlencode(space_invite)))
-            });
+            // A joined Space opens directly when the Desktop asked for the
+            // approval page, but a provisioning refusal still needs the
+            // invitation page that can change the display name.
+            let target = match joined {
+                Some(url) => pending.return_to.clone().unwrap_or(url),
+                None => invitation_page(space_invite, pending.return_to.as_deref()),
+            };
             return Ok(ExternalStep {
                 location: target,
                 cookies: vec![self.session_cookie(headers, &token)],
@@ -929,13 +949,10 @@ impl ControlPlane {
     ) -> ExternalStep {
         let mut step = self.signed_in(account, token, pending, headers);
         if let Some(space_invite) = pending.space_invite.as_deref() {
-            // A sign-in the Desktop started names its approval page as the
-            // return target: approving there both joins this Account and
-            // signs the computer in. Otherwise the invitation page reviews
-            // the join first.
-            if pending.return_to.is_none() {
-                step.location = format!("/space-invite#{}", urlencode(space_invite));
-            }
+            // The invitation page accepts the invitation and can recover a
+            // display-name collision. A Desktop-started sign-in keeps its
+            // approval page in the query so the page returns there.
+            step.location = invitation_page(space_invite, pending.return_to.as_deref());
         } else if let Some(invite) = pending.invite.as_deref() {
             step.location = format!("/invite#{}", urlencode(invite));
         }

@@ -1853,8 +1853,9 @@ async fn an_existing_account_from_a_space_invitation_lands_on_its_invitation_pag
     );
     assert!(invitation.used_at.is_none());
 
-    // A sign-in the Desktop started names its approval page instead: the
-    // approval there joins the Account and signs the computer in.
+    // A sign-in the Desktop started returns to the invitation page carrying
+    // its approval code, so accepting or recovering a display name returns
+    // there and the approval can finish.
     let sign_in = begin_with_body(
         &fixture,
         &idp,
@@ -1874,7 +1875,10 @@ async fn an_existing_account_from_a_space_invitation_lands_on_its_invitation_pag
     )
     .await;
     assert_eq!(response.status(), StatusCode::FOUND);
-    assert_eq!(location(&response), "/device?code=ABCD-EFGH");
+    assert_eq!(
+        location(&response),
+        format!("/space-invite?device=ABCD-EFGH#{token}")
+    );
 }
 
 /// Starts linking one provider to the signed-in Account.
