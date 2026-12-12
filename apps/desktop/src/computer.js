@@ -589,11 +589,10 @@ async function startLocalComputer(controller, origin, cookie, signal) {
     }
   }
   if (!paired) {
-    // The ticket endpoint is a plain Node request: `*.localhost` resolves in
-    // Chromium but not reliably in Node on Windows, so this one request keeps
-    // using the loopback listener the Space printed. The pairing and daemon
-    // still use the canonical `localOrigin`.
-    const ticket = await ctx.requestTicket(ctx.localListening ?? origin, cookie, signal);
+    // Pass the canonical `*.localhost` origin: `sendSpaceRequest` connects to
+    // loopback directly (avoiding Windows Node DNS issues) while sending the
+    // canonical Host header the unified Host router expects instead of 307.
+    const ticket = await ctx.requestTicket(origin, cookie, signal);
     if (signal.aborted) return;
     const file = await ctx.writeTicketFile(origin, ticket);
     if (!(await ctx.runPairing(controller, origin, file, signal))) {
