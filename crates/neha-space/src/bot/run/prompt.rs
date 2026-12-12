@@ -258,14 +258,16 @@ const SSH_SUBAGENT_PROMPT: &str = " Your deliverables are files on that host: wr
 
 /// The guidance a Run whose Home Computer is an SSH host reads.
 ///
-/// It names the topology and the recorded settings only: never whether the
-/// host is reachable now, so the prompt prefix stays stable while a
-/// connection opens and closes. The host is outside every fence the Space
-/// gives a managed Computer, which is why an execution there asks every time.
+/// It names the topology only: never the host, the account, or the port,
+/// because a shared Bot's Model output can reach a User who does not own the
+/// Computer, and the Model needs none of them to run a command. It also never
+/// says whether the host is reachable now, so the prompt prefix stays stable
+/// while a connection opens and closes. The host is outside every fence the
+/// Space gives a managed Computer, which is why an execution there asks every
+/// time.
 fn ssh_computer_prompt(config: &neha::record::SshComputerConfig) -> String {
-    let mut text = format!(
-        "\n\n         SSH Computer: this Computer is {}@{}:{} reached over SSH. Commands run there as that host user's own processes with no sandbox, Neha is not installed on the host, and the Conversation's Files cannot reach it.",
-        config.username, config.host, config.port
+    let mut text = String::from(
+        "\n\n         SSH Computer: this Computer is reached over SSH. Commands run there as that host user's own processes with no sandbox, Neha is not installed on the host, and the Conversation's Files cannot reach it.",
     );
     if config.read_only {
         text.push_str(
@@ -2084,10 +2086,12 @@ mod tests {
         as_ssh(&mut fixture, false);
 
         let writable = prompt(&fixture);
-        assert!(
-            writable.contains("ada@build.example.com:2222"),
-            "the prompt names the remote account and host: {writable}"
-        );
+        for endpoint in ["ada", "build.example.com", "2222", "@"] {
+            assert!(
+                !writable.contains(endpoint),
+                "the prompt names no SSH endpoint: {writable}"
+            );
+        }
         assert!(
             writable.contains("no sandbox"),
             "the prompt warns that the host has no fence: {writable}"
@@ -2137,7 +2141,37 @@ mod tests {
             prompt.contains("deliverables are files on that host"),
             "the Subagent is told where its work goes: {prompt}"
         );
-        assert!(prompt.contains("ada@build.example.com:2222"), "{prompt}");
+        for endpoint in ["ada", "build.example.com", "2222", "@"] {
+            assert!(!prompt.contains(endpoint), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_non_owner_run_prompt_names_no_ssh_endpoint() {
+        let mut fixture = fixture(false, false);
+        as_ssh(&mut fixture, false);
+        // A shared Bot's Model output may be read by a User who does not own
+        // its Computer, so even a Run that is not acting for the owner reads no
+        // endpoint.
+        let prompt = prompt_for(
+            &crate::state::SharedState::from_state(fixture.state.clone()),
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            Id::new(),
+            "",
+        );
+        for endpoint in ["ada", "build.example.com", "2222", "@"] {
+            assert!(
+                !prompt.contains(endpoint),
+                "a non-owner Run's prompt names no endpoint: {prompt}"
+            );
+        }
+        assert!(
+            prompt.contains("reached over SSH"),
+            "the section still teaches the remote shell: {prompt}"
+        );
     }
 
     #[test]

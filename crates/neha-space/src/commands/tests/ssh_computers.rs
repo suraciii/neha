@@ -5,15 +5,23 @@
 
 use super::super::fixtures::{TestSpace, account, refused};
 use super::super::*;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
 use neha::error::ErrorCode;
 use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
 use neha::surface::SshAuthInput;
 use neha::surface::{CommandCall, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate};
 use serde_json::json;
 
+use crate::commands::computers::{
+    pause_ssh_probe_before_credential_for_test, pause_ssh_update_before_append_for_test,
+};
 use crate::commands::responses::SshProbeResult;
+use crate::secrets::SshSecret;
 use crate::ssh::SshStatus;
-use crate::ssh::mock::test_support::MockSshServer;
+use crate::ssh::mock::test_support::{MockHooks, MockSshServer, StallGate};
 
 /// A fingerprint the mock server cannot present.
 const WRONG_FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -50,6 +58,11 @@ struct Fixture {
 
 impl Fixture {
     async fn open() -> Self {
+        Self::open_with(MockSshServer::start().await).await
+    }
+
+    /// Opens the fixture over one given mock server.
+    async fn open_with(server: MockSshServer) -> Self {
         let space = TestSpace::open().await;
         let owner = account(true);
         space
@@ -64,7 +77,6 @@ impl Fixture {
                 json!({"owner": owner.id}),
             )
             .await;
-        let server = MockSshServer::start().await;
         Self {
             space,
             owner,
@@ -1059,4 +1071,343 @@ async fn a_member_reading_a_shared_bot_learns_nothing_about_the_ssh_endpoint() {
         shown.result["computer"]["ssh_status"],
         json!({"unreachable": "authentication failed for user tester"})
     );
+}
+
+/// Polls one future through the scheduler without letting it finish.
+///
+/// A future that waits for a change barrier another future holds stays pending
+/// for as many polls as the test gives it; one that does not would finish here.
+async fn assert_still_waiting<F>(mut future: Pin<&mut F>, label: &str)
+where
+    F: std::future::Future,
+{
+    for _ in 0..64 {
+        tokio::select! {
+            _ = future.as_mut() => {
+                panic!("{label} completed while it should have waited for the change barrier")
+            }
+            _ = tokio::task::yield_now() => {}
+        }
+    }
+}
+
+/// An update that changes the host, the pin, and the password of one Computer.
+fn endpoint_update(computer: Id, other: &MockSshServer) -> CommandCall {
+    CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+        host: Some("127.0.0.1".to_owned()),
+        port: Some(other.port()),
+        host_key_fingerprint: Some(other.fingerprint().to_owned()),
+        auth: Some(SshAuthInput::Password {
+            password: other.password().to_owned(),
+        }),
+        ..Fixture::update(computer)
+    })
+}
+
+#[tokio::test]
+async fn a_probe_sends_only_the_credential_its_snapshot_held() {
+    let auth_gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        auth_gate: Some(Arc::clone(&auth_gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::open_with(server).await;
+    let view = fixture.create("Build Box").await;
+    let computer = view.id;
+    // The saved credential the probe will use. It does not sign in, so a
+    // status recorded from the probe is distinguishable from the update's.
+    let old_password = "stale-saved-password";
+    fixture
+        .space
+        .plane
+        .secrets
+        .store_ssh_credential_for_test(
+            computer,
+            &SshSecret::Password {
+                password: old_password.to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let other = MockSshServer::start().await;
+
+    // The probe pauses after it cloned the saved settings and before it reads
+    // the saved credential: the interleaving an update used to slip into.
+    let (probe_reached, probe_release) = pause_ssh_probe_before_credential_for_test(computer);
+    let context = fixture.space.context();
+    let probe_session = session();
+    let mut probe = Box::pin(execute(
+        &context,
+        &fixture.owner,
+        &probe_session,
+        Id::new(),
+        fixture.probe_call(Some(computer), None, None),
+    ));
+    tokio::select! {
+        _ = probe_reached.notified() => {}
+        _ = probe.as_mut() => panic!("the probe finished before the test paused it"),
+    }
+
+    // The update moves the Computer to another host with another credential.
+    // It holds the change barrier before its eviction, so it cannot land while
+    // the probe's snapshot is still being read.
+    let update_session = session();
+    let mut update = Box::pin(execute(
+        &context,
+        &fixture.owner,
+        &update_session,
+        Id::new(),
+        endpoint_update(computer, &other),
+    ));
+    assert_still_waiting(update.as_mut(), "an SSH Computer update").await;
+    probe_release.notify_one();
+
+    // The probe resumes with the old credential, reaches the held sign-in, and
+    // the update then lands: the new host, pin, and password are recorded and
+    // the generation moves before the probe records anything.
+    tokio::select! {
+        _ = auth_gate.wait_entered() => {}
+        _ = probe.as_mut() => panic!("the probe finished before its sign-in was held"),
+    }
+    update
+        .await
+        .expect("the update commits once the snapshot is released");
+    auth_gate.release();
+    let probe = probe_result(probe.await.expect("the probe answers"));
+    assert!(probe.reachable, "{probe:?}");
+    assert!(!probe.auth_ok, "{probe:?}");
+    assert_eq!(
+        probe.error.as_deref(),
+        Some("authentication failed for user tester")
+    );
+
+    // The old host saw only the credential the snapshot named; the credential
+    // that belongs to the new host never reached it.
+    assert_eq!(
+        fixture.server.passwords(),
+        vec![old_password.to_owned()],
+        "the old host receives the old credential and nothing else"
+    );
+    assert!(
+        !fixture
+            .server
+            .passwords()
+            .contains(&other.password().to_owned()),
+        "the new credential is never sent to the old host"
+    );
+    assert_eq!(
+        other.authentications(),
+        0,
+        "the update's host key check sends no credential"
+    );
+
+    // The probe's result describes the settings before the change, so it must
+    // not overwrite the status the change left behind.
+    assert_eq!(fixture.space.plane.ssh.status(computer), SshStatus::Ready);
+    let listed = fixture.list().await;
+    assert_eq!(
+        listed[0].ssh.as_ref().map(|ssh| ssh.port),
+        Some(other.port()),
+        "the update is recorded"
+    );
+}
+
+#[tokio::test]
+async fn a_runtime_snapshot_waits_for_a_change_to_land() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let computer = view.id;
+    let other = MockSshServer::start().await;
+    let update_command = Id::new();
+    let (update_reached, update_release) = pause_ssh_update_before_append_for_test(update_command);
+    let context = fixture.space.context();
+    let update_session = session();
+    let mut update = Box::pin(execute(
+        &context,
+        &fixture.owner,
+        &update_session,
+        update_command,
+        endpoint_update(computer, &other),
+    ));
+    // The update holds the change barrier with the connection already evicted
+    // and the new settings not yet appended: the window a snapshot used to
+    // read old settings with a new generation.
+    tokio::select! {
+        _ = update_reached.notified() => {}
+        _ = update.as_mut() => panic!("the update finished before its append pause"),
+    }
+
+    let pool = Arc::clone(&fixture.space.plane.ssh);
+    let state = &fixture.space.state;
+    let mut snapshot = Box::pin(crate::bot::run::ssh_runtime(
+        pool,
+        state,
+        computer,
+        None,
+        Duration::from_secs(10),
+    ));
+    assert_still_waiting(snapshot.as_mut(), "a runtime snapshot").await;
+
+    update_release.notify_one();
+    let (update_outcome, snapshot) = tokio::join!(update, snapshot);
+    update_outcome.expect("the update commits");
+    let (runtime, generation) = snapshot.expect("the snapshot succeeds");
+    assert_eq!(
+        generation, 1,
+        "the snapshot takes the generation the update landed"
+    );
+    assert_eq!(fixture.space.plane.ssh.generation(computer), 1);
+    assert!(
+        runtime.stale_reason().is_none(),
+        "the snapshot and the current generation agree"
+    );
+
+    // The runtime acts on the new host, not the one it would have snapshotted
+    // from the window before the append.
+    let old_connections = fixture.server.connections();
+    let new_connections = other.connections();
+    let result = runtime
+        .execute_screen(
+            neha_computer::Action::Shell {
+                command: "printf after".to_owned(),
+            },
+            None,
+        )
+        .await;
+    assert_eq!(
+        result.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{result:?}"
+    );
+    assert_eq!(
+        fixture.server.connections(),
+        old_connections,
+        "the old host is never dialed"
+    );
+    assert_eq!(
+        other.connections(),
+        new_connections + 1,
+        "the action dials the new host"
+    );
+}
+
+#[tokio::test]
+async fn a_confirmed_host_key_that_matches_keeps_the_original_reason() {
+    // The handshake presents the pinned key, then the host stalls the `none`
+    // authentication a create check asks for. The check must report that
+    // timeout, not claim the host presented another key.
+    let gate = StallGate::new();
+    let fixture = Fixture::open_with(
+        MockSshServer::start_with(MockHooks {
+            auth_none_gate: Some(Arc::clone(&gate)),
+            ..MockHooks::default()
+        })
+        .await,
+    )
+    .await;
+    let pool = crate::ssh::SshPool::with_timeouts_for_test(
+        Arc::clone(&fixture.space.plane.secrets),
+        true,
+        Duration::from_secs(5),
+        Duration::from_millis(300),
+    );
+    let context = crate::commands::CommandContext {
+        ssh: &pool,
+        ..fixture.space.context()
+    };
+    let error = refused(
+        execute(
+            &context,
+            &fixture.owner,
+            &session(),
+            Id::new(),
+            fixture.create_call("Build Box"),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error
+            .message()
+            .contains("the host did not finish signing in within 0.3s"),
+        "the original reason is kept: {}",
+        error.message()
+    );
+    assert!(
+        !error.message().contains("presented"),
+        "a matching fingerprint is not reported as a mismatch: {}",
+        error.message()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the timeout fired while the host held the sign-in"
+    );
+    assert!(
+        fixture.list().await.is_empty(),
+        "the unconfirmed Computer is not recorded"
+    );
+}
+
+#[tokio::test]
+async fn a_relative_workspace_is_refused_and_an_absolute_one_is_recorded() {
+    let fixture = Fixture::open().await;
+    let mut relative = fixture.create_arguments(
+        "Build Box",
+        "127.0.0.1",
+        fixture.server.port(),
+        fixture.server.fingerprint(),
+    );
+    relative.workspace = Some("relative/dir".to_owned());
+    let connections = fixture.server.connections();
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerSshCreate(relative))
+            .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        error.message(),
+        "the default remote directory must be an absolute path"
+    );
+    assert_eq!(
+        fixture.server.connections(),
+        connections,
+        "a refused path never dials the host"
+    );
+    assert!(
+        fixture.list().await.is_empty(),
+        "the invalid Computer is not recorded"
+    );
+
+    let absolute = fixture.create("Build Box").await;
+    assert_eq!(absolute.workspace, "/srv");
+
+    // An update refuses a relative path too and keeps the recorded directory.
+    let mut update = Fixture::update(absolute.id);
+    update.workspace = Some("relative".to_owned());
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerSshUpdate(update))
+            .await,
+    );
+    assert_eq!(
+        error.message(),
+        "the default remote directory must be an absolute path"
+    );
+    let shown = fixture.list().await;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].workspace, "/srv");
+
+    // An absolute update still lands.
+    let mut moved = Fixture::update(absolute.id);
+    moved.workspace = Some("/opt/build".to_owned());
+    fixture
+        .command(CommandCall::ComputerSshUpdate(moved))
+        .await
+        .unwrap();
+    let shown = fixture.list().await;
+    assert_eq!(shown[0].workspace, "/opt/build");
 }

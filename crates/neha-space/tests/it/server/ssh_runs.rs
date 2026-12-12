@@ -653,6 +653,93 @@ async fn an_ssh_home_accepts_a_run_working_directory() {
     bot.teardown(running).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_approval_does_not_authorize_a_computer_that_moved() {
+    let (_dir, running, invite) = running().await;
+    let transfer = json!({
+        "from_path": "note.txt",
+        "to_path": "copied.txt",
+        "from_computer": "Alpha",
+        "to_computer": "Beta",
+    });
+    let mut home = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![tool("transfer_file", transfer), text("done")],
+    )
+    .await;
+    let alpha = MockSshServer::start().await;
+    let beta = MockSshServer::start().await;
+    std::fs::write(alpha.root().join("note.txt"), "from alpha").unwrap();
+    let alpha_computer = add_ssh_computer(
+        &mut home.socket,
+        &alpha,
+        "Alpha",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    let beta_computer = add_ssh_computer(
+        &mut home.socket,
+        &beta,
+        "Beta",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    for computer in [alpha_computer, beta_computer] {
+        command(
+            &mut home.socket,
+            Id::new(),
+            CommandCall::ComputerGrantAdd {
+                computer,
+                bot: home.bot,
+            },
+        )
+        .await;
+    }
+    let approved = beta.root().join("approved");
+    let moved = beta.root().join("moved");
+    std::fs::create_dir_all(&approved).unwrap();
+    std::fs::create_dir_all(&moved).unwrap();
+    move_ssh_workspace(&mut home.socket, beta_computer, &approved).await;
+
+    // The copy's card records the receiving Computer's settings, so moving
+    // that Computer while the card waits must stop the bytes from landing.
+    let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
+    let card = approval_for_run(&mut home.socket, run).await;
+    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    let sealed = requested_approvals(&running, run).await;
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert!(
+        sealed[0].data["ssh_settings"].is_string(),
+        "the copy card seals the receiving Computer's settings: {}",
+        sealed[0].data
+    );
+    move_ssh_workspace(&mut home.socket, beta_computer, &moved).await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut home.socket, approval, true, false).await;
+
+    assert_eq!(wait_run(&mut home.socket, run).await["status"], "succeeded");
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].data["status"], "failed");
+    assert!(
+        action_text(&finished[0]).contains(APPROVAL_SETTINGS_CHANGED),
+        "the copy is refused in the sealed-settings words: {}",
+        action_text(&finished[0])
+    );
+    assert!(!approved.join("copied.txt").exists());
+    assert!(
+        !moved.join("copied.txt").exists(),
+        "the directory the owner moved to receives nothing either"
+    );
+
+    home.teardown(running).await;
+}
+
 /// Runs one SSH test on a worker stack large enough for the debug-build SSH
 /// client chain the Run pump dials from.
 #[tokio::test(flavor = "multi_thread")]
@@ -1069,4 +1156,277 @@ async fn a_granted_ssh_settings_change_rebinds_the_next_action() {
     );
 
     home.teardown(running).await;
+}
+
+/// The sentence dispatch returns when an answered approval no longer names the
+/// SSH Computer it was given for.
+const APPROVAL_SETTINGS_CHANGED: &str = "the SSH Computer changed while its approval waited, so the approved action was not run; ask again";
+
+/// Moves one SSH Computer's default remote directory to another mock subtree.
+async fn move_ssh_workspace(socket: &mut Socket, computer: Id, workspace: &std::path::Path) {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            computer,
+            name: None,
+            host: None,
+            port: None,
+            username: None,
+            auth: None,
+            host_key_fingerprint: None,
+            workspace: Some(workspace.to_string_lossy().into_owned()),
+            sharing: None,
+            read_only: None,
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_granted_ssh_approval_does_not_authorize_a_computer_that_moved() {
+    let (_dir, running, invite) = running().await;
+    let mut home = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "first.txt", "content": "one", "computer": "Remote Box"}),
+            ),
+            text("done"),
+            tool(
+                "write_file",
+                json!({"path": "second.txt", "content": "two", "computer": "Remote Box"}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let remote = MockSshServer::start().await;
+    let granted = add_ssh_computer(
+        &mut home.socket,
+        &remote,
+        "Remote Box",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    command(
+        &mut home.socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: granted,
+            bot: home.bot,
+        },
+    )
+    .await;
+
+    let approved = remote.root().join("approved");
+    let moved = remote.root().join("moved");
+    std::fs::create_dir_all(&approved).unwrap();
+    std::fs::create_dir_all(&moved).unwrap();
+    move_ssh_workspace(&mut home.socket, granted, &approved).await;
+
+    // The card asks about a relative write in the Computer's current
+    // directory, so it records the settings that directory comes from.
+    let run = run_of(&submit(&mut home.socket, home.chat, "write", None).await);
+    let card = approval_for_run(&mut home.socket, run).await;
+    assert_eq!(card["reason"], "ssh_action", "{card}");
+    assert_eq!(card["cwd"], json!(approved), "{card}");
+    let sealed = requested_approvals(&running, run).await;
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert!(
+        sealed[0].data["ssh_settings"].is_string(),
+        "the card seals the SSH settings it was made for: {}",
+        sealed[0].data
+    );
+    // The owner moves the default remote directory while the User still has to
+    // answer.
+    move_ssh_workspace(&mut home.socket, granted, &moved).await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut home.socket, approval, true, false).await;
+
+    assert_eq!(wait_run(&mut home.socket, run).await["status"], "succeeded");
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].data["status"], "failed");
+    assert!(
+        action_text(&finished[0]).contains(APPROVAL_SETTINGS_CHANGED),
+        "the answer is refused in the sealed-settings words: {}",
+        action_text(&finished[0])
+    );
+    assert!(
+        !approved.join("first.txt").exists(),
+        "the directory the card named receives nothing"
+    );
+    assert!(
+        !moved.join("first.txt").exists(),
+        "the directory the owner moved to receives nothing either"
+    );
+
+    // A card answered without a change still runs the write it approved.
+    let second = run_of(&submit(&mut home.socket, home.chat, "write again", None).await);
+    let card = approval_for_run(&mut home.socket, second).await;
+    assert_eq!(card["reason"], "ssh_action", "{card}");
+    let sealed = requested_approvals(&running, second).await;
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert!(
+        sealed[0].data["ssh_settings"].is_string(),
+        "the second card seals its settings too: {}",
+        sealed[0].data
+    );
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut home.socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut home.socket, second).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        std::fs::read_to_string(moved.join("second.txt")).unwrap(),
+        "two",
+        "an unchanged answer runs in the directory the card named"
+    );
+    assert!(!approved.join("second.txt").exists());
+
+    home.teardown(running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_ssh_approval_does_not_authorize_a_computer_that_moved() {
+    let (_dir, running, invite) = running().await;
+    let mut bot = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "report.txt", "content": "done"}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let approved = bot.server.root().join("approved");
+    let moved = bot.server.root().join("moved");
+    std::fs::create_dir_all(&approved).unwrap();
+    std::fs::create_dir_all(&moved).unwrap();
+    move_ssh_workspace(&mut bot.socket, bot.computer, &approved).await;
+
+    let run = run_of(&submit(&mut bot.socket, bot.chat, "write", None).await);
+    let card = approval_for_run(&mut bot.socket, run).await;
+    assert_eq!(card["reason"], "ssh_action", "{card}");
+    assert_eq!(card["computer"], json!(bot.computer), "{card}");
+    assert_eq!(card["cwd"], json!(approved), "{card}");
+    let sealed = requested_approvals(&running, run).await;
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert!(
+        sealed[0].data["ssh_settings"].is_string(),
+        "the Home Computer's card seals its settings: {}",
+        sealed[0].data
+    );
+    // The owner moves the Home Computer's default remote directory while the
+    // card waits: the Run's own SSH snapshot is stale, and the answer no
+    // longer names the directory it was given for.
+    move_ssh_workspace(&mut bot.socket, bot.computer, &moved).await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut bot.socket, approval, true, false).await;
+
+    assert_eq!(wait_run(&mut bot.socket, run).await["status"], "succeeded");
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].data["status"], "failed");
+    assert!(
+        action_text(&finished[0]).contains(APPROVAL_SETTINGS_CHANGED),
+        "the answer is refused in the sealed-settings words: {}",
+        action_text(&finished[0])
+    );
+    assert!(!approved.join("report.txt").exists());
+    assert!(
+        !moved.join("report.txt").exists(),
+        "the directory the owner moved to receives nothing either"
+    );
+
+    bot.teardown(running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_whose_destination_loses_the_write_is_unknown() {
+    let (_dir, running, invite) = running().await;
+    let transfer = json!({
+        "from_path": "note.txt",
+        "to_path": "copied.txt",
+        "from_computer": "Remote Box",
+    });
+    let (base, provider_task) =
+        scripted_provider(vec![tool("transfer_file", transfer), text("done")]).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    // The destination host receives the write request and then reports the
+    // connection lost, so whether the bytes landed there is unknown.
+    let home_server = MockSshServer::start_with(neha_space::test_support::ssh::MockHooks {
+        sftp_write_loss_after: Some(0),
+        ..neha_space::test_support::ssh::MockHooks::default()
+    })
+    .await;
+    let home = add_ssh_computer(
+        &mut socket,
+        &home_server,
+        "Build Box",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(home))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    // The source is a granted SSH Computer that really holds the file.
+    let remote = MockSshServer::start().await;
+    std::fs::write(remote.root().join("note.txt"), "copy me").unwrap();
+    let source = add_ssh_computer(
+        &mut socket,
+        &remote,
+        "Remote Box",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: source,
+            bot,
+        },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "copy", None).await);
+    let card = approval_for_run(&mut socket, run).await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+
+    let shown = wait_run(&mut socket, run).await;
+    assert_eq!(shown["status"], "failed", "{shown}");
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(
+        finished[0].data["status"],
+        "unknown",
+        "a lost write answer leaves the transfer unknown: {}",
+        action_text(&finished[0])
+    );
+    assert!(
+        action_text(&finished[0]).contains("whether the bytes arrived is unknown"),
+        "{}",
+        action_text(&finished[0])
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
 }

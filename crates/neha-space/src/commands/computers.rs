@@ -21,6 +21,74 @@ use crate::workers::WorkerPhase;
 
 use super::*;
 
+/// One test's hold on a step of an SSH Computer command.
+#[cfg(test)]
+type SshPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+#[cfg(test)]
+static SSH_PROBE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
+    std::sync::Mutex::new(None);
+#[cfg(test)]
+static SSH_UPDATE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses one saved Computer's probe after its settings are cloned and before
+/// its stored credential is read.
+#[cfg(test)]
+pub(crate) fn pause_ssh_probe_before_credential_for_test(computer: Id) -> SshPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    SSH_PROBE_PAUSES
+        .lock()
+        .expect("SSH probe pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(computer, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_ssh_probe_before_credential(computer: Id) {
+    let pause = SSH_PROBE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&computer)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Pauses one update after its eviction and before its append lands.
+#[cfg(test)]
+pub(crate) fn pause_ssh_update_before_append_for_test(command: Id) -> SshPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    SSH_UPDATE_PAUSES
+        .lock()
+        .expect("SSH update pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_ssh_update_before_append(command: Id) {
+    let pause = SSH_UPDATE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// Adds a real Computer a User paired, and returns it as a client sees it.
 pub(crate) async fn computer_add(
     context: &CommandContext<'_>,
@@ -691,24 +759,63 @@ pub(crate) async fn computer_ssh_probe(
         auth,
         mut host_key_fingerprint,
     } = arguments;
-    if let Some(computer) = computer {
-        let recorded = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            let view = state.computers.get(&computer).ok_or_else(|| {
-                ApiError::invalid_argument("the Computer is not one of your SSH Computers")
-            })?;
-            if view.owner != account.id || view.kind != "ssh" {
-                return Err(ApiError::invalid_argument(
-                    "the Computer is not one of your SSH Computers",
-                ));
-            }
-            view.ssh.clone().ok_or_else(|| {
-                ApiError::internal("an SSH Computer records its connection settings")
-            })?
-        };
+    let provided = match auth {
+        Some(auth) => {
+            Some(crate::ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?)
+        }
+        None => None,
+    };
+    let mut expected_generation = None;
+    let secret = if let Some(computer) = computer {
+        // The recorded settings and the stored credential are one snapshot,
+        // read under the pool's change barrier. Without it an update could
+        // land between the two reads, and this probe would dial the old host
+        // with the new password. The generation comes back with the snapshot
+        // so a result that arrives after a change never overwrites the newer
+        // status.
+        let use_stored = provided.is_none();
+        let ((recorded, stored), generation) = context
+            .ssh
+            .consistent(computer, || async {
+                let recorded = {
+                    let state = context
+                        .state
+                        .read()
+                        .map_err(|_| "the Space state is locked".to_owned())?;
+                    let view = state.computers.get(&computer).ok_or_else(|| {
+                        "the Computer is not one of your SSH Computers".to_owned()
+                    })?;
+                    if view.owner != account.id || view.kind != "ssh" {
+                        return Err("the Computer is not one of your SSH Computers".to_owned());
+                    }
+                    view.ssh.clone().ok_or_else(|| {
+                        "an SSH Computer records its connection settings".to_owned()
+                    })?
+                };
+                // A test pauses here, after the settings are cloned and
+                // before the credential is read, to interleave a change.
+                #[cfg(test)]
+                pause_ssh_probe_before_credential(computer).await;
+                let stored = if use_stored {
+                    Some(
+                        context
+                            .secrets
+                            .ssh_credential(computer)
+                            .await
+                            .map_err(|_| "cannot read the SSH credential".to_owned())?
+                            .ok_or_else(|| {
+                                "this SSH Computer has no stored credential".to_owned()
+                            })?,
+                    )
+                } else {
+                    None
+                };
+
+                Ok((recorded, stored))
+            })
+            .await
+            .map_err(ApiError::invalid_argument)?;
+        expected_generation = Some(generation);
         // A saved Computer is always tested against its recorded host key: a
         // caller cannot point a stored credential at a host that presents
         // another key.
@@ -727,24 +834,9 @@ pub(crate) async fn computer_ssh_probe(
         port = recorded.port;
         username = recorded.username.clone();
         host_key_fingerprint = Some(recorded.host_key_fingerprint.clone());
-    }
-    let secret = match auth {
-        Some(auth) => {
-            Some(crate::ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?)
-        }
-        None => match computer {
-            Some(computer) => Some(
-                context
-                    .secrets
-                    .ssh_credential(computer)
-                    .await
-                    .map_err(|_| ApiError::internal("cannot read the SSH credential"))?
-                    .ok_or_else(|| {
-                        ApiError::invalid_argument("this SSH Computer has no stored credential")
-                    })?,
-            ),
-            None => None,
-        },
+        provided.or(stored)
+    } else {
+        provided
     };
     if let Some(fingerprint) = host_key_fingerprint.as_deref() {
         crate::ssh::validate_settings(&host, port, &username, fingerprint)
@@ -754,6 +846,7 @@ pub(crate) async fn computer_ssh_probe(
         .ssh
         .probe(
             computer,
+            expected_generation,
             SshProbeInput {
                 host: &host,
                 port,
@@ -805,6 +898,7 @@ async fn confirm_host_key(
         .ssh
         .probe(
             None,
+            None,
             SshProbeInput {
                 host,
                 port,
@@ -823,12 +917,16 @@ async fn confirm_host_key(
         ));
     }
     if let Some(reason) = result.error {
+        // The observed fingerprint is the one that was pinned whenever the
+        // handshake succeeded: the failure came later, while asking for the
+        // sign-in methods or their SFTP check. Reporting it as a mismatch would
+        // claim the host presented another key, so the original reason stands.
         return Err(ApiError::invalid_argument(
             match result.host_key_fingerprint {
-                Some(actual) => {
+                Some(actual) if actual != host_key_fingerprint => {
                     format!("the host presented {actual}, not the confirmed {host_key_fingerprint}")
                 }
-                None => reason,
+                _ => reason,
             },
         ));
     }
@@ -879,6 +977,12 @@ pub(crate) async fn computer_ssh_create(
     }
     let host = host.trim().to_owned();
     let username = username.trim().to_owned();
+    let workspace = workspace.map_or_else(String::new, |workspace| workspace.trim().to_owned());
+    if !workspace.is_empty() && !workspace.starts_with('/') {
+        return Err(ApiError::invalid_argument(
+            "the default remote directory must be an absolute path",
+        ));
+    }
     crate::ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
         .map_err(ApiError::invalid_argument)?;
     let owned = {
@@ -924,7 +1028,7 @@ pub(crate) async fn computer_ssh_create(
         computer,
         account.id,
         "ssh".to_owned(),
-        workspace.map_or_else(String::new, |workspace| workspace.trim().to_owned()),
+        workspace,
         name,
         sharing,
         false,
@@ -1025,6 +1129,17 @@ pub(crate) async fn computer_ssh_update(
         .ssh
         .clone()
         .ok_or_else(|| ApiError::internal("an SSH Computer records its connection settings"))?;
+    // The default directory is checked before the new endpoint is confirmed,
+    // so a bad path never makes the Space dial a host.
+    let workspace = arguments
+        .workspace
+        .map(|workspace| workspace.trim().to_owned())
+        .unwrap_or_else(|| current.workspace.clone());
+    if !workspace.is_empty() && !workspace.starts_with('/') {
+        return Err(ApiError::invalid_argument(
+            "the default remote directory must be an absolute path",
+        ));
+    }
     let name = match arguments.name {
         Some(name) => {
             let name = name.trim().to_owned();
@@ -1089,10 +1204,6 @@ pub(crate) async fn computer_ssh_update(
         auth_kind: secret.as_ref().map_or(recorded.auth_kind, ssh_auth_kind),
         read_only: arguments.read_only.unwrap_or(recorded.read_only),
     };
-    let workspace = arguments
-        .workspace
-        .map(|workspace| workspace.trim().to_owned())
-        .unwrap_or_else(|| current.workspace.clone());
     let sharing = arguments.sharing.unwrap_or(current.sharing);
     let settings_changed = config != recorded;
     let workspace_changed = workspace != current.workspace;
@@ -1139,6 +1250,11 @@ pub(crate) async fn computer_ssh_update(
             data,
         ));
     }
+    // The change barrier is held from before the eviction until the append has
+    // landed (successfully or not): a probe or runtime snapshot taken meanwhile
+    // waits, so it never pairs the evicted settings with the next generation,
+    // nor the old settings with the credential this command is about to store.
+    let _changing = context.ssh.changing(current.id).await;
     // Forget the cached connection before the update is appended, so the pool
     // never hands an action a connection made with the settings this command
     // is about to replace; a failed append costs only a redial. The recorded
@@ -1166,6 +1282,10 @@ pub(crate) async fn computer_ssh_update(
                 .map_err(|_| ApiError::internal("cannot seal the SSH credential"))?,
         );
     }
+    // A test pauses here, with the connection evicted and the barrier held, to
+    // interleave a snapshot read with the `[evict, append]` window.
+    #[cfg(test)]
+    pause_ssh_update_before_append(command_id).await;
     let appended = append_with_secrets(
         context.store,
         command_id,
@@ -2419,7 +2539,15 @@ async fn computer_delete_with_space(
     };
     // An SSH Computer's connection is forgotten before the deletion is
     // appended, so no action keeps a connection whose credential this command
-    // is about to drop; a failed append costs only a redial.
+    // is about to drop; a failed append costs only a redial. The change barrier
+    // is held until the append has landed, so a probe or runtime snapshot
+    // taken meanwhile waits instead of reading settings and a credential that
+    // belong to a Computer halfway through being deleted.
+    let _changing = if kind == "ssh" {
+        Some(context.ssh.changing(computer).await)
+    } else {
+        None
+    };
     if kind == "ssh" {
         context.ssh.evict(computer);
     }

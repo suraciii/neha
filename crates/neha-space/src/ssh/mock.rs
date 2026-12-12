@@ -80,6 +80,8 @@ pub mod test_support {
     pub struct MockHooks {
         /// Holds password authentication until the gate is released.
         pub auth_gate: Option<Arc<StallGate>>,
+        /// Holds the `none` authentication a probe's first step sends.
+        pub auth_none_gate: Option<Arc<StallGate>>,
         /// Holds the reply to a session channel open until the gate is released.
         pub channel_open_gate: Option<Arc<StallGate>>,
         /// Refuses every session channel open with this reason.
@@ -89,6 +91,14 @@ pub mod test_support {
         /// Answers this many SFTP write requests normally, then reports the
         /// connection lost on every later write.
         pub sftp_write_loss_after: Option<usize>,
+        /// Answers this many SFTP requests normally, then reports the
+        /// connection lost on every later one.
+        pub sftp_request_loss_after: Option<usize>,
+        /// Answers this many SFTP requests normally, then holds every later
+        /// one until `sftp_request_gate` is released.
+        pub sftp_request_gate_after: Option<usize>,
+        /// The gate `sftp_request_gate_after` holds requests on.
+        pub sftp_request_gate: Option<Arc<StallGate>>,
         /// The size the SFTP `stat` request reports instead of the file's own,
         /// so a test can pretend a host under-reported a growing file.
         pub sftp_reported_size: Option<u64>,
@@ -117,6 +127,7 @@ pub mod test_support {
         join: tokio::task::JoinHandle<()>,
         connections: Arc<AtomicU64>,
         authentications: Arc<AtomicU64>,
+        passwords: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     impl MockSshServer {
@@ -145,10 +156,12 @@ pub mod test_support {
             let root_path = root.path().to_path_buf();
             let connections = Arc::new(AtomicU64::new(0));
             let authentications = Arc::new(AtomicU64::new(0));
+            let passwords = Arc::new(std::sync::Mutex::new(Vec::new()));
             let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
             let server_root = root_path.clone();
             let server_connections = Arc::clone(&connections);
             let server_authentications = Arc::clone(&authentications);
+            let server_passwords = Arc::clone(&passwords);
             let server_password = password.clone();
             let join = tokio::spawn(async move {
                 let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -167,6 +180,7 @@ pub mod test_support {
                     root: server_root,
                     connections: server_connections,
                     authentications: server_authentications,
+                    passwords: server_passwords,
                     hooks,
                 };
                 let running = server.run_on_socket(Arc::new(config), &listener);
@@ -185,6 +199,7 @@ pub mod test_support {
                 join,
                 connections,
                 authentications,
+                passwords,
             }
         }
 
@@ -227,6 +242,17 @@ pub mod test_support {
         pub fn authentications(&self) -> u64 {
             self.authentications.load(Ordering::SeqCst)
         }
+
+        /// Every password value the server has received, in arrival order.
+        ///
+        /// A test proves one host never received a credential that belongs to
+        /// another by reading the values, not only counting them.
+        pub fn passwords(&self) -> Vec<String> {
+            self.passwords
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        }
     }
 
     impl Drop for MockSshServer {
@@ -242,6 +268,7 @@ pub mod test_support {
         root: PathBuf,
         connections: Arc<AtomicU64>,
         authentications: Arc<AtomicU64>,
+        passwords: Arc<std::sync::Mutex<Vec<String>>>,
         hooks: MockHooks,
     }
 
@@ -256,6 +283,7 @@ pub mod test_support {
                 root: self.root.clone(),
                 channels: Arc::new(Mutex::new(HashMap::new())),
                 authentications: Arc::clone(&self.authentications),
+                passwords: Arc::clone(&self.passwords),
                 hooks: self.hooks.clone(),
             }
         }
@@ -267,6 +295,9 @@ pub mod test_support {
         root: PathBuf,
         channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
         authentications: Arc<AtomicU64>,
+        /// Every password this server received, for tests that prove which
+        /// credential reached which host.
+        passwords: Arc<std::sync::Mutex<Vec<String>>>,
         hooks: MockHooks,
     }
 
@@ -274,6 +305,9 @@ pub mod test_support {
         type Error = russh::Error;
 
         async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+            if let Some(gate) = self.hooks.auth_none_gate.clone() {
+                gate.hold().await;
+            }
             Ok(Auth::reject())
         }
 
@@ -283,6 +317,10 @@ pub mod test_support {
             password: &str,
         ) -> Result<Auth, Self::Error> {
             self.authentications.fetch_add(1, Ordering::SeqCst);
+            self.passwords
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(password.to_owned());
             if let Some(gate) = self.hooks.auth_gate.clone() {
                 gate.hold().await;
             }
@@ -372,6 +410,9 @@ pub mod test_support {
             let error_message = self.hooks.sftp_error_message.clone();
             let fail_realpath = self.hooks.fail_sftp_realpath;
             let write_loss_after = self.hooks.sftp_write_loss_after;
+            let request_loss_after = self.hooks.sftp_request_loss_after;
+            let request_gate_after = self.hooks.sftp_request_gate_after;
+            let request_gate = self.hooks.sftp_request_gate.clone();
             let reported_size = self.hooks.sftp_reported_size;
             tokio::spawn(async move {
                 russh_sftp::server::run(
@@ -382,8 +423,12 @@ pub mod test_support {
                         error_message,
                         fail_realpath,
                         write_loss_after,
+                        request_loss_after,
+                        request_gate_after,
+                        request_gate,
                         reported_size,
                         writes: 0,
+                        requests: 0,
                     },
                 )
                 .await;
@@ -514,6 +559,15 @@ pub mod test_support {
         reported_size: Option<u64>,
         /// How many write requests this session has answered.
         writes: usize,
+        /// How many SFTP requests this session has answered.
+        requests: usize,
+        /// How many requests this session answers before it reports the
+        /// connection lost.
+        request_loss_after: Option<usize>,
+        /// How many requests this session answers before it holds later ones.
+        request_gate_after: Option<usize>,
+        /// The gate later requests wait on.
+        request_gate: Option<Arc<StallGate>>,
     }
 
     impl SftpHandler for MockSftp {
@@ -538,6 +592,7 @@ pub mod test_support {
             pflags: OpenFlags,
             _attrs: FileAttributes,
         ) -> Result<Handle, Self::Error> {
+            self.request().await?;
             let path = self.host_path(&filename)?;
             std::fs::OpenOptions::from(pflags)
                 .open(&path)
@@ -564,6 +619,7 @@ pub mod test_support {
             offset: u64,
             len: u32,
         ) -> Result<Data, Self::Error> {
+            self.request().await?;
             let path = self.host_path(&handle_string(&handle))?;
             let mut file =
                 std::fs::File::open(&path).map_err(|error| self.status(status_code(&error)))?;
@@ -588,6 +644,7 @@ pub mod test_support {
             offset: u64,
             data: Vec<u8>,
         ) -> Result<Status, Self::Error> {
+            self.request().await?;
             self.writes += 1;
             if self
                 .write_loss_after
@@ -609,6 +666,7 @@ pub mod test_support {
         }
 
         async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+            self.request().await?;
             let path = self.host_path(&path)?;
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|error| self.status(status_code(&error)))?;
@@ -623,6 +681,7 @@ pub mod test_support {
             id: u32,
             handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<Attrs, Self::Error> {
+            self.request().await?;
             let path = self.host_path(&handle_string(&handle))?;
             let metadata =
                 std::fs::metadata(&path).map_err(|error| self.status(status_code(&error)))?;
@@ -651,6 +710,7 @@ pub mod test_support {
         }
 
         async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
+            self.request().await?;
             let host = self.host_path(&path)?;
             let mut files = Vec::new();
             for entry in
@@ -677,6 +737,7 @@ pub mod test_support {
             id: u32,
             handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<Name, Self::Error> {
+            self.request().await?;
             let path = handle_string(&handle);
             match self.directories.remove(&path) {
                 Some(files) if !files.is_empty() => Ok(Name { id, files }),
@@ -721,6 +782,7 @@ pub mod test_support {
         }
 
         async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+            self.request().await?;
             let path = self.host_path(&path)?;
             let metadata =
                 std::fs::metadata(&path).map_err(|error| self.status(status_code(&error)))?;
@@ -771,6 +833,24 @@ pub mod test_support {
     }
 
     impl MockSftp {
+        /// Counts one request and applies the request loss and gate hooks.
+        async fn request(&mut self) -> Result<(), StatusReply> {
+            self.requests += 1;
+            if let Some(limit) = self.request_loss_after
+                && self.requests > limit
+            {
+                return Err(self.status(StatusCode::ConnectionLost));
+            }
+            if let Some(limit) = self.request_gate_after
+                && self.requests > limit
+                && let Some(gate) = self.request_gate.clone()
+            {
+                gate.hold().await;
+            }
+
+            Ok(())
+        }
+
         /// Builds the status error every failing request answers with.
         fn status(&self, code: StatusCode) -> StatusReply {
             match &self.error_message {

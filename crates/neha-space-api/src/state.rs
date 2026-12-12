@@ -1308,6 +1308,12 @@ pub struct ApprovalView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path_style: Option<neha::folder::PathStyle>,
+    /// The digest of the target SSH Computer's settings when the card was
+    /// written; absent on every other card and in a record written before an
+    /// SSH card recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh_settings: Option<String>,
     /// The cautions the User reads before allowing the action.
     pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.

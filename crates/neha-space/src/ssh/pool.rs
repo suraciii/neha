@@ -12,8 +12,16 @@
 //! under the previous generation never publishes or caches its connection.
 //! That is what keeps a stale settings snapshot from reaching a host with a
 //! credential that now belongs to another host.
+//!
+//! A snapshot of the settings, the credential, and the generation is taken
+//! behind a per-Computer *change barrier*: a change holds the barrier's write
+//! side from before its eviction until its append lands, and a reader holds
+//! the read side while it collects the settings and the credential and then
+//! reads the generation. The pair a reader returns therefore belongs to one
+//! generation, never half of the one before a change and half of the one after.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -65,6 +73,16 @@ pub(super) const CHANGED_WHILE_REACHING: &str = "the SSH Computer's settings or 
 /// started with, and once the owner moves the Computer to a new generation
 /// nothing more runs there under the old snapshot.
 pub(super) const CHANGED_AFTER_START: &str = "the SSH Computer's settings or credential changed after this Run began, so nothing more runs there in this Run; start a new request";
+/// The sentence an action gets when no address of its host answered.
+///
+/// An action's error reaches the Model and a Group's readers, including Users
+/// who do not own the Computer, so it never names the host, the account, or a
+/// fingerprint. The owner-only status keeps the detailed reason.
+const UNREACHABLE: &str = "cannot reach the SSH Computer's host";
+/// The sentence an action gets when a host presents another key than its pin.
+const HOST_KEY_MISMATCH: &str = "the SSH Computer's host key does not match its saved fingerprint";
+/// The sentence an action gets when the host refused the sign-in.
+const SIGN_IN_REFUSED: &str = "the SSH Computer refused the sign-in";
 
 /// The Space's SSH connections.
 pub(crate) struct SshPool {
@@ -75,12 +93,41 @@ pub(crate) struct SshPool {
     dial_timeout: Duration,
     /// How long a probe's steps after the handshake may take together.
     setup_timeout: Duration,
-    connections: Mutex<HashMap<Id, Arc<Connection>>>,
+    /// Every Computer's cached connection, settings generation, and last
+    /// status, under one lock.
+    ///
+    /// A connection is published, its generation re-checked, and its status
+    /// written in one critical section; a change moves the generation and
+    /// removes the connection and status in another. Neither can interleave
+    /// with the other, so an eviction can never resurrect the connection it
+    /// just abandoned.
+    state: Mutex<PoolState>,
     /// One gate per Computer, so concurrent first uses dial once.
     gates: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    /// One settings-change barrier per Computer.
+    ///
+    /// A change holds the write side from before its eviction until after its
+    /// append; a reader holds the read side while it collects the settings and
+    /// the credential, and then reads the generation. That is what makes the
+    /// three one snapshot: a change either lands entirely before the read or
+    /// waits for it to finish.
+    ///
+    /// The lock order is always this barrier and then the state lock; no path
+    /// holds the state lock and then waits on a barrier (a read guard cannot
+    /// cross an `.await`, and a caller takes the barrier before it reads state
+    /// again).
+    barriers: Mutex<HashMap<Id, Arc<tokio::sync::RwLock<()>>>>,
+}
+
+/// The parts of the pool that change together, under one lock.
+#[derive(Default)]
+struct PoolState {
+    /// The cached connection of each Computer.
+    connections: HashMap<Id, Arc<Connection>>,
     /// The current generation of each Computer's settings and credential.
-    generations: Mutex<HashMap<Id, u64>>,
-    statuses: Mutex<HashMap<Id, SshStatus>>,
+    generations: HashMap<Id, u64>,
+    /// The last connection state observed in this process.
+    statuses: HashMap<Id, SshStatus>,
 }
 
 /// One authenticated connection and what limits its use.
@@ -108,6 +155,14 @@ impl SshLease {
     /// The connection the action runs on.
     pub(super) fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// Closes the connection in the background after a setup step stalled.
+    ///
+    /// A session that never answered the step may never answer again, so it
+    /// must not stay cached for the next action.
+    pub(super) fn disconnect(&self) {
+        spawn_disconnect(Arc::clone(&self.connection));
     }
 }
 
@@ -182,7 +237,7 @@ impl SshPool {
     /// Builds a pool with the given limits; tests shorten them instead of
     /// waiting out the real ones.
     #[cfg(test)]
-    pub(super) fn with_timeouts_for_test(
+    pub(crate) fn with_timeouts_for_test(
         secrets: Arc<Secrets>,
         allow_private: bool,
         dial_timeout: Duration,
@@ -208,14 +263,18 @@ impl SshPool {
             config,
             dial_timeout,
             setup_timeout,
-            connections: Mutex::new(HashMap::new()),
+            state: Mutex::new(PoolState::default()),
             gates: Mutex::new(HashMap::new()),
-            generations: Mutex::new(HashMap::new()),
-            statuses: Mutex::new(HashMap::new()),
+            barriers: Mutex::new(HashMap::new()),
         });
         Self::spawn_sweeper(&pool);
 
         pool
+    }
+
+    /// Locks the pool's state, recovering from a poisoned lock.
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     /// Returns the generation of one Computer's settings and credential.
@@ -223,45 +282,88 @@ impl SshPool {
     /// A runtime records this when it starts so it can notice, before every
     /// action, that the owner changed the Computer or its credential.
     pub(crate) fn generation(&self, computer: Id) -> u64 {
-        self.generations
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.lock_state()
+            .generations
             .get(&computer)
             .copied()
             .unwrap_or(0)
     }
 
-    /// Starts a new generation for one Computer.
-    fn next_generation(&self, computer: Id) -> u64 {
-        let mut generations = self
-            .generations
+    /// Returns this Computer's change barrier, creating it once.
+    fn barrier(&self, computer: Id) -> Arc<tokio::sync::RwLock<()>> {
+        let mut barriers = self
+            .barriers
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let generation = generations
-            .get(&computer)
-            .copied()
-            .unwrap_or(0)
-            .wrapping_add(1);
-        generations.insert(computer, generation);
+        Arc::clone(
+            barriers
+                .entry(computer)
+                .or_insert_with(|| Arc::new(tokio::sync::RwLock::new(()))),
+        )
+    }
 
-        generation
+    /// Holds one Computer's change barrier for a settings or credential change.
+    ///
+    /// A caller takes this before it evicts the connection, and keeps the
+    /// guard until its append has landed (successfully or not). A reader that
+    /// asks for a snapshot meanwhile waits, so it never observes the evicted
+    /// settings paired with the next generation, nor old settings paired with
+    /// a credential that is already being replaced.
+    pub(crate) async fn changing(&self, computer: Id) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        self.barrier(computer).write_owned().await
+    }
+
+    /// Reads one Computer's settings and generation as one consistent snapshot.
+    ///
+    /// `read` runs while the change barrier's read side is held: it clones the
+    /// settings from the state and reads the stored credential, and it must
+    /// not keep the state's read lock across an `.await` (clone, drop the
+    /// guard, then await). The generation is read while the barrier is still
+    /// held, so a change cannot land between the settings and the generation
+    /// either.
+    ///
+    /// # Errors
+    ///
+    /// Returns the sentence `read` produced when it found no snapshot.
+    pub(crate) async fn consistent<R, Fut>(
+        &self,
+        computer: Id,
+        read: impl FnOnce() -> Fut,
+    ) -> Result<(R, u64), String>
+    where
+        Fut: Future<Output = Result<R, String>>,
+    {
+        let barrier = self.barrier(computer);
+        let _read = barrier.read_owned().await;
+        let value = read().await?;
+        let generation = self.generation(computer);
+
+        Ok((value, generation))
     }
 
     /// Forgets one Computer's connection and returns its status to Ready.
     ///
-    /// The generation moves first, so a dial that is still in flight never
-    /// publishes the connection it made for the old settings.
+    /// The generation, the cached connection, and the status move in one
+    /// critical section, so a dial that is still in flight never publishes the
+    /// connection it made for the old settings, and a publish can never put
+    /// the connection back after this removed it.
+    ///
+    /// A settings change also holds [`Self::changing`] across this call, so a
+    /// snapshot read never sees the eviction without the append that follows.
     pub(crate) fn evict(&self, computer: Id) {
-        self.next_generation(computer);
-        let connection = self
-            .connections
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&computer);
-        self.statuses
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&computer);
+        let connection = {
+            let mut state = self.lock_state();
+            let generation = state
+                .generations
+                .get(&computer)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            state.generations.insert(computer, generation);
+            let connection = state.connections.remove(&computer);
+            state.statuses.remove(&computer);
+            connection
+        };
         if let Some(connection) = connection {
             spawn_disconnect(connection);
         }
@@ -269,9 +371,8 @@ impl SshPool {
 
     /// Returns the Computer's last connection state in this process.
     pub(crate) fn status(&self, computer: Id) -> SshStatus {
-        self.statuses
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.lock_state()
+            .statuses
             .get(&computer)
             .cloned()
             .unwrap_or(SshStatus::Ready)
@@ -283,12 +384,19 @@ impl SshPool {
     /// that does not match its pin, or a credential that cannot be read) is an
     /// error; an unreachable host or a refused sign-in is the result to show.
     ///
+    /// `expected_generation` is the generation of the snapshot the caller's
+    /// settings and credential came from; a probe of a saved Computer passes
+    /// it, so a result that arrives after the owner changed the Computer does
+    /// not overwrite the newer status. A probe of a host that is not a saved
+    /// Computer passes `None`.
+    ///
     /// # Errors
     ///
     /// Returns the sentence a command answers as invalid input.
     pub(crate) async fn probe(
         &self,
         computer: Option<Id>,
+        expected_generation: Option<u64>,
         input: SshProbeInput<'_>,
     ) -> Result<SshProbeResult, String> {
         validate_probe_settings(input.host, input.port, input.username)?;
@@ -316,7 +424,7 @@ impl SshPool {
             Err(error) if error.is_refusal() => return Err(error.to_string()),
             Err(error) => {
                 let result = unreachable(error.to_string());
-                self.record_probe_status(computer, false, &result);
+                self.record_probe_status(computer, expected_generation, false, &result);
                 return Ok(result);
             }
         };
@@ -346,12 +454,22 @@ impl SshPool {
                     default_cwd: None,
                     error: Some(message),
                 };
-                self.record_probe_status(computer, input.auth.is_some(), &result);
+                self.record_probe_status(
+                    computer,
+                    expected_generation,
+                    input.auth.is_some(),
+                    &result,
+                );
                 return Ok(result);
             }
             Err(DialError::Transport(message)) => {
                 let result = unreachable(message);
-                self.record_probe_status(computer, input.auth.is_some(), &result);
+                self.record_probe_status(
+                    computer,
+                    expected_generation,
+                    input.auth.is_some(),
+                    &result,
+                );
                 return Ok(result);
             }
         };
@@ -379,7 +497,7 @@ impl SshPool {
                             default_cwd: None,
                             error: Some(self.stalled("signing in")),
                         };
-                        self.record_probe_status(computer, false, &result);
+                        self.record_probe_status(computer, expected_generation, false, &result);
                         return Ok(result);
                     }
                     Ok(Ok(AuthResult::Failure {
@@ -392,7 +510,7 @@ impl SshPool {
                             "cannot test SSH authentication: {}",
                             connection_failure_text(&error)
                         ));
-                        self.record_probe_status(computer, false, &result);
+                        self.record_probe_status(computer, expected_generation, false, &result);
                         return Ok(result);
                     }
                 };
@@ -407,7 +525,7 @@ impl SshPool {
                 default_cwd: None,
                 error: None,
             };
-            self.record_probe_status(computer, false, &result);
+            self.record_probe_status(computer, expected_generation, false, &result);
             return Ok(result);
         };
         match tokio::time::timeout_at(deadline, authenticate(&mut handle, input.username, auth))
@@ -425,7 +543,7 @@ impl SshPool {
                     default_cwd: None,
                     error: Some(self.stalled("signing in")),
                 };
-                self.record_probe_status(computer, true, &result);
+                self.record_probe_status(computer, expected_generation, true, &result);
                 return Ok(result);
             }
             Ok(Err(failure)) => {
@@ -440,7 +558,7 @@ impl SshPool {
                     default_cwd: None,
                     error: Some(failure.message),
                 };
-                self.record_probe_status(computer, true, &result);
+                self.record_probe_status(computer, expected_generation, true, &result);
                 return Ok(result);
             }
             Ok(Ok(())) => {}
@@ -472,17 +590,22 @@ impl SshPool {
                 error: Some(error),
             },
         };
-        self.record_probe_status(computer, true, &result);
+        self.record_probe_status(computer, expected_generation, true, &result);
 
         Ok(result)
     }
 
     /// The sentence a probe answers when a host stalls one of its steps.
-    fn stalled(&self, step: &str) -> String {
+    pub(super) fn stalled(&self, step: &str) -> String {
         format!(
             "the host did not finish {step} within {}s",
             self.setup_timeout.as_secs_f64()
         )
+    }
+
+    /// How long one step after the handshake may take.
+    pub(super) fn setup_timeout(&self) -> Duration {
+        self.setup_timeout
     }
 
     /// Takes one action's hold on a connected Computer.
@@ -528,7 +651,12 @@ impl SshPool {
     ///
     /// The generation is checked under the Computer's gate before anything is
     /// dialed or a credential is read, so a stale snapshot never reaches a
-    /// host.
+    /// host. A dial that completes may still have made its connection for
+    /// settings the owner has since replaced, so the generation is checked
+    /// once more, and the connection is inserted and its status written under
+    /// the same state lock: an eviction can happen entirely before that
+    /// critical section (and the connection is dropped) or entirely after it
+    /// (and the connection is removed again), never between its two steps.
     async fn connection(
         &self,
         target: &SshTarget,
@@ -546,38 +674,59 @@ impl SshPool {
         let handle = match self.dial(target, generation).await {
             Ok(handle) => handle,
             Err(error) => {
-                self.set_status(
+                // A stale dial must not overwrite the status of the settings
+                // that replaced it.
+                let SetupFailure { coarse, detail } = error;
+                self.set_status_if_current(
                     target.computer,
-                    SshStatus::Unreachable(error.message().to_owned()),
+                    generation,
+                    SshStatus::Unreachable(detail),
                 );
-                return Err(error);
+                return Err(SshError::Refused(coarse));
             }
         };
-        // The settings may have changed while this dial was in flight. An
-        // action must never publish or cache a connection made for them.
-        if self.generation(target.computer) != generation {
-            disconnect(handle);
-            return Err(SshError::Refused(CHANGED_WHILE_REACHING.to_owned()));
-        }
+        // A test pauses here, after the dial signed in and before its result
+        // is published, so a change can be interleaved with the publish.
+        #[cfg(test)]
+        pause_before_publish(target.computer).await;
         let now = Instant::now();
-        let connection = Arc::new(Connection {
-            handle: tokio::sync::Mutex::new(handle),
-            digest,
-            generation,
-            created: now,
-            last_used: Mutex::new(now),
-            in_use: AtomicUsize::new(0),
-            slots: Arc::new(Semaphore::new(MAX_CHANNELS)),
-        });
-        let replaced = self
-            .connections
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(target.computer, Arc::clone(&connection));
+        let mut handle = Some(handle);
+        let published = {
+            let mut state = self.lock_state();
+            if state
+                .generations
+                .get(&target.computer)
+                .copied()
+                .unwrap_or(0)
+                != generation
+            {
+                None
+            } else {
+                let connection = Arc::new(Connection {
+                    handle: tokio::sync::Mutex::new(handle.take().expect("a dialed handle")),
+                    digest,
+                    generation,
+                    created: now,
+                    last_used: Mutex::new(now),
+                    in_use: AtomicUsize::new(0),
+                    slots: Arc::new(Semaphore::new(MAX_CHANNELS)),
+                });
+                let replaced = state
+                    .connections
+                    .insert(target.computer, Arc::clone(&connection));
+                state.statuses.insert(target.computer, SshStatus::Connected);
+                Some((connection, replaced))
+            }
+        };
+        let Some((connection, replaced)) = published else {
+            // The settings may have changed while this dial was in flight. An
+            // action must never publish or cache a connection made for them.
+            disconnect(handle.take().expect("a dialed handle"));
+            return Err(SshError::Refused(CHANGED_WHILE_REACHING.to_owned()));
+        };
         if let Some(replaced) = replaced {
             spawn_disconnect(replaced);
         }
-        self.set_status(target.computer, SshStatus::Connected);
         tracing::debug!(
             target: "neha::ssh",
             computer = %target.computer,
@@ -605,11 +754,8 @@ impl SshPool {
     fn cached(&self, computer: Id, digest: &str, generation: u64) -> Option<Arc<Connection>> {
         let now = Instant::now();
         let stale = {
-            let mut connections = self
-                .connections
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            match connections.get(&computer) {
+            let mut state = self.lock_state();
+            match state.connections.get(&computer) {
                 Some(connection)
                     if connection.digest == digest
                         && connection.generation == generation
@@ -619,7 +765,7 @@ impl SshPool {
                     connection.touch();
                     return Some(Arc::clone(connection));
                 }
-                Some(_) => connections.remove(&computer),
+                Some(_) => state.connections.remove(&computer),
                 None => None,
             }
         };
@@ -635,22 +781,31 @@ impl SshPool {
         &self,
         target: &SshTarget,
         generation: u64,
-    ) -> Result<Handle<PinnedHostKeyHandler>, SshError> {
+    ) -> Result<Handle<PinnedHostKeyHandler>, SetupFailure> {
         let addresses = crate::net::resolve_outbound_tcp(
             &target.config.host,
             target.config.port,
             self.allow_private,
         )
         .await
-        .map_err(|error| SshError::Refused(error.to_string()))?;
+        .map_err(|error| {
+            // A policy refusal is already safe to show: it names the rule, not
+            // the host. A name that does not resolve keeps its name in the
+            // status only.
+            if error.is_refusal() {
+                SetupFailure::plain(error.to_string())
+            } else {
+                SetupFailure::split(UNREACHABLE, error.to_string())
+            }
+        })?;
         let secret = self
             .secrets
             .ssh_credential(target.computer)
             .await
-            .map_err(|error| SshError::Refused(format!("cannot read the SSH credential: {error}")))?
-            .ok_or_else(|| {
-                SshError::Refused("this SSH Computer has no stored credential".to_owned())
-            })?;
+            .map_err(|error| {
+                SetupFailure::plain(format!("cannot read the SSH credential: {error}"))
+            })?
+            .ok_or_else(|| SetupFailure::plain("this SSH Computer has no stored credential"))?;
         let observed = Arc::new(Mutex::new(None));
         let fingerprint = target.config.host_key_fingerprint.clone();
         let mut handle = dial(
@@ -661,42 +816,70 @@ impl SshPool {
             || PinnedHostKeyHandler::pinned(fingerprint.clone()).sharing(Arc::clone(&observed)),
         )
         .await
-        .map_err(|error| SshError::Refused(error.message()))?;
+        .map_err(|error| match error {
+            DialError::HostKey(detail) => SetupFailure::split(HOST_KEY_MISMATCH, detail),
+            DialError::Transport(detail) => SetupFailure::split(UNREACHABLE, detail),
+        })?;
         // The credential read above belongs to the generation this dial began
         // in. If the owner changed the Computer while the handshake ran, the
         // two no longer describe the same host, so no credential is sent.
         if self.generation(target.computer) != generation {
             disconnect(handle);
-            return Err(SshError::Refused(CHANGED_WHILE_REACHING.to_owned()));
+            return Err(SetupFailure::plain(CHANGED_WHILE_REACHING));
         }
-        authenticate(&mut handle, &target.config.username, &secret)
-            .await
-            .map_err(|failure| SshError::Refused(failure.message))?;
+        // A host that answers the handshake can still stall signing in,
+        // including the RSA hash negotiation `authenticate` starts with. The
+        // same deadline the probe uses keeps a malicious host from holding an
+        // action open forever.
+        let deadline = tokio::time::Instant::now() + self.setup_timeout;
+        match tokio::time::timeout_at(
+            deadline,
+            authenticate(&mut handle, &target.config.username, &secret),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(failure)) => {
+                disconnect(handle);
+                return Err(SetupFailure::split(SIGN_IN_REFUSED, failure.message));
+            }
+            Err(_) => {
+                disconnect(handle);
+                return Err(SetupFailure::plain(self.stalled("signing in")));
+            }
+        }
 
         Ok(handle)
     }
 
     /// Records the result of a probe of an existing Computer.
+    ///
+    /// The generation is checked and the status written in one critical
+    /// section: a result that arrives after the owner changed the Computer
+    /// describes the settings before that change, so it must not overwrite the
+    /// status the change produced.
     fn record_probe_status(
         &self,
         computer: Option<Id>,
+        expected_generation: Option<u64>,
         auth_attempted: bool,
         result: &SshProbeResult,
     ) {
         let Some(computer) = computer else {
             return;
         };
+        let mut state = self.lock_state();
+        if let Some(expected) = expected_generation
+            && state.generations.get(&computer).copied().unwrap_or(0) != expected
+        {
+            return;
+        }
         let usable =
             result.reachable && (!auth_attempted || result.auth_ok) && result.error.is_none();
         let status = if usable {
             // A probe never keeps its connection, but the pool may already
             // hold one for this Computer from an earlier action.
-            let connected = self
-                .connections
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .contains_key(&computer);
-            if connected {
+            if state.connections.contains_key(&computer) {
                 SshStatus::Connected
             } else {
                 SshStatus::Ready
@@ -709,12 +892,14 @@ impl SshPool {
                     .unwrap_or_else(|| "the SSH Computer could not be reached".to_owned()),
             )
         };
-        self.set_status(computer, status);
+        state.statuses.insert(computer, status);
     }
 
-    fn set_status(&self, computer: Id, status: SshStatus) {
-        if let Ok(mut statuses) = self.statuses.lock() {
-            statuses.insert(computer, status);
+    /// Writes one status if the Computer still has the given generation.
+    fn set_status_if_current(&self, computer: Id, generation: u64, status: SshStatus) {
+        let mut state = self.lock_state();
+        if state.generations.get(&computer).copied().unwrap_or(0) == generation {
+            state.statuses.insert(computer, status);
         }
     }
 
@@ -722,11 +907,9 @@ impl SshPool {
     /// than [`MAX_CONNECTION_AGE`].
     pub(super) fn reap_idle(&self, now: Instant) {
         let expired: Vec<(Id, Arc<Connection>)> = {
-            let mut connections = self
+            let mut state = self.lock_state();
+            let computers: Vec<Id> = state
                 .connections
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let computers: Vec<Id> = connections
                 .iter()
                 .filter(|(_, connection)| {
                     connection.in_use.load(Ordering::SeqCst) == 0
@@ -738,25 +921,17 @@ impl SshPool {
             computers
                 .into_iter()
                 .filter_map(|computer| {
-                    connections
-                        .remove(&computer)
-                        .map(|connection| (computer, connection))
+                    let connection = state.connections.remove(&computer)?;
+                    // The status of a reaped connection goes with it, under
+                    // the same lock: a publish that follows belongs to a new
+                    // connection and writes its own status.
+                    state.statuses.remove(&computer);
+                    Some((computer, connection))
                 })
                 .collect()
         };
         for (computer, connection) in expired {
             spawn_disconnect(connection);
-            let replaced = self
-                .connections
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .contains_key(&computer);
-            if !replaced {
-                self.statuses
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .remove(&computer);
-            }
             tracing::debug!(
                 target: "neha::ssh",
                 computer = %computer,
@@ -789,20 +964,26 @@ impl SshPool {
 
     /// Moves the Computer to a new generation without closing its connection.
     ///
-    /// This is the interleaving [`Self::evict`] can produce for a moment: the
-    /// generation moved, the cache entry has not been removed yet. A test uses
-    /// it to prove `cached` refuses a connection from the old generation.
+    /// [`Self::evict`] moves the generation and removes the cache entry in one
+    /// critical section; this helper reproduces the two halves out of order to
+    /// prove `cached` still refuses a connection from the old generation.
     #[cfg(test)]
     pub(super) fn bump_generation_for_test(&self, computer: Id) {
-        self.next_generation(computer);
+        let mut state = self.lock_state();
+        let generation = state
+            .generations
+            .get(&computer)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        state.generations.insert(computer, generation);
     }
 
     /// How many actions hold this Computer's connection (tests only).
     #[cfg(test)]
     pub(super) fn in_use_for_test(&self, computer: Id) -> Option<usize> {
-        self.connections
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.lock_state()
+            .connections
             .get(&computer)
             .map(|connection| connection.in_use.load(Ordering::SeqCst))
     }
@@ -813,11 +994,44 @@ impl SshPool {
     /// a test waits on this instead of assuming the order of those two tasks.
     #[cfg(test)]
     pub(super) fn cached_connection_closed_for_test(&self, computer: Id) -> bool {
-        self.connections
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.lock_state()
+            .connections
             .get(&computer)
             .is_none_or(|connection| connection.is_closed())
+    }
+}
+
+/// One test's hold on a connection's publish step.
+#[cfg(test)]
+type PublishPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(test)]
+static PUBLISH_PAUSES: Mutex<Option<HashMap<Id, PublishPause>>> = Mutex::new(None);
+
+/// Pauses one Computer's next publish, after its dial signed in and before the
+/// connection is inserted.
+#[cfg(test)]
+pub(super) fn pause_before_publish_for_test(computer: Id) -> PublishPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    PUBLISH_PAUSES
+        .lock()
+        .expect("publish pauses")
+        .get_or_insert_with(HashMap::new)
+        .insert(computer, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_before_publish(computer: Id) {
+    let pause = PUBLISH_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&computer)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
     }
 }
 
@@ -830,10 +1044,36 @@ enum DialError {
     Transport(String),
 }
 
-impl DialError {
-    fn message(&self) -> String {
-        match self {
-            Self::HostKey(message) | Self::Transport(message) => message.clone(),
+/// Why a connection attempt produced no handle, in the two voices it needs.
+///
+/// The coarse sentence reaches an action, its Model, and a Run's record, where
+/// Users who do not own the Computer may read a shared Bot's output. The
+/// detailed sentence reaches only the owner-facing [`SshStatus`] and a probe
+/// result; the non-owner Computer view redacts those before they leave the
+/// state projection.
+#[derive(Debug)]
+struct SetupFailure {
+    /// The sentence an action may show: no host, account, or fingerprint.
+    coarse: String,
+    /// The sentence the owner-facing status keeps.
+    detail: String,
+}
+
+impl SetupFailure {
+    /// A failure whose one sentence is safe for every reader.
+    fn plain(message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self {
+            coarse: message.clone(),
+            detail: message,
+        }
+    }
+
+    /// A failure an action names coarsely and a status names exactly.
+    fn split(coarse: &str, detail: impl Into<String>) -> Self {
+        Self {
+            coarse: coarse.to_owned(),
+            detail: detail.into(),
         }
     }
 }

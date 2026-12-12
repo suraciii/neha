@@ -284,6 +284,12 @@ cwd: string | null,
  */
 path_style?: PathStyle, 
 /**
+ * The digest of the target SSH Computer's settings when the card was
+ * written; absent on every other card and in a record written before an
+ * SSH card recorded it.
+ */
+ssh_settings?: string, 
+/**
  * The cautions the User reads before allowing the action.
  */
 cautions: Array<Caution>, 

@@ -101,6 +101,7 @@ where
         // named a directory has none to project.
         cwd: data.cwd,
         path_style: data.path_style,
+        ssh_settings: data.ssh_settings,
         cautions: data.cautions,
         decided: None,
         expires_at: data.expires_at,

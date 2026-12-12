@@ -1604,26 +1604,52 @@ pub(crate) enum RunRuntime {
 /// directory; otherwise the Computer's recorded workspace is. A Computer whose
 /// recorded settings cannot be read fails here, before any action reaches a
 /// host this process cannot identify.
-pub(crate) fn ssh_runtime(
+///
+/// The settings and the generation come from one
+/// [`SshPool::consistent`](crate::ssh::SshPool::consistent) snapshot: taking
+/// them in two steps would let a settings change land between them and leave a
+/// runtime that believes the old settings are current. The returned generation
+/// is the one the runtime holds, for a caller that caches the runtime by
+/// generation.
+pub(crate) async fn ssh_runtime(
     pool: Arc<SshPool>,
-    computer: &ComputerView,
+    state: crate::state::StateRef<'_>,
+    computer: Id,
     cwd: Option<&str>,
     timeout: std::time::Duration,
-) -> Result<RunRuntime, String> {
-    let config = computer
-        .ssh
-        .clone()
-        .ok_or_else(|| "the SSH Computer's connection settings are missing".to_owned())?;
+) -> Result<(RunRuntime, u64), String> {
+    // The settings and the credential a dial reads must belong to the same
+    // moment, and this snapshot's generation must be that moment's: otherwise
+    // an update could land between the two reads and the runtime would hold
+    // the old settings while claiming the new generation.
+    let ((config, workspace), generation) = pool
+        .consistent(computer, || async {
+            let view = state
+                .read()
+                .map_err(|_| "the Space state is locked".to_owned())?
+                .computers
+                .get(&computer)
+                .cloned()
+                .ok_or_else(|| "the SSH Computer does not exist".to_owned())?;
+            let config = view
+                .ssh
+                .ok_or_else(|| "the SSH Computer's connection settings are missing".to_owned())?;
+
+            Ok((config, view.workspace))
+        })
+        .await?;
     let target = SshTarget {
-        computer: computer.id,
+        computer,
         config,
-        workspace: computer.workspace.clone(),
+        workspace,
     };
-    let runtime = SshRuntime::new(pool, target, timeout);
-    Ok(RunRuntime::Ssh(match cwd {
+    let runtime = SshRuntime::new(pool, target, generation, timeout);
+    let runtime = match cwd {
         Some(cwd) => runtime.with_working_dir(cwd),
         None => runtime,
-    }))
+    };
+
+    Ok((RunRuntime::Ssh(runtime), generation))
 }
 
 impl RunRuntime {
@@ -2763,6 +2789,7 @@ mod tests {
                 },
                 workspace: String::new(),
             },
+            pool.generation(computer),
             Duration::from_secs(1),
         ));
         assert!(

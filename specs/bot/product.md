@@ -342,7 +342,7 @@ Screen and application tools stay with the Home Computer. A granted Local or SSH
 
 The system prompt names only the static topology (Home and granted Local or SSH Computers, their ids and kinds). Live online state comes from `list_computers`, so a laptop that closes and opens again does not move the prompt prefix.
 
-The prompt for a Run whose Home Computer is an SSH Computer names the remote account and host and never a `neha` command. It says that commands run with the remote account's own rights, with no file fence and no Screen. A read-only SSH Computer also says that only reads and listings are allowed.
+The prompt for a Run whose Home Computer is an SSH Computer names no host, account, or `neha` command. It says that commands run with the remote account's own rights, with no file fence and no Screen. A read-only SSH Computer also says that only reads and listings are allowed.
 
 A Bot with no grant keeps exactly the tool schemas, prompt, and behavior it had: the multi-Computer section and parameters appear only while `eligible_granted_computers` is non-empty.
 

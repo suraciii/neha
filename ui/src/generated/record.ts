@@ -325,6 +325,17 @@ cwd: string | null,
  */
 path_style?: PathStyle, 
 /**
+ * The digest of the target SSH Computer's settings when the card was
+ * written, when the target is an SSH Computer.
+ *
+ * Dispatch compares it with the digest of the settings the target has
+ * then, so an answer cannot run on a machine whose default directory,
+ * endpoint, pinned fingerprint, credential kind, or read-only setting
+ * changed while the card waited. Every other card, and a record written
+ * before an SSH card recorded it, carries none.
+ */
+ssh_settings?: string, 
+/**
  * The MCP server the action calls, when its tool belongs to one.
  */
 server?: string | null, 

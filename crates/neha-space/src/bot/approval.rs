@@ -949,36 +949,48 @@ pub(crate) fn path_matches_at(path: &str, prefix: &str, cwd: Option<&str>) -> bo
     path_matches_at_for(path, prefix, cwd, PathStyle::Posix)
 }
 
+/// One call as an SSH Computer's own file system reads its path.
+pub(crate) struct SshJudgedCall {
+    /// The call the ordinary rule logic judges. Its path is the absolute target
+    /// the host reaches, or absent when the path cannot be named at all.
+    pub(crate) call: LoopCall,
+    /// Whether the call's path cannot be named: it carries a `..` component, it
+    /// is relative and the target recorded no base directory, or the Space
+    /// cannot read it as a path. Such a call matches no Allow rule, because no
+    /// prefix can say where the host would put it.
+    pub(crate) path_unnamed: bool,
+}
+
 /// Returns one call as an SSH Computer's own file system reads its path.
 ///
-/// The host resolves a relative path against the target's base directory and
-/// folds `..` the way its file system does. The Space judges that same absolute
-/// target, so a rule's path prefix is compared with it and a lasting scope names
-/// its parent; a `..` that leaves the prefix no longer matches. A path the Space
-/// cannot name — a relative path with no base directory, or a `..` that climbs
-/// above the root — is removed from the call, so no path-prefix rule covers it
-/// and it offers no lasting scope. A call that names no path keeps its ordinary
-/// meaning, and a rule that names no prefix still matches the whole tool.
-pub(crate) fn ssh_resolved_call(call: &LoopCall, cwd: Option<&str>, style: PathStyle) -> LoopCall {
+/// The host resolves a relative path against the target's base directory, so
+/// the Space judges that same absolute target: a rule's path prefix is compared
+/// with it and a lasting scope names its parent. A path the Space cannot name is
+/// removed from the judged call, so no path-prefix rule covers it and it offers
+/// no lasting scope; [`SshJudgedCall::path_unnamed`] then lets the approval
+/// filter refuse the Allow rules that name no prefix either. A call that names
+/// no path keeps its ordinary meaning.
+pub(crate) fn ssh_resolved_call(
+    call: &LoopCall,
+    cwd: Option<&str>,
+    style: PathStyle,
+) -> SshJudgedCall {
     let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
-        return call.clone();
+        return SshJudgedCall {
+            call: call.clone(),
+            path_unnamed: false,
+        };
     };
-    let resolved = match action_path_for(path, style) {
-        // The host reads an absolute path as written.
-        Some(path) if style.is_absolute(&path) => {
-            resolve_action_path_for(&path, None, style).and_then(|path| fold_parent(&path, style))
-        }
-        // A relative path has a base only when the target named one.
-        Some(_) => cwd
-            .and_then(|cwd| resolve_action_path_for(path, Some(cwd), style))
-            .and_then(|path| fold_parent(&path, style)),
-        None => None,
+    let named = ssh_named_path(path, cwd, style);
+    let path_unnamed = named.is_none();
+    let mut judged = call.clone();
+    let Some(arguments) = judged.arguments.as_object_mut() else {
+        return SshJudgedCall {
+            call: judged,
+            path_unnamed,
+        };
     };
-    let mut resolved_call = call.clone();
-    let Some(arguments) = resolved_call.arguments.as_object_mut() else {
-        return resolved_call;
-    };
-    match resolved {
+    match named {
         Some(path) => {
             arguments.insert("path".to_owned(), Value::String(path));
         }
@@ -986,7 +998,34 @@ pub(crate) fn ssh_resolved_call(call: &LoopCall, cwd: Option<&str>, style: PathS
             arguments.remove("path");
         }
     }
-    resolved_call
+    SshJudgedCall {
+        call: judged,
+        path_unnamed,
+    }
+}
+
+/// The absolute target an SSH host reaches for one action path.
+///
+/// `None` means the path cannot be named, and that is the one determination the
+/// judged call and the Allow-rule filter share. The host folds a parent
+/// directory before it opens the file it writes, so a `..` component can leave
+/// the directory it appears to sit under; a rule prefix cannot say where such an
+/// action lands, whether the path is absolute or relative. A relative path with
+/// no base directory names nothing absolute either.
+fn ssh_named_path(path: &str, cwd: Option<&str>, style: PathStyle) -> Option<String> {
+    let path = action_path_for(path, style)?;
+    if path
+        .split(style.separator())
+        .any(|component| component == "..")
+    {
+        return None;
+    }
+    if style.is_absolute(&path) {
+        return Some(path);
+    }
+    let cwd = cwd?;
+    let resolved = resolve_action_path_for(&path, Some(cwd), style)?;
+    style.is_absolute(&resolved).then_some(resolved)
 }
 
 /// Returns whether a path prefix covers another path prefix.

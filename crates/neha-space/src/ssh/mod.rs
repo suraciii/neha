@@ -33,6 +33,7 @@ use std::fmt;
 use neha::id::Id;
 use neha::record::SshComputerConfig;
 use neha::surface::SshAuthInput;
+use sha2::{Digest, Sha256};
 
 pub(crate) use neha_space_api::state::SshStatus;
 pub(crate) use pool::SshPool;
@@ -45,6 +46,16 @@ pub(crate) use runtime::SshRuntime;
 /// engine reads the same text here so a stale dispatch is refused with the
 /// words every other layer already uses.
 pub(crate) const CHANGED_AFTER_START: &str = pool::CHANGED_AFTER_START;
+
+/// Why an approved action is refused when its SSH Computer changed while its
+/// approval waited.
+///
+/// A card records [`settings_digest`] of the settings it was made for; dispatch
+/// compares that digest with the Computer as it is then. A changed default
+/// directory, endpoint, pinned fingerprint, credential kind, or read-only
+/// setting means the User answered for a machine the action no longer reaches
+/// as it was shown.
+pub(crate) const APPROVAL_SETTINGS_CHANGED: &str = "the SSH Computer changed while its approval waited, so the approved action was not run; ask again";
 
 use crate::secrets::SshSecret;
 
@@ -161,6 +172,50 @@ fn validate_fingerprint(fingerprint: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Returns the stable digest of the SSH settings one approval card was made
+/// for.
+///
+/// A card about a write or an execution on an SSH Computer records this
+/// digest; dispatch compares it with the digest of the state as it is then, so
+/// an answer can only run on the machine the User saw. The computer's default
+/// remote directory is part of it because a relative path resolves against
+/// that directory, and `read_only` is part of it because the card's offer
+/// depends on it.
+///
+/// Every setting is length-prefixed before it is hashed, so no two settings
+/// lists can produce the same bytes from different values, and no map or field
+/// order can change the result. The digest names the credential *kind*, never
+/// the credential.
+pub(crate) fn settings_digest(config: &SshComputerConfig, workspace: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"neha/ssh/approval-settings/v1\0");
+    hash_setting(&mut hasher, &config.host);
+    hasher.update(config.port.to_be_bytes());
+    hash_setting(&mut hasher, &config.username);
+    hash_setting(&mut hasher, &config.host_key_fingerprint);
+    hash_setting(
+        &mut hasher,
+        match config.auth_kind {
+            neha::record::SshAuthKind::PrivateKey => "private_key",
+            neha::record::SshAuthKind::Password => "password",
+        },
+    );
+    hasher.update([u8::from(config.read_only)]);
+    hash_setting(&mut hasher, workspace);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Hashes one setting behind its length, so two adjacent values never run
+/// together into the same bytes.
+fn hash_setting(hasher: &mut Sha256, value: &str) {
+    hasher.update((value.len() as u64).to_be_bytes());
+    hasher.update(value.as_bytes());
 }
 
 /// Turns a command's credential into the sealed payload, checking that a

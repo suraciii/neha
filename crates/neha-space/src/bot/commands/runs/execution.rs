@@ -126,25 +126,19 @@ pub(crate) async fn finish_quiet_run(
     let inner = match (kind.as_deref(), links.hosted_workers()) {
         (Some("ssh"), _) => {
             // An SSH Computer is dialed by this process: no channel, no local
-            // sandbox root, and no directory the Space creates there.
-            let Some(view) = computer_view.as_ref() else {
-                return finish_quiet_terminal(
-                    store,
-                    state,
-                    &pending,
-                    runs,
-                    false,
-                    "the Computer's SSH settings are missing",
-                )
-                .await;
-            };
+            // sandbox root, and no directory the Space creates there. The
+            // snapshot and its generation are read as one, under the pool's
+            // change barrier.
             match crate::bot::run::ssh_runtime(
                 Arc::clone(&plane.ssh),
-                view,
+                state,
+                pending.computer,
                 pending.cwd.as_deref(),
                 tool_timeout.saturating_add(TIMEOUT_GRACE),
-            ) {
-                Ok(runtime) => runtime,
+            )
+            .await
+            {
+                Ok((runtime, _generation)) => runtime,
                 Err(error) => {
                     return finish_quiet_terminal(store, state, &pending, runs, false, &error)
                         .await;
@@ -783,22 +777,18 @@ pub(crate) async fn finish_run_with(
         (Some("ssh"), _) => {
             // An SSH Computer runs off this process's own client: the Space
             // neither waits for a channel nor creates a directory on the host,
-            // and the run's directory is the remote base directory.
-            let Some(view) = computer_view.as_ref() else {
-                let outcome = RunOutcome::Reply {
-                    text: "I could not start my Computer: its SSH settings are missing.".to_owned(),
-                    usage: neha::usage::Usage::default(),
-                    succeeded: false,
-                };
-                return Box::pin(finish_completion(store, state, &pending, outcome, runs)).await;
-            };
+            // and the run's directory is the remote base directory. The
+            // settings and their generation come from one snapshot.
             match crate::bot::run::ssh_runtime(
                 Arc::clone(&plane.ssh),
-                view,
+                state,
+                computer,
                 pending.cwd.as_deref(),
                 tool_timeout.saturating_add(TIMEOUT_GRACE),
-            ) {
-                Ok(runtime) => runtime,
+            )
+            .await
+            {
+                Ok((runtime, _generation)) => runtime,
                 Err(error) => {
                     let outcome = RunOutcome::Reply {
                         text: format!("I could not start my Computer: {error}."),

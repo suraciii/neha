@@ -51,8 +51,17 @@ pub(crate) struct SshRuntime {
 
 impl SshRuntime {
     /// Builds a runtime over one Computer's connection pool.
-    pub(crate) fn new(pool: Arc<SshPool>, target: SshTarget, timeout: Duration) -> Self {
-        let generation = pool.generation(target.computer);
+    ///
+    /// `generation` must come from the same consistent snapshot as `target`
+    /// (see [`SshPool::consistent`]): taking it here on its own would let a
+    /// change land between the settings and the generation and produce a
+    /// snapshot of the old settings that claims to be current.
+    pub(crate) fn new(
+        pool: Arc<SshPool>,
+        target: SshTarget,
+        generation: u64,
+        timeout: Duration,
+    ) -> Self {
         Self {
             pool,
             target,
@@ -136,31 +145,50 @@ impl SshRuntime {
             return Err(SshError::Refused(CHANGED_AFTER_START.to_owned()));
         }
         let lease = self.pool.acquire(&self.target, self.generation).await?;
-        let channel = lease.connection().open_session().await?;
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(|error| {
-                SshError::Refused(format!(
-                    "cannot request the SFTP subsystem: {}",
-                    connection_failure_text(&error)
-                ))
-            })?;
+        // A host that answered the handshake can still stall the channel open
+        // or the subsystem request. One setup deadline covers both, as it does
+        // in a probe, so no action waits on a silent session forever.
+        let open = async {
+            let channel = lease.connection().open_session().await?;
+            channel
+                .request_subsystem(true, "sftp")
+                .await
+                .map_err(|error| {
+                    SshError::Refused(format!(
+                        "cannot request the SFTP subsystem: {}",
+                        connection_failure_text(&error)
+                    ))
+                })?;
 
-        Ok((lease, channel.into_stream()))
+            Ok::<_, SshError>(channel.into_stream())
+        };
+        match tokio::time::timeout(self.pool.setup_timeout(), open).await {
+            Ok(result) => result.map(|stream| (lease, stream)),
+            Err(_) => {
+                lease.disconnect();
+                Err(SshError::Refused(
+                    self.pool.stalled("opening the SFTP channel"),
+                ))
+            }
+        }
     }
 
     /// Opens one high-level SFTP session, keeping its connection lease.
     async fn sftp(&self) -> Result<(SshLease, SftpSession), SshError> {
         let (lease, stream) = self.sftp_channel().await?;
-        let session = SftpSession::new(stream).await.map_err(|error| {
-            SshError::Refused(format!(
+        match tokio::time::timeout(self.pool.setup_timeout(), SftpSession::new(stream)).await {
+            Ok(Ok(session)) => Ok((lease, session)),
+            Ok(Err(error)) => Err(SshError::Refused(format!(
                 "the SFTP subsystem is not available: {}",
                 sftp_error_text(&error)
-            ))
-        })?;
-
-        Ok((lease, session))
+            ))),
+            Err(_) => {
+                lease.disconnect();
+                Err(SshError::Refused(
+                    self.pool.stalled("opening the SFTP session"),
+                ))
+            }
+        }
     }
 
     /// Opens one raw SFTP session, keeping its connection lease.
@@ -172,14 +200,19 @@ impl SshRuntime {
     async fn raw_sftp(&self) -> Result<(SshLease, RawSftpSession), SshError> {
         let (lease, stream) = self.sftp_channel().await?;
         let session = RawSftpSession::new_with_config(stream, SftpConfig::default());
-        session.init().await.map_err(|error| {
-            SshError::Refused(format!(
+        match tokio::time::timeout(self.pool.setup_timeout(), session.init()).await {
+            Ok(Ok(_version)) => Ok((lease, session)),
+            Ok(Err(error)) => Err(SshError::Refused(format!(
                 "the SFTP subsystem is not available: {}",
                 sftp_error_text(&error)
-            ))
-        })?;
-
-        Ok((lease, session))
+            ))),
+            Err(_) => {
+                lease.disconnect();
+                Err(SshError::Refused(
+                    self.pool.stalled("opening the SFTP session"),
+                ))
+            }
+        }
     }
 
     async fn shell(&self, command: &str) -> ActionResult {
@@ -221,6 +254,14 @@ impl SshRuntime {
     }
 
     async fn read_file(&self, path: &str) -> ActionResult {
+        match tokio::time::timeout(self.timeout, self.read_file_within(path)).await {
+            Ok(result) => result,
+            Err(_) => action_timed_out(self.timeout),
+        }
+    }
+
+    /// Reads one file inside the action's own time limit.
+    async fn read_file_within(&self, path: &str) -> ActionResult {
         if self.is_stale() {
             return ActionResult::failed(CHANGED_AFTER_START);
         }
@@ -231,12 +272,7 @@ impl SshRuntime {
         };
         let metadata = match session.metadata(&path).await {
             Ok(metadata) => metadata,
-            Err(error) => {
-                return ActionResult::failed(format!(
-                    "cannot read {path}: {}",
-                    sftp_error_text(&error)
-                ));
-            }
+            Err(error) => return sftp_read_failure("read", &path, &error),
         };
         if !metadata.is_regular() {
             return ActionResult::failed(format!("{path} is not a file"));
@@ -244,12 +280,7 @@ impl SshRuntime {
         let length = metadata.len();
         let mut file = match session.open(&path).await {
             Ok(file) => file,
-            Err(error) => {
-                return ActionResult::failed(format!(
-                    "cannot read {path}: {}",
-                    sftp_error_text(&error)
-                ));
-            }
+            Err(error) => return sftp_read_failure("read", &path, &error),
         };
         let (bytes, tail) = if length <= MAX_READ_BYTES as u64 {
             let mut bytes = Vec::new();
@@ -260,10 +291,7 @@ impl SshRuntime {
                 .read_to_end(&mut bytes)
                 .await;
             if let Err(error) = read {
-                return ActionResult::failed(format!(
-                    "cannot read {path}: {}",
-                    sftp_io_error_text(&error)
-                ));
+                return sftp_io_failure("read", &path, &error);
             }
             if bytes.len() > MAX_READ_BYTES {
                 return ActionResult::failed(format!(
@@ -285,10 +313,7 @@ impl SshRuntime {
             }
             .await;
             if let Err(error) = read {
-                return ActionResult::failed(format!(
-                    "cannot read {path}: {}",
-                    sftp_io_error_text(&error)
-                ));
+                return sftp_io_failure("read", &path, &error);
             }
             (head, Some(tail))
         };
@@ -304,6 +329,14 @@ impl SshRuntime {
     }
 
     async fn write_file(&self, path: &str, content: &str) -> ActionResult {
+        match tokio::time::timeout(self.timeout, self.write_file_within(path, content)).await {
+            Ok(result) => result,
+            Err(_) => action_timed_out(self.timeout),
+        }
+    }
+
+    /// Writes one file inside the action's own time limit.
+    async fn write_file_within(&self, path: &str, content: &str) -> ActionResult {
         if self.is_stale() {
             return ActionResult::failed(CHANGED_AFTER_START);
         }
@@ -324,6 +357,7 @@ impl SshRuntime {
                 content.len()
             ))),
             Err(ByteError::Lost(message)) => unknown(message),
+            Err(ByteError::TimedOut(message)) => timed_out(message),
             Err(error) => ActionResult::failed(error.to_string()),
         }
     }
@@ -346,7 +380,10 @@ impl SshRuntime {
                 FileAttributes::empty(),
             )
             .await
-            .map_err(|error| byte_refusal("write", path, &error))?
+            // The request that creates or truncates the file left this
+            // process, so a lost answer leaves its side effect unknown; a
+            // status the host answered with is still a definite failure.
+            .map_err(|error| byte_after_send("write", path, &error))?
             .handle;
         let mut offset = 0;
         for chunk in bytes.chunks(MAX_SFTP_WRITE) {
@@ -367,6 +404,14 @@ impl SshRuntime {
     }
 
     async fn list_files(&self, path: &str) -> ActionResult {
+        match tokio::time::timeout(self.timeout, self.list_files_within(path)).await {
+            Ok(result) => result,
+            Err(_) => action_timed_out(self.timeout),
+        }
+    }
+
+    /// Lists one directory inside the action's own time limit.
+    async fn list_files_within(&self, path: &str) -> ActionResult {
         if self.is_stale() {
             return ActionResult::failed(CHANGED_AFTER_START);
         }
@@ -377,12 +422,7 @@ impl SshRuntime {
         };
         let handle = match session.opendir(&path).await {
             Ok(handle) => handle.handle,
-            Err(error) => {
-                return ActionResult::failed(format!(
-                    "cannot list {path}: {}",
-                    sftp_error_text(&error)
-                ));
-            }
+            Err(error) => return sftp_read_failure("list", &path, &error),
         };
         let mut lines = Vec::new();
         let mut failure = None;
@@ -434,10 +474,7 @@ impl SshRuntime {
         // A listing already gathered stays readable even if the close fails.
         let _ = session.close(handle).await;
         if let Some(error) = failure {
-            return ActionResult::failed(format!(
-                "cannot list {path}: {}",
-                sftp_error_text(&error)
-            ));
+            return sftp_read_failure("list", &path, &error);
         }
         lines.sort();
         if lines.is_empty() {
@@ -445,6 +482,76 @@ impl SshRuntime {
         }
 
         ActionResult::succeeded(truncate(lines.join("\n")))
+    }
+
+    /// Reads one File's bytes inside the action's own time limit.
+    async fn read_bytes_within(&self, path: &str) -> Result<Vec<u8>, ByteError> {
+        if self.is_stale() {
+            return Err(ByteError::Failed(CHANGED_AFTER_START.to_owned()));
+        }
+        let (_lease, session) = self
+            .sftp()
+            .await
+            .map_err(|error| ByteError::Failed(error.message().to_owned()))?;
+        let metadata = session
+            .metadata(path)
+            .await
+            .map_err(|error| byte_read_error("read", path, &error))?;
+        // The source of a transfer is a plain file: a directory or a device
+        // could stream without end or block forever. The metadata follows a
+        // symbolic link, so a link is judged by what it points at.
+        if metadata.is_dir() {
+            return Err(ByteError::Failed(format!(
+                "{path} is a directory, so its bytes cannot be read"
+            )));
+        }
+        if !metadata.is_regular() {
+            return Err(ByteError::Failed(format!(
+                "{path} is not a regular file, so its bytes cannot be read"
+            )));
+        }
+        if metadata.len() > neha::file::MAX_FILE_BYTES {
+            return Err(too_large());
+        }
+        let mut file = session
+            .open(path)
+            .await
+            .map_err(|error| byte_read_error("read", path, &error))?;
+        let mut bytes = Vec::new();
+        // One byte past the limit proves an oversized file even when the host
+        // under-reported its size, without unbounded reading.
+        let read = (&mut file)
+            .take(neha::file::MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .await;
+        let _ = file.close().await;
+        if let Err(error) = read {
+            return Err(byte_read_io_error("read", path, &error));
+        }
+        if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
+            return Err(too_large());
+        }
+
+        Ok(bytes)
+    }
+
+    /// Writes one File's bytes inside the action's own time limit.
+    async fn write_bytes_within(&self, path: &str, bytes: Vec<u8>) -> Result<(), ByteError> {
+        if self.is_stale() {
+            return Err(ByteError::Failed(CHANGED_AFTER_START.to_owned()));
+        }
+        if self.target.config.read_only {
+            return Err(ByteError::Failed(
+                read_only_refusal("write_file")
+                    .unwrap_or("this SSH Computer is read-only")
+                    .to_owned(),
+            ));
+        }
+        if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
+            return Err(too_large());
+        }
+
+        self.write_path(path, &bytes).await
     }
 }
 
@@ -482,54 +589,10 @@ impl ComputerRuntime for SshRuntime {
     ) -> impl std::future::Future<Output = Result<Vec<u8>, ByteError>> + Send {
         let path = self.path(path);
         async move {
-            if self.is_stale() {
-                return Err(ByteError::Failed(CHANGED_AFTER_START.to_owned()));
+            match tokio::time::timeout(self.timeout, self.read_bytes_within(&path)).await {
+                Ok(result) => result,
+                Err(_) => Err(ByteError::TimedOut(action_timed_out_text(self.timeout))),
             }
-            let (_lease, session) = self
-                .sftp()
-                .await
-                .map_err(|error| ByteError::Failed(error.message().to_owned()))?;
-            let metadata = session
-                .metadata(&path)
-                .await
-                .map_err(|error| byte_read_error("read", &path, &error))?;
-            // The source of a transfer is a plain file: a directory or a
-            // device could stream without end or block forever. The metadata
-            // follows a symbolic link, so a link is judged by what it points
-            // at.
-            if metadata.is_dir() {
-                return Err(ByteError::Failed(format!(
-                    "{path} is a directory, so its bytes cannot be read"
-                )));
-            }
-            if !metadata.is_regular() {
-                return Err(ByteError::Failed(format!(
-                    "{path} is not a regular file, so its bytes cannot be read"
-                )));
-            }
-            if metadata.len() > neha::file::MAX_FILE_BYTES {
-                return Err(too_large());
-            }
-            let mut file = session
-                .open(&path)
-                .await
-                .map_err(|error| byte_read_error("read", &path, &error))?;
-            let mut bytes = Vec::new();
-            // One byte past the limit proves an oversized file even when the
-            // host under-reported its size, without unbounded reading.
-            let read = (&mut file)
-                .take(neha::file::MAX_FILE_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .await;
-            let _ = file.close().await;
-            if let Err(error) = read {
-                return Err(byte_read_io_error("read", &path, &error));
-            }
-            if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
-                return Err(too_large());
-            }
-
-            Ok(bytes)
         }
     }
 
@@ -541,20 +604,10 @@ impl ComputerRuntime for SshRuntime {
     ) -> impl std::future::Future<Output = Result<(), ByteError>> + Send {
         let path = self.path(path);
         async move {
-            if self.is_stale() {
-                return Err(ByteError::Failed(CHANGED_AFTER_START.to_owned()));
+            match tokio::time::timeout(self.timeout, self.write_bytes_within(&path, bytes)).await {
+                Ok(result) => result,
+                Err(_) => Err(ByteError::TimedOut(action_timed_out_text(self.timeout))),
             }
-            if self.target.config.read_only {
-                return Err(ByteError::Failed(
-                    read_only_refusal("write_file")
-                        .unwrap_or("this SSH Computer is read-only")
-                        .to_owned(),
-                ));
-            }
-            if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
-                return Err(too_large());
-            }
-            self.write_path(&path, &bytes).await
         }
     }
 }
@@ -654,6 +707,11 @@ fn byte_after_send(action: &str, path: &str, error: &SftpError) -> ByteError {
 /// Maps a failure of a byte read: nothing was written, so only an answer from
 /// the host is a definite failure.
 fn byte_read_error(action: &str, path: &str, error: &SftpError) -> ByteError {
+    if status_lost_the_connection(error) {
+        return ByteError::Lost(format!(
+            "the SSH connection was lost while trying to {action} {path}"
+        ));
+    }
     match error {
         SftpError::Status(_) | SftpError::Limited(_) => byte_refusal(action, path, error),
         SftpError::Timeout => ByteError::TimedOut(format!("{path} did not answer in time")),
@@ -683,23 +741,66 @@ fn byte_read_io_error(action: &str, path: &str, error: &std::io::Error) -> ByteE
     ))
 }
 
-/// Names a read failure that arrived as an [`std::io::Error`].
+/// What one SFTP failure says about a read-only action's outcome.
+enum SftpFailure {
+    /// The host answered the request and refused it.
+    Failed,
+    /// The request ran past its own deadline.
+    TimedOut,
+    /// The connection ended around the request, so nothing more is known.
+    Lost,
+}
+
+/// Sorts one SFTP failure into the outcome its action reports.
+fn classify_sftp_error(error: &SftpError) -> SftpFailure {
+    if status_lost_the_connection(error) {
+        return SftpFailure::Lost;
+    }
+    match error {
+        SftpError::Status(_) | SftpError::Limited(_) => SftpFailure::Failed,
+        SftpError::Timeout => SftpFailure::TimedOut,
+        SftpError::IO(_) | SftpError::UnexpectedPacket | SftpError::UnexpectedBehavior(_) => {
+            SftpFailure::Lost
+        }
+    }
+}
+
+/// Renders one SFTP failure of a read-only file action.
+///
+/// A status the host answered with is a definite failure; a request that ran
+/// out of time is a timeout; a connection that ended leaves the action unknown,
+/// as the spec requires for an action whose connection ended mid-flight.
+fn sftp_read_failure(verb: &str, path: &str, error: &SftpError) -> ActionResult {
+    match classify_sftp_error(error) {
+        SftpFailure::Failed => {
+            ActionResult::failed(format!("cannot {verb} {path}: {}", sftp_error_text(error)))
+        }
+        SftpFailure::TimedOut => timed_out(format!("cannot {verb} {path}: the request timed out")),
+        SftpFailure::Lost => unknown(format!(
+            "the SSH connection was lost while trying to {verb} {path}"
+        )),
+    }
+}
+
+/// Renders one SFTP failure of a read that arrived as an [`std::io::Error`].
 ///
 /// The high-level file type puts the host's own status message into that
 /// error's text, so only an error that still carries its protocol status is
-/// named by that status; everything else gets our fixed sentence.
-fn sftp_io_error_text(error: &std::io::Error) -> String {
+/// sorted by that status; everything else is a lost connection.
+fn sftp_io_failure(verb: &str, path: &str, error: &std::io::Error) -> ActionResult {
     if let Some(inner) = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<SftpError>())
     {
-        return sftp_error_text(inner);
+        return sftp_read_failure(verb, path, inner);
     }
     if error.kind() == std::io::ErrorKind::TimedOut {
-        return "the request timed out".to_owned();
+        return timed_out(format!("cannot {verb} {path}: the request timed out"));
     }
 
-    "the SFTP connection was lost".to_owned()
+    unknown(format!(
+        "the SSH connection was lost while trying to {verb} {path}"
+    ))
 }
 
 /// Builds the result of an action whose outcome never came back.
@@ -710,4 +811,27 @@ fn unknown(message: impl Into<String>) -> ActionResult {
         output: ToolOutput::full(message.clone()),
         error: Some(message),
     }
+}
+
+/// Builds the result of an action that ran past its time limit.
+fn timed_out(message: impl Into<String>) -> ActionResult {
+    let message = message.into();
+    ActionResult {
+        status: ActionStatus::TimedOut,
+        output: ToolOutput::full(message.clone()),
+        error: Some(message),
+    }
+}
+
+/// The sentence an SFTP action answers when it runs past the action's limit.
+fn action_timed_out_text(timeout: Duration) -> String {
+    format!(
+        "the file action did not finish within {}s",
+        timeout.as_secs_f64()
+    )
+}
+
+/// The result of an SFTP action that ran past the action's limit.
+fn action_timed_out(timeout: Duration) -> ActionResult {
+    timed_out(action_timed_out_text(timeout))
 }

@@ -219,20 +219,35 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         if !is_computer_action_tool(&action.tool) {
             return false;
         }
-        // A transfer ran on both ends. The model names the source in its
-        // arguments, so the content it brought crosses from there even though
-        // the recorded target is the destination.
+        // A transfer ran on both ends. The content it brought crosses from its
+        // source even though the recorded target is the destination. A card
+        // records the source it approved, and that identity outranks a name: a
+        // Computer renamed after the copy could otherwise make it look local.
+        // Only a copy no card recorded (a lasting Allow rule ran it) falls back
+        // to the names the call carries; a source the record cannot supply
+        // counts as outside the target.
         if action.tool == "transfer_file" {
-            let named = action
-                .arguments
-                .get("from_computer")
-                .and_then(|value| value.as_str());
-            let Some(bot) = state.bots.get(&run.bot) else {
-                return true;
-            };
-            let source = match resolve_named_computer(state, run, bot, named) {
-                Ok(source) => source,
-                Err(_) => return true,
+            let recorded = state
+                .approvals
+                .iter()
+                .find(|approval| approval.action == action.id)
+                .map(|approval| approval.transfer_from);
+            let source = match recorded {
+                Some(Some(source)) => source,
+                Some(None) => return true,
+                None => {
+                    let named = action
+                        .arguments
+                        .get("from_computer")
+                        .and_then(|value| value.as_str());
+                    let Some(bot) = state.bots.get(&run.bot) else {
+                        return true;
+                    };
+                    match resolve_named_computer(state, run, bot, named) {
+                        Ok(source) => source,
+                        Err(_) => return true,
+                    }
+                }
             };
             return source != target;
         }

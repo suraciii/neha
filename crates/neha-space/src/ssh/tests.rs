@@ -4,6 +4,7 @@
 //! real SSH and SFTP peer without a network or a system server.
 
 use std::future::Future as _;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -18,7 +19,10 @@ use crate::home::Home;
 use crate::secrets::{Secrets, SshSecret};
 
 use super::mock::test_support::{ChannelRefusal, MockHooks, MockSshServer, StallGate};
-use super::pool::{CHANGED_AFTER_START, CHANGED_WHILE_REACHING, MAX_CHANNELS, MAX_CONNECTION_AGE};
+use super::pool::{
+    CHANGED_AFTER_START, CHANGED_WHILE_REACHING, MAX_CHANNELS, MAX_CONNECTION_AGE,
+    pause_before_publish_for_test,
+};
 use super::runtime::{MAX_LIST_ENTRIES, MAX_SFTP_WRITE};
 use super::{
     SshPool, SshProbeInput, SshRuntime, SshStatus, SshTarget, read_only_refusal, secret_from_input,
@@ -95,7 +99,13 @@ impl Fixture {
     }
 
     fn runtime(&self, target: SshTarget) -> SshRuntime {
-        SshRuntime::new(Arc::clone(&self.pool), target, Duration::from_secs(10))
+        let generation = self.pool.generation(target.computer);
+        SshRuntime::new(
+            Arc::clone(&self.pool),
+            target,
+            generation,
+            Duration::from_secs(10),
+        )
     }
 }
 
@@ -112,6 +122,7 @@ async fn a_two_step_probe_learns_the_host_key_then_signs_in() {
     let first = fixture
         .pool
         .probe(
+            None,
             None,
             SshProbeInput {
                 host: "127.0.0.1",
@@ -145,6 +156,7 @@ async fn a_two_step_probe_learns_the_host_key_then_signs_in() {
         .pool
         .probe(
             Some(computer),
+            None,
             SshProbeInput {
                 host: "127.0.0.1",
                 port: server.port(),
@@ -176,6 +188,7 @@ async fn credentials_are_only_sent_after_the_pinned_key_matches() {
         .pool
         .probe(
             None,
+            None,
             SshProbeInput {
                 host: "127.0.0.1",
                 port: server.port(),
@@ -196,6 +209,7 @@ async fn credentials_are_only_sent_after_the_pinned_key_matches() {
     let result = fixture
         .pool
         .probe(
+            None,
             None,
             SshProbeInput {
                 host: "127.0.0.1",
@@ -233,6 +247,7 @@ async fn a_refused_sign_in_is_reported_and_marks_the_computer_unreachable() {
         .pool
         .probe(
             Some(computer),
+            None,
             SshProbeInput {
                 host: "127.0.0.1",
                 port: server.port(),
@@ -268,6 +283,7 @@ async fn a_private_key_signs_in() {
     let result = fixture
         .pool
         .probe(
+            None,
             None,
             SshProbeInput {
                 host: "127.0.0.1",
@@ -468,9 +484,11 @@ async fn a_command_that_runs_past_its_limit_times_out() {
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;
     let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
     let runtime = SshRuntime::new(
         Arc::clone(&fixture.pool),
         target,
+        generation,
         Duration::from_millis(300),
     );
     let started = std::time::Instant::now();
@@ -886,6 +904,7 @@ async fn a_host_that_stalls_signing_in_is_cut_off() {
         Duration::from_secs(5),
         fixture.pool.probe(
             None,
+            None,
             SshProbeInput {
                 host: "127.0.0.1",
                 port: server.port(),
@@ -924,9 +943,11 @@ async fn a_timeout_covers_the_channel_before_the_command_starts() {
     .await;
     let fixture = Fixture::new(true).await;
     let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
     let runtime = SshRuntime::new(
         Arc::clone(&fixture.pool),
         target,
+        generation,
         Duration::from_millis(100),
     );
     let result = tokio::time::timeout(
@@ -963,6 +984,7 @@ async fn a_host_cannot_echo_a_credential_through_an_sftp_error() {
         .pool
         .probe(
             Some(computer),
+            None,
             SshProbeInput {
                 host: "127.0.0.1",
                 port: server.port(),
@@ -1306,4 +1328,577 @@ async fn a_file_that_grows_past_the_read_limit_is_refused() {
             .contains("larger than the 8388608-byte read limit"),
         "{result:?}"
     );
+}
+
+/// Polls one future through the scheduler without letting it finish.
+///
+/// A future that waits for a barrier another future holds stays pending for as
+/// many polls as the test gives it; one that does not would finish here.
+async fn assert_still_waiting<F>(mut future: Pin<&mut F>, label: &str)
+where
+    F: std::future::Future,
+{
+    for _ in 0..64 {
+        tokio::select! {
+            _ = future.as_mut() => {
+                panic!("{label} completed while it should have waited for the change barrier")
+            }
+            _ = tokio::task::yield_now() => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_holds_the_settings_and_generation_of_its_own_moment() {
+    let fixture = Fixture::new(true).await;
+    let computer = Id::new();
+    let old_secret = SshSecret::Password {
+        password: "old-password".to_owned(),
+    };
+    fixture
+        .secrets
+        .store_ssh_credential_for_test(computer, &old_secret)
+        .await
+        .unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let secrets = Arc::clone(&fixture.secrets);
+    let pool = Arc::clone(&fixture.pool);
+    let mut snapshot = Box::pin(pool.consistent(computer, || {
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        let secrets = Arc::clone(&secrets);
+        async move {
+            // The settings are the `"old-settings"` value this closure read;
+            // the credential is read only after the pause, as a command does
+            // between its state read and its credential lookup.
+            entered.notify_one();
+            release.notified().await;
+            let secret = secrets
+                .ssh_credential(computer)
+                .await
+                .unwrap()
+                .expect("a stored credential");
+
+            Ok(("old-settings", secret))
+        }
+    }));
+    tokio::select! {
+        _ = entered.notified() => {}
+        _ = snapshot.as_mut() => panic!("the snapshot finished before the test paused it"),
+    }
+
+    // A change that runs now must wait: the snapshot's read side is held, so
+    // the eviction cannot land between the settings and the credential.
+    let secrets = Arc::clone(&fixture.secrets);
+    let pool = Arc::clone(&fixture.pool);
+    let mut change = Box::pin(async move {
+        let _changing = pool.changing(computer).await;
+        pool.evict(computer);
+        secrets
+            .store_ssh_credential_for_test(
+                computer,
+                &SshSecret::Password {
+                    password: "new-password".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+    });
+    assert_still_waiting(change.as_mut(), "a settings change").await;
+
+    release.notify_one();
+    let (snapshot_result, ()) = tokio::join!(snapshot, change);
+    let ((settings, secret), generation) = snapshot_result.expect("a snapshot");
+    assert_eq!(settings, "old-settings");
+    assert_eq!(
+        secret, old_secret,
+        "the credential belongs to the settings the snapshot read"
+    );
+    assert_eq!(generation, 0, "the snapshot keeps the generation it read");
+    assert_eq!(fixture.pool.generation(computer), 1);
+    assert_eq!(
+        fixture.secrets.ssh_credential(computer).await.unwrap(),
+        Some(SshSecret::Password {
+            password: "new-password".to_owned(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_dial_that_signed_in_before_a_change_is_never_published() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = Arc::new(fixture.runtime(target.clone()));
+    let (reached, release) = pause_before_publish_for_test(computer);
+    let action = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "printf one".to_owned(),
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the dial reached the publish step");
+
+    // The owner changes the Computer after the sign-in and before the publish:
+    // the connection was made for settings that no longer exist, so it is
+    // never inserted, cached, or reported as connected.
+    fixture.pool.evict(computer);
+    release.notify_one();
+    let result = action.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(result.error.as_deref(), Some(CHANGED_WHILE_REACHING));
+    assert_eq!(fixture.pool.status(computer), SshStatus::Ready);
+    assert!(fixture.pool.cached_connection_closed_for_test(computer));
+    assert_eq!(fixture.pool.generation(computer), 1);
+    assert_eq!(server.connections(), 1);
+
+    // The next Run dials under the current generation and works.
+    let next = fixture
+        .runtime(target)
+        .execute(Action::Shell {
+            command: "printf two".to_owned(),
+        })
+        .await;
+    assert_eq!(next.status, ActionStatus::Succeeded, "{next:?}");
+    assert_eq!(server.connections(), 2);
+}
+
+/// A fingerprint the mock server cannot present.
+const WRONG_FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+#[tokio::test]
+async fn a_production_dial_that_stalls_signing_in_is_cut_off() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        auth_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture =
+        Fixture::with_timeouts(true, Duration::from_secs(10), Duration::from_millis(500)).await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = fixture.runtime(target);
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.execute(Action::Shell {
+            command: "printf no".to_owned(),
+        }),
+    )
+    .await
+    .expect("the setup deadline covers signing in");
+
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("the host did not finish signing in within 0.5s")
+    );
+    assert!(matches!(
+        fixture.pool.status(computer),
+        SshStatus::Unreachable(ref reason)
+            if reason == "the host did not finish signing in within 0.5s"
+    ));
+    assert_eq!(server.authentications(), 1);
+}
+
+#[tokio::test]
+async fn a_stalled_sftp_channel_fails_within_the_setup_deadline() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        channel_open_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture =
+        Fixture::with_timeouts(true, Duration::from_secs(10), Duration::from_millis(500)).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.execute(Action::ReadFile {
+            path: "note.txt".to_owned(),
+        }),
+    )
+    .await
+    .expect("the setup deadline covers opening the SFTP channel");
+
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("the host did not finish opening the SFTP channel within 0.5s")
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the timeout fired while the host held the channel open"
+    );
+}
+
+#[tokio::test]
+async fn a_write_whose_open_answer_is_lost_is_unknown() {
+    let server = MockSshServer::start_with(MockHooks {
+        // The connection is reported lost on the open request itself, after
+        // the request that creates and truncates the file has left.
+        sftp_request_loss_after: Some(0),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let result = runtime
+        .execute(Action::WriteFile {
+            path: "opened.txt".to_owned(),
+            content: "x".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Unknown, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("whether the bytes arrived is unknown"),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_read_that_loses_its_connection_is_unknown() {
+    let server = MockSshServer::start_with(MockHooks {
+        // The metadata and the open answer normally; the first read is lost.
+        sftp_request_loss_after: Some(2),
+        ..MockHooks::default()
+    })
+    .await;
+    std::fs::write(server.root().join("data.txt"), "hello").unwrap();
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let result = runtime
+        .execute(Action::ReadFile {
+            path: "data.txt".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Unknown, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the SSH connection was lost while trying to read data.txt"),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_byte_read_that_loses_its_connection_is_lost() {
+    let server = MockSshServer::start_with(MockHooks {
+        sftp_request_loss_after: Some(2),
+        ..MockHooks::default()
+    })
+    .await;
+    std::fs::write(server.root().join("data.txt"), "hello").unwrap();
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+
+    assert!(
+        matches!(
+            runtime.read_bytes("data.txt").await,
+            Err(ByteError::Lost(_))
+        ),
+        "a byte read that loses its connection leaves its outcome unknown"
+    );
+}
+
+#[tokio::test]
+async fn a_listing_that_loses_its_connection_is_unknown() {
+    let server = MockSshServer::start_with(MockHooks {
+        // The directory opens; the first listing reply is lost.
+        sftp_request_loss_after: Some(1),
+        ..MockHooks::default()
+    })
+    .await;
+    let directory = server.root().join("listing");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("entry.txt"), "").unwrap();
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let result = runtime
+        .execute(Action::ListFiles {
+            path: "listing".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Unknown, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the SSH connection was lost while trying to list listing"),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_sftp_action_that_drags_past_its_time_limit_is_timed_out() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        // Two requests are answered; every later one is held, so the action
+        // has to end at its own deadline rather than per-request timeouts.
+        sftp_request_gate_after: Some(2),
+        sftp_request_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    std::fs::write(server.root().join("stall.txt"), "hello").unwrap();
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_millis(300),
+    );
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.execute(Action::ReadFile {
+            path: "stall.txt".to_owned(),
+        }),
+    )
+    .await
+    .expect("the action's own deadline ends a stalled SFTP action");
+
+    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the file action did not finish within 0.3s"),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the host stalled the action after the earlier requests"
+    );
+}
+
+#[tokio::test]
+async fn a_stalled_byte_read_is_timed_out() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        sftp_request_gate_after: Some(2),
+        sftp_request_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    std::fs::write(server.root().join("stall.txt"), "hello").unwrap();
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_millis(300),
+    );
+    let error = tokio::time::timeout(Duration::from_secs(5), runtime.read_bytes("stall.txt"))
+        .await
+        .expect("the action's own deadline ends a stalled byte read")
+        .unwrap_err();
+
+    assert!(matches!(error, ByteError::TimedOut(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("the file action did not finish within 0.3s"),
+        "{error}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the host stalled the action after the earlier requests"
+    );
+}
+
+#[tokio::test]
+async fn an_action_hides_the_endpoint_while_the_owner_status_keeps_the_reason() {
+    let fixture = Fixture::new(true).await;
+
+    // A refused credential: the action says only that the sign-in failed,
+    // while the owner-facing status keeps the account it was tried for.
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    fixture
+        .secrets
+        .store_ssh_credential_for_test(
+            computer,
+            &SshSecret::Password {
+                password: "wrong-password".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let result = fixture
+        .runtime(target)
+        .execute(Action::Shell {
+            command: "printf no".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    let error = result.error.unwrap_or_default();
+    assert_eq!(error, "the SSH Computer refused the sign-in");
+    assert!(!error.contains("tester"), "{error}");
+    assert!(!error.contains("127.0.0.1"), "{error}");
+    assert!(!error.contains(&server.port().to_string()), "{error}");
+    match fixture.pool.status(computer) {
+        SshStatus::Unreachable(reason) => {
+            assert!(
+                reason.contains("authentication failed for user tester"),
+                "{reason}"
+            );
+        }
+        other => panic!("unexpected status {other:?}"),
+    }
+
+    // A host key that does not match: the action carries no fingerprint, the
+    // owner's status carries both.
+    let other = MockSshServer::start().await;
+    let mut target = fixture.target(&other, false, "").await;
+    target.config.host_key_fingerprint = WRONG_FINGERPRINT.to_owned();
+    let computer = target.computer;
+    let result = fixture
+        .runtime(target)
+        .execute(Action::Shell {
+            command: "printf no".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    let error = result.error.unwrap_or_default();
+    assert_eq!(
+        error,
+        "the SSH Computer's host key does not match its saved fingerprint"
+    );
+    assert!(!error.contains(WRONG_FINGERPRINT), "{error}");
+    assert!(!error.contains(other.fingerprint()), "{error}");
+    match fixture.pool.status(computer) {
+        SshStatus::Unreachable(reason) => {
+            assert!(reason.contains(WRONG_FINGERPRINT), "{reason}");
+            assert!(reason.contains(other.fingerprint()), "{reason}");
+        }
+        status => panic!("unexpected status {status:?}"),
+    }
+
+    // An address that never answers: the action names no host or port, the
+    // owner's status names both.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut target = fixture.target(&server, false, "").await;
+    target.config.port = port;
+    let computer = target.computer;
+    let result = fixture
+        .runtime(target)
+        .execute(Action::Shell {
+            command: "printf no".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("cannot reach the SSH Computer's host")
+    );
+    match fixture.pool.status(computer) {
+        SshStatus::Unreachable(reason) => {
+            assert!(reason.contains("127.0.0.1"), "{reason}");
+            assert!(reason.contains("cannot reach 127.0.0.1"), "{reason}");
+        }
+        status => panic!("unexpected status {status:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_owners_probe_and_status_keep_the_endpoint_detail() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let computer = Id::new();
+    let secret = password_input(&server).await;
+    let result = fixture
+        .pool
+        .probe(
+            Some(computer),
+            None,
+            SshProbeInput {
+                host: "127.0.0.1",
+                port: server.port(),
+                username: "tester",
+                auth: Some(&secret),
+                host_key_fingerprint: Some(WRONG_FINGERPRINT),
+            },
+        )
+        .await
+        .unwrap();
+    let error = result.error.expect("the mismatch is explained");
+    assert!(error.contains(WRONG_FINGERPRINT), "{error}");
+    assert!(error.contains(server.fingerprint()), "{error}");
+    match fixture.pool.status(computer) {
+        SshStatus::Unreachable(reason) => {
+            assert!(reason.contains(WRONG_FINGERPRINT), "{reason}");
+            assert!(reason.contains(server.fingerprint()), "{reason}");
+        }
+        status => panic!("unexpected status {status:?}"),
+    }
+
+    // An unreachable host keeps its address in the owner's result and status.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let computer = Id::new();
+    let result = fixture
+        .pool
+        .probe(
+            Some(computer),
+            None,
+            SshProbeInput {
+                host: "127.0.0.1",
+                port,
+                username: "tester",
+                auth: None,
+                host_key_fingerprint: Some(server.fingerprint()),
+            },
+        )
+        .await
+        .unwrap();
+    let error = result.error.expect("the unreachable host is explained");
+    assert!(error.contains("127.0.0.1"), "{error}");
+    assert!(error.contains("cannot reach 127.0.0.1"), "{error}");
+    match fixture.pool.status(computer) {
+        SshStatus::Unreachable(reason) => {
+            assert!(reason.contains("127.0.0.1"), "{reason}");
+            assert!(reason.contains("cannot reach 127.0.0.1"), "{reason}");
+        }
+        status => panic!("unexpected status {status:?}"),
+    }
 }

@@ -1,7 +1,8 @@
 //! Tests for the single Computer-use authority.
 
 use neha::id::Id;
-use neha::record::{ComputerSharing, RunOrigin};
+use neha::record::{ApprovalReason, ComputerSharing, RunOrigin};
+use neha::seq::Seq;
 use serde_json::json;
 
 use crate::commands::fixtures::{bot_view, run_view};
@@ -294,6 +295,68 @@ fn taint_tracks_mcp_and_other_computers() {
 }
 
 #[test]
+fn taint_follows_a_transfers_recorded_source_not_its_name() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let build = computer(&mut state, owner, "Build Box");
+    state.computers.get_mut(&build).unwrap().kind = "ssh".to_owned();
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((build, bot.id));
+
+    // The copy from the Home Computer to the granted SSH one waited on a card,
+    // which recorded the source it approved.
+    let mut transfer = action(Some(build), None);
+    transfer.tool = "transfer_file".to_owned();
+    transfer.arguments = json!({
+        "from_computer": "Home",
+        "from_path": "/home/a",
+        "to_path": "/tmp/b",
+    });
+    let copy = transfer.id;
+    state.runs.get_mut(&run.id).unwrap().actions.push(transfer);
+    state
+        .approvals
+        .push(transfer_approval(&run, copy, build, Some(home)));
+
+    // Rename the Computers after the copy: the name the call carried now names
+    // the destination, so a name-based answer would hide the pivot.
+    state.computers.get_mut(&home).unwrap().name = "Old Home".to_owned();
+    state.computers.get_mut(&build).unwrap().name = "Home".to_owned();
+    assert_eq!(
+        resolve_named_computer(&state, &run, &bot, Some("Home")),
+        Ok(build),
+        "the renamed destination answers to the source's old name"
+    );
+    assert!(
+        tainted_outside_computer(&state, &run, build),
+        "the recorded source taints the granted Computer"
+    );
+    assert!(
+        requires_cross_boundary_card(
+            "shell",
+            true,
+            true,
+            tainted_outside_computer(&state, &run, build),
+        ),
+        "a later execution on the granted Computer is the one-time pivot"
+    );
+
+    // A copy no card recorded keeps the name-based answer: with the name now
+    // naming the destination, that copy reads as local.
+    state.approvals.clear();
+    assert!(!tainted_outside_computer(&state, &run, build));
+
+    // A record that names no source cannot be trusted: the copy counts as
+    // content from outside the target.
+    state
+        .approvals
+        .push(transfer_approval(&run, copy, build, None));
+    assert!(tainted_outside_computer(&state, &run, build));
+}
+
+#[test]
 fn a_grant_reaches_an_ssh_computer() {
     let mut state = State::default();
     let owner = Id::new();
@@ -368,5 +431,52 @@ fn action(computer: Option<Id>, server: Option<Id>) -> crate::state::ActionView 
         omitted_bytes: 0,
         error: None,
         image: None,
+    }
+}
+
+fn transfer_approval(
+    run: &RunView,
+    action: Id,
+    computer: Id,
+    transfer_from: Option<Id>,
+) -> crate::state::ApprovalView {
+    crate::state::ApprovalView {
+        approval: Id::new(),
+        run: run.id,
+        bot: run.bot,
+        computer,
+        transfer_from,
+        chat: run.chat,
+        thread: None,
+        subagent_title: None,
+        acting: run.acting,
+        action,
+        index: 0,
+        step: 1,
+        call: "transfer".to_owned(),
+        tool: "transfer_file".to_owned(),
+        arguments: json!({}),
+        summary: String::new(),
+        reason: ApprovalReason::CrossComputerPivot,
+        ambiguous: false,
+        rule: None,
+        lasting_scope: None,
+        lasting_scope_display: None,
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        grant_folder: None,
+        read_grant_folder: None,
+        cwd: None,
+        path_style: None,
+        ssh_settings: None,
+        cautions: Vec::new(),
+        decided: Some(true),
+        expires_at: None,
+        review_reason: None,
+        expired: false,
+        handoff: false,
+        seq: Seq::ZERO,
     }
 }

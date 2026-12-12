@@ -906,6 +906,56 @@ impl RedactingRuntime<'_> {
         }
     }
 
+    /// Returns why an answered approval no longer names the SSH Computer it
+    /// was given for.
+    ///
+    /// A card about an SSH Computer recorded a digest of that Computer's
+    /// settings. Dispatch compares it with the digest of the Computer as it is
+    /// now, so an owner who moved the default directory, re-pointed the host,
+    /// re-pinned the key, changed the credential kind, or made the host
+    /// read-only while the card waited has not authorised the action that
+    /// would run.
+    ///
+    /// `action` names the answered action when the caller has its identifier.
+    /// A Computer action carries none to its runtime, so the newest unfinished
+    /// action the Run recorded for this target answers instead: the loop
+    /// records `ActionStarted` before it asks the runtime to run it.
+    fn approved_ssh_settings_changed(&self, target: Id, action: Option<Id>) -> Option<String> {
+        // Fail closed: an unreadable state or a missing Run must stop the
+        // action, never read as "the settings are unchanged".
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let action = match action {
+            Some(action) => action,
+            None => {
+                let run = match state.runs.get(&self.run) {
+                    Some(run) => run,
+                    None => return Some("the run is gone".to_owned()),
+                };
+                let view = run.actions.iter().rev().find(|view| {
+                    !view.finished && view.computer.unwrap_or(self.computer) == target
+                })?;
+                view.id
+            }
+        };
+        let recorded = state
+            .approvals
+            .iter()
+            .find(|approval| approval.run == self.run && approval.action == action)
+            .and_then(|approval| approval.ssh_settings.as_deref())?;
+        let Some(computer) = state.computers.get(&target) else {
+            return Some("that Computer does not exist".to_owned());
+        };
+        let current = computer
+            .ssh
+            .as_ref()
+            .map(|config| crate::ssh::settings_digest(config, &computer.workspace));
+        (current.as_deref() != Some(recorded))
+            .then(|| crate::ssh::APPROVAL_SETTINGS_CHANGED.to_owned())
+    }
+
     /// Runs one Computer action, binding the target Computer on first use.
     ///
     /// An action that names no Computer runs on the Run's Home Computer, which
@@ -980,6 +1030,13 @@ impl RedactingRuntime<'_> {
             Ok(runtime) => runtime,
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
+        // An answered card names the SSH Computer's settings as they were when
+        // it was written. A granted runtime has by now been rebuilt from the
+        // settings as they are, so the digest is the only thing left that can
+        // tell the User approved a machine the action would no longer reach.
+        if let Some(reason) = self.approved_ssh_settings_changed(target, None) {
+            return neha_computer::ActionResult::failed(reason);
+        }
         // The Home runtime keeps the SSH snapshot the Run began with. An owner
         // who changed that Computer's settings or credential while the Run
         // works must not see the action reach the host under the old snapshot;
@@ -1080,7 +1137,7 @@ impl RedactingRuntime<'_> {
                 None => {}
             }
         }
-        let (kind, owner, view) = {
+        let (kind, owner) = {
             let state = self
                 .state
                 .read()
@@ -1089,7 +1146,7 @@ impl RedactingRuntime<'_> {
                 .computers
                 .get(&computer)
                 .ok_or_else(|| "that Computer does not exist".to_owned())?;
-            (view.kind.clone(), view.owner, view.clone())
+            (view.kind.clone(), view.owner)
         };
         if plane
             .runtime
@@ -1101,24 +1158,27 @@ impl RedactingRuntime<'_> {
         }
         // An SSH Computer has no channel to bind and no directory to prepare:
         // the Space dials it when an action runs, with the configured remote
-        // workspace as the base directory.
+        // workspace as the base directory. Its settings and generation are
+        // read as one snapshot under the pool's change barrier, so a settings
+        // change cannot land between them; the cached runtime carries the
+        // generation it was built from, and a later change rebuilds it.
         if kind == "ssh" {
             let timeout = self
                 .deps
                 .map(|deps| deps.tool_timeout)
                 .unwrap_or_default()
                 .saturating_add(crate::remote::TIMEOUT_GRACE);
-            let runtime = Arc::new(crate::bot::run::ssh_runtime(
+            let (runtime, generation) = crate::bot::run::ssh_runtime(
                 Arc::clone(&plane.ssh),
-                &view,
+                self.state,
+                computer,
                 None,
                 timeout,
-            )?);
+            )
+            .await?;
+            let runtime = Arc::new(runtime);
             if let Ok(mut granted) = self.granted.lock() {
-                granted.insert(
-                    computer,
-                    (plane.ssh.generation(computer), Arc::clone(&runtime)),
-                );
+                granted.insert(computer, (generation, Arc::clone(&runtime)));
             }
             return Ok(runtime);
         }
@@ -1193,16 +1253,21 @@ impl RedactingRuntime<'_> {
     /// delivery runtime, and an ordinary destination must not widen. The
     /// temporary frame names the file's own directory, so both cases write
     /// exactly the path the User approved.
-    async fn write_transfer(&self, computer: Id, path: &str, bytes: Vec<u8>) -> Result<(), String> {
+    async fn write_transfer(
+        &self,
+        computer: Id,
+        path: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), neha_computer::ByteError> {
         // An SSH Computer has no daemon to receive a write frame. The approval
         // card is its boundary, and its own runtime writes the approved path.
         if self.is_ssh_computer(computer) {
             return self
                 .runtime_for(computer)
-                .await?
-                .write_bytes(path, bytes)
                 .await
-                .map_err(|error| error.to_string());
+                .map_err(neha_computer::ByteError::Failed)?
+                .write_bytes(path, bytes)
+                .await;
         }
         let access = self
             .log
@@ -1227,16 +1292,16 @@ impl RedactingRuntime<'_> {
             .as_ref()
             .map(Arc::clone)
             .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
-            .ok_or_else(|| "the Space has no command plane".to_owned())?;
+            .ok_or_else(|| {
+                neha_computer::ByteError::Failed("the Space has no command plane".to_owned())
+            })?;
         let Some(link) = plane.links.link(computer) else {
             if computer == self.computer {
-                return self
-                    .inner
-                    .write_bytes(path, bytes)
-                    .await
-                    .map_err(|error| error.to_string());
+                return self.inner.write_bytes(path, bytes).await;
             }
-            return Err("the Computer is offline".to_owned());
+            return Err(neha_computer::ByteError::Failed(
+                "the Computer is offline".to_owned(),
+            ));
         };
         let timeout = self
             .deps
@@ -1254,7 +1319,6 @@ impl RedactingRuntime<'_> {
             .with_env(self.system_env.clone())
             .write_bytes(path, bytes)
             .await
-            .map_err(|error| error.to_string())
     }
 
     /// Whether the Space dials one Computer itself instead of through a channel.
@@ -1389,6 +1453,14 @@ impl RedactingRuntime<'_> {
         action: Id,
         call: &TransferFileCall,
     ) -> Result<neha_computer::ActionResult, LoopError> {
+        // The card recorded the receiving SSH Computer's settings. A change
+        // while the card waited means the bytes would land on a machine the
+        // User never approved, so the copy is refused before anything is read.
+        if let Some(reason) =
+            self.approved_ssh_settings_changed(destination.unwrap_or(self.computer), Some(action))
+        {
+            return Ok(neha_computer::ActionResult::failed(reason));
+        }
         let (home, from, to, to_view) = {
             let state = self
                 .state
@@ -1498,6 +1570,10 @@ impl RedactingRuntime<'_> {
         };
         let bytes = match source.read_bytes(&call.from_path).await {
             Ok(bytes) => bytes,
+            Err(neha_computer::ByteError::Lost(message)) => return Ok(lost_result(message)),
+            Err(neha_computer::ByteError::TimedOut(message)) => {
+                return Ok(timed_out_result(message));
+            }
             Err(error) => return Ok(neha_computer::ActionResult::failed(error.to_string())),
         };
         if bytes.len() > neha_loop::tools::MAX_TRANSFER_FILE_BYTES {
@@ -1537,8 +1613,28 @@ impl RedactingRuntime<'_> {
                 })
                 .to_string(),
             ))),
+            Err(neha_computer::ByteError::Lost(message)) => Ok(lost_result(message)),
+            Err(neha_computer::ByteError::TimedOut(message)) => Ok(timed_out_result(message)),
             Err(error) => Ok(neha_computer::ActionResult::failed(error.to_string())),
         }
+    }
+}
+
+/// Builds the result of a transfer whose outcome never came back.
+fn lost_result(message: String) -> neha_computer::ActionResult {
+    neha_computer::ActionResult {
+        status: neha_computer::ActionStatus::Unknown,
+        output: ToolOutput::full(message.clone()),
+        error: Some(message),
+    }
+}
+
+/// Builds the result of a transfer that ran past its time limit.
+fn timed_out_result(message: String) -> neha_computer::ActionResult {
+    neha_computer::ActionResult {
+        status: neha_computer::ActionStatus::TimedOut,
+        output: ToolOutput::full(message.clone()),
+        error: Some(message),
     }
 }
 
@@ -1879,6 +1975,14 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(runtime) => runtime,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
+                    // An answered script card names the SSH Computer's
+                    // settings as they were when the card was written. A
+                    // granted runtime has by now been rebuilt from the
+                    // settings as they are, so the digest is the only thing
+                    // left that can tell the answer still names this machine.
+                    if let Some(reason) = self.approved_ssh_settings_changed(target, Some(action)) {
+                        return Ok(ActionResult::failed(reason));
+                    }
                     // A script reaches the host as one delivered action, so a
                     // stale SSH snapshot must stop it here, before anything is
                     // sent.

@@ -338,6 +338,17 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path_style: Option<PathStyle>,
+    /// The digest of the target SSH Computer's settings when the card was
+    /// written, when the target is an SSH Computer.
+    ///
+    /// Dispatch compares it with the digest of the settings the target has
+    /// then, so an answer cannot run on a machine whose default directory,
+    /// endpoint, pinned fingerprint, credential kind, or read-only setting
+    /// changed while the card waited. Every other card, and a record written
+    /// before an SSH card recorded it, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh_settings: Option<String>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Id>,
@@ -454,6 +465,10 @@ pub(crate) struct ApprovalRequestedWire {
     /// The target Computer's path style when the card was written.
     #[serde(default)]
     pub path_style: Option<PathStyle>,
+    /// The digest of the target SSH Computer's settings when the card was
+    /// written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_settings: Option<String>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default)]
     pub server: Option<Id>,
@@ -546,6 +561,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             lasting_scope_display: wire.lasting_scope_display,
             cwd: wire.cwd,
             path_style: wire.path_style,
+            ssh_settings: wire.ssh_settings,
             server: wire.server,
             skill: wire.skill,
             script: wire.script,
@@ -623,6 +639,7 @@ mod tests {
             "ambiguous": false,
             "lasting_scope": null,
             "path_style": "windows",
+            "ssh_settings": "5f2e9d0b4c1a",
             "cautions": ["not_undoable"],
         });
 
@@ -643,6 +660,7 @@ mod tests {
             requested.path_style,
             Some(crate::folder::PathStyle::Windows)
         );
+        assert_eq!(requested.ssh_settings.as_deref(), Some("5f2e9d0b4c1a"));
         assert_eq!(requested.call, "call-1-0");
         assert_eq!(requested.tool, "shell");
         assert_eq!(requested.summary, "Run pwd");
@@ -663,6 +681,16 @@ mod tests {
             panic!("an approval request decodes to its data");
         };
         assert_eq!(requested.transfer_from, None);
+
+        // A card about another Computer, and every card a record wrote before
+        // an SSH card recorded its target's settings, carries none.
+        value.as_object_mut().unwrap().remove("ssh_settings");
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.ssh_settings, None);
     }
 
     #[test]

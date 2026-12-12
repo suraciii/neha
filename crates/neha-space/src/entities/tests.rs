@@ -224,6 +224,7 @@ fn approval(id: Id, run: Id) -> ApprovalView {
         read_grant_folder: None,
         cwd: None,
         path_style: None,
+        ssh_settings: None,
         cautions: Vec::new(),
         decided: None,
         expires_at: None,
