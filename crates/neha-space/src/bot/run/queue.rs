@@ -2994,7 +2994,7 @@ fn delivery_needed(
                 && run.acting == child.acting
                 && run.status == RunStatus::Queued
                 && state.run_thread_id(run) == thread
-                && state.may_consume_deliveries(run)
+                && may_read(run)
         })
     });
     !working && !queued && !user_queued

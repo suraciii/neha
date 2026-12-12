@@ -2188,11 +2188,15 @@ async fn read_delivery_context(
             .push(" AND r.acting_id = ")
             .bind(query.acting)
             .push(" AND r.origin = 'subagent_delivery'");
-        if query.claim_deliveries_only {
-            // An ordinary delivery beside the Task records no predecessor and
-            // spends its own budget, not the Task's.
-            count_q.push(" AND r.subagent_parent IS NOT NULL");
-        }
+        // The two budgets never share a delivery: a Board Task counts the
+        // deliveries its claim continued, and a Chat or Group Thread counts the
+        // ordinary ones. Counting both on one side would let the other starve
+        // at a limit of one.
+        count_q.push(if query.claim_deliveries_only {
+            " AND r.subagent_parent IS NOT NULL"
+        } else {
+            " AND r.subagent_parent IS NULL"
+        });
         count_q
             .push(" AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ")
             .join_space("c", "r")
