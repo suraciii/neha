@@ -412,12 +412,6 @@ pub(crate) async fn finish_recovered_final(
     } else {
         false
     };
-    // A recovered failure still ends the Task's child lanes in its Thread.
-    if !succeeded && let Ok(state) = state.read() {
-        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
-            &state, run.id,
-        ));
-    }
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
@@ -686,13 +680,6 @@ fn completion_drafts(
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
     // A Run that ends in failure leaves no child lane of its Board Task
-    // running; the Task fails atomically with this end.
-    if !succeeded && let Ok(state) = state.read() {
-        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
-            &state,
-            pending.run,
-        ));
-    }
     drafts.push(crate::bot::run::finish_run(
         pending.bot.id,
         pending.acting,

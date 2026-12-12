@@ -80,6 +80,7 @@ mod attention;
 pub(crate) mod authority;
 mod billing;
 mod board;
+pub(crate) use board::DeliveryDecision;
 mod chats;
 pub(crate) mod computers;
 mod mcp;

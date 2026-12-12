@@ -1,0 +1,656 @@
+//! Which Runs belong to one Board Task's current claim.
+//!
+//! A Task is worked by one Run at a time, but that Run can end while the
+//! Subagents it spawned still work, and the result of a child arrives through
+//! a delivery Run. The Task therefore owns a *claim chain*: the binding Run,
+//! every delivery Run that continued it, and the Subagent Runs those Runs
+//! spawned.
+//!
+//! The chain is carried by the record itself. A delivery Run whose Task is a
+//! Board Task names the binding Run it continues in `subagent_parent`; a child
+//! Subagent names the Run that spawned it in the same field. Walking those
+//! links back from `task.active_run` reaches the Run that started this claim,
+//! and nothing outside that walk is part of the Task: another Bot's Run in the
+//! same Thread, a User Run, a Handoff, or a Standing Work check never blocks,
+//! settles, or consumes with it.
+//!
+//! This module is the one place that decides membership. Hot state answers it
+//! for active Runs; a binding that ended before a restart lives only in the
+//! projection, so [`resolve`] completes the walk with point reads of the
+//! missing Runs. No start scans or replays events to repair a chain
+//! (`specs/space/design.md:320`).
+
+use std::collections::HashSet;
+
+use neha::id::Id;
+use neha::record::{RunOrigin, TaskState};
+use neha::seq::Seq;
+
+use super::{RunView, SharedState, State, TaskView};
+
+/// How many claim Runs one walk follows before it reports the record broken.
+///
+/// Every hop is one delivery Run of this claim. The delivery budget bounds the
+/// hops a Space can create (`[limits].max_subagent_deliveries`), so a longer
+/// walk is a record that cannot be trusted, not a deep claim.
+const MAX_CLAIM_RUNS: usize = 64;
+
+/// How one Run relates to a Task's current claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Relation {
+    /// The Run carries this claim or is a Subagent it spawned.
+    Member,
+    /// The Run is outside the claim.
+    Foreign,
+    /// The claim could not be read far enough to tell.
+    Unknown,
+}
+
+/// The Runs of one Board Task's current claim.
+#[derive(Clone, Debug)]
+pub(crate) struct TaskChain {
+    /// The Task whose claim this is.
+    pub(crate) task: TaskView,
+    /// The binding Run, then the delivery Runs it continued, newest first.
+    pub(crate) claim: Vec<Id>,
+    /// The enqueue cursor of every Run in `claim`.
+    claim_seqs: Vec<Seq>,
+    /// The Subagent Runs the claim spawned.
+    pub(crate) children: HashSet<Id>,
+    /// The Acting User every claim Run shares, once one was read.
+    acting: Option<Id>,
+    /// The claim Run whose delivery predecessor is not resident in Hot state.
+    ///
+    /// [`resolve`] reads it from the projection and continues the walk; a
+    /// reader that only has Hot state must answer [`Relation::Unknown`] rather
+    /// than treat the claim as complete.
+    unresolved: Option<Id>,
+    /// Whether every claim Run the walk needed was read.
+    complete: bool,
+}
+
+impl TaskChain {
+    /// Returns the Run bound to the Task, when the Task is still bound.
+    #[must_use]
+    pub(crate) fn bound(&self) -> Option<Id> {
+        let active = self.task.active_run?;
+        self.claim.first().copied().filter(|first| *first == active)
+    }
+
+    /// Whether `run` carries the Task's claim (the binding or a delivery Run).
+    #[must_use]
+    pub(crate) fn is_claim(&self, run: Id) -> bool {
+        self.claim.contains(&run)
+    }
+
+    /// Whether `run` is one of the Subagents this claim spawned.
+    #[must_use]
+    pub(crate) fn is_child(&self, run: Id) -> bool {
+        self.children.contains(&run)
+    }
+
+    /// The cursor the claim started at: the Run that opened it.
+    #[must_use]
+    pub(crate) fn claim_start(&self) -> Option<Seq> {
+        self.claim_seqs.last().copied()
+    }
+
+    /// The Acting User the claim Runs share, once one was read.
+    #[must_use]
+    pub(crate) fn acting(&self) -> Option<Id> {
+        self.acting
+    }
+
+    /// Whether every claim Run the walk needed was read.
+    #[must_use]
+    pub(crate) fn is_complete(&self) -> bool {
+        self.complete && self.unresolved.is_none()
+    }
+
+    /// Returns the claim Run whose predecessor is missing, when one is.
+    #[must_use]
+    pub(crate) fn unresolved_run(&self) -> Option<Id> {
+        self.unresolved
+    }
+
+    /// How one Run relates to this claim.
+    #[must_use]
+    pub(crate) fn relation(&self, run: &RunView) -> Relation {
+        if self.is_claim(run.id) || self.is_child(run.id) {
+            return Relation::Member;
+        }
+        if self.is_complete() || !self.in_scope(run) {
+            return Relation::Foreign;
+        }
+        // A delivery Run or a Subagent of the Thread could continue a claim Run
+        // this reader could not read; only the record can tell.
+        if run.origin == RunOrigin::SubagentDelivery || run.subagent.is_some() {
+            Relation::Unknown
+        } else {
+            Relation::Foreign
+        }
+    }
+
+    /// Whether a Run works this Task's Conversation and Thread.
+    fn in_scope(&self, run: &RunView) -> bool {
+        run.chat == self.task.group
+            && run.thread_id.unwrap_or(run.message) == self.task.thread
+            && self.task.claimed_by.is_none_or(|bot| run.bot == bot)
+    }
+
+    /// The live claim Runs and children to end when the Task settles.
+    pub(crate) fn ending_runs(&self, state: &State) -> Vec<Id> {
+        let mut runs = self
+            .claim
+            .iter()
+            .copied()
+            .filter(|run| state.runs.get(run).is_some_and(|run| run.status.is_active()))
+            .collect::<Vec<_>>();
+        let mut children = self
+            .children
+            .iter()
+            .filter_map(|run| state.runs.get(run))
+            .filter(|run| run.status.is_active())
+            .collect::<Vec<_>>();
+        children.sort_by_key(|run| run.seq);
+        runs.extend(children.into_iter().map(|run| run.id));
+        runs
+    }
+}
+
+impl State {
+    /// Returns the claim chain of one Task from Hot state.
+    ///
+    /// A claim Run that ended before a restart may be absent; the chain then
+    /// reports itself incomplete instead of pretending the walk found the Run
+    /// that started the claim.
+    pub(crate) fn task_chain(&self, task: &TaskView) -> TaskChain {
+        let mut claim = Vec::new();
+        let mut claim_seqs = Vec::new();
+        let mut acting = None;
+        let mut unresolved = None;
+        let mut complete = true;
+        let mut current = task.active_run;
+        while let Some(run_id) = current {
+            if claim.contains(&run_id) || claim.len() >= MAX_CLAIM_RUNS {
+                complete = false;
+                break;
+            }
+            claim.push(run_id);
+            let Some(run) = self.runs.get(&run_id) else {
+                unresolved = Some(run_id);
+                break;
+            };
+            if !claim_run_belongs(task, run)
+                || acting.is_some_and(|acting| acting != run.acting)
+                || claim_seqs.last().is_some_and(|seq| run.seq >= *seq)
+            {
+                complete = false;
+                break;
+            }
+            acting.get_or_insert(run.acting);
+            claim_seqs.push(run.seq);
+            match (run.origin, run.subagent_parent) {
+                (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
+                _ => break,
+            }
+        }
+        let children = self.claim_children(task, &claim);
+        TaskChain {
+            task: task.clone(),
+            claim,
+            claim_seqs,
+            children,
+            acting,
+            unresolved,
+            complete,
+        }
+    }
+
+    /// Returns the claim chain of the Task that owns one Thread.
+    pub(crate) fn task_chain_for_thread(&self, chat: Id, thread: Id) -> Option<TaskChain> {
+        let task = self.task_for_thread(chat, thread)?;
+        Some(self.task_chain(task))
+    }
+
+    /// Returns the claim chain that owns one Run, when a Task's claim does.
+    pub(crate) fn task_chain_of_run(&self, run: &RunView) -> Option<TaskChain> {
+        let task = self.task_for_thread(run.chat, self.run_thread(run))?;
+        let chain = self.task_chain(task);
+        (chain.relation(run) != Relation::Foreign).then_some(chain)
+    }
+
+    /// Returns the Subagent Runs whose recorded parent is on this claim.
+    fn claim_children(&self, task: &TaskView, claim: &[Id]) -> HashSet<Id> {
+        let mut children = HashSet::new();
+        for run in self.runs.values() {
+            if run.subagent.is_none() {
+                continue;
+            }
+            let Some(parent_id) = run.subagent_parent else {
+                continue;
+            };
+            if !claim.contains(&parent_id) {
+                continue;
+            }
+            let Some(parent) = self.runs.get(&parent_id) else {
+                continue;
+            };
+            let in_scope = run.chat == task.group
+                && run.thread_id.unwrap_or(run.message) == task.thread
+                && task.claimed_by.is_none_or(|bot| run.bot == bot);
+            // A child is queued after the Run that spawned it, by that Run's
+            // Bot, for its Acting User.
+            let ordered = run.seq > parent.seq;
+            if in_scope && ordered && run.bot == parent.bot && run.acting == parent.acting {
+                children.insert(run.id);
+            }
+        }
+        children
+    }
+}
+
+/// Whether one Run works the Task's claim.
+///
+/// A claim Run is of the Task's Bot, in its Conversation and Thread, and was
+/// queued before the Run that follows it.
+fn claim_run_belongs(task: &TaskView, run: &RunView) -> bool {
+    run.chat == task.group
+        && run.thread_id.unwrap_or(run.message) == task.thread
+        && task.claimed_by == Some(run.bot)
+}
+
+/// Completes one Task's claim chain with the claim Runs only the projection
+/// holds.
+///
+/// A binding Run that ended before a restart leaves Hot state, but its id and
+/// its own delivery link are still in `proj_runs`. The walk reads at most one
+/// missing Run per hop, and a read that fails leaves the chain incomplete so
+/// every caller stays conservative instead of settling on a partial claim.
+pub(crate) async fn resolve(
+    store: &crate::store::Store,
+    state: &SharedState,
+    task: &TaskView,
+) -> Result<TaskChain, crate::store::StoreError> {
+    let mut chain = {
+        let state = state.read().map_err(|_| {
+            crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
+        })?;
+        state.task_chain(task)
+    };
+    while let Some(missing) = chain.unresolved_run() {
+        if chain.claim.len() > MAX_CLAIM_RUNS {
+            break;
+        }
+        let rows = store.reader().runs_by_ids(&[missing]).await?.runs;
+        let Some(run) = rows.into_iter().next().map(|snapshot| snapshot.run) else {
+            // The record does not hold the Run: the claim cannot be walked to
+            // its start, and no reader may guess what it contained.
+            chain.unresolved = None;
+            chain.complete = false;
+            return Ok(chain);
+        };
+        if !claim_run_belongs(task, &run) {
+            chain.unresolved = None;
+            chain.complete = false;
+            return Ok(chain);
+        }
+        let successor = chain.claim_seqs.last().copied();
+        if successor.is_some_and(|seq| run.seq >= seq)
+            || chain.acting.is_some_and(|acting| acting != run.acting)
+        {
+            chain.unresolved = None;
+            chain.complete = false;
+            return Ok(chain);
+        }
+        chain.acting.get_or_insert(run.acting);
+        chain.unresolved = None;
+        // The claim's children are Hot runs; the Run just read only extends
+        // the walk.
+        if let (RunOrigin::SubagentDelivery, Some(parent)) = (run.origin, run.subagent_parent) {
+            chain.claim.push(parent);
+            chain.claim_seqs.push(run.seq);
+            chain.unresolved = Some(parent);
+        } else {
+            chain.claim_seqs.push(run.seq);
+        }
+    }
+    Ok(chain)
+}
+
+/// Whether a Task state still answers the continuation question.
+#[must_use]
+pub(crate) fn is_bound(state: TaskState) -> bool {
+    matches!(state, TaskState::Claimed | TaskState::Blocked)
+}
+
+/// Whether one Run may derive a Subagent from the claim it works.
+///
+/// `task` is the Task of the Run's Thread and `chain` its claim. A request
+/// whose claim could not be read is refused: starting a lane the Task cannot
+/// own would leave it without a settlement.
+pub(crate) fn may_derive(
+    run: &RunView,
+    task: Option<&TaskView>,
+    chain: Option<&TaskChain>,
+) -> bool {
+    let Some(task) = task else {
+        return true;
+    };
+    if is_bound(task.state) {
+        let Some(chain) = chain else {
+            return false;
+        };
+        return matches!(chain.relation(run), Relation::Member) && chain.is_claim(run.id);
+    }
+    !matches!(
+        run.origin,
+        RunOrigin::BoardTask | RunOrigin::SubagentDelivery
+    )
+}
+
+/// Whether one Run may continue the Subagent behind `child`.
+///
+/// A bound Task only lets a claim Run continue a Subagent the claim spawned:
+/// the child's recorded parent is on the claim, or the child itself is. An
+/// unbound Task leaves ordinary Runs their own lanes only, so a follow-up never
+/// reaches into the ended claim.
+pub(crate) fn may_continue(
+    run: &RunView,
+    child: &RunView,
+    task: Option<&TaskView>,
+    chain: Option<&TaskChain>,
+) -> bool {
+    if !may_derive(run, task, chain) {
+        return false;
+    }
+    let Some(task) = task else {
+        return true;
+    };
+    if is_bound(task.state) {
+        let Some(chain) = chain else {
+            return false;
+        };
+        return chain.is_child(child.id)
+            || child
+                .subagent_parent
+                .is_some_and(|parent| chain.is_claim(parent));
+    }
+    child.subagent_parent == Some(run.id)
+}
+
+/// Returns the Runs of one Task's claim from any state projection.
+///
+/// The revision fallback uses this on replay: an explicit transition is always
+/// recorded now, but a record written before it existed still has to bring the
+/// same Task back from a request. The walk reads Hot-resident Runs only, which
+/// is exactly what that fallback needs.
+pub(crate) fn participant_runs<S: super::StateAccess>(state: &S, task: &TaskView) -> HashSet<Id> {
+    let mut claim = Vec::new();
+    let mut current = task.active_run;
+    while let Some(run_id) = current {
+        if claim.contains(&run_id) {
+            break;
+        }
+        claim.push(run_id);
+        let Some(run) = state.runs().find(|run| run.id == run_id) else {
+            break;
+        };
+        let in_scope = run.chat == task.group
+            && run.thread_id.unwrap_or(run.message) == task.thread
+            && task.claimed_by.is_none_or(|bot| run.bot == bot);
+        if !in_scope {
+            break;
+        }
+        match (run.origin, run.subagent_parent) {
+            (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
+            _ => break,
+        }
+    }
+    let mut participants = claim.iter().copied().collect::<HashSet<_>>();
+    for run in state.runs() {
+        if run.subagent.is_some()
+            && run
+                .subagent_parent
+                .is_some_and(|parent| claim.contains(&parent))
+        {
+            participants.insert(run.id);
+        }
+    }
+    participants
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::time::Timestamp;
+
+    /// The ids one Task's Thread shares with the Runs of its claim.
+    struct Ids {
+        bot: Id,
+        acting: Id,
+        group: Id,
+        thread: Id,
+        task: Id,
+    }
+
+    fn ids() -> Ids {
+        Ids {
+            bot: Id::new(),
+            acting: Id::new(),
+            group: Id::new(),
+            thread: Id::new(),
+            task: Id::new(),
+        }
+    }
+
+    fn task(ids: &Ids, binding: Id) -> TaskView {
+        TaskView {
+            task: ids.task,
+            group: ids.group,
+            root_message: ids.thread,
+            thread: ids.thread,
+            owner: ids.acting,
+            assignee: Some(ids.bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: TaskState::Claimed,
+            active_run: Some(binding),
+            claimed_by: Some(ids.bot),
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::ZERO,
+        }
+    }
+
+    /// Inserts one main Run of the Task's Thread.
+    fn run(
+        state: &mut State,
+        ids: &Ids,
+        seq: &str,
+        origin: RunOrigin,
+        parent: Option<Id>,
+    ) -> Id {
+        let id = Id::new();
+        let mut view: RunView = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "chat": ids.group,
+            "bot": ids.bot,
+            "acting": ids.acting,
+            "command": id,
+            "message": ids.thread,
+            "seq": seq,
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": null,
+        }))
+        .unwrap();
+        view.origin = origin;
+        view.subagent_parent = parent;
+        state.runs.insert(id, view);
+        id
+    }
+
+    /// Inserts one Subagent Run spawned by `parent`.
+    fn child(state: &mut State, ids: &Ids, parent: Id) -> Id {
+        let id = Id::new();
+        let mut view: RunView = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "chat": ids.group,
+            "bot": ids.bot,
+            "acting": ids.acting,
+            "command": id,
+            "message": ids.thread,
+            "seq": "99",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": Id::new(),
+        }))
+        .unwrap();
+        view.origin = RunOrigin::Subagent;
+        view.subagent_parent = Some(parent);
+        state.runs.insert(id, view);
+        id
+    }
+
+    #[test]
+    fn a_claim_walks_its_deliveries_and_children() {
+        let ids = ids();
+        let mut state = State::default();
+        let origin = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
+        let first = run(
+            &mut state,
+            &ids,
+            "2",
+            RunOrigin::SubagentDelivery,
+            Some(origin),
+        );
+        let binding = run(
+            &mut state,
+            &ids,
+            "3",
+            RunOrigin::SubagentDelivery,
+            Some(first),
+        );
+        let task = task(&ids, binding);
+        state.tasks.insert(ids.task, task.clone());
+        let origin_child = child(&mut state, &ids, origin);
+        let delivery_child = child(&mut state, &ids, first);
+        let ordinary = run(&mut state, &ids, "4", RunOrigin::User, None);
+
+        let chain = state.task_chain(&task);
+        assert_eq!(chain.bound(), Some(binding));
+        assert_eq!(chain.claim, vec![binding, first, origin]);
+        assert!(chain.is_child(origin_child));
+        assert!(chain.is_child(delivery_child));
+        assert!(chain.is_complete());
+        assert_eq!(chain.relation(&state.runs[&binding]), Relation::Member);
+        assert_eq!(chain.relation(&state.runs[&origin_child]), Relation::Member);
+        assert_eq!(
+            chain.relation(&state.runs[&ordinary]),
+            Relation::Foreign,
+            "a User Run of the Thread is not part of the Task"
+        );
+        assert!(
+            !state.may_consume_deliveries(&state.runs[&ordinary]),
+            "while the Task is bound only its claim consumes results"
+        );
+    }
+
+    #[test]
+    fn a_child_of_another_run_is_not_a_participant() {
+        let ids = ids();
+        let mut state = State::default();
+        let origin = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
+        let binding = run(
+            &mut state,
+            &ids,
+            "2",
+            RunOrigin::SubagentDelivery,
+            Some(origin),
+        );
+        let task = task(&ids, binding);
+        state.tasks.insert(ids.task, task.clone());
+        let ordinary = run(&mut state, &ids, "3", RunOrigin::User, None);
+        let stray = child(&mut state, &ids, ordinary);
+
+        let chain = state.task_chain(&task);
+        assert!(chain.is_complete());
+        assert!(!chain.is_child(stray));
+        assert_eq!(chain.relation(&state.runs[&stray]), Relation::Foreign);
+    }
+
+    #[test]
+    fn an_evicted_predecessor_leaves_the_claim_unresolved() {
+        let ids = ids();
+        let mut state = State::default();
+        let origin = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
+        let binding = run(
+            &mut state,
+            &ids,
+            "2",
+            RunOrigin::SubagentDelivery,
+            Some(origin),
+        );
+        let task = task(&ids, binding);
+        state.tasks.insert(ids.task, task.clone());
+        // The recorded origin Run ended before this view and left Hot state.
+        state.runs.remove(&origin);
+        let cold_child = child(&mut state, &ids, origin);
+
+        let chain = state.task_chain(&task);
+        assert_eq!(chain.claim, vec![binding, origin]);
+        assert_eq!(chain.unresolved_run(), Some(origin));
+        assert!(!chain.is_complete());
+        assert_eq!(
+            chain.relation(&state.runs[&cold_child]),
+            Relation::Unknown,
+            "a Subagent whose parent is not readable could belong to the claim"
+        );
+    }
+
+    #[test]
+    fn a_hop_out_of_scope_breaks_the_claim() {
+        let ids = ids();
+        let mut state = State::default();
+        let other_bot = Id::new();
+        let origin = {
+            let id = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
+            state.runs.get_mut(&id).unwrap().bot = other_bot;
+            id
+        };
+        let binding = run(
+            &mut state,
+            &ids,
+            "2",
+            RunOrigin::SubagentDelivery,
+            Some(origin),
+        );
+        let task = task(&ids, binding);
+        state.tasks.insert(ids.task, task.clone());
+
+        let chain = state.task_chain(&task);
+        assert!(!chain.is_complete(), "another Bot's Run cannot precede it");
+    }
+}

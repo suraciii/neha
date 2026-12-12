@@ -338,27 +338,31 @@ where
 
 /// Projects a Run standing aside on a person or resuming from one.
 ///
-/// Releasing a wait returns the Task to `claimed` only when the Thread has no
-/// other Run still waiting. The commit reactor decides the same question for a
-/// live commit; this fallback keeps a record written before the reactor (or a
-/// replay of one) in the same state.
+/// Releasing a wait returns the Task to `claimed` only when no other Run of the
+/// claim still waits. The commit reactor decides the same question for a live
+/// commit; this fallback keeps a record written before the reactor (or a
+/// replay of one) in the same state. Only the Task's own claim participates: an
+/// ordinary Run of the same Thread never blocks a Task nor delays its resumption.
 pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting: bool) {
     let expected = if waiting {
         TaskState::Claimed
     } else {
         TaskState::Blocked
     };
-    let Some((task, group, thread)) = state
+    let Some((task, task_view, group, thread)) = state
         .tasks()
         .find(|task| task.active_run == Some(run))
         .filter(|task| task.state == expected)
-        .map(|task| (task.task, task.group, task.thread))
+        .map(|task| (task.task, task.clone(), task.group, task.thread))
     else {
         return;
     };
     if !waiting {
-        let another_wait = state.runs().filter(|other| other.id != run).any(|other| {
-            other.status == neha::record::RunStatus::Waiting
+        let participants = super::task_chain::participant_runs(state, &task_view);
+        let another_wait = state.runs().any(|other| {
+            other.id != run
+                && participants.contains(&other.id)
+                && other.status == neha::record::RunStatus::Waiting
                 && other.chat == group
                 && run_thread(state, other) == thread
         });
@@ -388,17 +392,36 @@ fn run_thread<S: StateAccess>(state: &S, run: &super::RunView) -> Id {
         .unwrap_or(run.message)
 }
 
-/// Settles the Task one finished Run was working.
+/// Settles the Task one finished Run was working, for a historical record.
 ///
-/// `subagents_pending` is the answer `RunFinished` recorded when the Run ended
-/// naturally: a Board Task whose Run still owns active or undelivered
-/// Subagents stays `claimed` with its binding, and the last delivery settles
-/// it instead.
+/// `subagents_pending` is the raw field of the `RunFinished` event: `None`
+/// when the record was written before the field existed, and the recorded
+/// answer otherwise. The commit reactor now decides every live settlement and
+/// writes the explicit `TaskStateChanged` in the same batch, so the fallback
+/// only serves records from before that rule: settling a Task the reactor
+/// already settled would overwrite its decision, and reading a missing field as
+/// `false` would settle a Task that still owns Subagents.
 pub(super) fn apply_run_finished<S: StateAccess>(
     state: &mut S,
     run: neha::id::Id,
     status: neha::record::RunStatus,
-    subagents_pending: bool,
+    subagents_pending: Option<bool>,
+) {
+    let Some(subagents_pending) = subagents_pending else {
+        settle_historical_run_finished(state, run, status);
+        return;
+    };
+    // The field is present: this version wrote the record, and the reactor
+    // wrote its Task transition with the same commit. A `true` value means the
+    // claim continued, so either way this fallback settles nothing.
+    let _ = (run, status, subagents_pending);
+}
+
+/// Settles the Task one pre-reactor `RunFinished` was working.
+fn settle_historical_run_finished<S: StateAccess>(
+    state: &mut S,
+    run: neha::id::Id,
+    status: neha::record::RunStatus,
 ) {
     let Some(task) = state
         .tasks()
@@ -411,7 +434,8 @@ pub(super) fn apply_run_finished<S: StateAccess>(
         return;
     };
     match status {
-        neha::record::RunStatus::Succeeded if subagents_pending => return,
+        // The field did not exist when this record was written, so the Run
+        // could not have been holding child deliveries.
         neha::record::RunStatus::Succeeded => task.state = TaskState::Completed,
         neha::record::RunStatus::Failed => task.state = TaskState::Failed,
         neha::record::RunStatus::Cancelled => task.state = TaskState::Ready,

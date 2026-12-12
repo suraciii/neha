@@ -3777,6 +3777,7 @@ mod runtime_read_tests {
                     chat,
                     acting,
                     thread,
+                    since: None,
                     include_budget,
                 }),
             )
@@ -3824,6 +3825,7 @@ mod runtime_read_tests {
                 chat,
                 acting: other_acting,
                 thread: Some(thread),
+                since: None,
                 include_budget: true,
             }),
         )
@@ -4152,6 +4154,7 @@ mod runtime_read_tests {
                 chat,
                 acting,
                 thread: None,
+                since: None,
                 include_budget: true,
             }),
         )

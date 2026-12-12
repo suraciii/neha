@@ -50,6 +50,10 @@ use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunView, State, VaultRequestView};
+
+/// The refusal one Run reads when its Board Task claim no longer owns it.
+const NO_TASK_CLAIM: &str =
+    "This Run no longer owns its Board Task, so it cannot start a Subagent.";
 use crate::store::read::{BotReplyQuery, HistorySnapshot, PendingDeliveryQuery};
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite,
@@ -427,6 +431,48 @@ impl<'a> RunLog<'a> {
     async fn record(&self, request: AppendRequest) -> Result<(), LoopError> {
         let _gate = self.runs().gate(self.bot).await;
         self.record_locked(request).await
+    }
+
+    /// Records one Subagent effect only while its parent may still derive it.
+    ///
+    /// The Bot's gate is held across the claim read and the append, so a Task
+    /// release, stop, or settlement that lands first is seen here: the effect
+    /// is refused and nothing is recorded. The drafts already answer the tool
+    /// call, so a refusal leaves that answer to be recorded like any other.
+    async fn append_subagent(
+        &self,
+        parent: Id,
+        drafts: Vec<EventDraft>,
+    ) -> Result<bool, LoopError> {
+        let command = Id::new();
+        let request = AppendRequest::new(command, format!("run.record:{command}"), drafts);
+        let _gate = self.runs().gate(self.bot).await;
+        let (run, task) = {
+            let state = self
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let Some(run) = state.runs.get(&parent).cloned() else {
+                return Ok(false);
+            };
+            let task = state
+                .task_for_thread(run.chat, state.run_thread(&run))
+                .cloned();
+            (run, task)
+        };
+        let chain = match &task {
+            Some(task) => Some(
+                crate::state::task_chain::resolve(&self.plane.store, self.state(), task)
+                    .await
+                    .map_err(|error| LoopError::Record(error.to_string()))?,
+            ),
+            None => None,
+        };
+        if !crate::state::task_chain::may_derive(&run, task.as_ref(), chain.as_ref()) {
+            return Ok(false);
+        }
+        self.record_locked(request).await?;
+        Ok(true)
     }
 
     /// Appends one run command with the Bot's gate already held.
@@ -1501,13 +1547,42 @@ impl Recorder for RunRecorder<'_> {
             .map_err(|error| {
                 LoopError::Record(format!("the deliveries cannot be read: {error}"))
             })?;
+        // Which results this Run may read is a Board Task question. The claim
+        // is resolved from the record before the read lock is taken, so the
+        // walk may read a binding that only the projection holds.
+        let task = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+            state
+                .task_for_thread(run.chat, state.run_thread(run))
+                .cloned()
+        };
+        let chain = match &task {
+            Some(task) => Some(
+                crate::state::task_chain::resolve(
+                    self.log.store(),
+                    self.log.state(),
+                    task,
+                )
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?,
+            ),
+            None => None,
+        };
         let (deliveries, tainted): (Vec<neha_loop::Delivery>, bool) = {
             let state = self
                 .log
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let children = deliveries_in_thread(&state, self.log.run, candidates);
+            let children = deliveries_in_thread(&state, self.log.run, candidates, chain.as_ref());
             // A Subagent's answer is text this Run did not write. Only a child
             // whose durable flag is `Some(false)` is known clean: a missing
             // flag (a record written before it existed) fails closed.
@@ -2737,6 +2812,7 @@ pub(crate) fn deliveries_in_thread(
     state: &State,
     parent: Id,
     candidates: Vec<RunView>,
+    chain: Option<&crate::state::TaskChain>,
 ) -> Vec<RunView> {
     let Some(parent) = state.runs.get(&parent) else {
         return Vec::new();
@@ -2766,14 +2842,45 @@ pub(crate) fn deliveries_in_thread(
                 }
             };
             let child_thread = state.run_thread_id(&child);
-            (child.bot == parent.bot
+            if !(child.bot == parent.bot
                 && child.chat == parent.chat
                 && child.acting == parent.acting
                 && child_thread == thread
                 && child.subagent.is_some()
                 && child.status.is_terminal()
                 && !child.delivered)
-                .then_some(child)
+            {
+                return None;
+            }
+            // A Board Task Thread hands each result to one owner: the claim
+            // reads the results its claim Run spawned, an ordinary Run reads
+            // its own children only, and an ended claim's results stay
+            // unread.
+            if let Some(chain) = chain {
+                if !chain.is_complete() {
+                    return None;
+                }
+                if chain.is_claim(parent.id) {
+                    if !child
+                        .subagent_parent
+                        .is_some_and(|parent| chain.is_claim(parent))
+                    {
+                        return None;
+                    }
+                } else if crate::state::task_chain::is_bound(chain.task.state)
+                    || chain.task.active_run.is_some()
+                    || matches!(
+                        parent.origin,
+                        neha::record::RunOrigin::BoardTask
+                            | neha::record::RunOrigin::SubagentDelivery
+                    )
+                {
+                    return None;
+                } else if child.subagent_parent != Some(parent.id) {
+                    return None;
+                }
+            }
+            Some(child)
         })
         .collect();
     deliveries.sort_by_key(|child| child.seq);
@@ -3705,15 +3812,12 @@ impl RunRecorder<'_> {
                     "A Subagent cannot spawn another Subagent.".to_owned(),
                 ));
             }
-            // A Task's Run spawns Subagents only while it still owns the Task:
-            // a released or failed Task has no lane left to deliver into.
-            if let Some(task) = state.task_for_thread(run.chat, state.run_thread(run))
-                && task.active_run != Some(parent)
-            {
-                return Ok(ToolOutput::full(
-                    "This Run no longer owns its Board Task, so it cannot start a Subagent."
-                        .to_owned(),
-                ));
+            // A Task's Run spawns Subagents only while it still carries the
+            // Task's claim: a released or failed Task has no lane left to
+            // deliver into, and an ordinary Run of the Thread may not derive
+            // while a Task is bound.
+            if !state.may_derive_subagent(run) {
+                return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
             }
             if let Some(child) = state.runs.get(&child_run) {
                 return Ok(ToolOutput::full(
@@ -3765,12 +3869,21 @@ impl RunRecorder<'_> {
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
-        self.log
-            .append(vec![
-                self.log.bot_draft(EventKind::RunQueued, data),
-                self.subagent_answer_draft(step, &call.call, &answer)?,
-            ])
+        let recorded = self
+            .log
+            .append_subagent(
+                parent,
+                vec![
+                    self.log.bot_draft(EventKind::RunQueued, data),
+                    self.subagent_answer_draft(step, &call.call, &answer)?,
+                ],
+            )
             .await?;
+        if !recorded {
+            // The claim moved while the drafts were built. The tool call is
+            // answered with a refusal instead of starting an orphan lane.
+            return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
+        }
         self.log
             .deps
             .plane
@@ -3842,6 +3955,9 @@ impl RunRecorder<'_> {
                 return Ok(ToolOutput::full(
                     "A Subagent cannot send to another Subagent.".to_owned(),
                 ));
+            }
+            if !state.may_derive_subagent(run) {
+                return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
             }
             if let Some(existing) = state.runs.get(&child_run) {
                 return Ok(ToolOutput::full(
@@ -3922,6 +4038,21 @@ impl RunRecorder<'_> {
                 "No such Subagent belongs to this Conversation.".to_owned(),
             ));
         };
+        {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let callable = state.runs.get(&parent).is_some_and(|run| {
+                state.may_continue_subagent(run, &latest)
+            });
+            if !callable {
+                return Ok(ToolOutput::full(
+                    "This Subagent does not belong to the Run's Board Task claim.".to_owned(),
+                ));
+            }
+        }
         let (anchor, title, session_time_zone) = (
             latest.message,
             latest
@@ -3956,12 +4087,21 @@ impl RunRecorder<'_> {
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
-        self.log
-            .append(vec![
-                self.log.bot_draft(EventKind::RunQueued, data),
-                self.subagent_answer_draft(step, &call.call, &answer)?,
-            ])
+        let recorded = self
+            .log
+            .append_subagent(
+                parent,
+                vec![
+                    self.log.bot_draft(EventKind::RunQueued, data),
+                    self.subagent_answer_draft(step, &call.call, &answer)?,
+                ],
+            )
             .await?;
+        if !recorded {
+            // The claim moved while the drafts were built. The tool call is
+            // answered with a refusal instead of starting an orphan lane.
+            return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
+        }
         self.log
             .deps
             .plane

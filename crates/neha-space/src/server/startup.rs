@@ -295,22 +295,16 @@ async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
         }
         let mut drafts =
             crate::board::continuation_drafts(&task, &steps).map_err(ServerError::Store)?;
-        // A settling Task ends the child lanes of its Thread with it.
-        if let Some(bot) = task.claimed_by
-            && steps
-                .iter()
-                .any(|step| matches!(step, crate::board::Step::Settle { .. }))
+        // A settling Task ends every live participant of its claim with it.
+        if steps
+            .iter()
+            .any(|step| matches!(step, crate::board::Step::Settle { .. }))
         {
             let shared = store.shared_state();
             let state = shared.read().map_err(|_| {
                 ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
             })?;
-            drafts.extend(crate::bot::commands::subagents::cancel_thread_subagents(
-                &state,
-                task.group,
-                task.thread,
-                bot,
-            ));
+            drafts.extend(crate::board::cascade_drafts(&state, &snapshot.chain));
         }
         store
             .append(AppendRequest::new(
@@ -2443,6 +2437,21 @@ async fn recover_interrupted(
             .collect()
     };
     for run in interrupted {
+        // A cascade from an earlier item may have ended this Run since the
+        // snapshot above. Processing the stale copy again would write a second
+        // end for a Run that is already gone.
+        {
+            let state = state
+                .read()
+                .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+            if state
+                .runs
+                .get(&run.id)
+                .is_none_or(|current| !crate::state::waits::needs_startup_recovery(&state, current))
+            {
+                continue;
+            }
+        }
         if run.quiet {
             // Quiet checks recover through their recorded Action in the run
             // pump. The generic Model-reply recovery would invent a Message.
@@ -2549,13 +2558,6 @@ async fn fail_interrupted(
             false,
         ),
     ];
-    // An interrupted binding Run fails its Task, so the Thread's child lanes
-    // end with it instead of outliving the Run that owned them.
-    if let Ok(state) = state.read() {
-        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
-            &state, run.id,
-        ));
-    }
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
         run.settles_command,

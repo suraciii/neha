@@ -598,12 +598,6 @@ pub async fn fail_queued_run(
         );
     }
     // The Run that cannot start is still the Task's binding, so its failure
-    // ends the child lanes that would otherwise work for nothing.
-    if let Ok(state) = state.read() {
-        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
-            &state, run.id,
-        ));
-    }
     drafts.push(finished);
     let result = json!({
         "run": run.id,
@@ -761,12 +755,6 @@ pub(crate) async fn fail_run_locked(
     }
     // A failed Board Task Run leaves no child lane running: the Task fails in
     // the same transaction, and a Subagent that kept working would be an
-    // orphan after settlement.
-    if let Ok(state) = state.read() {
-        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
-            &state, run.id,
-        ));
-    }
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,

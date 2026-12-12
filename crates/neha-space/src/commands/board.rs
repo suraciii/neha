@@ -20,6 +20,24 @@ use super::{
     replay_owned, store_error,
 };
 
+/// What the delivery queue does for one finished Subagent.
+///
+/// The queue holds the Bot's gate when it asks, so the decision and the write
+/// that records it see the same record. The reply names no Run or Message the
+/// caller has to assemble: a `Continue` names the binding Run the next delivery
+/// Run continues.
+pub(crate) enum DeliveryDecision {
+    /// The child's Thread is not a live Board Task claim: use the ordinary rule.
+    Ordinary,
+    /// Queue one delivery Run continuing this binding Run.
+    Continue { parent: Id },
+    /// Nothing to queue now: the claim is not ready, or this result is stale.
+    Wait,
+    /// The exhausted wake-up budget failed the Task; schedule this Group once
+    /// the caller releases the Bot's gate.
+    Settled { chat: Id },
+}
+
 fn group_read(state: &crate::state::State, group: Id, account: Id) -> Result<(), ApiError> {
     state
         .reads_group(group, account)
@@ -853,15 +871,16 @@ pub(super) async fn task_cancel(
         } else {
             (Vec::new(), None)
         };
-        // Cancel always stops the Task's Subagent lanes, even when the bound
-        // Run already ended and has no end left to write.
+        // Cancel always ends the Task's claim, even when the bound Run already
+        // ended and has no end left to write: its live children and the delivery
+        // Runs that continue it stop in this transaction.
         {
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            drafts.extend(crate::bot::commands::subagents::cancel_thread_subagents(
-                &state, group, thread, bot,
+            drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
+                &state, run_id,
             ));
         };
         drafts.insert(
@@ -1600,11 +1619,8 @@ pub(crate) async fn settle_from_bot(
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let view = task(&state, task_id)?;
-        drafts.extend(crate::bot::commands::subagents::cancel_thread_subagents(
-            &state,
-            view.group,
-            view.thread,
-            bot,
+        drafts.extend(crate::bot::commands::subagents::cancel_claim_subagents(
+            &state, &view,
         ));
     }
     append(
@@ -1617,4 +1633,140 @@ pub(crate) async fn settle_from_bot(
     )
     .await?;
     Ok(result)
+}
+
+/// Decides what one finished Subagent of a Board Task implies.
+///
+/// The caller holds the Bot's gate, so the claim, the binding, and the budget
+/// cannot move between this decision and the write it implies. The method takes
+/// no lock the caller holds and schedules nothing: the caller releases the gate
+/// before it wakes a pump.
+pub(crate) async fn delivery_decision_locked(
+    plane: &crate::commands::plane::CommandPlane,
+    bot: Id,
+    child: &crate::state::RunView,
+) -> Result<DeliveryDecision, ApiError> {
+    let task = {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .task_for_thread(child.chat, state.run_thread(child))
+            .cloned()
+    };
+    let Some(task) = task else {
+        return Ok(DeliveryDecision::Ordinary);
+    };
+    // A Task that no longer owns a claim leaves its old results alone: they
+    // neither wake a Run nor become a new delivery.
+    if !crate::board::is_bound(task.state) {
+        return Ok(DeliveryDecision::Wait);
+    }
+    let chain = crate::state::task_chain::resolve(&plane.store, &plane.state, &task)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let Some(binding) = chain.bound() else {
+        return Ok(DeliveryDecision::Wait);
+    };
+    // Only a Subagent this claim spawned may continue it. A finished child of
+    // an earlier claim, or of an ordinary Run of the same Thread, is stale.
+    if !chain.is_child(child.id) {
+        return Ok(DeliveryDecision::Wait);
+    }
+    // R-b: a delivery is queued only when the binding Run is terminal. A
+    // working or waiting binding reads its own results at its next step.
+    let bound = {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.runs.get(&binding).map(|run| run.status)
+    };
+    let bound = match bound {
+        Some(status) => Some(status),
+        None => plane
+            .store
+            .reader()
+            .run_by_id(binding)
+            .await
+            .map_err(store_error)?
+            .map(|run| run.status),
+    };
+    if bound.is_none_or(|status| status.is_active()) {
+        return Ok(DeliveryDecision::Wait);
+    }
+    let mut snapshot = crate::board::snapshot(
+        &plane.store,
+        &plane.state,
+        &task,
+        &crate::board::Batch::default(),
+        &std::collections::HashMap::new(),
+    )
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?;
+    // A participant that waits for a person keeps the claim parked; no
+    // delivery Run may start over that wait.
+    if snapshot.waiting || snapshot.undelivered == 0 {
+        return Ok(DeliveryDecision::Wait);
+    }
+    let limit = plane.standing.limits.max_subagent_deliveries;
+    let spent = {
+        let thread = {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.run_thread_id(child)
+        };
+        let context = plane
+            .store
+            .reader()
+            .delivery_context(crate::store::read::DeliveryContextQuery {
+                bot,
+                chat: child.chat,
+                acting: child.acting,
+                thread,
+                since: chain.claim_start(),
+                include_budget: true,
+            })
+            .await
+            .map_err(store_error)?;
+        context.deliveries_since_user >= u64::from(limit)
+    };
+    if spent {
+        snapshot.budget_exhausted = Some(limit);
+        let steps = crate::board::continuation_steps(&snapshot);
+        let mut drafts = crate::board::continuation_drafts(&task, &steps)
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        if drafts.is_empty() {
+            return Ok(DeliveryDecision::Wait);
+        }
+        if steps.iter().any(|step| {
+            matches!(
+                step,
+                crate::board::Step::Settle {
+                    state: TaskState::Failed,
+                    ..
+                }
+            )
+        }) {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            drafts.extend(crate::board::cascade_drafts(&state, &snapshot.chain));
+        }
+        plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                format!("board.task.budget:{}", child.id),
+                drafts,
+            ))
+            .await
+            .map_err(store_error)?;
+        return Ok(DeliveryDecision::Settled { chat: task.group });
+    }
+    Ok(DeliveryDecision::Continue { parent: binding })
 }

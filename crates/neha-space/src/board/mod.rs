@@ -18,6 +18,7 @@ pub(crate) use continuation::{
     Batch, Step, drafts as continuation_drafts, is_bound, snapshot, steps as continuation_steps,
 };
 pub(crate) use reactor::commit_reactor;
+pub(crate) use reactor::cascade_drafts;
 #[cfg(test)]
 pub(crate) use reactor::derive_task_transitions;
 
