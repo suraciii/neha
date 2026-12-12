@@ -593,7 +593,6 @@ const app: Record<AppKey, string> = {
   "chat.waiting.takeover": "等你接管",
   "chat.waiting.takeover.short": "待接管",
   "common.add": "添加",
-  "common.back": "返回",
   "common.remove": "移除",
   "computer.appControl.access": "使用权限",
   "computer.appControl.available": "可用",

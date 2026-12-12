@@ -10,12 +10,13 @@ import { t } from "@/shared/i18n";
 import { watchSystemTheme } from "@/shared/lib/theme";
 import Brand from "@/shared/ui/Brand";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
-import HelpPopover from "@/shared/ui/HelpPopover";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import SpaceList from "@/shared/ui/SpaceList";
 import "./DesktopLauncher.css";
 import RemoteAccessSection from "./RemoteAccessSection";
+import WelcomeDie from "./WelcomeDie";
 
 function hostLabel(origin: string): string {
   try {
@@ -26,8 +27,7 @@ function hostLabel(origin: string): string {
 }
 
 // The launcher a `neha:` window shows before a Space is on screen:
-// - First run (no Spaces saved): a two-choice side-by-side split between
-//   starting on this computer and connecting to an existing Space.
+// - First run: start here, or open the address form for an existing Space.
 // - Returning run (Spaces saved): the Space list, an inline Add a Space form,
 //   and a single quiet row opening the dedicated Remote Access view when a
 //   Local Space exists.
@@ -60,7 +60,6 @@ export default function DesktopLauncher() {
   );
   const [remoteSummary, setRemoteSummary] = createSignal<RemoteAccessView | null>(null);
 
-  let addInput: HTMLInputElement | undefined;
   let addButton: HTMLButtonElement | undefined;
   let remoteNavRow: HTMLButtonElement | undefined;
   let welcomeTitle: HTMLHeadingElement | undefined;
@@ -68,7 +67,7 @@ export default function DesktopLauncher() {
   const available = () => launcher !== null || list !== null;
   const hasLocal = () => spaces().some((entry) => entry.kind === "local");
   const isFirstRun = () => available() && loaded() && listError() === null && spaces().length === 0;
-  const canSubmitUrl = () => remoteUrl().trim() !== "";
+  const busy = () => starting() || connecting() || opening() !== null;
 
   const remoteSummaryHost = () => {
     const summary = remoteSummary();
@@ -129,13 +128,12 @@ export default function DesktopLauncher() {
   createEffect(
     () => adding(),
     (open, previous) => {
-      if (open && !previous) addInput?.focus();
       if (!open && previous) queueMicrotask(() => addButton?.focus());
     },
   );
 
   function chooseLocal() {
-    if (!launcher || hasLocal() || starting() || connecting() || opening() !== null) return;
+    if (!launcher || hasLocal() || busy()) return;
     setLocalError(null);
     setStarting(true);
     void launcher
@@ -161,6 +159,7 @@ export default function DesktopLauncher() {
   }
 
   function startAdd() {
+    setLocalError(null);
     setAddError(null);
     setAdding(true);
   }
@@ -173,7 +172,7 @@ export default function DesktopLauncher() {
 
   async function connect(event: SubmitEvent) {
     event.preventDefault();
-    if (connecting() || (!launcher && !list)) return;
+    if (busy() || (!launcher && !list)) return;
     const value = remoteUrl().trim();
     if (!validSpaceUrl(value)) {
       setAddError(t("spaces.add.invalid"));
@@ -206,6 +205,139 @@ export default function DesktopLauncher() {
       if (remoteNavRow?.isConnected) remoteNavRow.focus();
       else if (welcomeTitle?.isConnected) welcomeTitle.focus();
     });
+  }
+
+  function AddressForm(props: { welcome?: boolean }) {
+    const canGoBack = props.welcome && launcher !== null;
+    let input!: HTMLInputElement;
+    onSettled(() => {
+      input.focus();
+      if (!canGoBack) return;
+      // Connecting disables the submit button and can leave focus on the page.
+      function onEscape(event: KeyboardEvent) {
+        if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || busy()) return;
+        if (event.target instanceof HTMLSelectElement) return;
+        event.preventDefault();
+        cancelAdd();
+      }
+      document.addEventListener("keydown", onEscape);
+      return () => document.removeEventListener("keydown", onEscape);
+    });
+
+    function editAddress(value: string) {
+      setRemoteUrl(value);
+      setAddError(null);
+    }
+
+    return (
+      <form class="form desktop__add-form" onSubmit={(event) => void connect(event)}>
+        <div class="field">
+          <label class="field__label" for="space-url">
+            {props.welcome ? t("desktop.remote.url") : t("spaces.add.url")}
+          </label>
+          <div class="desktop__remote">
+            <Icon name="link" size="sm" />
+            <input
+              ref={input}
+              id="space-url"
+              class="input"
+              name="space_url"
+              inputmode="url"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck={false}
+              placeholder={t("spaces.add.placeholder")}
+              value={remoteUrl()}
+              readonly={connecting()}
+              aria-invalid={addError() ? "true" : undefined}
+              aria-describedby={addError() ? "space-error" : undefined}
+              onInput={(event) => editAddress(event.currentTarget.value)}
+            />
+            <Show when={props.welcome && remoteUrl() && !connecting()}>
+              <IconButton
+                class="desktop__clear"
+                icon="x"
+                shape="circle"
+                label={t("desktop.remote.clear")}
+                onClick={() => {
+                  editAddress("");
+                  input.focus();
+                }}
+              />
+            </Show>
+          </div>
+          <Show when={addError()}>
+            <p id="space-error" class="banner banner--error" role="alert">
+              {addError()}
+            </p>
+          </Show>
+        </div>
+        <div class="desktop__add-actions">
+          <Show when={!props.welcome}>
+            <button class="btn btn--quiet" type="button" disabled={busy()} onClick={cancelAdd}>
+              {t("common.cancel")}
+            </button>
+          </Show>
+          <button class="btn btn--primary" type="submit" disabled={busy() || !remoteUrl().trim()}>
+            {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
+            <Show when={props.welcome}>
+              <Icon name="arrow-right" />
+            </Show>
+          </button>
+          <Show when={canGoBack}>
+            <button
+              class="btn launcher__secondary"
+              type="button"
+              disabled={busy()}
+              onClick={cancelAdd}
+            >
+              <Icon name="chevron-left" size="sm" />
+              {t("common.back")}
+            </button>
+          </Show>
+        </div>
+      </form>
+    );
+  }
+
+  function Welcome() {
+    const showAddress = () => adding() || !launcher;
+    return (
+      <div class={`launcher__stage${showAddress() ? " launcher__stage--address" : ""}`}>
+        <WelcomeDie active={!showAddress() && !busy()} />
+        <h1 ref={welcomeTitle} tabindex="-1" class="launcher__welcome-title">
+          {showAddress() ? t("desktop.remote.title") : t("desktop.welcome.title")}
+        </h1>
+        <Show when={!showAddress()} fallback={<AddressForm welcome />}>
+          <div class="launcher__choices">
+            <Show when={localError()}>
+              <p class="banner banner--error" role="alert">
+                {localError()}
+              </p>
+            </Show>
+            <button
+              class="btn btn--primary desktop__choice"
+              type="button"
+              disabled={busy()}
+              onClick={chooseLocal}
+            >
+              <Icon name="monitor" />
+              {starting() ? t("desktop.starting") : t("desktop.local.start")}
+            </button>
+            <button
+              ref={addButton}
+              class="btn launcher__secondary"
+              type="button"
+              disabled={busy()}
+              onClick={startAdd}
+            >
+              {t("desktop.remote.title")}
+              <Icon name="chevron-right" size="sm" />
+            </button>
+          </div>
+        </Show>
+      </div>
+    );
   }
 
   return (
@@ -261,7 +393,7 @@ export default function DesktopLauncher() {
                                 ref={addButton}
                                 class="btn btn--quiet btn--wide desktop__add"
                                 type="button"
-                                disabled={starting() || connecting() || opening() !== null}
+                                disabled={busy()}
                                 onClick={startAdd}
                               >
                                 <Icon name="plus" size="sm" />
@@ -271,7 +403,7 @@ export default function DesktopLauncher() {
                                 <button
                                   class="btn btn--quiet btn--wide desktop__choice"
                                   type="button"
-                                  disabled={starting() || connecting() || opening() !== null}
+                                  disabled={busy()}
                                   onClick={chooseLocal}
                                 >
                                   <Icon name="monitor" size="sm" />
@@ -281,55 +413,7 @@ export default function DesktopLauncher() {
                             </div>
                           }
                         >
-                          <form
-                            class="form desktop__add-form"
-                            onSubmit={(event) => void connect(event)}
-                          >
-                            <label class="field">
-                              <span class="field__label">{t("spaces.add.url")}</span>
-                              <span class="desktop__remote">
-                                <Icon name="link" size="sm" />
-                                <input
-                                  ref={addInput}
-                                  class="input"
-                                  name="space_url"
-                                  inputmode="url"
-                                  autocomplete="url"
-                                  spellcheck={false}
-                                  placeholder="https://space.example.com"
-                                  value={remoteUrl()}
-                                  onInput={(event) => {
-                                    setRemoteUrl(event.currentTarget.value);
-                                    setAddError(null);
-                                  }}
-                                />
-                              </span>
-                            </label>
-                            <Show when={addError()}>
-                              <p class="banner banner--error" role="alert">
-                                {addError()}
-                              </p>
-                            </Show>
-                            <div class="desktop__add-actions">
-                              <button
-                                class="btn btn--quiet"
-                                type="button"
-                                disabled={connecting()}
-                                onClick={cancelAdd}
-                              >
-                                {t("common.cancel")}
-                              </button>
-                              <button
-                                class="btn btn--primary"
-                                type="submit"
-                                disabled={connecting() || !canSubmitUrl()}
-                              >
-                                {connecting()
-                                  ? t("spaces.add.connecting")
-                                  : t("spaces.add.connect")}
-                              </button>
-                            </div>
-                          </form>
+                          <AddressForm />
                         </Show>
                       </Show>
 
@@ -367,104 +451,7 @@ export default function DesktopLauncher() {
                     </div>
                   }
                 >
-                  <div class="launcher__stage">
-                    <h1 ref={welcomeTitle} tabindex="-1" class="launcher__welcome-title">
-                      {t("desktop.welcome.title")}
-                    </h1>
-
-                    <div class="desktop__split">
-                      <Show when={launcher}>
-                        <div class="desktop__option-card">
-                          <div class="desktop__option-head">
-                            <span class="desktop__option-icon" aria-hidden="true">
-                              <Icon name="monitor" size="md" />
-                            </span>
-                            <h2 class="desktop__option-title">{t("desktop.local.title")}</h2>
-                            <HelpPopover
-                              label={t("desktop.local.safetyLabel")}
-                              title={t("desktop.local.safetyTitle")}
-                              closeLabel={t("common.close")}
-                              entries={[
-                                {
-                                  term: t("desktop.local.title"),
-                                  detail: t("desktop.localComputer.text"),
-                                },
-                              ]}
-                            />
-                          </div>
-                          <p class="desktop__option-desc">{t("desktop.local.desc")}</p>
-                          <Show when={localError()}>
-                            <p class="banner banner--error" role="alert">
-                              {localError()}
-                            </p>
-                          </Show>
-                          <div class="desktop__option-foot">
-                            <button
-                              class="btn btn--primary btn--wide desktop__choice"
-                              type="button"
-                              disabled={starting() || connecting() || opening() !== null}
-                              onClick={chooseLocal}
-                            >
-                              {starting() ? t("desktop.starting") : t("desktop.local.start")}
-                            </button>
-                          </div>
-                        </div>
-                      </Show>
-
-                      <Show when={launcher || list}>
-                        <form
-                          class="desktop__option-card"
-                          onSubmit={(event) => void connect(event)}
-                        >
-                          <div class="desktop__option-head">
-                            <span class="desktop__option-icon" aria-hidden="true">
-                              <Icon name="globe" size="md" />
-                            </span>
-                            <h2 class="desktop__option-title">{t("desktop.remote.title")}</h2>
-                          </div>
-                          <p class="desktop__option-desc">{t("desktop.remote.desc")}</p>
-                          <label class="field desktop__option-field">
-                            <span class="field__label">{t("spaces.add.url")}</span>
-                            <span class="desktop__remote">
-                              <Icon name="link" size="sm" />
-                              <input
-                                ref={addInput}
-                                class="input"
-                                name="space_url"
-                                inputmode="url"
-                                autocomplete="url"
-                                spellcheck={false}
-                                placeholder="https://space.example.com"
-                                value={remoteUrl()}
-                                onInput={(event) => {
-                                  setRemoteUrl(event.currentTarget.value);
-                                  setAddError(null);
-                                }}
-                              />
-                            </span>
-                          </label>
-                          <Show when={addError()}>
-                            <p class="banner banner--error" role="alert">
-                              {addError()}
-                            </p>
-                          </Show>
-                          <div class="desktop__option-foot">
-                            <button
-                              class={`btn btn--wide ${canSubmitUrl() ? "btn--primary" : "btn--quiet"}`}
-                              type="submit"
-                              disabled={connecting() || starting() || !canSubmitUrl()}
-                            >
-                              {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
-                            </button>
-                          </div>
-                        </form>
-                      </Show>
-                    </div>
-
-                    <div class="launcher__foot">
-                      <DesktopUpdateFooter />
-                    </div>
-                  </div>
+                  <Welcome />
                 </Show>
               </Show>
             }

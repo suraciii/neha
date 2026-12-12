@@ -101,7 +101,13 @@ A Hosted Compute card at the top of Credits sets the hourly rate and the pause s
 The desktop shell uses the same browser client and the same Space sign-in. It
 adds the choice of Space.
 
-On first launch the desktop app opens the Local Deployment's setup or sign-in view. The Space chip opens **Spaces**, which shows the Spaces saved on this computer, each row's label and host, and how many of its Bots wait on the User or that the Space is offline.
+With no saved Spaces, the desktop launcher MUST show **Welcome to Neha**. The welcome page MUST omit file access instructions.
+
+- **Start on this computer** MUST start the Local Space and open setup or sign-in.
+- **Connect to Neha remotely** MUST show and focus the **Invitation link or Space address** field. **Connect** MUST open the link or address as **Add a Space** does.
+- From the address form, **Back** or Escape MUST return to the welcome page.
+
+The Space chip opens **Spaces**, which shows the Spaces saved on this computer, each row's label and host, and how many of its Bots wait on the User or that the Space is offline.
 
 When both kinds are present, the list separates **On this computer** from **Hosted Spaces**; a list with only one kind shows no heading.
 
@@ -137,9 +143,9 @@ A loopback `http://` address is accepted for development.
 
 The shell never creates the Space Owner or signs in for the User.
 
-A later launch opens the Space it showed last. The desktop app shows one Space at
-a time. Switching back to a Space keeps its session, so it returns without a new
-sign-in.
+With saved Spaces, the app reopens the Space it showed last. The desktop app
+shows one Space at a time. Switching back to a Space keeps its session, so it
+returns without a new sign-in.
 
 The Space chip names the Space by its label and shows how many Bots wait in the
 other Spaces; choosing it opens **Spaces**.
@@ -186,15 +192,12 @@ The shell reports a Local Computer connected only after the pairing table, the
 saved Space's Local Computer flag, and the daemon all succeed. A failed
 transaction MUST roll the new pairing back and leave a retryable state.
 
-**This computer** starts the bundled Local Space and enables this computer's
-fenced Local Computer by default so its Bots can act on this machine out of the
-box. That daemon starts only after the local Space has a signed-in session. Chat
-remains usable when it cannot start.
+Starting the bundled Local Space enables this computer's fenced Local Computer
+by default. Its daemon starts only after the Local Space has a signed-in session.
+Chat remains usable when it cannot start.
 
-On first run (with no saved Spaces), the launcher shows two side-by-side
-choices: starting on **This computer** and connecting to an existing Space. It
-hides Remote Access until a Local Space exists, unless opened from the **Remote
-Access** menu.
+The launcher hides Remote Access until a Local Space exists, unless the User
+opens it from the **Remote Access** menu.
 
 Once Spaces are saved, the launcher shows the Space list and an inline **Add a
 Space** form. When a Local Space is saved, one quiet row opens the dedicated
@@ -266,7 +269,7 @@ The native **Neha** menu shows the installed version and **Check for updates**. 
 
 When a Beta is offered, the same menu offers **Download Update to vX**, **Release notes**, and **Not now**; a manual check says the Beta is available before it downloads.
 
-**Not now** hides that version's reminder; a newer version shows it again. The trusted Spaces and desktop launcher pages keep the installed version and **Check for updates** in a quiet footer.
+**Not now** hides that version's reminder until a newer version appears. Only **Spaces** and the launcher's saved Space list show the update footer with the installed version and **Check for updates**.
 
 The footer shows download progress or offers **Download vX** with **Release notes** when a Beta is available, and **Restart to update** with **Release notes** when an update is ready. A remote Space page and a Deployment Root receive no shell update control.
 

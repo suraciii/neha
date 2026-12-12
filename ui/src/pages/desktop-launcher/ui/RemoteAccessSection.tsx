@@ -341,7 +341,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
             {(goBack) => (
               <button class="desktop__back" type="button" onClick={() => goBack()()}>
                 <Icon name="chevron-left" size="sm" />
-                <span>{t("desktop.remoteAccess.back")}</span>
+                <span>{t("common.back")}</span>
               </button>
             )}
           </Show>

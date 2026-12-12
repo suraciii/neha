@@ -51,108 +51,181 @@
     width: min(100%, 520px);
   }
 
-  /* First-run welcome stage: 720px reading measure holding two equal-height
-     choices side by side without an outer box around the cards. */
+  /* Balance the welcome group against the full window, including the header. */
+  .launcher:has(.launcher__stage) .launcher__head {
+    border-bottom: none;
+    min-height: 80px;
+    padding: var(--sp-3) clamp(20px, 3.6vw, 48px);
+  }
+
+  .launcher__body:has(.launcher__stage) {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: 28px calc(124px + var(--safe-bottom));
+  }
+
   .launcher__stage {
-    width: min(100%, 720px);
+    width: min(100%, 440px);
+    text-align: center;
   }
 
   .launcher__welcome-title {
-    margin: 0;
-    text-align: center;
-    font-size: var(--text-display);
-    line-height: 1.25;
+    font-size: 30px;
+    line-height: 1.36;
     letter-spacing: -0.02em;
     font-weight: 600;
-    color: var(--ink);
+  }
+
+  .launcher__stage--address .launcher__welcome-title {
+    font-size: 26px;
   }
 
   .launcher__welcome-title:focus:not(:focus-visible) {
     outline: none;
   }
 
-  .desktop__split {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-    gap: var(--sp-4);
-    margin-top: var(--sp-6);
+  .launcher__die {
+    --bav-fill: var(--bav-c-violet);
+    position: relative;
+    display: block;
+    width: 118px;
+    aspect-ratio: 1;
+    padding: 0;
+    margin: 0 auto 22px;
+    border-radius: 32%;
   }
 
-  /* If only one option card renders (e.g. a bridge without local start), keep
-     it centred at a comfortable single-card measure. */
-  .desktop__split:has(> :only-child) {
-    grid-template-columns: minmax(0, 440px);
-    justify-content: center;
+  .launcher__stage--address .launcher__die {
+    width: 80px;
+    margin-bottom: 18px;
   }
 
-  .desktop__option-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-4);
-    padding: var(--sp-6);
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
+  .launcher__die:disabled {
+    opacity: 1;
+    cursor: default;
   }
 
-  .desktop__option-head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    min-width: 0;
+  /* Leave the canvas room to jump without moving the button's hit target. */
+  .launcher__die canvas {
+    position: absolute;
+    inset: -25%;
+    width: 150%;
+    height: 150%;
+    pointer-events: none;
   }
 
-  .desktop__option-icon {
+  .launcher__motion {
+    position: absolute;
+    right: -6px;
+    bottom: 0;
+    width: var(--h-badge);
+    height: var(--h-badge);
     display: grid;
     place-items: center;
-    flex: none;
-    width: 36px;
-    height: 36px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--sidebar);
-    color: var(--ink-2);
+    border: 2px solid var(--bg);
+    border-radius: 50%;
+    background: var(--ink);
+    color: var(--bg);
+    opacity: 0;
+    transition: opacity 140ms var(--ease-soft);
   }
 
-  .desktop__option-title {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 600;
-    line-height: 1.25;
-    letter-spacing: -0.015em;
-    color: var(--ink);
+  .launcher__die:is(:hover, :focus-visible) .launcher__motion,
+  .launcher__motion--paused {
+    opacity: 1;
   }
 
-  .desktop__option-desc {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-md);
-    line-height: 1.55;
+  .launcher__choices,
+  .launcher__stage .desktop__add-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: var(--sp-2);
   }
 
-  .desktop__option-field {
-    margin-top: 0;
+  .launcher__choices {
+    width: min(100%, 336px);
+    margin: 34px auto 0;
   }
 
-  .desktop__option-foot {
-    margin-top: auto;
-    padding-top: var(--sp-2);
+  .launcher__stage .btn {
+    min-height: var(--h-ctl-lg);
+    white-space: normal;
+    border-radius: var(--r-pill);
+    font-size: 15px;
   }
 
-  .launcher__foot {
-    margin-top: var(--sp-6);
-    padding-top: var(--sp-5);
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .launcher__foot .desktop-update {
+  .launcher__stage .btn--primary {
     width: 100%;
-    min-width: 0;
-    margin-top: 0;
-    padding-top: 0;
-    border-top: 0;
+    font-size: var(--text-lg);
+    padding-block: var(--sp-3);
+  }
+
+  .launcher__stage .btn--primary:disabled {
+    color: var(--ink-4);
+    background: var(--accent-wash);
+    opacity: 1;
+  }
+
+  .launcher__secondary {
+    gap: var(--sp-1);
+    color: var(--ink-3);
+  }
+
+  .launcher__secondary:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--ink-hover-soft);
+  }
+
+  .launcher__stage .desktop__add-form {
+    width: min(100%, 360px);
+    grid-template-columns: minmax(0, 1fr);
+    margin: 28px auto 0;
+    gap: var(--sp-5);
+    text-align: left;
+  }
+
+  .launcher__stage .desktop__remote .input {
+    height: var(--h-ctl-lg);
+    padding-right: var(--h-ctl-lg);
+    font-size: var(--text-lg);
+    border-radius: var(--r-lg);
+  }
+
+  .launcher__stage .field {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .desktop__clear {
+    position: absolute;
+    right: var(--sp-1);
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  @media (max-height: 620px) {
+    .launcher:has(.launcher__stage) .launcher__head {
+      min-height: 60px;
+      padding-block: var(--sp-2);
+    }
+
+    .launcher__body:has(.launcher__stage) {
+      padding-block: var(--sp-3) calc(34px + var(--safe-bottom));
+    }
+
+    .launcher__stage .launcher__die {
+      width: 76px;
+      margin-bottom: var(--sp-3);
+    }
+
+    .launcher__welcome-title {
+      font-size: 26px;
+    }
+
+    .launcher__choices,
+    .launcher__stage .desktop__add-form {
+      margin-top: var(--sp-6);
+    }
   }
 
   .desktop__unavailable,
@@ -166,7 +239,7 @@
     display: block;
   }
 
-  .desktop__remote .icon {
+  .desktop__remote > .icon {
     position: absolute;
     top: 50%;
     left: var(--sp-3);
@@ -466,8 +539,8 @@
       padding: var(--sp-5);
     }
 
-    .desktop__option-card {
-      padding: var(--sp-5);
+    .launcher__die {
+      width: 94px;
     }
 
     .desktop__origin-row {

@@ -36,16 +36,17 @@ Environment:
 
 ## Your Spaces
 
-The first launch shows **Your Spaces**:
+With no saved Spaces, the app opens **Welcome to Neha**.
 
-- A saved Space shows that Space in the window.
-- **Add a Space** takes an `https://` address (loopback `http://` is allowed for
-  development) or an invitation link, checks it, and loads that Space page: a
-  normal sign-in, or the invitation page when the address is an invitation link.
-- **This computer** starts the bundled `neha serve` with the unified default
-  and opens its one-time `Setup:` link; the User creates the Space Owner account
-  with a username and password and signs in there. The entry disappears once
-  this computer has a Local Space.
+- **Start on this computer** starts the bundled Local Space and opens setup or
+  sign-in. During setup, create the Space Owner account with a username and password.
+- **Connect to Neha remotely** asks for an invitation link or an `https://`
+  Space address. Choose **Connect** to open the invitation or sign-in page.
+  **Back** or Escape returns to the welcome page.
+
+With saved Spaces, **Your Spaces** offers **Add a Space** for the same links
+and addresses. Both forms also accept loopback `http://` for development.
+You can still start locally until this computer has a Local Space.
 
 The list is saved in `desktop-space.json` under the app's user data. Opening it
 also asks each deployment root the Account is signed in to for the Spaces it can
@@ -103,8 +104,8 @@ unchanged.
 
 ## Local Computer
 
-Choosing **This computer** starts the bundled Local Space and enables this
-computer's fenced Local Computer by default so Bots can work out of the box.
+Starting the bundled Local Space enables this computer's fenced Local Computer
+by default.
 
 The daemon starts only after the local Space has a signed-in session. The shell
 asks the Space for a one-use ticket with that session and pairs this machine.
@@ -216,9 +217,9 @@ window.
 
 Packaged Stable builds check the official GitHub Releases after 20 seconds and
 every 12 hours. A newer Strict SemVer release downloads in the background. The
-Neha menu and the feet of the trusted launcher and Spaces page show progress;
-when the download is ready, **Restart to Update** installs it. Closing Neha
-normally never starts the installer.
+Neha menu shows progress, as do the footers on **Spaces** and the launcher's
+saved Space list. When the download is ready, **Restart to Update** installs it.
+Closing Neha normally never starts the installer.
 
 Development builds and Nightly test builds do not check or self-update. A manual
 check says so and offers the official Releases page. There is no custom update

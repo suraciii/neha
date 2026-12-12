@@ -1,6 +1,3 @@
-// The desktop launcher: two side-by-side choices on first run, a compact Space
-// list on returning runs, and a dedicated Remote Access view with progressive
-// disclosure.
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +9,6 @@ import type {
   SpaceEntry,
 } from "@/shared/desktop";
 import { setLocale, t } from "@/shared/i18n";
-import { declValue, findRules } from "@/test/cssAudit";
 import DesktopLauncher from "./DesktopLauncher";
 
 const local: SpaceEntry = {
@@ -180,38 +176,17 @@ describe("DesktopLauncher", () => {
     expect(shell.open).toHaveBeenCalledWith("https://acme.example");
   });
 
-  it("shows a clean two-choice split on first run without checkboxes, Cancel, or Remote Access", async () => {
-    remoteBridges({}, []);
+  it("starts a Local Space from the welcome screen with Local Computer enabled", async () => {
+    const shell = remoteBridges({}, []);
     const view = render(() => <DesktopLauncher />);
-    await waitFor(() => expect(view.container.querySelector(".desktop__split")).toBeTruthy());
+    const start = await view.findByRole("button", { name: t("desktop.local.start") });
 
-    expect(view.container.querySelector(".spacelist")).toBeNull();
-    expect(view.container.querySelector(".desktop__remote-access")).toBeNull();
-    expect(view.container.querySelector(".desktop__nav-row")).toBeNull();
-    expect(view.container.querySelector('input[type="checkbox"]')).toBeNull();
-    expect(view.container.querySelectorAll(".desktop__option-card")).toHaveLength(2);
-    expect(field(view)).toBeTruthy();
-    expect(view.container.textContent).not.toContain("Docker");
-    expect(view.container.textContent).not.toContain("Cancel");
+    expect(view.getByRole("heading", { level: 1, name: t("desktop.welcome.title") })).toBeTruthy();
+    expect(view.container.querySelector("form")).toBeNull();
+    expect(view.queryByText(t("desktop.remoteAccess.title"))).toBeNull();
 
-    // The safety fence details open on demand from the quiet info trigger.
-    const helpTrigger = view.container.querySelector<HTMLButtonElement>(".help-popover__trigger");
-    if (!helpTrigger) throw new Error("no help popover trigger");
-    flush(() => fireEvent.click(helpTrigger));
-    await waitFor(() =>
-      expect(document.body.textContent).toContain("only its own Workspace directory"),
-    );
-  });
-
-  it("starts a Local Space with Local Computer enabled by default", async () => {
-    const shell = bridges();
-    const view = render(() => <DesktopLauncher />);
-    await waitFor(() => expect(view.container.querySelector(".desktop__choice")).toBeTruthy());
-
-    const choice = view.container.querySelector<HTMLButtonElement>(".desktop__choice");
-    if (!choice) throw new Error("no local start button");
-    flush(() => fireEvent.click(choice));
-    await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true));
+    flush(() => fireEvent.click(start));
+    expect(shell.chooseLocal).toHaveBeenCalledWith(true);
   });
 
   it("offers Start on this computer when only Hosted Spaces are saved, and hides it once Local exists", async () => {
@@ -220,9 +195,7 @@ describe("DesktopLauncher", () => {
     await waitFor(() =>
       expect(viewWithoutLocal.container.querySelectorAll(".spacelist__open")).toHaveLength(1),
     );
-    const localBtn =
-      viewWithoutLocal.container.querySelector<HTMLButtonElement>(".desktop__choice");
-    if (!localBtn) throw new Error("no local start button");
+    const localBtn = viewWithoutLocal.getByRole("button", { name: t("desktop.local.start") });
     expect(viewWithoutLocal.container.querySelector(".desktop__nav-row")).toBeNull();
     flush(() => fireEvent.click(localBtn));
     await waitFor(() => expect(hostedOnly.chooseLocal).toHaveBeenCalledWith(true));
@@ -233,7 +206,7 @@ describe("DesktopLauncher", () => {
     await waitFor(() =>
       expect(viewWithLocal.container.querySelectorAll(".spacelist__open")).toHaveLength(1),
     );
-    expect(viewWithLocal.container.querySelector(".desktop__choice")).toBeNull();
+    expect(viewWithLocal.queryByRole("button", { name: t("desktop.local.start") })).toBeNull();
     // Returning users with a Local Space get one quiet summary row for Remote Access.
     await waitFor(() =>
       expect(viewWithLocal.container.querySelector(".desktop__nav-row")?.textContent).toContain(
@@ -243,31 +216,72 @@ describe("DesktopLauncher", () => {
     expect(viewWithLocal.container.querySelector(".desktop__nav-status")?.textContent).toBe("Off");
   });
 
-  it("connects a Space from an address it can read", async () => {
+  it("lets the User correct an invalid address and retry a refused connection", async () => {
     const shell = bridges();
+    const refusal = "This Space is offline.";
+    shell.connectRemote.mockResolvedValueOnce({ ok: false, message: refusal });
     const view = render(() => <DesktopLauncher />);
-    await waitFor(() => expect(field(view)).toBeTruthy());
+    const remote = await view.findByRole("button", { name: t("desktop.remote.title") });
+    flush(() => fireEvent.click(remote));
+    await waitFor(() => expect(document.activeElement).toBe(field(view)));
+    const input = field(view);
+    const connect = () => button(view, t("spaces.add.connect"));
+    expect(input.form).not.toBeNull();
+    expect(connect().disabled).toBe(true);
+    flush(() => fireEvent.input(input, { target: { value: "   " } }));
+    expect(connect().disabled).toBe(true);
 
-    const connectBtn = button(view, "Connect");
-    expect(connectBtn.disabled).toBe(true);
-    flush(() => fireEvent.input(field(view), { target: { value: "https://new.example" } }));
-    expect(connectBtn.disabled).toBe(false);
-    flush(() => fireEvent.click(connectBtn));
-    await waitFor(() => expect(shell.connectRemote).toHaveBeenCalledWith("https://new.example"));
+    flush(() => fireEvent.input(input, { target: { value: "space.example" } }));
+    flush(() => fireEvent.click(connect()));
+    expect(view.getByRole("alert").textContent).toBe(t("spaces.add.invalid"));
+    expect(shell.connectRemote).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.input(input, { target: { value: "https://space.example" } }));
+    expect(view.queryByRole("alert")).toBeNull();
+    flush(() => fireEvent.click(connect()));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toBe(refusal));
+    expect(field(view).value).toBe("https://space.example");
+
+    shell.list.mockResolvedValueOnce({ spaces: [acme], last: acme.key });
+    flush(() => fireEvent.input(field(view), { target: { value: ` ${acme.key} ` } }));
+    expect(view.queryByRole("alert")).toBeNull();
+    flush(() => fireEvent.click(connect()));
+    expect(shell.connectRemote).toHaveBeenLastCalledWith(acme.key);
+    await view.findByText(acme.label);
   });
 
-  it("refuses an address the page cannot read without calling the shell", async () => {
-    const shell = bridges();
+  it.each(["Back", "Escape"])("discards the address and returns focus on %s", async (action) => {
+    bridges();
+    const view = render(() => <DesktopLauncher />);
+    const remote = await view.findByRole("button", { name: t("desktop.remote.title") });
+    flush(() => fireEvent.click(remote));
+    flush(() => fireEvent.input(field(view), { target: { value: "space.example" } }));
+    flush(() => fireEvent.click(button(view, t("spaces.add.connect"))));
+    expect(view.getByRole("alert")).toBeTruthy();
+
+    if (action === "Escape") {
+      field(view).blur();
+      flush(() => fireEvent.keyDown(document.body, { key: "Escape" }));
+    } else {
+      flush(() => fireEvent.click(view.getByRole("button", { name: t("common.back") })));
+    }
+    const restored = await view.findByRole("button", { name: t("desktop.remote.title") });
+    await waitFor(() => expect(document.activeElement).toBe(restored));
+    expect(view.container.querySelector("form")).toBeNull();
+    flush(() => fireEvent.click(restored));
+    expect(field(view).value).toBe("");
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("opens the address form directly when only the Spaces bridge is available", async () => {
+    bridges();
+    delete window.nehaDesktop;
     const view = render(() => <DesktopLauncher />);
     await waitFor(() => expect(field(view)).toBeTruthy());
-
-    flush(() => fireEvent.input(field(view), { target: { value: "space.example" } }));
-    flush(() => fireEvent.click(button(view, "Connect")));
-
-    expect(shell.connectRemote).not.toHaveBeenCalled();
-    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "Enter a Space address such as https://space.example.com.",
-    );
+    expect(view.queryByRole("button", { name: t("desktop.local.start") })).toBeNull();
+    flush(() => fireEvent.input(field(view), { target: { value: acme.key } }));
+    flush(() => fireEvent.click(button(view, t("spaces.add.connect"))));
+    expect(window.nehaSpaces?.add).toHaveBeenCalledWith(acme.key);
   });
 
   it("expands and cancels inline Add a Space when Spaces are already saved", async () => {
@@ -287,16 +301,9 @@ describe("DesktopLauncher", () => {
     const shell = bridges();
     shell.chooseLocal.mockResolvedValue({ ok: false });
     const view = render(() => <DesktopLauncher />);
-    await waitFor(() => expect(view.container.querySelector(".desktop__choice")).toBeTruthy());
-
-    const choice = view.container.querySelector<HTMLButtonElement>(".desktop__choice");
-    if (!choice) throw new Error("no local start button");
+    const choice = await view.findByRole("button", { name: t("desktop.local.start") });
     flush(() => fireEvent.click(choice));
-    await waitFor(() =>
-      expect(view.container.querySelector(".banner--error")?.textContent).toBe(
-        "The local Space could not start. Check the desktop logs.",
-      ),
-    );
+    expect((await view.findByRole("alert")).textContent).toBe(t("desktop.error.local"));
   });
 
   it("sends a browser window to the desktop app", () => {
@@ -306,30 +313,7 @@ describe("DesktopLauncher", () => {
     );
   });
 
-  it("keeps the entry head on one line above a 440px returning card and 720px welcome stage", () => {
-    const view = render(() => <DesktopLauncher />);
-    const head = view.container.querySelector(".launcher__head");
-    expect(head?.querySelector(".brand__word")?.textContent).toBe("Neha");
-    expect(head?.querySelector(".locale-switch")).toBeTruthy();
-    expect([...(head?.children ?? [])]).toHaveLength(2);
-    const headRule = findRules(".launcher__head", {
-      path: "pages/desktop-launcher/ui/DesktopLauncher.css",
-    })[0];
-    if (!headRule) throw new Error("no .launcher__head rule");
-    expect(declValue(headRule, "flex-wrap")).toBe("nowrap");
-    const cardRule = findRules(".launcher__card", {
-      path: "pages/desktop-launcher/ui/DesktopLauncher.css",
-    })[0];
-    if (!cardRule) throw new Error("no .launcher__card rule");
-    expect(declValue(cardRule, "width")).toBe("min(100%, 440px)");
-    const stageRule = findRules(".launcher__stage", {
-      path: "pages/desktop-launcher/ui/DesktopLauncher.css",
-    })[0];
-    if (!stageRule) throw new Error("no .launcher__stage rule");
-    expect(declValue(stageRule, "width")).toBe("min(100%, 720px)");
-  });
-
-  it("shares the desktop update foot on the trusted launcher", async () => {
+  it("offers desktop updates only after a Space is saved", async () => {
     bridges();
     const updater: DesktopUpdaterBridge = {
       state: async () => ({
@@ -354,11 +338,15 @@ describe("DesktopLauncher", () => {
       onChanged: () => () => {},
     };
     window.nehaUpdater = updater;
+    const welcome = render(() => <DesktopLauncher />);
+    await welcome.findByRole("heading", { name: t("desktop.welcome.title") });
+    expect(welcome.container.querySelector("footer")).toBeNull();
+    cleanup();
+
+    bridges([local]);
     const view = render(() => <DesktopLauncher />);
-    await waitFor(() =>
-      expect(view.container.querySelector(".desktop-update")?.textContent).toContain("Neha v0.2.0"),
-    );
-    expect(button(view, "Check for updates")).toBeTruthy();
+    await view.findByRole("button", { name: t("desktop.update.check") });
+    expect(view.container.textContent).toContain("Neha v0.2.0");
   });
 
   it("hides Remote Access on a shell without the trusted bridge methods", async () => {
@@ -640,12 +628,9 @@ describe("DesktopLauncher", () => {
       );
       expect(scroll).toHaveBeenCalled();
 
-      // Back returns to the first-run welcome split and moves focus onto its heading.
-      flush(() => fireEvent.click(button(view, "Back")));
-      await waitFor(() => expect(view.container.querySelector(".desktop__split")).toBeTruthy());
-      await waitFor(() =>
-        expect(document.activeElement?.classList.contains("launcher__welcome-title")).toBe(true),
-      );
+      flush(() => fireEvent.click(button(view, t("common.back"))));
+      const title = await view.findByRole("heading", { name: t("desktop.welcome.title") });
+      await waitFor(() => expect(document.activeElement).toBe(title));
     } finally {
       if (original) Element.prototype.scrollIntoView = original;
       else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
@@ -715,11 +700,11 @@ describe("DesktopLauncher", () => {
         }),
     );
     const view = render(() => <DesktopLauncher />);
-    expect(view.container.querySelector(".launcher__card")).toBeNull();
-    expect(view.container.querySelector(".desktop__split")).toBeNull();
+    expect(view.queryByRole("heading", { name: t("desktop.spaces.title") })).toBeNull();
+    expect(view.queryByRole("heading", { name: t("desktop.welcome.title") })).toBeNull();
 
     resolveList({ spaces: [], last: null });
-    await waitFor(() => expect(view.container.querySelector(".desktop__split")).toBeTruthy());
+    await view.findByRole("heading", { name: t("desktop.welcome.title") });
   });
 
   it("resets draft fields cleanly even when loading Remote Access initially failed", async () => {
