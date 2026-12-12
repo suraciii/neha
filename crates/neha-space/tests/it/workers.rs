@@ -795,6 +795,7 @@ async fn connect_worker_channel(
                 permissions: Vec::new(),
                 read_isolation: None,
                 origin: None,
+                connection: Some(neha::id::Id::new().to_string()),
             })
             .unwrap()
             .into(),
@@ -5156,6 +5157,7 @@ async fn connect_local_channel(
                 permissions: Vec::new(),
                 read_isolation: None,
                 origin: None,
+                connection: Some(neha::id::Id::new().to_string()),
             })
             .unwrap()
             .into(),

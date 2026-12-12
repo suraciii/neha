@@ -2482,3 +2482,42 @@ async fn an_old_computer_never_asks_for_a_process_start() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// A second connection replaces the first, and the Space drops everything the
+/// first connection's generation left counted as active work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_connection_clears_the_old_count() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(72)).await;
+    let mut first = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let bot = Id::new();
+    let run = Id::new();
+    neha_space::test_support::server::register_managed_session(
+        &running,
+        computer,
+        bot,
+        run,
+        "old-connection-session",
+    );
+    assert_eq!(
+        neha_space::test_support::server::active_managed_sessions(&running, computer),
+        1
+    );
+    let mut second = connect_computer(&running, &machine, computer).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while neha_space::test_support::server::active_managed_sessions(&running, computer) > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the replacement clears the old connection's count"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    first.close(None).await.unwrap();
+    second.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

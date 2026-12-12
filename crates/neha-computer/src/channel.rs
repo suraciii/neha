@@ -633,6 +633,14 @@ pub enum DeviceFrame {
         /// then uses its own listener origin.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<String>,
+        /// A random generation for this one connection.
+        ///
+        /// Managed session ids embed it, so two connections of one Computer
+        /// can never mint the same id, and the Space can discard everything a
+        /// replaced connection left behind. Absent in a greeting written
+        /// before the field existed; the Space then mints its own generation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<String>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
@@ -1410,6 +1418,7 @@ mod tests {
                     permissions: vec![],
                     read_isolation: None,
                     origin: None,
+                    connection: None,
                 },
                 json!({
                     "type": "hello",

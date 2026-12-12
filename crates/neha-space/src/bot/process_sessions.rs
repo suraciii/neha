@@ -86,6 +86,12 @@ struct Entry {
     bot: Id,
     run: Id,
     active: bool,
+    /// The connection generation that started the session.
+    ///
+    /// A replaced connection's sessions are dropped by generation, not by
+    /// Computer: a reconnect must not leave the old connection's count behind,
+    /// and the old connection's late disconnect must not touch the new one.
+    connection: Option<String>,
     /// The redaction rules the session started under.
     secrets: Arc<LaunchSecrets>,
 }
@@ -95,6 +101,7 @@ struct EarlyEnd {
     computer: Id,
     run: Id,
     session: String,
+    connection: Option<String>,
 }
 
 /// How many too-early exit notices one Space process keeps.
@@ -116,6 +123,8 @@ pub(crate) struct ProcessSessions {
     managers: Mutex<HashMap<Id, Arc<ProcessManager>>>,
     /// Exits whose start answer has not arrived yet.
     early_ends: Mutex<VecDeque<EarlyEnd>>,
+    /// The current connection generation of each Computer.
+    generations: Mutex<HashMap<Id, String>>,
 }
 
 impl ProcessSessions {
@@ -129,9 +138,17 @@ impl ProcessSessions {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         Arc::clone(managers.entry(computer).or_insert_with(|| {
-            // The session id names the Computer, so two in-process Computers
+            // The session id names the Computer and a random generation, so
+            // two in-process Computers -- or two managers of one Computer --
             // never answer to the same id.
-            Arc::new(ProcessManager::with_scope(format!("{computer}-local")))
+            let generation = format!("{:032x}", rand::random::<u128>());
+            self.generations
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(computer, generation.clone());
+            Arc::new(ProcessManager::with_scope(format!(
+                "{computer}-{generation}"
+            )))
         }))
     }
 
@@ -183,6 +200,7 @@ impl ProcessSessions {
                     bot,
                     run,
                     active: !ended_early,
+                    connection: self.generation(computer),
                     secrets,
                 },
             );
@@ -258,6 +276,7 @@ impl ProcessSessions {
             computer,
             run,
             session: session.to_owned(),
+            connection: self.generation(computer),
         });
     }
 
@@ -285,22 +304,84 @@ impl ProcessSessions {
             .collect()
     }
 
-    /// Marks every session of one Computer as ended after its channel closed.
+    /// Returns the connection generation currently greeting for a Computer.
+    fn generation(&self, computer: Id) -> Option<String> {
+        self.generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&computer)
+            .cloned()
+    }
+
+    /// Records the connection generation a Computer just greeted with.
     ///
-    /// The Computer ends every session it started when its channel ends, so
-    /// none of them may keep the Computer active any more. The read windows
-    /// stay: a read that arrives before the Run's end answers the Computer's
-    /// own refusal rather than pretending the session never existed.
-    pub(crate) fn disconnected(&self, computer: Id) {
+    /// A new connection replaces the old one, so everything the old
+    /// generation left behind is dropped here: its sessions, their windows,
+    /// and any exit notices that named their sessions. This does not depend on
+    /// whether the Space's link registration reports the replacement, because
+    /// a stale count is the one thing a reconnect must never inherit.
+    pub(crate) fn connected(&self, computer: Id, generation: String) {
+        let previous = self
+            .generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(computer, generation.clone());
+        if previous.as_deref() == Some(generation.as_str()) {
+            return;
+        }
+        self.prune(computer, |stored| {
+            stored.as_deref() != Some(generation.as_str())
+        });
+    }
+
+    /// Forgets everything one connection generation of a Computer owned.
+    ///
+    /// The generation, not the Computer, is the key: an old connection that
+    /// ends after its replacement must not clear the new connection's
+    /// sessions, and a replaced connection's own records are already gone.
+    pub(crate) fn disconnected(&self, computer: Id, generation: &str) {
+        self.prune(computer, |stored| stored.as_deref() == Some(generation));
+        let mut generations = self
+            .generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if generations.get(&computer).map(String::as_str) == Some(generation) {
+            generations.remove(&computer);
+        }
+    }
+
+    /// Drops the sessions of one Computer that match a stored-generation test.
+    fn prune(&self, computer: Id, stale: impl Fn(&Option<String>) -> bool) {
         let mut sessions = self
             .sessions
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        for entry in sessions.values_mut() {
-            if entry.computer == computer {
-                entry.active = false;
-            }
+        let removed: Vec<String> = sessions
+            .iter()
+            .filter(|(_, entry)| entry.computer == computer && stale(&entry.connection))
+            .map(|(session, _)| session.clone())
+            .collect();
+        for session in &removed {
+            sessions.remove(session);
         }
+        drop(sessions);
+        if removed.is_empty() {
+            return;
+        }
+        self.early_ends
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|ended| {
+                if ended.computer != computer {
+                    return true;
+                }
+                !removed.contains(&ended.session) && !stale(&ended.connection)
+            });
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        windows.retain(|(owner, session, _), _| *owner != computer || !removed.contains(session));
     }
 
     /// Returns every session still counted as active work, by owner.
@@ -770,6 +851,34 @@ mod tests {
         );
     }
 
+    /// A replacement connection drops the old connection's sessions, and the
+    /// old handler's later disconnect must not touch the new connection's.
+    #[test]
+    fn a_replacement_clears_the_old_generation_only() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        sessions.connected(computer, "old".to_owned());
+        sessions.opened(computer, bot, run, "old-session", no_secrets());
+        assert_eq!(sessions.active(computer), 1);
+        sessions.connected(computer, "new".to_owned());
+        assert_eq!(
+            sessions.active(computer),
+            0,
+            "the replaced connection's count is gone before its handler ends"
+        );
+        sessions.opened(computer, bot, run, "new-session", no_secrets());
+        sessions.disconnected(computer, "old");
+        assert_eq!(
+            sessions.active(computer),
+            1,
+            "the old handler cannot clear the new connection's sessions"
+        );
+        sessions.disconnected(computer, "new");
+        assert_eq!(sessions.active(computer), 0);
+    }
+
     /// A channel that ends ends every session it started, so none of them may
     /// keep its Computer active any more. A read window stays until the Run's
     /// end answers the Computer's own refusal.
@@ -779,10 +888,12 @@ mod tests {
         let run = Id::new();
         let first = Id::new();
         let second = Id::new();
+        sessions.connected(first, "generation-a".to_owned());
+        sessions.connected(second, "generation-b".to_owned());
         sessions.opened(first, Id::new(), run, "computer-a-1", no_secrets());
         sessions.opened(second, Id::new(), run, "computer-b-1", no_secrets());
         assert_eq!(sessions.active(first), 1);
-        sessions.disconnected(first);
+        sessions.disconnected(first, "generation-a");
         assert_eq!(
             sessions.active(first),
             0,
