@@ -71,13 +71,8 @@
 
   .setup__turn {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-    gap: 12px;
-  }
-
-  .setup__avatar {
-    margin-top: 4px;
+    gap: var(--sp-3);
+    min-width: 0;
   }
 
   .setup__turn-body {
@@ -88,18 +83,18 @@
 
   .setup__bubble {
     width: fit-content;
-    max-width: 100%;
-    padding: 12px 16px;
-    border-radius: var(--r-xl);
-    background: var(--sunken);
+    max-width: 82%;
+    padding: 8px 14px;
+    border-radius: var(--r-bubble);
+    background: var(--accent-wash);
     color: var(--ink);
   }
 
   .setup__greeting {
     margin: 0;
-    font-size: var(--text-md);
+    font-size: var(--text-base);
     font-weight: 400;
-    line-height: 1.55;
+    line-height: 1.48;
     color: var(--ink);
   }
 

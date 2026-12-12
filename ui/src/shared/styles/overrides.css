@@ -3,11 +3,13 @@
    letter spacing the user's language closes. */
 @layer overrides {
   html[lang="zh-CN"] body {
-    line-height: 1.68;
+    line-height: 1.6;
   }
 
-  html[lang="zh-CN"] .chat__text {
-    line-height: 1.72;
+  html[lang="zh-CN"] .chat__text,
+  html[lang="zh-CN"] .chat-onboarding__greeting,
+  html[lang="zh-CN"] .setup__greeting {
+    line-height: 1.52;
   }
 
   html[lang="zh-CN"] .md-heading,

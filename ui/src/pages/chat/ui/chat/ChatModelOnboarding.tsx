@@ -2,7 +2,6 @@ import { createSignal, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, {
   type CustomProviderInput,
@@ -68,12 +67,6 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
       data-chat-onboarding={props.readiness}
     >
       <div class="chat-onboarding__turn">
-        <BotAvatar
-          name={props.bot.name}
-          size="sm"
-          picture={props.bot.picture}
-          class="chat-onboarding__avatar"
-        />
         <div class="chat-onboarding__body">
           <div class="chat-onboarding__bubble">
             <p class="chat-onboarding__greeting">

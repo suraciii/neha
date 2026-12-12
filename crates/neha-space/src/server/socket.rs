@@ -287,22 +287,13 @@ async fn handle_socket(
         connection,
         registered_fanout: false,
     };
-    if send_raw(&mut socket, hello_frame).await.is_err() {
-        return;
-    }
-    server.fanout.register(
-        connection,
-        account.id,
-        session.id,
-        Arc::new(capabilities.clone()),
-    );
-    connection_guard.registered_fanout = true;
-
     // A User who existed before the initial-Bot offer reaches it here: the
-    // first connection after the upgrade is enough. The offer is recorded
-    // once per account, so a reconnect or a second device changes nothing.
-    // The offer is a write, so a frozen Space or a Member who left refuses it
-    // the same way a command is refused; the connection itself stays open.
+    // first connection after the upgrade is enough. Run the offer before the
+    // hello frame so the client's first bot/chat reads already observe Neha.
+    // The offer is recorded once per account, so a reconnect or a second
+    // device changes nothing. The offer is a write, so a frozen Space or a
+    // Member who left refuses it the same way a command is refused; the
+    // connection itself stays open.
     let context = server.command_context();
     match commands::admit_write_gate(&context, account.id, true, true).await {
         Ok(()) => match commands::ensure_primary_bot(&context, &account).await {
@@ -324,6 +315,17 @@ async fn handle_socket(
             );
         }
     }
+
+    if send_raw(&mut socket, hello_frame).await.is_err() {
+        return;
+    }
+    server.fanout.register(
+        connection,
+        account.id,
+        session.id,
+        Arc::new(capabilities.clone()),
+    );
+    connection_guard.registered_fanout = true;
 
     let (mut sink, mut stream) = socket.split();
     let mut computer_changes = server.links.changes();

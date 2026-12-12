@@ -27,6 +27,20 @@ impl Identity {
         row.as_ref().map(account_from_row).transpose()
     }
 
+    /// Returns one Space-local Account by identifier, when its Membership exists.
+    pub async fn account_by_id(&self, account: Id) -> Result<Option<Account>, IdentityError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push("SELECT id, display_name, is_admin, role FROM accounts WHERE ")
+            .where_space()
+            .push("id = ")
+            .bind(account)
+            .push(" LIMIT 1");
+        let row = exec.fetch_optional(q).await?;
+        row.as_ref().map(account_from_row).transpose()
+    }
+
     /// Returns every Space-local Account identifier.
     pub async fn account_ids(&self) -> Result<Vec<Id>, IdentityError> {
         let mut read = self.begin_read().await?;

@@ -1,1 +1,1 @@
-export { default, providerMonogram } from "./ProviderMark";
+export { default } from "./ProviderMark";

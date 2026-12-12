@@ -256,11 +256,30 @@ pub(crate) async fn computer_add(
             .ok_or_else(|| ApiError::internal("the recorded Computer add vanished"));
     }
 
+    let mut events = appended.events;
+    let committed = events.last().map(|event| event.seq);
+    // A Space without a Hosted sandbox waits for the User's first paired Local
+    // Computer to offer the initial Primary Bot. The pairing already committed,
+    // so a failure here stays non-fatal and the next connection retries it.
+    match crate::commands::ensure_primary_bot(context, account).await {
+        Ok(Some(offer)) => {
+            events.extend(offer.events);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::computer",
+                event = "primary_bot.offer_failed",
+                "the initial Bot offer failed after pairing a Local Computer: {error}"
+            );
+        }
+    }
+
     Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
+        committed,
         result,
         queued: Vec::new(),
-        events: appended.events,
+        events,
     })
 }
 

@@ -150,22 +150,46 @@
     padding-inline-start: 36px;
   }
 
+  /* Onboarding quick chooser: the same raised hairline card as the API-key
+     step and in-chat cards, holding a crisp grid of catalog tiles above a
+     quiet footer for search and custom endpoints. */
+
+  .provider-quick {
+    display: grid;
+    gap: var(--sp-2);
+    max-width: 520px;
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
   .provider-quick__choices {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+
+  .provider-quick__footer {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
     gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
   }
 
   .provider-quick__action {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: var(--h-ctl-md);
-    padding: 0 14px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: var(--raised);
-    color: var(--ink-2);
+    min-height: var(--h-ctl-sm);
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
     font: inherit;
     font-size: var(--text-sm);
     font-weight: 500;
@@ -178,13 +202,19 @@
   }
 
   .provider-quick__action:hover:not(:disabled) {
-    border-color: var(--line-strong);
-    background: var(--sunken);
+    border-color: var(--line);
+    background: var(--sidebar);
     color: var(--ink);
   }
 
   .provider-quick__action:active:not(:disabled) {
     transform: translateY(1px);
+  }
+
+  @media (max-width: 900px) {
+    .provider-quick__action {
+      min-height: var(--h-ctl-md);
+    }
   }
 
   .provider-connect--step-card {
@@ -243,21 +273,10 @@
     transform: translateY(1px);
   }
 
-  /* Quick onboarding pills override the base catalog grid card geometry. */
+  /* Quick onboarding tiles share the base catalog grid card geometry with a
+     slightly tighter horizontal inset so three columns stay crisp. */
   .provider-catalog__card--quick {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: var(--h-ctl-md);
-    padding: 6px 14px 6px 8px;
-    border-radius: 999px;
-    background: var(--raised);
-  }
-
-  .provider-catalog__card--quick .provider-mark {
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
+    padding: 0 11px;
   }
 
   .provider-catalog__card-name {
@@ -265,6 +284,12 @@
     font-size: var(--text-md);
     font-weight: 500;
     overflow-wrap: anywhere;
+  }
+
+  .provider-catalog__card--quick .provider-catalog__card-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .provider-catalog__card-meta {
@@ -362,17 +387,14 @@
   /* A narrow dialog or phone column stacks fields and form actions. */
   @container (max-width: 440px) {
     .provider-quick__choices {
-      display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .provider-catalog__card--quick {
-      gap: var(--sp-1);
-      padding-inline: var(--sp-2);
+      gap: var(--sp-2);
+      padding-inline: 10px;
     }
     .provider-quick__action {
-      justify-content: center;
-      gap: var(--sp-1);
-      padding-inline: var(--sp-1);
+      min-height: var(--h-ctl-md);
     }
     .provider-connect .field-row {
       grid-template-columns: minmax(0, 1fr);

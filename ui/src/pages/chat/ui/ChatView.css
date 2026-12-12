@@ -1545,14 +1545,14 @@
   }
 
   /* A bubble is one turn's own surface: Grok Bot's airy neutral grey for the
-   Bot and crisp ink for the User (turning over in dark theme). Plush padding
-   and a slightly wider 82% cap let long structured Markdown replies breathe
-   while preserving the bubble silhouette. */
+   Bot and crisp ink for the User (turning over in dark theme). Snug padding
+   matches Grok Bot's measured ~2.5x glyph-height proportions on single-line
+   messages while giving multi-paragraph Markdown replies a clean 82% cap. */
 
   .chat__bubble {
     min-width: 0;
     max-width: 82%;
-    padding: 12px 16px;
+    padding: 8px 14px;
     border-radius: var(--r-bubble);
     background: var(--accent-wash);
     color: var(--ink);
@@ -1567,7 +1567,7 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font-size: var(--text-base);
-    line-height: 1.5;
+    line-height: 1.48;
     text-wrap: pretty;
   }
 
@@ -2399,8 +2399,8 @@
     .chat {
       --chat-gutter: 14px;
       --chat-gap: 8px;
-      /* The reference's mobile bubbles are rounder than the wide ones. */
-      --r-bubble: 24px;
+      /* Mobile bubbles stay slightly rounder without bloating single-line text. */
+      --r-bubble: 20px;
     }
 
     .chat__stream {
@@ -2412,7 +2412,7 @@
        content width; the 561-900 band holds 84%, and a 560px viewport and
        narrower keeps 86% below. */
       max-width: 84%;
-      padding: 12px 16px;
+      padding: 9px 14px;
     }
 
     .chat__bubble.chat__bubble--file-only {
@@ -2843,13 +2843,8 @@
 
   .chat-onboarding__turn {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-    gap: 12px;
-  }
-
-  .chat-onboarding__avatar {
-    margin-top: 4px;
+    gap: var(--sp-3);
+    min-width: 0;
   }
 
   .chat-onboarding__body {
@@ -2860,19 +2855,19 @@
 
   .chat-onboarding__bubble {
     width: fit-content;
-    max-width: 100%;
+    max-width: 82%;
     overflow-wrap: anywhere;
-    padding: 12px 16px;
-    border-radius: var(--r-xl);
-    background: var(--sunken);
+    padding: 8px 14px;
+    border-radius: var(--r-bubble);
+    background: var(--accent-wash);
     color: var(--ink);
   }
 
   .chat-onboarding__greeting {
     margin: 0;
-    font-size: var(--text-md);
+    font-size: var(--text-base);
     font-weight: 400;
-    line-height: 1.55;
+    line-height: 1.48;
     color: var(--ink);
   }
 
@@ -2893,16 +2888,6 @@
 
   .chat-onboarding__flow .provider-key-field + .field__hint {
     display: block;
-  }
-
-  @media (max-width: 560px) {
-    .chat-onboarding__body {
-      display: contents;
-    }
-
-    .chat-onboarding__body > :not(.chat-onboarding__bubble) {
-      grid-column: 1 / -1;
-    }
   }
 
   .chat-onboarding__personal-hint {

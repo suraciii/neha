@@ -1,26 +1,48 @@
 @layer primitives {
-  /* A Provider's monogram: a sunken square with the two letters a reader learns
-     to recognize. It is decoration, so it carries no name of its own. */
+  /* A Provider's monochrome brand mark drawn in the interface's own ink so it
+     reads identically in light and dark themes. Inside bordered directory tiles,
+     the bare modifier removes the inner well to avoid nested boxes. */
   .provider-mark {
     display: inline-grid;
     place-items: center;
     flex: none;
     border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--ink-2);
-    font-weight: 600;
-    letter-spacing: 0.02em;
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .provider-mark--bare {
+    background: transparent;
+    border-radius: 0;
+  }
+
+  .provider-mark__svg {
+    display: block;
+    flex: none;
   }
 
   .provider-mark--md {
     width: 32px;
     height: 32px;
-    font-size: var(--text-sm);
+  }
+
+  .provider-mark--md .provider-mark__svg {
+    width: 20px;
+    height: 20px;
   }
 
   .provider-mark--sm {
     width: 24px;
     height: 24px;
-    font-size: var(--text-sm);
+  }
+
+  .provider-mark--sm.provider-mark--bare {
+    width: 20px;
+    height: 20px;
+  }
+
+  .provider-mark--sm .provider-mark__svg {
+    width: 18px;
+    height: 18px;
   }
 }

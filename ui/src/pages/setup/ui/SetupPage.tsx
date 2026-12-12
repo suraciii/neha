@@ -70,7 +70,6 @@ export default function SetupPage(props: SetupPageProps) {
 
       <div class="setup__stage">
         <div class="setup__turn">
-          <BotAvatar name="Neha" size="sm" class="setup__avatar" />
           <div class="setup__turn-body">
             <div class="setup__bubble">
               <h1 class="setup__greeting">

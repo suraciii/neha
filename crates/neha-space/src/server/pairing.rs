@@ -359,6 +359,29 @@ pub(super) async fn computer_pair(
         }
     };
 
+    // A local-only Space cannot create a Hosted Computer on first connection;
+    // once Desktop or the CLI pairs this Local Computer, offer Neha right away
+    // so live clients switch straight into Neha's Chat.
+    match server.identity.account_by_id(owner).await {
+        Ok(Some(account)) => {
+            if let Err(error) = crate::commands::ensure_primary_bot(&context, &account).await {
+                tracing::warn!(
+                    target: "neha::computer",
+                    event = "primary_bot.offer_failed",
+                    "the initial Bot offer failed after local ticket pairing: {error}"
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::computer",
+                event = "primary_bot.offer_failed",
+                "cannot load account for initial Bot offer after local ticket pairing: {error}"
+            );
+        }
+    }
+
     Ok(Json(PairedComputerBody {
         computer,
         credential,
