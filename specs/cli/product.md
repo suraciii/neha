@@ -361,11 +361,15 @@ An SSH credential comes from `--key-file`, `--password-file`, or a prompt that h
 
 Without `--fingerprint` it prints the fingerprint and asks `Trust this host key and continue? [y/N]` on a terminal. A non-interactive run fails and names the `--fingerprint` value to pass instead.
 
-`--workspace` sets the default remote directory, `--read-only` refuses every action that runs or writes there, and `--shared` or `--exclusive` chooses who MAY use it. Shared is the default.
+`--workspace` sets the default remote directory for relative paths. A non-empty value MUST be an absolute path such as `/srv/app`. An empty value uses the login directory.
+
+`--read-only` refuses every action that runs or writes there, and `--shared` or `--exclusive` chooses who MAY use it. Shared is the default.
 
 `neha computer ssh update <computer>` changes one of the User's SSH Computers. `--name`, `--host`, `--port`, `--username`, `--key-file`, `--workspace`, `--read-only on|off`, `--shared`, and `--exclusive` each change their field.
 
-`--password` or `--password-file` replaces the stored key with a password. Only one of the two MAY be given. A change to `--host` or `--port` needs `--fingerprint` with the new host key, and an empty `--workspace` clears the default directory.
+`--password` or `--password-file` replaces the stored key with a password. Only one of the two MAY be given.
+
+A change to `--host` or `--port` needs `--fingerprint` with the new host key. An empty `--workspace` uses the login directory.
 
 `neha computer wake <computer>` wakes a worker-backed Hosted Computer, and `neha computer stop <computer>` stops one. Both work on the Default Computer, and a Space refusal prints the reason on standard error and exits with status 2; another failure exits with status 1.
 

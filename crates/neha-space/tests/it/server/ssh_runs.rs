@@ -1430,3 +1430,292 @@ async fn a_transfer_whose_destination_loses_the_write_is_unknown() {
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_approval_does_not_authorize_a_source_computer_that_moved() {
+    let (_dir, running, invite) = running().await;
+    let transfer = json!({
+        "from_path": "note.txt",
+        "to_path": "copied.txt",
+        "from_computer": "Alpha",
+        "to_computer": "Beta",
+    });
+    let mut home = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![tool("transfer_file", transfer), text("done")],
+    )
+    .await;
+    let alpha = MockSshServer::start().await;
+    let beta = MockSshServer::start().await;
+    std::fs::write(alpha.root().join("note.txt"), "from alpha").unwrap();
+    let alpha_computer = add_ssh_computer(
+        &mut home.socket,
+        &alpha,
+        "Alpha",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    let beta_computer = add_ssh_computer(
+        &mut home.socket,
+        &beta,
+        "Beta",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    for computer in [alpha_computer, beta_computer] {
+        command(
+            &mut home.socket,
+            Id::new(),
+            CommandCall::ComputerGrantAdd {
+                computer,
+                bot: home.bot,
+            },
+        )
+        .await;
+    }
+
+    // The copy's card records the source Computer's settings, so moving that
+    // Computer while the card waits must stop the bytes from being read.
+    let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
+    let card = approval_for_run(&mut home.socket, run).await;
+    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    let sealed = requested_approvals(&running, run).await;
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert!(
+        sealed[0].data["transfer_from_settings"].is_string(),
+        "the copy card seals the source Computer's settings: {}",
+        sealed[0].data
+    );
+    let moved = alpha.root().join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    move_ssh_workspace(&mut home.socket, alpha_computer, &moved).await;
+    let dials = (alpha.connections(), beta.connections());
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut home.socket, approval, true, false).await;
+
+    assert_eq!(wait_run(&mut home.socket, run).await["status"], "succeeded");
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].data["status"], "failed");
+    assert!(
+        action_text(&finished[0]).contains(APPROVAL_SETTINGS_CHANGED),
+        "the copy is refused in the sealed-settings words: {}",
+        action_text(&finished[0])
+    );
+    assert_eq!(
+        (alpha.connections(), beta.connections()),
+        dials,
+        "the refused copy reads no byte from the moved source"
+    );
+    assert!(
+        !beta.root().join("copied.txt").exists(),
+        "the destination receives nothing"
+    );
+
+    home.teardown(running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_refuses_a_destination_changed_while_the_source_is_read() {
+    let (_dir, running, invite) = running().await;
+    let transfer = json!({
+        "from_path": "note.txt",
+        "to_path": "copied.txt",
+        "from_computer": "Alpha",
+        "to_computer": "Beta",
+    });
+    let mut home = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![tool("transfer_file", transfer), text("done")],
+    )
+    .await;
+    // The source answers two SFTP requests and holds the read that follows, so
+    // the test learns the copy is mid-read before it moves the destination.
+    let gate = neha_space::test_support::ssh::StallGate::new();
+    let alpha = MockSshServer::start_with(neha_space::test_support::ssh::MockHooks {
+        sftp_request_gate_after: Some(2),
+        sftp_request_gate: Some(gate.clone()),
+        ..neha_space::test_support::ssh::MockHooks::default()
+    })
+    .await;
+    let beta = MockSshServer::start().await;
+    std::fs::write(alpha.root().join("note.txt"), "from alpha").unwrap();
+    let alpha_computer = add_ssh_computer(
+        &mut home.socket,
+        &alpha,
+        "Alpha",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    let beta_computer = add_ssh_computer(
+        &mut home.socket,
+        &beta,
+        "Beta",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    for computer in [alpha_computer, beta_computer] {
+        command(
+            &mut home.socket,
+            Id::new(),
+            CommandCall::ComputerGrantAdd {
+                computer,
+                bot: home.bot,
+            },
+        )
+        .await;
+    }
+    let approved = beta.root().join("approved");
+    std::fs::create_dir_all(&approved).unwrap();
+    move_ssh_workspace(&mut home.socket, beta_computer, &approved).await;
+
+    let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
+    let card = approval_for_run(&mut home.socket, run).await;
+    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut home.socket, approval, true, false).await;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the copy reached the source read before any destination write"
+    );
+
+    // The owner moves the destination while the source is still being read.
+    // The runtime the copy bound must not be rebound to the new directory.
+    let moved = beta.root().join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    move_ssh_workspace(&mut home.socket, beta_computer, &moved).await;
+    gate.release();
+
+    assert_eq!(wait_run(&mut home.socket, run).await["status"], "succeeded");
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].data["status"], "failed");
+    assert!(
+        action_text(&finished[0]).contains("changed after this Run began"),
+        "the changed destination is refused before the write: {}",
+        action_text(&finished[0])
+    );
+    assert!(!approved.join("copied.txt").exists());
+    assert!(
+        !moved.join("copied.txt").exists(),
+        "the directory the destination moved to receives nothing"
+    );
+
+    home.teardown(running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_ssh_card_cannot_become_a_lasting_rule_and_fails_once() {
+    let (_dir, running, invite) = running().await;
+    let mut bot = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![
+            tool("shell", json!({"command": "printf hello"})),
+            text("done"),
+        ],
+    )
+    .await;
+
+    let run = run_of(&submit(&mut bot.socket, bot.chat, "say hello", None).await);
+    let card = approval_for_run(&mut bot.socket, run).await;
+    assert_eq!(card["reason"], "ssh_action", "{card}");
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+
+    // The owner re-points the Computer at another mock while the User still
+    // has to answer: another host, port, and pinned key.
+    let other = MockSshServer::start().await;
+    command(
+        &mut bot.socket,
+        Id::new(),
+        CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            computer: bot.computer,
+            name: None,
+            host: Some("127.0.0.1".to_owned()),
+            port: Some(other.port()),
+            username: Some("tester".to_owned()),
+            auth: Some(SshAuthInput::Password {
+                password: other.password().to_owned(),
+            }),
+            host_key_fingerprint: Some(other.fingerprint().to_owned()),
+            workspace: None,
+            sharing: None,
+            read_only: None,
+        }),
+    )
+    .await;
+
+    // An Always allow would write a rule for the machine the card named, so it
+    // is refused; nothing is recorded and the card stays answerable.
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut bot.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains(
+                    "the SSH Computer changed while its approval waited, so this approval can only allow this action once"
+                )
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "a refused lasting answer writes nothing"
+    );
+    let rules: Vec<_> = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| event.kind == EventKind::RuleAdded)
+        .collect();
+    assert!(
+        rules.is_empty(),
+        "the stale card wrote no lasting rule: {rules:?}"
+    );
+
+    // Allowing this action once is accepted. Dispatch then refuses it because
+    // the machine the card was written for is gone, and the once answer writes
+    // no rule either.
+    decide_approval(&mut bot.socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut bot.socket, run).await["status"], "succeeded");
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].data["status"], "failed");
+    assert!(
+        action_text(&finished[0]).contains(APPROVAL_SETTINGS_CHANGED),
+        "the once answer is refused in the sealed-settings words: {}",
+        action_text(&finished[0])
+    );
+    let rules: Vec<_> = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| event.kind == EventKind::RuleAdded)
+        .collect();
+    assert!(rules.is_empty(), "a once answer writes no rule: {rules:?}");
+
+    bot.teardown(running).await;
+}

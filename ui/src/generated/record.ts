@@ -336,6 +336,17 @@ path_style?: PathStyle,
  */
 ssh_settings?: string, 
 /**
+ * The digest of the source SSH Computer's settings when the card was
+ * written, when a `transfer_file` card copies from an SSH Computer.
+ *
+ * Dispatch compares it with the digest of the settings the source
+ * runtime holds, so a copy cannot read from a machine whose default
+ * directory, endpoint, pinned fingerprint, credential kind, or read-only
+ * setting changed while the card waited. Every other card, and a record
+ * written before a copy card recorded it, carries none.
+ */
+transfer_from_settings?: string, 
+/**
  * The MCP server the action calls, when its tool belongs to one.
  */
 server?: string | null, 

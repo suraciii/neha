@@ -83,6 +83,24 @@ impl SshRuntime {
         self.pool.generation(self.target.computer) != self.generation
     }
 
+    /// The digest of the settings this runtime holds.
+    ///
+    /// An approval card records the digest of each SSH Computer it was
+    /// written for. Dispatch compares the card with the runtime it bound, so
+    /// an answer can only read or write on the machine the User saw.
+    pub(crate) fn settings_digest(&self) -> String {
+        super::settings_digest(&self.target.config, &self.target.workspace)
+    }
+
+    /// The target this runtime was bound for: its settings and its Workspace.
+    ///
+    /// Dispatch asks the approval policy again with this snapshot when a rule
+    /// allowed an action without a card, so the answer is judged against the
+    /// machine the action would really reach.
+    pub(crate) fn target(&self) -> &SshTarget {
+        &self.target
+    }
+
     /// Sets the directory this run's actions work in.
     #[must_use]
     pub(crate) fn with_working_dir(mut self, directory: impl Into<String>) -> Self {
@@ -92,7 +110,7 @@ impl SshRuntime {
 
     /// The remote base directory: the run's directory, then the configured
     /// workspace, then none.
-    fn base(&self) -> &str {
+    pub(crate) fn base(&self) -> &str {
         self.working_dir
             .as_deref()
             .unwrap_or(self.target.workspace.as_str())
@@ -331,7 +349,9 @@ impl SshRuntime {
     async fn write_file(&self, path: &str, content: &str) -> ActionResult {
         match tokio::time::timeout(self.timeout, self.write_file_within(path, content)).await {
             Ok(result) => result,
-            Err(_) => action_timed_out(self.timeout),
+            // The deadline ended the action while a write request may already
+            // have reached the host, so whether the bytes landed is unknown.
+            Err(_) => unknown(write_timed_out_text(self.timeout)),
         }
     }
 
@@ -606,7 +626,9 @@ impl ComputerRuntime for SshRuntime {
         async move {
             match tokio::time::timeout(self.timeout, self.write_bytes_within(&path, bytes)).await {
                 Ok(result) => result,
-                Err(_) => Err(ByteError::TimedOut(action_timed_out_text(self.timeout))),
+                // A transfer write may have sent bytes before its deadline
+                // ended the action, so the outcome is unknown, not a timeout.
+                Err(_) => Err(ByteError::Lost(write_timed_out_text(self.timeout))),
             }
         }
     }
@@ -834,4 +856,15 @@ fn action_timed_out_text(timeout: Duration) -> String {
 /// The result of an SFTP action that ran past the action's limit.
 fn action_timed_out(timeout: Duration) -> ActionResult {
     timed_out(action_timed_out_text(timeout))
+}
+
+/// The sentence a write action answers when its whole-action limit ends it.
+///
+/// A write may already have sent bytes, so the sentence never claims nothing
+/// happened.
+fn write_timed_out_text(timeout: Duration) -> String {
+    format!(
+        "the file action did not finish within {}s; whether the bytes arrived is unknown",
+        timeout.as_secs_f64()
+    )
 }

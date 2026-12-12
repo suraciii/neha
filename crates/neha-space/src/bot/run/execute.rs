@@ -1669,6 +1669,21 @@ impl RunRuntime {
         }
     }
 
+    /// The digest of the SSH settings this runtime holds, when it acts on an
+    /// SSH Computer.
+    ///
+    /// An approval card records the digest of each SSH Computer it was
+    /// written for. Dispatch compares that record with the runtime it bound —
+    /// the one the action will actually use — so a card whose Computer changed
+    /// while it waited cannot read from or write to another machine. A Local
+    /// or Hosted Computer has its own fence and no digest.
+    pub(crate) fn ssh_settings_digest(&self) -> Option<String> {
+        match self {
+            Self::Ssh(runtime) => Some(runtime.settings_digest()),
+            Self::Managed(_) | Self::Remote(_) => None,
+        }
+    }
+
     /// Replaces the environment the next action sees.
     ///
     /// The Vault is resolved per action, so an entry the User removes while the

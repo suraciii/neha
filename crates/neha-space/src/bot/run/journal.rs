@@ -217,6 +217,25 @@ pub(crate) fn draining_refusal(
     worker?.draining_reason(computer)
 }
 
+/// Decides one direct SSH action again against the settings a dispatch bound.
+///
+/// A call an Allow rule ran without a card has no answer to compare its
+/// settings with. The approval policy has one authoritative implementation, so
+/// dispatch asks it again with the snapshot of the runtime that will run the
+/// action; `Ok(false)` means the decision that allowed the call no longer
+/// allows it on the machine the runtime would reach.
+pub(crate) fn bound_ssh_decision_holds(
+    state: &State,
+    log: &RunLog<'_>,
+    call: &LoopCall,
+    bound: (&neha::record::SshComputerConfig, &str),
+) -> Result<bool, LoopError> {
+    Ok(matches!(
+        approval::plan_approval_bound(state, log, call, Some(bound))?,
+        ApprovalPlan::Allow(_)
+    ))
+}
+
 /// Where one run records what it does.
 ///
 /// The log borrows the same command authority the server and the Run's pump
@@ -1803,6 +1822,12 @@ impl Recorder for RunRecorder<'_> {
                 // action instead of reaching another directory or host.
                 if let Some(settings) = card.ssh_settings {
                     data["ssh_settings"] = json!(settings);
+                }
+                // A copy's card records the source end's settings as well:
+                // dispatch reads through the source runtime it binds, so the
+                // other end must be sealed for the same moment.
+                if let Some(settings) = card.transfer_from_settings {
+                    data["transfer_from_settings"] = json!(settings);
                 }
                 add_approval_skips(&mut data, skipped, handoff);
                 let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];

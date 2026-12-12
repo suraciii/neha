@@ -172,6 +172,7 @@ fn approval_view(id: Id, run: Id) -> ApprovalView {
         cwd: None,
         path_style: None,
         ssh_settings: None,
+        transfer_from_settings: None,
         cautions: Vec::new(),
         decided: None,
         expires_at: None,

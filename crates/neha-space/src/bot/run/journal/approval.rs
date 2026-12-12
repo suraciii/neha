@@ -6,7 +6,7 @@
 
 use neha::folder::PathStyle;
 use neha::id::Id;
-use neha::record::{ApprovalReason, ApprovalScope, RuleEffect};
+use neha::record::{ApprovalReason, ApprovalScope, RuleEffect, SshComputerConfig};
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 
 use crate::bot::approval::{
@@ -42,6 +42,11 @@ pub(super) struct ApprovalCard {
     /// planned. Dispatch compares it with the target as it is then, so the
     /// answer cannot run on a machine the User did not see.
     pub(super) ssh_settings: Option<String>,
+    /// The digest of the source SSH Computer's settings when a `transfer_file`
+    /// card was planned. Dispatch compares it with the source runtime that
+    /// will read the bytes, so a copy cannot leave a machine the User did not
+    /// see.
+    pub(super) transfer_from_settings: Option<String>,
     pub(super) dispatched: Dispatched,
 }
 
@@ -71,6 +76,25 @@ pub(super) fn plan_approval(
     state: &State,
     log: &RunLog<'_>,
     call: &LoopCall,
+) -> Result<ApprovalPlan, LoopError> {
+    plan_approval_bound(state, log, call, None)
+}
+
+/// Decides one ordinary Computer, script, or screen action against a bound SSH
+/// snapshot.
+///
+/// A dispatch may hold the settings and default directory of the runtime it
+/// bound for one SSH Computer. `bound` replaces the target Computer's recorded
+/// SSH settings and Workspace with that snapshot, and every other rule of the
+/// decision stays the same. A call the policy allowed without a card has no
+/// answer to compare, so dispatch asks this same authority again: anything but
+/// an [`ApprovalPlan::Allow`] means the machine the action would reach is not
+/// the one the decision named.
+pub(super) fn plan_approval_bound(
+    state: &State,
+    log: &RunLog<'_>,
+    call: &LoopCall,
+    bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
     // outright, so a Model cannot turn one denial into a loop of cards.
@@ -134,11 +158,18 @@ pub(super) fn plan_approval(
     } else {
         None
     };
-    let computer_view = state
+    let mut computer_view = state
         .computers
         .get(&computer)
         .cloned()
         .ok_or_else(|| LoopError::Record("the run has no Computer".to_owned()))?;
+    // The snapshot a dispatch bound overrides what the record says about the
+    // SSH settings and the default directory; everything else, including the
+    // Computer's identity and kind, comes from the record.
+    if let Some((config, workspace)) = bound {
+        computer_view.ssh = Some(config.clone());
+        computer_view.workspace = workspace.to_owned();
+    }
     // A granted Local Computer that is offline answers before a card: an
     // answer could not run, and the Model must say so instead of asking the
     // User to approve a command the machine will never see. An SSH Computer
@@ -253,6 +284,23 @@ pub(super) fn plan_approval(
         ));
     }
     let explicit_ask = matching.iter().any(|rule| rule.effect == RuleEffect::Ask);
+    // A path the Space cannot name leaves the judged call without one, so a
+    // prefix Ask rule no longer matches it. The User's explicit boundary still
+    // stands for the whole tool: reads on an SSH host are otherwise allowed by
+    // default, and would silently pass a prefix Ask rule the target defeats.
+    // No Ask rule on this Computer leaves the ordinary behaviour: a read runs,
+    // and a write gets its own SSH card.
+    let unnamed_ask =
+        ssh_path_unnamed && covering.iter().any(|rule| rule.effect == RuleEffect::Ask);
+    let unnamed_ask_rule = if unnamed_ask {
+        covering
+            .iter()
+            .filter(|rule| rule.effect == RuleEffect::Ask)
+            .max_by_key(|rule| rule_specificity(rule))
+            .map(|rule| rule.rule)
+    } else {
+        None
+    };
     // The User's global "minimal prompts" choice skips the routine first-use
     // cards only in an attended private Chat, where a person is watching the
     // Run. A Group or unattended Run keeps them: nobody there chose the next
@@ -294,12 +342,15 @@ pub(super) fn plan_approval(
             computer: (computer != home).then_some(computer),
         }));
     }
-    if !local && !ssh_guard && !explicit_ask && !ambiguous_form && !forced_transfer {
+    if !local && !ssh_guard && !explicit_ask && !ambiguous_form && !forced_transfer && !unnamed_ask
+    {
         // A Hosted Computer is an isolated sandbox, so its built-in actions
         // never ask by themselves. A User who wants to be asked writes an
         // explicit Ask rule for the tool, which still asks through the ordinary
         // rule logic below. An SSH Computer is no sandbox: its guard keeps the
         // ordinary rule logic in charge of every execution and write.
+        // A path the Space cannot name never takes this early allow: the Ask
+        // rule below must still see it.
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
@@ -375,6 +426,11 @@ pub(super) fn plan_approval(
         // it reaches the host. The pivot outranks the ordinary SSH card and
         // can never become a lasting rule.
         (ApprovalReason::CrossComputerPivot, None, false)
+    } else if unnamed_ask {
+        // The card names the most specific Ask rule and marks the form the
+        // prefix could not judge. The judged call carries no path, so no
+        // lasting scope could be derived from it either.
+        (ApprovalReason::Rule, unnamed_ask_rule, true)
     } else if ssh_guard && !explicit_ask && !ambiguous_form {
         // On an SSH Computer an execution or write asks every time by itself.
         // A lasting Allow rule bound to this (Bot, acting User, Computer) is
@@ -542,6 +598,16 @@ pub(super) fn plan_approval(
     } else {
         None
     };
+    // A copy's card seals the source end too: the precheck resolved that
+    // Computer, and dispatch reads through the runtime it binds there, so a
+    // change to either machine while the card waits cannot move the bytes to
+    // a source or destination the User never saw.
+    let transfer_from_settings = transfer_from.and_then(|source| {
+        let view = state.computers.get(&source)?;
+        view.ssh
+            .as_ref()
+            .map(|config| crate::ssh::settings_digest(config, &view.workspace))
+    });
     let lasting_scope_display = lasting_scope.as_ref().map(display_scope);
     Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
         bot: bot.id,
@@ -558,6 +624,7 @@ pub(super) fn plan_approval(
         transfer_from,
         cwd: base_cwd,
         ssh_settings,
+        transfer_from_settings,
         dispatched: Dispatched {
             script: identity,
             mcp: None,
@@ -912,29 +979,26 @@ mod tests {
             .push(rule);
     }
 
-    /// Writes one lasting path rule bound to `computer`.
-    fn write_path_rule(panel: &Panel, computer: Id, effect: RuleEffect, prefix: &str) {
-        let mut rule = ask("write_file", None, Some(prefix));
-        rule.effect = effect;
-        rule.bot = panel.bot.id;
-        rule.user = panel.bot.owner;
-        rule.computer = Some(computer);
-        panel
-            .space
-            .state
-            .write()
-            .expect("the Space state")
-            .rules
-            .push(rule);
+    /// Writes one lasting path rule bound to `computer`, returning its id.
+    fn write_path_rule(panel: &Panel, computer: Id, effect: RuleEffect, prefix: &str) -> Id {
+        write_path_rule_for(panel, "write_file", computer, effect, prefix)
     }
 
-    /// Writes one lasting whole-tool rule bound to `computer`.
-    fn write_tool_rule(panel: &Panel, computer: Id, effect: RuleEffect) {
-        let mut rule = ask("write_file", None, None);
+    /// Writes one lasting path rule for `tool` bound to `computer`, returning
+    /// its id.
+    fn write_path_rule_for(
+        panel: &Panel,
+        tool: &str,
+        computer: Id,
+        effect: RuleEffect,
+        prefix: &str,
+    ) -> Id {
+        let mut rule = ask(tool, None, Some(prefix));
         rule.effect = effect;
         rule.bot = panel.bot.id;
         rule.user = panel.bot.owner;
         rule.computer = Some(computer);
+        let id = rule.rule;
         panel
             .space
             .state
@@ -942,6 +1006,31 @@ mod tests {
             .expect("the Space state")
             .rules
             .push(rule);
+        id
+    }
+
+    /// Writes one lasting whole-tool rule bound to `computer`, returning its id.
+    fn write_tool_rule(panel: &Panel, computer: Id, effect: RuleEffect) -> Id {
+        write_tool_rule_for(panel, "write_file", computer, effect)
+    }
+
+    /// Writes one lasting whole-tool rule for `tool` bound to `computer`,
+    /// returning its id.
+    fn write_tool_rule_for(panel: &Panel, tool: &str, computer: Id, effect: RuleEffect) -> Id {
+        let mut rule = ask(tool, None, None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(computer);
+        let id = rule.rule;
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+        id
     }
 
     #[tokio::test]
@@ -1318,6 +1407,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unnameable_ssh_path_still_answers_an_explicit_ask_rule() {
+        let panel = panel_with("ssh", false, Some("/work")).await;
+        let granted = panel.grant_ssh("Web Box", "/srv/app");
+
+        // An Ask rule bound to another Computer is not this target's boundary,
+        // so the ordinary SSH behaviour stands: the read runs and the write
+        // asks its own card.
+        let mut elsewhere = ask("read_file", None, Some("/srv/private"));
+        elsewhere.effect = RuleEffect::Ask;
+        elsewhere.bot = panel.bot.id;
+        elsewhere.user = panel.bot.owner;
+        elsewhere.computer = Some(panel.computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(elsewhere);
+        assert!(
+            matches!(
+                panel.plan(
+                    "read_file",
+                    json!({"path": "../private/notes", "computer": "Web Box"}),
+                ),
+                ApprovalPlan::Allow(_)
+            ),
+            "an Ask rule for another Computer leaves the read allowed"
+        );
+        assert!(
+            matches!(
+                panel.plan(
+                    "write_file",
+                    json!({"path": "../private/notes", "content": "x", "computer": "Web Box"}),
+                ),
+                ApprovalPlan::Wait(card) if card.reason == ApprovalReason::SshAction
+            ),
+            "an Ask rule for another Computer leaves the write its own card"
+        );
+
+        // A whole-tool and a prefix Ask rule both cover each tool on this
+        // Computer. The path defeats the prefix comparison, so the call must
+        // still ask, and the card names the prefix rule as the more specific
+        // one.
+        for (tool, expected, arguments) in [
+            (
+                "read_file",
+                write_path_rule_for(
+                    &panel,
+                    "read_file",
+                    granted,
+                    RuleEffect::Ask,
+                    "/srv/private",
+                ),
+                json!({"path": "../private/notes", "computer": "Web Box"}),
+            ),
+            (
+                "write_file",
+                write_path_rule_for(
+                    &panel,
+                    "write_file",
+                    granted,
+                    RuleEffect::Ask,
+                    "/srv/private",
+                ),
+                json!({"path": "../private/notes", "content": "x", "computer": "Web Box"}),
+            ),
+        ] {
+            write_tool_rule_for(&panel, tool, granted, RuleEffect::Ask);
+            match panel.plan(tool, arguments) {
+                ApprovalPlan::Wait(card) => {
+                    assert_eq!(
+                        card.reason,
+                        ApprovalReason::Rule,
+                        "{tool}: the User's Ask rule still asks"
+                    );
+                    assert_eq!(
+                        card.rule,
+                        Some(expected),
+                        "{tool}: the card names the most specific Ask rule"
+                    );
+                    assert!(
+                        card.ambiguous,
+                        "{tool}: the prefix could not judge the unnamed path"
+                    );
+                    assert_eq!(
+                        card.lasting_scope, None,
+                        "{tool}: an unnameable path becomes no lasting scope"
+                    );
+                }
+                _ => panic!("{tool} on an unnameable SSH path must ask the User's Ask rule"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_transfer_card_records_the_source_its_precheck_resolved() {
         let panel = panel(false).await;
         let granted = panel.grant_ssh("Web Box", "/srv");
@@ -1333,6 +1518,66 @@ mod tests {
                     "the card records the source its precheck resolved"
                 );
                 assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+            }
+            ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transfer_card_seals_the_source_settings_it_was_planned_for() {
+        let panel = panel(false).await;
+        let granted = panel.grant_ssh("Web Box", "/srv");
+        let expected = {
+            let state = panel.space.state.read().expect("the Space state");
+            let view = state.computers.get(&granted).expect("the granted Computer");
+            let config = view.ssh.as_ref().expect("an SSH Computer's settings");
+            crate::ssh::settings_digest(config, &view.workspace)
+        };
+
+        match panel.plan(
+            "transfer_file",
+            json!({"from_computer": "Web Box", "from_path": "notes.txt", "to_path": "notes.txt"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(
+                    card.transfer_from,
+                    Some(granted),
+                    "the card records the source its precheck resolved"
+                );
+                assert_eq!(
+                    card.transfer_from_settings.as_deref(),
+                    Some(expected.as_str()),
+                    "the card records the source SSH settings the User is asked about"
+                );
+                assert!(
+                    card.ssh_settings.is_some(),
+                    "the card still records the target Computer's settings"
+                );
+            }
+            ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+
+        // A Local source has no SSH settings: its own fence answers for it, and
+        // only the target end carries a digest.
+        let local = panel_with("local", false, None).await;
+        let target = local.grant_ssh("Web Box", "/srv");
+        match local.plan(
+            "transfer_file",
+            json!({"from_path": "notes.txt", "to_computer": "Web Box", "to_path": "notes.txt"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, target);
+                assert_eq!(card.transfer_from, Some(local.computer));
+                assert_eq!(
+                    card.transfer_from_settings, None,
+                    "a Local source seals no SSH settings"
+                );
+                assert!(
+                    card.ssh_settings.is_some(),
+                    "the SSH target still records its settings"
+                );
             }
             ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
             ApprovalPlan::Allow(_) => panic!("a transfer always asks"),

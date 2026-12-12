@@ -1704,6 +1704,113 @@ async fn an_sftp_action_that_drags_past_its_time_limit_is_timed_out() {
 }
 
 #[tokio::test]
+async fn a_write_that_drags_past_its_time_limit_is_unknown() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        // The open and the first write chunk are answered; every later request
+        // is held, so the action's deadline ends it after bytes reached the
+        // host.
+        sftp_request_gate_after: Some(2),
+        sftp_request_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    // Warm the pooled connection first, so the action's own deadline covers
+    // the write path rather than the dial the test cannot hold.
+    drop(fixture.pool.acquire(&target, generation).await.unwrap());
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_secs(1),
+    );
+    // Two write requests: the first chunk lands, the second is held.
+    let content = "x".repeat(MAX_SFTP_WRITE + 1024);
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.execute(Action::WriteFile {
+            path: "stall.txt".to_owned(),
+            content,
+        }),
+    )
+    .await
+    .expect("the action's own deadline ends a stalled write");
+
+    // The bytes of the first chunk may be on the host, so the action never
+    // claims a definite timeout.
+    assert_eq!(result.status, ActionStatus::Unknown, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("whether the bytes arrived is unknown"),
+        "{result:?}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the host stalled after the first write chunk"
+    );
+    assert_eq!(
+        std::fs::read(server.root().join("stall.txt"))
+            .unwrap()
+            .len(),
+        MAX_SFTP_WRITE,
+        "the first write request landed on the host before the deadline"
+    );
+}
+
+#[tokio::test]
+async fn a_transfer_write_that_drags_past_its_time_limit_is_lost() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        sftp_request_gate_after: Some(2),
+        sftp_request_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    // Warm the pooled connection first: the action's deadline is about the
+    // write requests, not the dial.
+    drop(fixture.pool.acquire(&target, generation).await.unwrap());
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_secs(1),
+    );
+    let bytes = "x".repeat(MAX_SFTP_WRITE + 1024);
+    let error = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.write_bytes("stall.txt", bytes.into_bytes()),
+    )
+    .await
+    .expect("the action's own deadline ends a stalled transfer write")
+    .unwrap_err();
+
+    assert!(matches!(error, ByteError::Lost(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("whether the bytes arrived is unknown"),
+        "{error}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), gate.wait_entered())
+            .await
+            .is_ok(),
+        "the host stalled after the first write request"
+    );
+}
+
+#[tokio::test]
 async fn a_stalled_byte_read_is_timed_out() {
     let gate = StallGate::new();
     let server = MockSshServer::start_with(MockHooks {

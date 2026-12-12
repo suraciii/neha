@@ -129,6 +129,8 @@ A writable SSH Computer asks before each action that executes or writes there. A
 
 An SSH Computer has no Screen, no folder grants, and no full access. It MAY be a Bot's Home Computer or a Computer Grant's target.
 
+The default remote directory for relative paths MUST be an absolute path, such as `/srv/app`. An empty one uses the remote login directory.
+
 A Conversation's Files do not reach an SSH Computer, and its Bot cannot send or fetch them with a `neha` command. A Bot MAY copy one file between an SSH Computer and another Computer the Run MAY use with `transfer_file`, up to 16 MiB.
 
 Where the Deployment refuses private endpoints, an SSH Computer MUST name a publicly reachable host. A private host needs a Local Computer on its network instead.

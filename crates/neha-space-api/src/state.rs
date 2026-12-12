@@ -1314,6 +1314,12 @@ pub struct ApprovalView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ssh_settings: Option<String>,
+    /// The digest of the source SSH Computer's settings when a
+    /// `transfer_file` card was written; absent on every other card and in a
+    /// record written before a copy card recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transfer_from_settings: Option<String>,
     /// The cautions the User reads before allowing the action.
     pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.

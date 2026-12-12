@@ -299,6 +299,37 @@ fn a_wrong_fingerprint_signs_in_nowhere_and_adds_nothing() {
 }
 
 #[test]
+fn a_relative_default_directory_is_refused_with_the_space_reason() {
+    let fixture = Fixture::open();
+    let key_file = fixture.key_file();
+    let output = fixture.cli(&[
+        "computer",
+        "ssh",
+        "add",
+        &fixture.target(),
+        "--name",
+        "Build Box",
+        "--key-file",
+        key_file.to_str().expect("the key path"),
+        "--fingerprint",
+        fixture.server.fingerprint(),
+        "--workspace",
+        "./app",
+    ]);
+    assert!(
+        !output.status.success(),
+        "a relative default directory must fail"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the default remote directory must be an absolute path"),
+        "{stderr}"
+    );
+    let listing = fixture.run(&["computer", "list"]);
+    assert!(!listing.contains("Build Box"), "{listing}");
+}
+
+#[test]
 fn an_update_marks_the_computer_read_only_and_a_re_test_uses_the_stored_key() {
     let fixture = Fixture::open();
     let id = fixture.add("Build Box");

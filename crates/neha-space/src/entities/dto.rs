@@ -870,6 +870,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     cwd: Option<String> = "Default::default",
     path_style: Option<neha::folder::PathStyle> = "Default::default",
     ssh_settings: Option<String> = "Default::default",
+    transfer_from_settings: Option<String> = "Default::default",
     cautions: Vec<Caution> = "Default::default",
     decided: Option<bool> = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",

@@ -290,6 +290,12 @@ path_style?: PathStyle,
  */
 ssh_settings?: string, 
 /**
+ * The digest of the source SSH Computer's settings when a
+ * `transfer_file` card was written; absent on every other card and in a
+ * record written before a copy card recorded it.
+ */
+transfer_from_settings?: string, 
+/**
  * The cautions the User reads before allowing the action.
  */
 cautions: Array<Caution>, 

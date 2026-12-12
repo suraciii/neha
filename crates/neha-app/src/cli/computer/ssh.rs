@@ -84,7 +84,9 @@ pub(in crate::cli) struct AddArgs {
     /// The Computer's name for you.
     #[arg(long)]
     name: String,
-    /// The default remote directory; an empty value uses the login directory.
+    /// The default remote directory for relative paths; it must be an
+    /// absolute path such as /srv/app. Leave it out to use the login
+    /// directory.
     #[arg(long, value_name = "PATH")]
     workspace: Option<String>,
     /// Refuse every action that runs or writes on the host.
@@ -134,7 +136,9 @@ pub(in crate::cli) struct UpdateArgs {
     /// Read the new password from this file.
     #[arg(long, value_name = "PATH", conflicts_with = "password")]
     password_file: Option<PathBuf>,
-    /// The default remote directory; an empty value clears it.
+    /// The default remote directory for relative paths; it must be an
+    /// absolute path such as /srv/app. Leave it out to keep it; an empty
+    /// value uses the login directory.
     #[arg(long, value_name = "PATH")]
     workspace: Option<String>,
     /// Refuse every action that runs or writes on the host.

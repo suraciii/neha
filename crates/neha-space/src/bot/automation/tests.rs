@@ -1964,6 +1964,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         cwd: None,
         path_style: None,
         ssh_settings: None,
+        transfer_from_settings: None,
         cautions: Vec::new(),
         decided: None,
         expires_at: Some(due),

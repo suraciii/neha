@@ -471,6 +471,7 @@ fn transfer_approval(
         cwd: None,
         path_style: None,
         ssh_settings: None,
+        transfer_from_settings: None,
         cautions: Vec::new(),
         decided: Some(true),
         expires_at: None,
