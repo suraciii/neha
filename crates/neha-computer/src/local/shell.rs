@@ -1569,8 +1569,9 @@ impl SessionWait {
     /// The handle is this process's own unreaped child, so no process id can
     /// be mistaken for it here and its whole tree can still be ended. A child
     /// the leader forked as it died joined the process group after the first
-    /// signal went out, so the group is signalled again once the leader is
-    /// reaped, as a shell's group is after its own exit.
+    /// signal went out, so the group is signalled again while the leader is
+    /// still unreaped: its process id stays reserved for as long, so the group
+    /// it names cannot be another process's.
     #[cfg(unix)]
     pub(super) async fn refuse(self) {
         let Self::Child(mut child) = self;
