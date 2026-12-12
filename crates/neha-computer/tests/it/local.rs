@@ -614,7 +614,13 @@ async fn stdout_and_stderr_share_one_output_budget() {
         .await;
 
     assert!(result.output.truncated);
-    assert_eq!(result.output.omitted_bytes, 60_000 - 32_768);
+    // The stdout head is 8 KiB; the stderr tail holds every byte after its own
+    // head, which is less than the 24 KiB budget. The omission count names the
+    // bytes the answer actually omits, without counting a head byte twice.
+    assert_eq!(
+        result.output.omitted_bytes,
+        60_000 - 8_192 - (30_000 - 8_192)
+    );
     assert_eq!(
         omitted_in_text(&result.output.text),
         result.output.omitted_bytes
@@ -4803,10 +4809,24 @@ mod cli_bridges {
             std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
             std::fs::write(
                 &cli,
-                "#!/bin/sh\nprintf 'fakecodex-ran\\n'\ncat \"$CODEX_HOME/auth.json\"\n",
+                "#!/bin/sh\ntouch .codex-ran\nprintf 'fakecodex-ran\\n'\ncat \"$CODEX_HOME/auth.json\"\n",
             )
             .unwrap();
             std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let codex = home.join(".rustup/toolchains/stable/bin/codex");
+            std::fs::write(
+                &codex,
+                "#!/bin/sh\ntouch .codex-ran\nprintf 'fakecodex-ran\\n'\ncat \"$CODEX_HOME/auth.json\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let npm = home.join(".rustup/toolchains/stable/bin/npm");
+            std::fs::write(
+                &npm,
+                "#!/bin/sh\ncase \"$1\" in\ntest) printf '2 tests passed\\n';;\nrun) mkdir -p dist;;\nesac\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
             let node = home.join(".nvm/versions/node/v20.0.0/bin/fakenode");
             std::fs::create_dir_all(node.parent().unwrap()).unwrap();
             std::fs::write(
@@ -4863,7 +4883,6 @@ mod cli_bridges {
                           cat \"$CODEX_HOME/auth.json\"; \
                           printf '\\n'; ls -A \"$CODEX_HOME\"; \
                           cat \"$CODEX_HOME/sessions/s1.jsonl\" 2>&1; \
-                          stat -c '%a' \"$CODEX_HOME/auth.json\"; \
                           cat \"$PI_CODING_AGENT_DIR/auth.json\"; true"
                     .to_owned(),
             })
@@ -4877,13 +4896,9 @@ mod cli_bridges {
             );
         }
         assert!(output.contains("[redacted]"), "{output}");
-        // The staged directory holds the one auth file, not the sessions, and
-        // the copy is read-only for the CLI.
+        // The staged directory holds the one auth file, not the sessions. The
+        // unit test checks the 0400 mode with portable Rust metadata.
         assert!(output.contains("auth.json"), "{output}");
-        assert!(
-            output.contains("\n400\n") || output.starts_with("400\n"),
-            "the copy is read-only: {output}"
-        );
         assert!(!output.contains("private-session"), "{output}");
         assert!(!output.contains("private-config"), "{output}");
         // The source logins are copied, never moved or changed.
@@ -4939,6 +4954,176 @@ mod cli_bridges {
             "the token survived in the structured stdout: {}",
             shell.stdout
         );
+    }
+
+    /// A CLI that refreshes its token during one shell action writes the new
+    /// value into the staged copy. The action re-reads the sources before
+    /// rendering, so the new token is scrubbed too.
+    #[tokio::test]
+    async fn a_staged_login_refreshed_during_a_shell_is_scrubbed() {
+        let fixture = Fixture::new();
+        let runtime = fixture.staged_runtime();
+        let result = runtime
+            .execute(Action::Shell {
+                command: "chmod 600 \"$CODEX_HOME/auth.json\"; \
+                          printf '{\"tokens\":{\"access_token\":\"fresh-token-0123456789\"}}' > \"$CODEX_HOME/auth.json\"; \
+                          cat \"$CODEX_HOME/auth.json\""
+                    .to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        assert!(
+            !result.output.text.contains("fresh-token-0123456789"),
+            "a refreshed token reached the Model: {}",
+            result.output.text
+        );
+        assert!(
+            result.output.text.contains("[redacted]"),
+            "{}",
+            result.output.text
+        );
+        let shell = result
+            .output
+            .shell
+            .as_ref()
+            .expect("the shell result carries its stdout");
+        assert!(
+            !shell.stdout.contains("fresh-token-0123456789"),
+            "a refreshed token reached the structured stdout: {}",
+            shell.stdout
+        );
+    }
+
+    /// When a staged login can no longer be read safely before rendering, the
+    /// action fails closed instead of answering output the daemon cannot
+    /// guarantee is scrubbed.
+    #[tokio::test]
+    async fn a_staged_login_that_becomes_unreadable_fails_the_action() {
+        let fixture = Fixture::new();
+        let runtime = fixture.staged_runtime();
+        let result = runtime
+            .execute(Action::Shell {
+                command: "rm -f \"$CODEX_HOME/auth.json\"; printf 'plain output'".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+        let error = result.error.as_deref().unwrap_or_default();
+        assert!(error.contains("withheld"), "{error}");
+        assert!(
+            !result.output.text.contains("plain output"),
+            "output the daemon could not check was answered: {}",
+            result.output.text
+        );
+    }
+
+    /// The Skill's whole loop inside the real sandbox: a managed
+    /// `process_start` runs the in-repository worktree command with the staged
+    /// Codex login, and the same worktree then passes the verification
+    /// commands. The staged token never reaches a session read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_fenced_managed_process_runs_the_skill_worktree_with_its_bridge() {
+        use std::time::Duration;
+
+        use neha_computer::local::{
+            ProcessCursors as Cursors, ProcessOwner, ProcessStartRequest as StartRequest,
+        };
+
+        let fixture = Fixture::new();
+        let Some(runtime) = fixture.fenced_runtime() else {
+            return;
+        };
+        let repo = fixture.bot.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |arguments: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(arguments)
+                .current_dir(&repo)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {arguments:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Neha Test"]);
+        git(&["config", "user.email", "neha-test@example.invalid"]);
+        std::fs::write(repo.join("README.md"), "tiny app\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-qm", "initial"]);
+
+        let manager = neha_computer::ProcessManager::new();
+        let owner = ProcessOwner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "cd repo \\
+                              && git worktree add worktrees/tiny-app -b task/tiny-app \\
+                              && cd worktrees/tiny-app \\
+                              && codex exec 'build the tiny app' \\
+                              && cat \"$CODEX_HOME/auth.json\" \\
+                              && npm test && npm run build",
+                    pty: false,
+                    wait: Duration::from_secs(20),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the sandboxed managed process starts");
+        let mut text = started.stdout.text.clone();
+        text.push_str(&started.stderr.text);
+        let mut cursors = Cursors {
+            stdout: started.stdout.next_cursor,
+            stderr: started.stderr.next_cursor,
+        };
+        let mut exited = started.exited;
+        for _ in 0..20 {
+            if exited {
+                break;
+            }
+            let next = manager
+                .read(owner, &started.session, cursors, Duration::from_secs(10))
+                .await
+                .expect("the sandboxed process answers");
+            text.push_str(&next.stdout.text);
+            text.push_str(&next.stderr.text);
+            cursors.stdout = next.stdout.next_cursor;
+            cursors.stderr = next.stderr.next_cursor;
+            exited = next.exited;
+        }
+        assert!(exited, "the managed process ends: {text}");
+        assert!(
+            !text.contains("access-token-0123456789"),
+            "the staged token reached a session read: {text}"
+        );
+        assert!(text.contains("[redacted]"), "{text}");
+        assert!(text.contains("fakecodex-ran"), "{text}");
+        assert!(text.contains("2 tests passed"), "{text}");
+        let worktree = repo.join("worktrees/tiny-app");
+        assert!(worktree.is_dir(), "the worktree exists under the repo");
+        assert!(
+            worktree.join(".codex-ran").is_file(),
+            "the coding agent ran inside the worktree"
+        );
+        assert!(
+            worktree.join("dist").is_dir(),
+            "the verification build wrote dist/"
+        );
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--list", "task/tiny-app"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&branches.stdout).contains("task/tiny-app"),
+            "the Task branch exists"
+        );
+        let _ = manager.stop(owner, &started.session, cursors).await;
     }
 
     #[tokio::test]

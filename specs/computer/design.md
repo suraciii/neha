@@ -42,13 +42,15 @@ An owner MAY let one Bot drive a coding-agent CLI the machine's user already sig
 
 - **Source files**: `codex` reads `~/.codex/auth.json`, `pi` reads `~/.pi/agent/auth.json`, and `claude-code` reads `~/.claude/.credentials.json`. The daemon reads at most 1 MiB, refuses non-regular files, and never lists or opens the login directory.
 - **Refusals**: a missing, oversized, unreadable, or non-regular login fails closed. The refusal names the preset and the reason only, never a host path.
+- **Re-read failures**: every answer re-reads the staged files before rendering. A source that cannot be read safely withholds the answer instead of using an older set.
 - **Staging**: the daemon copies the file into a process-private `0700` directory for one shell action or managed session, and makes the copy read-only. It sets `CODEX_HOME`, `PI_CODING_AGENT_DIR`, or `CLAUDE_CONFIG_DIR` to that directory.
 - **Sandbox delivery**: a Linux bubblewrap shell mounts a sealed in-memory copy at `/tmp/neha-cli/<cli>/auth.json`. A macOS Seatbelt shell stages it in the fence's scratch directory, and any other shell gets a host directory the guard removes.
 - **Nothing else**: the login directory, hooks, extensions, sessions, and projects are never copied or mounted.
 - **Lifetime and revocation**: the copy and its guard live with the command. A bridge revoked mid-Run stops staging on the next frame because the Space stamps current owner configuration.
 - **Redaction**: values extracted from the auth file (credential-named keys and opaque token-shaped values) join the command's redaction set. Action text, errors, structured stdout, and managed-session chunks are scrubbed before truncation or leaving the daemon.
 - **Split matches**: a token split across reads is withheld until the whole match is known. The marker is `[redacted]`.
-- **Read cursors**: a managed-session read continues from the boundary the daemon answered. A cursor inside retained output is refused rather than answered from the middle of a token.
+- **Refresh**: the daemon accumulates every credential a staged file shows, so a token replaced before a later read is still scrubbed. The file work runs off the async worker.
+- **Read cursors**: a managed-session read continues from the boundary the daemon answered. A cursor inside retained output is refused, and a read or stop claims, answers, and commits under one per-session lock.
 - **macOS Keychain**: a Seatbelt shell denies `securityd`, so a Keychain-only login cannot be read. The action or session start fails with guidance to switch the CLI to file storage or to save an API key in the Vault.
 - **Capability**: the greeting derives `cli_bridges` from channel version 15+ on a POSIX Computer. A Windows Computer declares none, and `ComputerView.supports_cli_bridges` is false until the daemon greets.
 - **Control**: `bot_update` needs the newer channel only to add a preset; removing or clearing one is always allowed. A Hosted or SSH Computer refuses a bridge, and only the Bot's owner changes the set.

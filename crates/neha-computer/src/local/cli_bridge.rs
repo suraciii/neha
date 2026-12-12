@@ -304,47 +304,66 @@ fn load(home: Option<&Path>, bridges: &BTreeSet<CliBridge>) -> Result<Vec<Loaded
 /// Space and may enter the Record and the Model context.
 #[cfg(unix)]
 fn read_auth(path: &Path, file: &'static BridgeFile) -> Result<String, String> {
+    let opened = safe_open(path).map_err(|error| auth_error(file, &error))?;
+    read_bounded(opened).map_err(|error| auth_error(file, &error))
+}
+
+/// Opens one login file without following a link or blocking on a special file.
+///
+/// `O_NOFOLLOW` rejects a symlink, `O_NONBLOCK` makes a FIFO open return at
+/// once, and the opened descriptor's own `fstat` decides whether the object is
+/// a regular file. The path is never trusted between a check and the open.
+#[cfg(unix)]
+fn safe_open(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    if !opened.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(opened)
+}
+
+/// Reads one opened regular file into a bounded UTF-8 string.
+#[cfg(unix)]
+fn read_bounded(opened: std::fs::File) -> std::io::Result<String> {
     use std::io::Read as _;
 
-    let metadata = std::fs::metadata(path).map_err(|error| unreadable(file, &error))?;
-    if !metadata.file_type().is_file() {
-        return Err(format!(
-            "cannot bridge {}: its login is not a regular file",
-            file.cli
-        ));
-    }
-    let file_handle = std::fs::File::open(path).map_err(|error| unreadable(file, &error))?;
-    // Check the opened object, not the path: a swap between the two calls must
-    // not turn a FIFO or a device into a read the daemon blocks on.
-    let opened = file_handle
-        .metadata()
-        .map_err(|error| unreadable(file, &error))?;
-    if !opened.file_type().is_file() {
-        return Err(format!(
-            "cannot bridge {}: its login is not a regular file",
-            file.cli
-        ));
-    }
     let mut bytes = Vec::new();
-    file_handle
-        .take(MAX_AUTH_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| unreadable(file, &error))?;
+    opened.take(MAX_AUTH_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_AUTH_BYTES {
-        return Err(format!(
-            "cannot bridge {}: its login is larger than {MAX_AUTH_BYTES} bytes",
-            file.cli
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "larger than the login limit",
         ));
     }
     String::from_utf8(bytes)
-        .map_err(|_| format!("cannot bridge {}: its login is not UTF-8 text", file.cli))
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8 text"))
 }
 
 /// The refusal an unreadable login file reports, without a host path.
 #[cfg(unix)]
-fn unreadable(file: &'static BridgeFile, error: &std::io::Error) -> String {
+fn auth_error(file: &'static BridgeFile, error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
         return missing(file);
+    }
+    if error.kind() == std::io::ErrorKind::InvalidInput {
+        return format!(
+            "cannot bridge {}: its login is not a regular file",
+            file.cli
+        );
+    }
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        return format!(
+            "cannot bridge {}: its login is larger than {MAX_AUTH_BYTES} bytes or not UTF-8 text",
+            file.cli
+        );
     }
     let reason = if error.kind() == std::io::ErrorKind::PermissionDenied {
         "its login file is not readable"
@@ -640,49 +659,34 @@ impl Redactor {
     }
 }
 
-/// Rebuilds one session's redaction set from its staged files.
+/// Collects every credential the staged files carry now, failing closed.
 ///
-/// A platform with no host staging has no file to re-read.
-///
-/// A coding agent may refresh its token while a managed session runs. The copy
-/// is read-only, but a replaced file would carry a new token the initial set
-/// never saw; every read re-scans the sources so the new value is scrubbed too.
-#[cfg(not(unix))]
-pub(crate) fn refresh_redactor(redactor: &Redactor, _sources: &[std::path::PathBuf]) -> Redactor {
-    redactor.clone()
-}
-
+/// A coding agent may refresh its token while a session runs. The copy is
+/// read-only, but the command can replace it; the caller re-reads the sources
+/// before every answer and refuses to answer if one cannot be read safely.
 #[cfg(unix)]
-pub(crate) fn refresh_redactor(redactor: &Redactor, sources: &[std::path::PathBuf]) -> Redactor {
-    if sources.is_empty() {
-        return redactor.clone();
-    }
-    let mut values = redactor.values().to_vec();
+pub(crate) fn refreshed_values(sources: &[std::path::PathBuf]) -> Result<Vec<String>, String> {
+    let mut values = Vec::new();
     for path in sources {
-        if let Ok(text) = read_refresh_source(path) {
-            values.extend(credential_values(&text));
-        }
+        let opened = safe_open(path).map_err(|_| STAGED_LOGIN_UNREADABLE.to_owned())?;
+        let text = read_bounded(opened).map_err(|_| STAGED_LOGIN_UNREADABLE.to_owned())?;
+        values.extend(credential_values(&text));
     }
-    Redactor::new(values)
+    Ok(values)
 }
 
-/// Reads one staged file again, bounded like the first read.
+/// A platform with no host staging has no file to re-read.
+#[cfg(not(unix))]
+pub(crate) fn refreshed_values(_sources: &[std::path::PathBuf]) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
+/// The one refusal a staged login that cannot be re-read reports.
 #[cfg(unix)]
-fn read_refresh_source(path: &Path) -> Result<String, String> {
-    use std::io::Read as _;
+pub(crate) const STAGED_LOGIN_UNREADABLE: &str =
+    "a staged CLI login is no longer readable, so this answer was withheld";
 
-    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(MAX_AUTH_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_AUTH_BYTES {
-        return Err("the staged login grew too large".to_owned());
-    }
-    String::from_utf8(bytes).map_err(|_| "the staged login is not UTF-8 text".to_owned())
-}
-
-/// Replaces every bridged credential in one action's result.
+/// Replaces every bridged credential in one action's result./// Replaces every bridged credential in one action's result.
 pub(crate) fn scrub_result(
     mut result: crate::action::ActionResult,
     redactor: &Redactor,
@@ -843,7 +847,10 @@ mod tests {
             r#"{"tokens":{"access_token":"new-token-0123456789"}}"#,
         )
         .unwrap();
-        let refreshed = refresh_redactor(&redactor, &staged.redaction_sources);
+        let mut values = redactor.values().to_vec();
+        let refreshed_values = refreshed_values(&staged.redaction_sources).unwrap();
+        values.extend(refreshed_values);
+        let refreshed = Redactor::new(values);
         assert_eq!(refreshed.scrub("new-token-0123456789"), "[redacted]");
     }
 
@@ -872,6 +879,83 @@ mod tests {
         );
         drop(staged);
         assert!(!root.exists(), "the private root goes with the guard");
+    }
+
+    #[test]
+    fn a_symlinked_login_is_refused() {
+        use std::os::unix::fs::symlink;
+
+        let home = tempfile::tempdir().unwrap();
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        let target = home.path().join("actual-auth.json");
+        std::fs::write(
+            &target,
+            r#"{"tokens":{"access_token":"access-0123456789"}}"#,
+        )
+        .unwrap();
+        symlink(&target, &login).unwrap();
+        let error = stage_host(Some(home.path()), &bridge(CliBridge::Codex)).unwrap_err();
+        // A link is not followed: the daemon must read the object the preset
+        // names, not whatever the machine user points it at.
+        assert!(error.contains("Codex"), "{error}");
+        assert!(
+            !error.contains(home.path().to_str().unwrap()),
+            "a host path leaked into the refusal: {error}"
+        );
+    }
+
+    #[test]
+    fn a_fifo_login_is_refused_without_blocking() {
+        let home = tempfile::tempdir().unwrap();
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        let path = std::ffi::CString::new(login.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `mkfifo` only creates the named pipe at the path this test
+        // just built; the pointer is a valid NUL-terminated path string.
+        let created = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+        assert_eq!(
+            created,
+            0,
+            "mkfifo failed: {}",
+            std::io::Error::last_os_error()
+        );
+        let error = stage_host(Some(home.path()), &bridge(CliBridge::Codex)).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+
+    #[test]
+    fn refreshed_values_accumulate_and_fail_closed() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let home = home_with(&[(
+            ".codex/auth.json",
+            r#"{"tokens":{"access_token":"first-token-0123456789"}}"#,
+        )]);
+        let staged = stage_host(Some(home.path()), &bridge(CliBridge::Codex)).unwrap();
+        let source = &staged.redaction_sources[0];
+        let first = refreshed_values(std::slice::from_ref(source)).unwrap();
+        assert!(first.iter().any(|value| value == "first-token-0123456789"));
+
+        std::fs::set_permissions(source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(
+            source,
+            r#"{"tokens":{"access_token":"second-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let second = refreshed_values(std::slice::from_ref(source)).unwrap();
+        assert!(
+            second
+                .iter()
+                .any(|value| value == "second-token-0123456789")
+        );
+
+        // A source that cannot be read safely is an error, not an empty list:
+        // the caller must withhold rather than answer with the old set.
+        std::fs::remove_file(source).unwrap();
+        assert!(refreshed_values(std::slice::from_ref(source)).is_err());
+        std::fs::create_dir(source).unwrap();
+        assert!(refreshed_values(std::slice::from_ref(source)).is_err());
     }
 
     #[test]

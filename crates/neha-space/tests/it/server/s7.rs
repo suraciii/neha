@@ -142,6 +142,36 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
         },
     )
     .await;
+    // The owner enables the Codex login bridge, so the Computer can stage the
+    // machine user's existing login for the managed process.
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            bot: local.bot,
+            cli_bridges: Some(vec![neha::surface::CliBridge::Codex]),
+            picture: None,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
 
     // The daemon double really runs the Skill's commands. The repository is
     // temporary, and a fake `codex` and `npm` stand in for the installed CLIs.
@@ -200,16 +230,23 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
     // The Local Computer's first use asks once for this Bot and Chat.
     allow_first_use(&mut local.socket, local.chat).await;
 
-    let (id, bot, named_run, start_command) = match next_host_frame(&mut local.device).await {
+    let (id, bot, named_run, start_command, access) = match next_host_frame(&mut local.device).await
+    {
         HostFrame::ProcessStart {
             id,
             bot,
             run,
             command,
+            access,
             ..
-        } => (id, bot, run, command),
+        } => (id, bot, run, command, access),
         other => panic!("expected a process start, got {other:?}"),
     };
+    assert_eq!(
+        access.cli_bridges,
+        std::collections::BTreeSet::from([neha::surface::CliBridge::Codex]),
+        "the managed process carries the owner's bridge"
+    );
     assert_eq!(bot, local.bot.to_string());
     assert_eq!(named_run, run.to_string());
     assert!(

@@ -38,6 +38,7 @@ mod question_expiry;
 mod run_lifecycle;
 mod run_limits;
 mod runs;
+#[cfg(unix)]
 mod s7;
 mod screen_control;
 mod screen_input;

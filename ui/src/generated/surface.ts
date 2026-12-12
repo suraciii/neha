@@ -260,7 +260,7 @@ instructions?: string | null,
 /**
  * Whether it goes back to having no instructions.
  */
-clear_instructions?: boolean, 
+clear_instructions?: boolean,
 /**
  * The complete set of coding-agent CLI logins this Local Computer may
  * bridge into the Bot's shells.
@@ -537,15 +537,35 @@ bot: string,
 /**
  * How it answers new Messages.
  */
+<<<<<<< HEAD
 subscription: GroupBotSubscription, } } | { "name": "group_threads_list", "args": {
 /**
  * The Group or standalone Board.
  */
 group: string, } } | { "name": "group_member_add", "args": {
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+subscription: GroupBotSubscription, } } | { "name": "group_threads_list", "args": { 
+=======
+subscription: GroupBotSubscription, } } | { "name": "group_threads_list", "args": {
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+/**
+ * The Group.
+ */
+<<<<<<< HEAD
+group: string,
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+group: string, } } | { "name": "group_member_add", "args": { 
+/**
+ * The Group.
+ */
+group: string, 
+=======
+group: string, } } | { "name": "group_member_add", "args": {
 /**
  * The Group.
  */
 group: string,
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
 /**
  * The member to add.
  */
@@ -601,11 +621,17 @@ tags: Array<string>,
 /**
  * Tasks that must complete first.
  */
+<<<<<<< HEAD
 needs: Array<string>,
 /**
  * The destination Board. Omit to keep the Task in the original Group.
  */
 board?: string | null, } } | { "name": "task_update", "args": {
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+needs: Array<string>, } } | { "name": "task_update", "args": { 
+=======
+needs: Array<string>, } } | { "name": "task_update", "args": {
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
 /**
  * The Task.
  */
@@ -649,6 +675,7 @@ task: string, } } | { "name": "board_create", "args": {
 /**
  * Its name.
  */
+<<<<<<< HEAD
 name: string,
 /**
  * Users who may post.
@@ -658,6 +685,11 @@ users: Array<string>,
  * Bots granted access to the Board.
  */
 bots: Array<string>,
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+name: string, 
+=======
+name: string,
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
 /**
  * The Bots that may claim its Tasks.
  */
@@ -665,14 +697,21 @@ claimants: Array<string>,
 /**
  * The labels its Tasks match.
  */
+<<<<<<< HEAD
 tags: Array<string>,
 /**
  * Whether every User in the Space may read the Board.
  */
 public: boolean, } } | { "name": "board_grant_set", "args": {
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+tags: Array<string>, } } | { "name": "board_update", "args": { 
+=======
+tags: Array<string>, } } | { "name": "board_update", "args": {
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
 /**
  * The Board.
  */
+<<<<<<< HEAD
 board: string,
 /**
  * The recipient.
@@ -730,6 +769,11 @@ board: string, } } | { "name": "board_update", "args": {
  * The Board.
  */
 board: string,
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+board: string, 
+=======
+board: string,
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
 /**
  * Its new name.
  */
@@ -745,19 +789,53 @@ tags?: Array<string> | null, } } | { "name": "board_delete", "args": {
 /**
  * The Board.
  */
+<<<<<<< HEAD
 board: string, } } | { "name": "board_list", "args": {
 /**
  * Select archived Boards instead of active Boards.
  */
 archived: boolean, } } | { "name": "board_show", "args": {
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+board: string, } } | { "name": "board_list" } | { "name": "board_show", "args": { 
+=======
+board: string, } } | { "name": "board_list" } | { "name": "board_show", "args": {
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
 /**
  * The Board.
  */
+<<<<<<< HEAD
 board: string, } } | { "name": "group_canvas_save", "args": {
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+board: string, } } | { "name": "group_board_set", "args": { 
+=======
+board: string, } } | { "name": "group_board_set", "args": {
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+/**
+ * The Group.
+ */
+<<<<<<< HEAD
+group: string,
+||||||| parent of 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
+group: string, 
+/**
+ * The Board, or none.
+ */
+board?: string | null, } } | { "name": "group_canvas_save", "args": { 
+/**
+ * The Group.
+ */
+group: string, 
+=======
+group: string,
+/**
+ * The Board, or none.
+ */
+board?: string | null, } } | { "name": "group_canvas_save", "args": {
 /**
  * The Group.
  */
 group: string,
+>>>>>>> 3a3abf5bc (fix(computer): harden CLI login refresh and finish S7 sandbox coverage)
 /**
  * The revision the caller read; `0` writes the first Canvas.
  */

@@ -1199,8 +1199,12 @@ impl LocalRuntime {
     /// and the parent's copy should not outlive that start.
     async fn run_shell(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
         let redactor = shell.redactor.clone();
-        let result = self.run_shell_inner(shell, release, &redactor).await;
-        cli_bridge::scrub_result(result, &redactor)
+        let post_scrub = redactor.clone();
+        let redaction_sources = shell.redaction_sources.clone();
+        let result = self
+            .run_shell_inner(shell, release, redactor, redaction_sources)
+            .await;
+        cli_bridge::scrub_result(result, &post_scrub)
     }
 
     /// Runs one built shell and returns its raw result.
@@ -1208,7 +1212,8 @@ impl LocalRuntime {
         &self,
         shell: PreparedShell,
         release: impl FnOnce(),
-        redactor: &Redactor,
+        redactor: Redactor,
+        redaction_sources: Vec<std::path::PathBuf>,
     ) -> ActionResult {
         let _shell_guard = self.shell_lock.lock().await;
         #[cfg(windows)]
@@ -1246,7 +1251,9 @@ impl LocalRuntime {
                 }
             }
             release();
-            return self.run_windows_sandbox_shell(process, redactor).await;
+            return self
+                .run_windows_sandbox_shell(process, redactor, redaction_sources)
+                .await;
         }
         #[cfg(windows)]
         process.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
@@ -1309,12 +1316,12 @@ impl LocalRuntime {
                     "cannot start a shell: Windows could not resume its process job child"
                 });
             }
-            super::process::run(child, in_flight, self.timeout, redactor).await
+            super::process::run(child, in_flight, self.timeout, redactor, redaction_sources).await
         }
         #[cfg(not(windows))]
         {
             let in_flight = InFlight::start(&self.in_flight, child.id());
-            super::process::run(child, in_flight, self.timeout, redactor).await
+            super::process::run(child, in_flight, self.timeout, redactor, redaction_sources).await
         }
     }
 
@@ -1488,7 +1495,8 @@ impl LocalRuntime {
     async fn run_windows_sandbox_shell(
         &self,
         process: Command,
-        redactor: &Redactor,
+        redactor: Redactor,
+        redaction_sources: Vec<std::path::PathBuf>,
     ) -> ActionResult {
         let mut process = process;
         let fence = match self.windows_fence(&mut process, "shell").await {
@@ -1515,7 +1523,14 @@ impl LocalRuntime {
             });
         }
         let running = prepared.into_running();
-        super::process::run_running(running, in_flight, self.timeout, redactor).await
+        super::process::run_running(
+            running,
+            in_flight,
+            self.timeout,
+            redactor,
+            redaction_sources,
+        )
+        .await
     }
 
     /// Starts one Managed Windows pipe session under the restricted-token

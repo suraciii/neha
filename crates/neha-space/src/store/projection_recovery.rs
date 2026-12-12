@@ -1280,6 +1280,115 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
     close_sqlite(record, projected).await;
 }
 
+/// A v18 hot state rebuilt by a v19 writer keeps the owner's CLI login
+/// bridge, and the old writer cannot append the marker back without rebuilding.
+#[tokio::test]
+async fn sqlite_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let drafts = vec![
+        joined(owner, "Owner"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp/bridge"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+        ),
+        EventDraft::new(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            json!({"bot":bot,"cli_bridges":["codex"]}),
+        ),
+    ];
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:manifest-eighteen-bridge".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let last = record.last_seq().await.unwrap();
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query("UPDATE meta SET value = '18' WHERE key = 'hot_state_manifest_version'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    // An old writer meeting the newer marker is refused before it can append.
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    record.enforce_projection_marker_guard_for_test();
+    let refused = record
+        .append_planned(
+            AppendRequest::new(
+                Id::new(),
+                "recovery:old-bridge-writer".to_owned(),
+                vec![joined(Id::new(), "Late")],
+            ),
+            Box::new(|_, _, _| panic!("the manifest gate must refuse before planning")),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(StoreError::Closed)),
+        "the v18 writer was not refused"
+    );
+    let pool = sqlite_pool(&directory).await;
+    assert_eq!(
+        marker(&pool, "hot_state_manifest_version").await.as_deref(),
+        Some("18"),
+        "a refused append must not re-sign the newer manifest"
+    );
+    assert_eq!(
+        marker(&pool, "projection_seq").await,
+        Some(last.as_i64().to_string())
+    );
+    pool.close().await;
+
+    // The v19 writer rebuilds from seq0 and keeps the bridge.
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let bridge = {
+        let state = projected.shared_state();
+        let state = state.read().unwrap();
+        state
+            .bots
+            .get(&bot)
+            .expect("the bot rebuilt")
+            .computer_access
+            .get(&computer)
+            .expect("the bot keeps its per-Computer access")
+            .cli_bridges
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bridge, vec![neha::surface::CliBridge::Codex]);
+    let pool = sqlite_pool(&directory).await;
+    assert_eq!(
+        marker(&pool, "hot_state_manifest_version").await.as_deref(),
+        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+    );
+    pool.close().await;
+    // The rebuilt writer continues on the new manifest.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:after-bridge-rebuild".to_owned(),
+            vec![joined(Id::new(), "After")],
+        ))
+        .await
+        .expect("the rebuilt writer appends");
+    close_sqlite(record, projected).await;
+}
+
 #[tokio::test]
 async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
     let (directory, home, record, projected) = sqlite_fixture().await;
@@ -1726,6 +1835,148 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
         .close()
         .await
         .unwrap();
+}
+
+/// A PostgreSQL v18 hot state rebuilt by a v19 writer keeps the owner's CLI
+/// login bridge, and the old writer cannot append under the newer marker.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let drafts = vec![
+        joined(owner, "Owner"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp/bridge"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+        ),
+        EventDraft::new(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            json!({"bot":bot,"cli_bridges":["codex"]}),
+        ),
+    ];
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-manifest-eighteen-bridge".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let last = record.last_seq().await.unwrap();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE meta SET value = '18'          WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+
+    // An old writer meeting the newer marker is refused before it can append.
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    record.enforce_projection_marker_guard_for_test();
+    let refused = record
+        .append_planned(
+            AppendRequest::new(
+                Id::new(),
+                "recovery:pg-old-bridge-writer".to_owned(),
+                vec![joined(Id::new(), "Late")],
+            ),
+            Box::new(|_, _, _| panic!("the manifest gate must refuse before planning")),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(StoreError::Closed)),
+        "the v18 writer was not refused"
+    );
+    let marker_after_refusal: Option<String> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT value FROM meta              WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap()
+    };
+    assert_eq!(marker_after_refusal.as_deref(), Some("18"));
+    assert_eq!(record.last_seq().await.unwrap(), last);
+
+    // The v19 writer rebuilds from seq0 and keeps the bridge.
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let bridge = {
+        let state = projected.shared_state();
+        let state = state.read().unwrap();
+        state
+            .bots
+            .get(&bot)
+            .expect("the bot rebuilt")
+            .computer_access
+            .get(&computer)
+            .expect("the bot keeps its per-Computer access")
+            .cli_bridges
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bridge, vec![neha::surface::CliBridge::Codex]);
+    let marker_after_rebuild: Option<String> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT value FROM meta              WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        marker_after_rebuild.as_deref(),
+        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-after-bridge-rebuild".to_owned(),
+            vec![joined(Id::new(), "After")],
+        ))
+        .await
+        .expect("the rebuilt writer appends");
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    pool.close().await;
 }
 
 #[cfg(feature = "postgres")]

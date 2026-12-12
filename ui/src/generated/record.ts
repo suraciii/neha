@@ -881,7 +881,7 @@ instructions?: string | null,
 /**
  * Whether it goes back to having no instructions.
  */
-clear_instructions?: boolean, 
+clear_instructions?: boolean,
 /**
  * The complete set of coding-agent CLI logins this Local Computer may
  * bridge into the Bot's shells.
@@ -2693,7 +2693,7 @@ read_grants?: Array<string>,
 /**
  * Whether the run's directory was recorded as a write root for it.
  */
-cwd_writable: boolean, 
+cwd_writable: boolean,
 /**
  * The coding-agent CLI logins this Computer bridges into the Run's
  * shells, as the owner had them when the Run started.

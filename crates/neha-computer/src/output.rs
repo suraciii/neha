@@ -153,22 +153,15 @@ impl ShellStream {
     }
 
     fn suffix(&self, length: usize) -> Vec<u8> {
-        let length = length.min(self.total as usize);
-        if length == 0 {
-            return Vec::new();
-        }
-        if length <= self.tail.len() {
-            return self
-                .tail
-                .iter()
-                .skip(self.tail.len() - length)
-                .copied()
-                .collect();
-        }
-        let from_head = length - self.tail.len();
-        let mut bytes = self.head[self.head.len() - from_head..].to_vec();
-        bytes.extend(self.tail.iter().copied());
-        bytes
+        // The tail is the only retained part a suffix may come from. Reaching
+        // into the head would repeat bytes the head block already answered,
+        // and a scrubbed tail can be shorter than the requested budget.
+        let length = length.min(self.tail.len());
+        self.tail
+            .iter()
+            .skip(self.tail.len() - length)
+            .copied()
+            .collect()
     }
 }
 
@@ -332,28 +325,34 @@ pub fn render_shell(
     let head_stderr = (HEAD_BYTES - head_stdout).min(stderr.total as usize);
     let tail_stderr = TAIL_BYTES.min(stderr.total as usize);
     let tail_stdout = (TAIL_BYTES - tail_stderr).min(stdout.total as usize);
-    if head_stdout > 0 {
+    // A scrubbed stream may retain fewer bytes than the budget asks for; the
+    // omission count names what is actually missing from the answer.
+    let stdout_head = stdout.prefix(head_stdout);
+    let stderr_head = stderr.prefix(head_stderr);
+    let stdout_tail = stdout.suffix(tail_stdout);
+    let stderr_tail = stderr.suffix(tail_stderr);
+    if !stdout_head.is_empty() {
         text.push_str("stdout:\n");
-        text.push_str(&String::from_utf8_lossy(&stdout.prefix(head_stdout)));
+        text.push_str(&String::from_utf8_lossy(&stdout_head));
         text.push('\n');
     }
-    if head_stderr > 0 {
+    if !stderr_head.is_empty() {
         text.push_str("stderr:\n");
-        text.push_str(&String::from_utf8_lossy(&stderr.prefix(head_stderr)));
+        text.push_str(&String::from_utf8_lossy(&stderr_head));
         text.push('\n');
     }
-    let omitted = total
-        .saturating_sub(head_stdout as u64 + head_stderr as u64)
-        .saturating_sub(tail_stdout as u64 + tail_stderr as u64);
+    let shown =
+        (stdout_head.len() + stderr_head.len() + stdout_tail.len() + stderr_tail.len()) as u64;
+    let omitted = total.saturating_sub(shown);
     text.push_str(&format!("[... {omitted} bytes omitted ...]\n"));
-    if tail_stdout > 0 {
+    if !stdout_tail.is_empty() {
         text.push_str("stdout tail:\n");
-        text.push_str(&String::from_utf8_lossy(&stdout.suffix(tail_stdout)));
+        text.push_str(&String::from_utf8_lossy(&stdout_tail));
         text.push('\n');
     }
-    if tail_stderr > 0 {
+    if !stderr_tail.is_empty() {
         text.push_str("stderr tail:\n");
-        text.push_str(&String::from_utf8_lossy(&stderr.suffix(tail_stderr)));
+        text.push_str(&String::from_utf8_lossy(&stderr_tail));
         text.push('\n');
     }
 
@@ -569,7 +568,7 @@ fn signal_name(signal: i32) -> &'static str {
 mod tests {
     use super::{
         HEAD_BYTES, MAX_SHELL_STDOUT_BYTES, ShellExit, ShellOutcome, ShellStream, TAIL_BYTES,
-        render_shell_redacted, truncate,
+        render_shell, render_shell_redacted, truncate,
     };
     use crate::local::cli_bridge::Redactor;
     use std::time::Duration;
@@ -606,6 +605,57 @@ mod tests {
         assert!(output.text.contains("[redacted]"), "{}", output.text);
         let shell = output.shell.expect("a normal exit keeps the shell output");
         assert!(!shell.stdout.contains("token-0123"), "{}", shell.stdout);
+    }
+
+    /// A scrubbed stream keeps its original total but only a bounded head and
+    /// tail. A requested suffix larger than the retained head and tail must
+    /// clamp instead of underflowing, and the omission count must name the
+    /// bytes the answer actually omits.
+    #[test]
+    fn a_shrunken_stream_suffix_clamps_to_its_retained_parts() {
+        let stdout = ShellStream::from_parts(vec![b'a'; 10], vec![b'b'; 5], 100_000);
+        let output = render_shell(
+            &stdout,
+            &ShellStream::new(),
+            &finished(),
+            Duration::from_secs(30),
+        );
+        assert!(output.truncated);
+        assert_eq!(output.omitted_bytes, 100_000 - 15);
+        assert!(
+            output.text.contains("99985 bytes omitted"),
+            "{}",
+            output.text
+        );
+    }
+
+    /// A token that starts in the omitted middle and ends inside the tail
+    /// window is withheld whole, even when full matches in the head also
+    /// shrink the retained stream.
+    #[test]
+    fn a_token_crossing_the_tail_window_is_withheld_after_head_scrubbing() {
+        let token = "tail-token-0123456789";
+        let redactor = Redactor::new(vec![token.to_owned()]);
+        let total = MAX_SHELL_STDOUT_BYTES + TAIL_BYTES + 100;
+        let token_start = total - TAIL_BYTES - 5;
+        let mut stdout = ShellStream::new();
+        stdout.push(&[b'A'; 100]);
+        for _ in 0..20 {
+            stdout.push(token.as_bytes());
+        }
+        stdout.push(&vec![b'A'; token_start - 100 - token.len() * 20]);
+        stdout.push(token.as_bytes());
+        stdout.push(&vec![b'B'; total - token_start - token.len()]);
+        let output = render_shell_redacted(
+            &stdout,
+            &ShellStream::new(),
+            &finished(),
+            Duration::from_secs(30),
+            &redactor,
+        );
+        assert!(!output.text.contains("tail-token"), "{}", output.text);
+        assert!(!output.text.contains("ail-token"), "{}", output.text);
+        assert!(!output.text.contains("0123456789"), "{}", output.text);
     }
 
     /// A stream too large to keep whole is scrubbed window by window, and a

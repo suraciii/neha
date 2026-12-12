@@ -318,9 +318,17 @@ struct Session {
     command: String,
     pty: bool,
     /// The bridged credentials this session's output must not carry.
-    redactor: super::cli_bridge::Redactor,
+    ///
+    /// The set accumulates every value a staged file ever showed, so a token
+    /// that appears in output after a later refresh is still scrubbed.
+    redactor: Mutex<super::cli_bridge::Redactor>,
     /// The staged login files a later read re-scans for a refreshed token.
     redaction_sources: Vec<std::path::PathBuf>,
+    /// Serializes one session's read and stop protocol.
+    ///
+    /// Claiming a cursor, taking the output snapshot, and committing the next
+    /// cursor must happen as one step; concurrent frames must not interleave.
+    read_lock: tokio::sync::Mutex<()>,
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]
     pid: u32,
@@ -498,20 +506,47 @@ impl Session {
         Ok(())
     }
 
+    /// Re-reads the staged logins and accumulates every credential they carry.
+    ///
+    /// The read runs off the async worker and outside the ring's state lock.
+    /// Any expected source that cannot be read safely fails the answer closed:
+    /// a token the daemon cannot see must not be answered as plain output.
+    async fn refresh_redactor(&self) -> Result<super::cli_bridge::Redactor, String> {
+        let sources = self.redaction_sources.clone();
+        let refreshed = if sources.is_empty() {
+            Vec::new()
+        } else {
+            tokio::task::spawn_blocking(move || super::cli_bridge::refreshed_values(&sources))
+                .await
+                .map_err(|_| "the staged CLI login check failed".to_owned())??
+        };
+        let mut redactor = self
+            .redactor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !refreshed.is_empty() {
+            let mut values = redactor.values().to_vec();
+            values.extend(refreshed);
+            *redactor = super::cli_bridge::Redactor::new(values);
+        }
+        Ok(redactor.clone())
+    }
+
     /// Builds one answer from the retained output and the process state.
-    fn reply(&self, cursors: Cursors) -> Result<ProcessReply, String> {
+    fn reply(
+        &self,
+        cursors: Cursors,
+        redactor: &super::cli_bridge::Redactor,
+    ) -> Result<ProcessReply, String> {
         self.claim_read(cursors)?;
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        // A coding agent may refresh its token while the session runs, so the
-        // set is rebuilt from the staged files before every read.
-        let redactor = super::cli_bridge::refresh_redactor(&self.redactor, &self.redaction_sources);
         let mut budget = MAX_READ_BYTES;
         let stdout = chunk(
             &state.stdout,
             cursors.stdout,
             budget,
             state.stdout_closed,
-            &redactor,
+            redactor,
         )?;
         budget = budget.saturating_sub(stdout.text.len());
         let stderr = chunk(
@@ -519,7 +554,7 @@ impl Session {
             cursors.stderr,
             budget,
             state.stderr_closed,
-            &redactor,
+            redactor,
         )?;
         Ok(ProcessReply {
             session: self.id.clone(),
@@ -1690,8 +1725,9 @@ impl ProcessManager {
             run: request.run.to_owned(),
             command: request.command.to_owned(),
             pty,
-            redactor: spawned.redactor,
+            redactor: Mutex::new(spawned.redactor),
             redaction_sources: spawned.redaction_sources,
+            read_lock: tokio::sync::Mutex::new(()),
             #[cfg(unix)]
             pid: spawned.pid,
             #[cfg(target_os = "linux")]
@@ -2009,6 +2045,7 @@ impl ProcessManager {
         cursors: Cursors,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner, session)?;
+        let _read = session.read_lock.lock().await;
         let deadline = tokio::time::Instant::now() + STOP_GRACE;
         let mut ask_again = tokio::time::Instant::now();
         while !session.exited() {
@@ -2030,7 +2067,8 @@ impl ProcessManager {
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
-        let reply = session.reply(cursors)?;
+        let redactor = session.refresh_redactor().await?;
+        let reply = session.reply(cursors, &redactor)?;
         // The reply carries one snapshot of the exit, and the record goes only
         // when that same snapshot says the session ended: a second read could
         // disagree and leave the Space holding a record the Computer dropped.
@@ -2220,6 +2258,8 @@ impl ProcessManager {
         cursors: Cursors,
         wait: Duration,
     ) -> Result<ProcessReply, String> {
+        let _read = session.read_lock.lock().await;
+        let redactor = session.refresh_redactor().await?;
         let wait = wait.min(MAX_WAIT);
         let deadline = tokio::time::Instant::now() + wait;
         loop {
@@ -2235,7 +2275,7 @@ impl ProcessManager {
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
-        let reply = session.reply(cursors)?;
+        let reply = session.reply(cursors, &redactor)?;
         session.remember_read(Cursors {
             stdout: reply.stdout.next_cursor,
             stderr: reply.stderr.next_cursor,
@@ -3411,6 +3451,534 @@ mod tests {
                 &reply.session,
                 Cursors {
                     stdout: read.stdout.next_cursor,
+                    stderr: 0,
+                },
+            )
+            .await;
+    }
+
+    /// A staged login that becomes unreadable fails the answer closed instead
+    /// of answering with the old redaction set.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_whose_staged_login_cannot_be_read_withholds_its_answer() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf '%s\\n' \"$CODEX_HOME\"; printf 'ready\\n'; sleep 1; cat \"$CODEX_HOME/auth.json\"",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let staged = reply.stdout.text.lines().next().unwrap().to_owned();
+        std::fs::remove_file(std::path::Path::new(&staged).join("auth.json")).unwrap();
+        let refused = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.read(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: reply.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::from_secs(3),
+            ),
+        )
+        .await
+        .expect("the read must not block on the missing login")
+        .expect_err("an unreadable staged login withholds the answer");
+        assert!(refused.contains("withheld"), "{refused}");
+        assert!(!refused.contains("old-token"), "{refused}");
+        let _ = manager
+            .stop(owner, &reply.session, Cursors::default())
+            .await;
+    }
+
+    /// A token that was current during one refresh and replaced before the
+    /// next must still be scrubbed when the command prints it later. The set
+    /// accumulates each value a staged file ever showed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_keeps_every_refreshed_credential_it_saw() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"first-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf '%s\\n' \"$CODEX_HOME\"; printf 'ready\\n'; sleep 1; cat \"$HOME/second.txt\"; printf '\\n'; sleep 1; cat \"$HOME/third.txt\"",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let staged = reply
+            .stdout
+            .text
+            .lines()
+            .next()
+            .expect("the staged directory is named")
+            .to_owned();
+        std::fs::write(
+            runtime.workspace().join("second.txt"),
+            "second-token-0123456789",
+        )
+        .unwrap();
+        std::fs::write(
+            runtime.workspace().join("third.txt"),
+            "third-token-0123456789",
+        )
+        .unwrap();
+        let staged_login = std::path::Path::new(&staged).join("auth.json");
+        let write_token = |token: &str| {
+            std::fs::set_permissions(
+                &staged_login,
+                std::os::unix::fs::PermissionsExt::from_mode(0o600),
+            )
+            .unwrap();
+            std::fs::write(
+                &staged_login,
+                format!(r#"{{"tokens":{{"access_token":"{token}"}}}}"#),
+            )
+            .unwrap();
+        };
+        // The first refresh sees the second token, the second refresh the
+        // third; neither value has been printed before the reads.
+        write_token("second-token-0123456789");
+        let first = manager
+            .read(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: reply.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::ZERO,
+            )
+            .await
+            .expect("the first refresh answers");
+        write_token("third-token-0123456789");
+        let second = manager
+            .read(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: first.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::ZERO,
+            )
+            .await
+            .expect("the second refresh answers");
+        let shown = manager
+            .read(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: second.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::from_secs(3),
+            )
+            .await
+            .expect("the printed tokens are answered");
+        let text = format!("{}{}", reply.stdout.text, shown.stdout.text);
+        assert!(!text.contains("first-token-0123456789"), "{text}");
+        assert!(
+            !text.contains("second-token-0123456789"),
+            "a token replaced before the next refresh leaked: {text}"
+        );
+        assert!(
+            !text.contains("third-token-0123456789"),
+            "the current token leaked: {text}"
+        );
+        assert!(text.contains(super::super::cli_bridge::REDACTED), "{text}");
+        let _ = manager
+            .stop(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: shown.stdout.next_cursor,
+                    stderr: 0,
+                },
+            )
+            .await;
+    }
+
+    /// A staged login replaced by a FIFO must fail closed instead of blocking
+    /// the read (and the session's state lock) forever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_whose_staged_login_becomes_a_fifo_does_not_block() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf '%s\\n' \"$CODEX_HOME\"; printf 'ready\\n'; sleep 1",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let staged = reply.stdout.text.lines().next().unwrap().to_owned();
+        let staged_login = std::path::Path::new(&staged).join("auth.json");
+        std::fs::remove_file(&staged_login).unwrap();
+        let path = std::ffi::CString::new(staged_login.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `mkfifo` creates the named pipe at the path that was just
+        // removed; the pointer is a valid NUL-terminated path string.
+        let created = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+        assert_eq!(
+            created,
+            0,
+            "mkfifo failed: {}",
+            std::io::Error::last_os_error()
+        );
+        let refused = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.read(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: reply.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::from_secs(3),
+            ),
+        )
+        .await
+        .expect("the FIFO open must not block")
+        .expect_err("a FIFO is refused");
+        assert!(refused.contains("withheld"), "{refused}");
+        let _ = manager
+            .stop(owner, &reply.session, Cursors::default())
+            .await;
+    }
+
+    /// Two concurrent readers of one session are serialized: the same boundary
+    /// may be retried, and the next boundary read after it still succeeds.
+    #[tokio::test]
+    async fn concurrent_reads_of_one_session_keep_their_protocol_state() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf 'hello'; sleep 1",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let cursor = Cursors {
+            stdout: started.stdout.next_cursor,
+            stderr: 0,
+        };
+        let (left, right) = tokio::join!(
+            manager.read(owner, &started.session, cursor, Duration::ZERO),
+            manager.read(owner, &started.session, cursor, Duration::ZERO),
+        );
+        let left = left.expect("the first same-cursor read answers");
+        let right = right.expect("the second same-cursor read answers");
+        // Both answers name the same boundary; a following read from it is
+        // still legal rather than permanently refused.
+        let next = left.stdout.next_cursor.max(right.stdout.next_cursor);
+        manager
+            .read(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: next,
+                    stderr: 0,
+                },
+                Duration::from_secs(1),
+            )
+            .await
+            .expect("the answered boundary remains readable");
+        let _ = manager
+            .stop(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: next,
+                    stderr: 0,
+                },
+            )
+            .await;
+    }
+
+    /// A retry of the boundary the previous request named and the next read
+    /// may run concurrently; serialization keeps both legal.
+    #[tokio::test]
+    async fn a_retry_and_the_next_read_keep_their_boundaries() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf 'hello'; sleep 1",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let first = manager
+            .read(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: started.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::ZERO,
+            )
+            .await
+            .expect("the first read answers");
+        let retry = Cursors {
+            stdout: started.stdout.next_cursor,
+            stderr: 0,
+        };
+        let next = Cursors {
+            stdout: first.stdout.next_cursor,
+            stderr: 0,
+        };
+        let (left, right) = tokio::join!(
+            manager.read(owner, &started.session, retry, Duration::ZERO),
+            manager.read(owner, &started.session, next, Duration::ZERO),
+        );
+        left.expect("the retried boundary answers");
+        let right = right.expect("the next boundary answers");
+        manager
+            .read(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: right.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::ZERO,
+            )
+            .await
+            .expect("the committed boundary remains readable");
+        let _ = manager
+            .stop(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: right.stdout.next_cursor,
+                    stderr: 0,
+                },
+            )
+            .await;
+    }
+
+    /// Two sessions refresh their own staged logins without blocking each
+    /// other: the per-session lock and the blocking pool keep them independent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_sessions_read_concurrently_with_their_own_logins() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"shared-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let start = |run: &'static str| {
+            manager.start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run,
+                    command: "printf 'ready\\n'; cat \"$CODEX_HOME/auth.json\"; sleep 1",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+        };
+        let (first, second) = tokio::join!(start("run-1"), start("run-2"));
+        let first = first.expect("the first session starts");
+        let second = second.expect("the second session starts");
+        let first_owner = Owner {
+            bot: owner.bot,
+            run: "run-1",
+        };
+        let second_owner = Owner {
+            bot: owner.bot,
+            run: "run-2",
+        };
+        let (first_read, second_read) = tokio::join!(
+            manager.read(
+                first_owner,
+                &first.session,
+                Cursors {
+                    stdout: first.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::from_secs(2),
+            ),
+            manager.read(
+                second_owner,
+                &second.session,
+                Cursors {
+                    stdout: second.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::from_secs(2),
+            ),
+        );
+        for read in [first_read, second_read] {
+            let read = read.expect("both sessions answer");
+            assert!(
+                !read.stdout.text.contains("shared-token-0123456789"),
+                "{:?}",
+                read.stdout.text
+            );
+            assert!(
+                read.stdout
+                    .text
+                    .contains(super::super::cli_bridge::REDACTED),
+                "{:?}",
+                read.stdout.text
+            );
+        }
+        let _ = manager
+            .stop(
+                first_owner,
+                &first.session,
+                Cursors {
+                    stdout: first.stdout.next_cursor,
+                    stderr: 0,
+                },
+            )
+            .await;
+        let _ = manager
+            .stop(
+                second_owner,
+                &second.session,
+                Cursors {
+                    stdout: second.stdout.next_cursor,
                     stderr: 0,
                 },
             )

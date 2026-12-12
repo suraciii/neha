@@ -702,7 +702,7 @@ grants: Array<string>,
 /**
  * Extra folders outside its Workspace it may read but not write there.
  */
-read_grants: Array<string>, 
+read_grants: Array<string>,
 /**
  * The coding-agent CLI logins the owner lets this Computer bridge into the
  * Bot's shells there.
@@ -809,7 +809,7 @@ supports_full_access: boolean,
  * yes; a recorded Computer that has not greeted this process reads no,
  * so a control is never offered for a promise the machine cannot keep.
  */
-supports_cli_bridges: boolean, 
+supports_cli_bridges: boolean,
 /**
  * Whether its owner may name a run's working directory.
  */
