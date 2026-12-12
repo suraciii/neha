@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 use crate::id::Id;
 use crate::record::{EventDataError, GroupPrincipal, GroupRole};
 
+/// The largest Board Canvas document, in UTF-8 bytes.
+pub const MAX_BOARD_CANVAS_BYTES: usize = 64 * 1024;
+/// The largest Board Canvas document name, in UTF-8 bytes.
+pub const MAX_BOARD_CANVAS_DOC_NAME_BYTES: usize = 64;
+/// The most documents one Board Canvas can hold.
+pub const MAX_BOARD_CANVAS_DOCS: usize = 16;
+
 /// One Task's lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -210,6 +217,45 @@ pub struct BoardArchived {
     pub board: Id,
     /// True for archival and false for restoration.
     pub archived: bool,
+}
+
+/// The data of `neha.board.canvas_saved`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardCanvasSaved {
+    /// The standalone Board.
+    pub board: Id,
+    /// The document name, matched case-insensitively after trimming.
+    pub doc: String,
+    /// The next revision of this document.
+    pub revision: u64,
+    /// The replacement Markdown.
+    pub content: String,
+}
+
+impl BoardCanvasSaved {
+    /// Checks one save independently of earlier revisions on the Board.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.revision == 0 {
+            return Err(EventDataError::Data(
+                "a Canvas revision starts at one".to_owned(),
+            ));
+        }
+        if !(1..=MAX_BOARD_CANVAS_DOC_NAME_BYTES).contains(&self.doc.trim().len())
+            || self.doc.chars().any(char::is_control)
+        {
+            return Err(EventDataError::Data(
+                "a Canvas document needs a bounded name without control characters".to_owned(),
+            ));
+        }
+        if self.content.len() > MAX_BOARD_CANVAS_BYTES || self.content.contains('\0') {
+            return Err(EventDataError::Data(
+                "a Canvas document needs bounded content without NUL".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The data of `neha.board.deleted`.

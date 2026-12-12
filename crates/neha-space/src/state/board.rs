@@ -2,13 +2,25 @@
 
 use neha::id::Id;
 use neha::record::{
-    Author, BoardArchived, BoardCreated, BoardDeleted, BoardGrantRevoked, BoardGrantSet,
-    BoardUpdated, Event, GroupBoardSet, GroupMemberRef, GroupPrincipal, GroupRole,
-    NotificationScope, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
+    Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
+    BoardGrantSet, BoardUpdated, Event, GroupBoardSet, GroupMemberRef, GroupPrincipal, GroupRole,
+    MAX_BOARD_CANVAS_DOCS, NotificationScope, TaskCreated, TaskState, TaskStateChanged,
+    TaskUpdated,
 };
 use std::collections::HashSet;
 
-use super::{BoardView, GroupMemberView, HasGrants, State, StateAccess, TaskView, required};
+use super::{
+    BoardCanvasDoc, BoardCanvasView, BoardView, GroupMemberView, HasGrants, State, StateAccess,
+    TaskView, required,
+};
+
+impl State {
+    /// Returns the Board's Canvas once a document has been saved.
+    #[must_use]
+    pub fn board_canvas(&self, board: Id) -> Option<&BoardCanvasView> {
+        self.board_canvas.get(&board)
+    }
+}
 
 /// Whether every dependency of one Task is complete.
 fn ready<S: StateAccess>(state: &S, task: &TaskView) -> bool {
@@ -290,6 +302,7 @@ where
             members,
             everyone: None,
             archived: false,
+            canvas_present: data.standalone.then_some(false),
         },
     );
     Ok(())
@@ -421,6 +434,57 @@ pub(super) fn apply_board_archived<S: StateAccess>(
     Ok(())
 }
 
+/// Saves the next revision of one document, retaining its original spelling
+/// and its place in the Canvas. Validate before creating an empty entry.
+pub(super) fn apply_board_canvas_saved<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: BoardCanvasSaved,
+) -> Result<(), String> {
+    board_manager(state, event, data.board)?;
+    let name = data.doc.trim();
+    let key = name.to_lowercase();
+    let docs = state
+        .board_canvas_view(&data.board)
+        .map_or(&[][..], |canvas| canvas.docs.as_slice());
+    let index = docs.iter().position(|doc| doc.doc.to_lowercase() == key);
+    if let Some(index) = index {
+        if docs[index].revision.checked_add(1) != Some(data.revision) {
+            return Err("a Board Canvas save must advance the document by one revision".to_owned());
+        }
+        let doc = &mut state.board_canvas_entry(data.board).docs[index];
+        doc.revision = data.revision;
+        doc.content = data.content;
+        doc.updated_at = event.at;
+        doc.updated_by = event.author;
+    } else {
+        if data.revision != 1 {
+            return Err("a Board Canvas document starts at revision one".to_owned());
+        }
+        if docs.len() >= MAX_BOARD_CANVAS_DOCS {
+            return Err("a Board Canvas has reached its document limit".to_owned());
+        }
+        let first = docs.is_empty();
+        state
+            .board_canvas_entry(data.board)
+            .docs
+            .push(BoardCanvasDoc {
+                doc: name.to_owned(),
+                revision: data.revision,
+                content: data.content,
+                updated_at: event.at,
+                updated_by: event.author,
+            });
+        if first {
+            state
+                .board_mut(&data.board)
+                .expect("the manager's Board exists")
+                .canvas_present = Some(true);
+        }
+    }
+    Ok(())
+}
+
 /// Applies one `neha.board.deleted` event.
 pub(super) fn apply_board_deleted<S>(
     state: &mut S,
@@ -465,6 +529,7 @@ where
             .map_err(|error| error.to_string())?;
         state.remove_group_threads(data.board);
         state.remove_chat_runs(&data.board);
+        state.remove_board_canvas(&data.board);
     }
     state.retain_notification_mutes(|(_, scope), _| {
         *scope != (NotificationScope::Board { board: data.board })
@@ -590,6 +655,94 @@ mod tests {
     use crate::state::tests::{a_bot, a_user, event};
     use neha::record::{EventKind, RunStatus};
     use serde_json::json;
+
+    #[test]
+    fn board_canvas_saves_require_manage_and_advance_only_the_named_document() {
+        let mut state = State::default();
+        let (owner, writer, board) = (Id::new(), Id::new(), Id::new());
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, writer, 2);
+        let author = Author::User(owner);
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                author,
+                json!({
+                    "board": board, "owner": owner, "name": "Team", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BoardGrantSet,
+                author,
+                json!({
+                    "board": board, "principal": {"kind": "user", "id": writer}, "role": "post",
+                }),
+                4,
+            ))
+            .unwrap();
+        let save = |actor, id, doc: &str, revision: u64, content: &str, seq| {
+            event(
+                EventKind::BoardCanvasSaved,
+                Author::User(actor),
+                json!({
+                    "board": id, "doc": doc, "revision": revision, "content": content,
+                }),
+                seq,
+            )
+        };
+        for rejected in [
+            save(owner, Id::new(), "Overview", 1, "unknown", 5),
+            save(writer, board, "Overview", 1, "writer", 5),
+            save(owner, board, "Overview", 2, "gap", 5),
+        ] {
+            assert!(state.apply(&rejected).is_err());
+        }
+        assert_eq!(state.boards[&board].canvas_present, Some(false));
+        assert!(state.board_canvas(board).is_none());
+        state
+            .apply(&save(owner, board, " Overview ", 1, "first", 5))
+            .unwrap();
+        assert_eq!(state.boards[&board].canvas_present, Some(true));
+        for revision in [1, 3] {
+            assert!(
+                state
+                    .apply(&save(owner, board, "overview", revision, "invalid", 6))
+                    .is_err()
+            );
+        }
+        assert_eq!(state.board_canvas(board).unwrap().docs[0].content, "first");
+        for number in 1..MAX_BOARD_CANVAS_DOCS {
+            state
+                .apply(&save(
+                    owner,
+                    board,
+                    &format!("Doc {number}"),
+                    1,
+                    "body",
+                    5 + number as i64,
+                ))
+                .unwrap();
+        }
+        assert!(
+            state
+                .apply(&save(owner, board, "Overflow", 1, "", 21))
+                .is_err()
+        );
+        let mut update = save(owner, board, "overview", 2, "second", 21);
+        update.at = neha::time::Timestamp::from_microseconds(500).unwrap();
+        state.apply(&update).unwrap();
+        let docs = &state.board_canvas(board).unwrap().docs;
+        assert_eq!(docs.len(), 16);
+        assert_eq!(docs[0].doc, "Overview");
+        assert_eq!(docs[0].revision, 2);
+        assert_eq!(docs[0].content, "second");
+        assert_eq!(docs[0].updated_at, update.at);
+        assert_eq!(docs[1].revision, 1);
+    }
 
     #[test]
     fn board_grants_reject_invalid_principals_and_owner_changes() {

@@ -606,6 +606,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::BoardGrantSet
         | EventKind::BoardGrantRevoked
         | EventKind::BoardArchived
+        | EventKind::BoardCanvasSaved
         | EventKind::BoardDeleted => Kind::BoardAccess,
         EventKind::MessageAdded | EventKind::FileAdded | EventKind::ChatCompacted => {
             Kind::ConversationStream
@@ -687,7 +688,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 119);
+    assert_eq!(EventKind::ALL.len(), 120);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
@@ -1663,6 +1664,7 @@ fn only_board_readers_and_revoked_principals_receive_board_access_changes() {
         EventKind::BoardCreated,
         EventKind::BoardUpdated,
         EventKind::BoardArchived,
+        EventKind::BoardCanvasSaved,
     ] {
         let change = event(
             kind,
@@ -1952,6 +1954,7 @@ fn the_acl_invalidation_kinds_are_the_audience_ones() {
         EventKind::BoardGrantSet,
         EventKind::BoardGrantRevoked,
         EventKind::BoardArchived,
+        EventKind::BoardCanvasSaved,
         EventKind::BoardDeleted,
         EventKind::BotDeleted,
         EventKind::PageAccessChanged,
@@ -1960,7 +1963,7 @@ fn the_acl_invalidation_kinds_are_the_audience_ones() {
         EventKind::PageArchived,
         EventKind::UserRemoved,
     ];
-    assert_eq!(changing.len(), 18);
+    assert_eq!(changing.len(), 19);
     for kind in EventKind::ALL {
         assert_eq!(changes_audience(*kind), changing.contains(kind), "{kind:?}");
     }

@@ -447,6 +447,16 @@ fn board_grants_and_archival_replay_identically_through_the_overlay() {
             .all(|grant| grant.subscription.is_none())
     );
     assert!(direct.can_act_in_conversation(board, bot, manager));
+    apply(
+        &mut direct,
+        EventKind::BoardCanvasSaved,
+        manager,
+        json!({"board": board, "doc": "Overview", "revision": 1, "content": "Plan"}),
+    );
+    assert_eq!(
+        direct.board_canvas(board).unwrap().docs[0].updated_by,
+        Author::User(manager)
+    );
     for archived in [true, false] {
         apply(
             &mut direct,

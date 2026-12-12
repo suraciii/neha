@@ -299,6 +299,7 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         | EventKind::BoardGrantSet
         | EventKind::BoardGrantRevoked
         | EventKind::BoardArchived
+        | EventKind::BoardCanvasSaved
         | EventKind::BoardDeleted => Kind::BoardAccess,
         // The compacted span belongs to its Conversation: every Chat or Group
         // Thread reader with the compaction capability receives it.

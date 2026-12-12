@@ -53,6 +53,7 @@ mod tests {
                 members: Vec::new(),
                 everyone: None,
                 archived: false,
+                canvas_present: None,
             },
         );
         if let Some(reader) = reader {

@@ -506,6 +506,9 @@ fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached(
     let old = &state.boards[&legacy];
     assert!(!old.standalone && !old.archived);
     assert!(old.members.is_empty() && old.everyone.is_none());
+    assert!(state.board_canvas.is_empty());
+    assert_eq!(old.canvas_present, None);
+    assert_eq!(state.boards[&board].canvas_present, Some(false));
 
     let base = State::default();
     let mut overlay = OverlayState::new(&base, ReadSet::all());
@@ -843,6 +846,15 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         Board,
         BoardDto,
         json!({"board":server}),
+        &server.to_string()
+    );
+    roundtrip!(
+        BoardCanvas,
+        BoardCanvasDto,
+        json!({"board": server, "docs": [{
+            "doc": "Overview", "revision": 2, "content": "Canvas content",
+            "updated_at": Timestamp::UNIX_EPOCH, "updated_by": Author::User(user),
+        }]}),
         &server.to_string()
     );
     roundtrip!(

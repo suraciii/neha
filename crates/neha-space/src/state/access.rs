@@ -1514,6 +1514,9 @@ define_state_access! {
         get board; mut board_mut; iter boards; entries board_entries;
         insert insert_board; remove remove_board;
     };
+    btree board_canvas : BoardCanvases, Id => super::BoardCanvasView {
+        get board_canvas_view; entry board_canvas_entry; remove remove_board_canvas;
+    };
     vec approvals : Approvals, Id => super::ApprovalView {
         get approval; mut approval_mut; iter approvals;
         push push_approval; remove remove_approval; retain retain_approvals;

@@ -165,6 +165,8 @@ event_kinds! {
         BoardGrantRevoked(super::BoardGrantRevoked) => "neha.board.grant_revoked",
         /// A Board was archived or restored.
         BoardArchived(super::BoardArchived) => "neha.board.archived",
+        /// A manager saved a document on a Board's Canvas.
+        BoardCanvasSaved(super::BoardCanvasSaved) => "neha.board.canvas_saved",
         /// A Board was deleted.
         BoardDeleted(super::BoardDeleted) => "neha.board.deleted",
         /// A Message was added to a Chat or Group.

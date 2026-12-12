@@ -941,6 +941,7 @@ mod tests {
             EventKind::BoardGrantSet,
             EventKind::BoardGrantRevoked,
             EventKind::BoardArchived,
+            EventKind::BoardCanvasSaved,
             EventKind::BoardDeleted,
             EventKind::MessageAdded,
             EventKind::FileAdded,

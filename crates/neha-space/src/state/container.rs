@@ -121,6 +121,7 @@ mod tests {
             members: vec![grant(GroupMemberRef::Bot { id: bot }, GroupRole::Post)],
             everyone: None,
             archived: false,
+            canvas_present: Some(false),
         }
     }
 

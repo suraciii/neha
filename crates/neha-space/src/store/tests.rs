@@ -395,6 +395,11 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"board": Id::new(), "archived": true}),
         ),
+        EventKind::BoardCanvasSaved => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"board": Id::new(), "doc": "Overview", "revision": 1, "content": "Notes"}),
+        ),
         EventKind::BoardDeleted => EventDraft::new(
             kind,
             Author::User(user),

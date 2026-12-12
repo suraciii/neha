@@ -823,6 +823,9 @@ pub struct State {
     pub tasks: BTreeMap<Id, TaskView>,
     /// The Boards, by identifier.
     pub boards: BTreeMap<Id, BoardView>,
+    /// Canvas documents, kept separately from the Board list.
+    #[serde(default)]
+    pub(crate) board_canvas: BTreeMap<Id, BoardCanvasView>,
     /// Recorded notification mutes, by User and scope.
     pub notification_mutes: HashMap<(Id, NotificationScope), bool>,
     /// How each User's Messages behave while a Run is in flight, when the
@@ -1636,6 +1639,9 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
                 board::apply_board_grant_revoked(state, event, data)?
             }
             EventData::BoardArchived(data) => board::apply_board_archived(state, event, data)?,
+            EventData::BoardCanvasSaved(data) => {
+                board::apply_board_canvas_saved(state, event, data)?
+            }
             EventData::BoardDeleted(data) => board::apply_board_deleted(state, event, data)?,
             EventData::NotificationMuted(data) => {
                 let Author::User(author) = event.author else {

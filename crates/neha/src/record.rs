@@ -30,8 +30,9 @@ mod data {
         ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope, Caution,
     };
     pub use board::{
-        BoardArchived, BoardCreated, BoardDeleted, BoardGrantRevoked, BoardGrantSet, BoardUpdated,
-        TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
+        BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
+        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_BOARD_CANVAS_DOC_NAME_BYTES,
+        MAX_BOARD_CANVAS_DOCS, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
     };
     pub use group::{
         GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved,
@@ -66,23 +67,25 @@ mod data {
 use data::decode_approval_requested;
 pub use data::{
     ActionFinished, ActionStarted, ActionStatus, ApprovalDecided, ApprovalExpired, ApprovalReason,
-    ApprovalRequested, ApprovalScope, BoardArchived, BoardCreated, BoardDeleted, BoardGrantRevoked,
-    BoardGrantSet, BoardUpdated, Caution, CredentialExpired, GroupBoardSet, GroupBotSubscription,
-    GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated, GroupDeleted, GroupGrantRevoked,
-    GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
-    GroupStateChanged, MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-    MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES,
-    MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry, PlanState, QuestionDecided,
-    QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested, RecordedCall, RunAccess,
-    RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply,
-    RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason,
-    RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, StandingDaily,
-    StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason, StandingTrigger,
-    StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
-    StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkStopped,
-    StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged,
-    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
-    VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
+    ApprovalRequested, ApprovalScope, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted,
+    BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, CredentialExpired, GroupBoardSet,
+    GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated, GroupDeleted,
+    GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
+    GroupPrincipal, GroupRole, GroupStateChanged, MAX_BOARD_CANVAS_BYTES,
+    MAX_BOARD_CANVAS_DOC_NAME_BYTES, MAX_BOARD_CANVAS_DOCS, MAX_GROUP_CANVAS_BYTES,
+    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
+    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry,
+    PlanState, QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput,
+    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
+    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
+    RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+    ShellOutput, SkippedCall, StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule,
+    StandingSkipReason, StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly,
+    StandingWorkAdded, StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired,
+    StandingWorkRemoved, StandingWorkStopped, StandingWorkUpdate, SubagentAnswered, TakeoverAnswer,
+    TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined,
+    VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -267,6 +270,7 @@ impl EventKind {
             | Self::BoardGrantSet
             | Self::BoardGrantRevoked
             | Self::BoardArchived
+            | Self::BoardCanvasSaved
             | Self::BoardDeleted
             | Self::TaskCreated
             | Self::TaskUpdated
@@ -548,6 +552,11 @@ impl EventKind {
             }
             Self::BoardGrantRevoked => EventData::BoardGrantRevoked(decode(data)?),
             Self::BoardArchived => EventData::BoardArchived(decode(data)?),
+            Self::BoardCanvasSaved => {
+                let data: BoardCanvasSaved = decode(data)?;
+                data.validate()?;
+                EventData::BoardCanvasSaved(data)
+            }
             Self::BoardDeleted => EventData::BoardDeleted(decode(data)?),
             Self::MessageAdded => {
                 let data: MessageAdded = decode(data)?;
@@ -826,6 +835,7 @@ impl EventKind {
             | Self::BoardGrantSet
             | Self::BoardGrantRevoked
             | Self::BoardArchived
+            | Self::BoardCanvasSaved
             | Self::BoardDeleted
             | Self::SkillAdded
             | Self::SkillUpdated

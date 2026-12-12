@@ -728,6 +728,34 @@ pub struct BoardView {
     /// Whether the Board is archived. Legacy Boards are never archived.
     #[serde(default)]
     pub archived: bool,
+    /// Whether the Board has Canvas documents. Their contents are read separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub canvas_present: Option<bool>,
+}
+
+/// A named Markdown document on a Board's Canvas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct BoardCanvasDoc {
+    /// The name as spelled on the first save.
+    pub doc: String,
+    /// The document's revision, starting at one.
+    pub revision: u64,
+    /// The most recently saved Markdown.
+    pub content: String,
+    /// When the document was saved.
+    pub updated_at: Timestamp,
+    /// Who saved the document.
+    pub updated_by: Author,
+}
+
+/// The documents on one Board's Canvas, in creation order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct BoardCanvasView {
+    /// Each document keeps its own revision history cursor.
+    pub docs: Vec<BoardCanvasDoc>,
 }
 
 /// The latest reply a Thread shows in its list row.

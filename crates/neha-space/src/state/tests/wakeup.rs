@@ -1897,6 +1897,7 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::BoardGrantSet
             | EventKind::BoardGrantRevoked
             | EventKind::BoardArchived
+            | EventKind::BoardCanvasSaved
             | EventKind::BoardDeleted
             | EventKind::MessageAdded
             | EventKind::FileAdded
