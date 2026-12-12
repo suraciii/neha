@@ -57,7 +57,7 @@ describe("Bot pictures", () => {
       colour: "bav-c--violet",
       value: "13",
     });
-    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toContain("Rolled 13");
+    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Violet");
 
     const changeButton = Array.from(
       view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
@@ -93,7 +93,7 @@ describe("Bot pictures", () => {
 
     vi.spyOn(Math, "random").mockReturnValue(0.5);
     flush(() => fireEvent.click(rollButton));
-    expect(dialog()?.querySelector("[role='status']")?.textContent).toContain("Rolled 11");
+    expect(dialog()?.querySelector("[role='status']")?.textContent).toBe("Green · Pose updated");
     expect(space.frames.filter((frame) => frame.name === "bot_update")).toHaveLength(0);
 
     const confirm = saveButton();
@@ -103,7 +103,7 @@ describe("Bot pictures", () => {
       expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
         {
           name: "bot_update",
-          args: { bot: "b1", picture: { engine: "dice", colour: "green", value: 11 } },
+          args: { bot: "b1", picture: { engine: "dice", colour: "green", value: 10 } },
         },
       ]),
     );
@@ -112,24 +112,24 @@ describe("Bot pictures", () => {
       expect(pictureOf(element(view, "#bot-tabpanel-info .bav"))).toEqual({
         engine: "dice",
         colour: "bav-c--green",
-        value: "11",
+        value: "10",
       }),
     );
     await waitFor(() =>
       expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual({
         engine: "dice",
         colour: "bav-c--green",
-        value: "11",
+        value: "10",
       }),
     );
-    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toContain("Rolled 11");
+    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Green");
 
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() =>
       expect(pictureOf(element(view, ".chat__head .bav"))).toEqual({
         engine: "dice",
         colour: "bav-c--green",
-        value: "11",
+        value: "10",
       }),
     );
 
@@ -143,7 +143,7 @@ describe("Bot pictures", () => {
       const info = element(reader, "#bot-tabpanel-info");
       expect(info.textContent).not.toContain("Change");
       expect(info.querySelector(".bav")).toBeTruthy();
-      expect(info.querySelector("[role='status']")?.textContent).toContain("Rolled 11");
+      expect(info.querySelector("[role='status']")?.textContent).toBe("Green");
     } finally {
       space.bot.owner = "u1";
       space.bot.access = { kind: "owner_only" };

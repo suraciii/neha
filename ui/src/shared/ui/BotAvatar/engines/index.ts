@@ -9,8 +9,8 @@ import {
 import { type BotColour, pictureColour } from "../palette";
 import { diceEngine } from "./dice";
 
-export type { DiceArt, DicePicture } from "./dice";
-export { botValue, diceArt, diceEngine, dieValue } from "./dice";
+export type { DiceArt, DiceArtOptions, DicePicture, DicePose } from "./dice";
+export { botValue, DICE_POSES, diceArt, diceEngine, dieValue } from "./dice";
 
 // Exhaustive static registry of built-in avatar engines. Adding a new variant
 // to Rust's BotPicture and regenerating wire types causes TypeScript to require

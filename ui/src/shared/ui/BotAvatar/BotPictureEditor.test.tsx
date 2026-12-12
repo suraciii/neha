@@ -246,4 +246,50 @@ describe("BotPictureEditor", () => {
     expect(buttonByText("Cancel")?.disabled).toBe(false);
     expect(buttonByText("Save")?.disabled).toBe(false);
   });
+
+  it("re-announces consecutive rolls and clears stale roll status on external picture changes", () => {
+    const [picture, setPicture] = createSignal<BotPicture>({
+      engine: "dice",
+      colour: "violet",
+      value: 4,
+    });
+    const rolls = [0.2, 0.7];
+    let index = 0;
+    vi.spyOn(Math, "random").mockImplementation(() => rolls[index++] ?? 0.5);
+
+    const view = render(() => (
+      <BotPictureEditor
+        name="Scout"
+        picture={picture()}
+        showPreview
+        onChange={(next) => setPicture(next)}
+      />
+    ));
+
+    const status = view.container.querySelector('[role="status"]');
+    const rollButton = Array.from(view.container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Roll again",
+    );
+    if (!status || !rollButton) throw new Error("missing status or Roll again button");
+
+    expect(status.textContent).toBe("Violet");
+
+    flush(() => fireEvent.click(rollButton));
+    expect(status.textContent).toBe("Violet · Pose updated");
+    const firstTextNode = status.firstChild;
+
+    // A second consecutive roll replaces the live-region child node so screen
+    // readers re-announce even when the localized text is identical.
+    flush(() => fireEvent.click(rollButton));
+    expect(status.textContent).toBe("Violet · Pose updated");
+    expect(status.firstChild).not.toBe(firstTextNode);
+
+    // An external colour change (e.g. typing a Bot name in New Bot) clears the
+    // stale roll announcement immediately, and subsequent colour updates keep
+    // flowing into the live region.
+    flush(() => setPicture({ engine: "dice", colour: "green", value: picture().value }));
+    expect(status.textContent).toBe("Green");
+    flush(() => setPicture({ engine: "dice", colour: "red", value: picture().value }));
+    expect(status.textContent).toBe("Red");
+  });
 });

@@ -128,8 +128,8 @@
     background: var(--danger);
   }
 
-  /* The dice engine. The SVG contains the whole d20; the live layer only
-   * transforms its [data-die-live] group. */
+  /* The dice engine. The SVG draws the rounded d20 inside its 256×256 viewBox;
+   * the XL preview allows the subtle roll hop to breathe past the box edge. */
 
   .bav__die {
     display: block;
@@ -137,12 +137,8 @@
     height: 100%;
   }
 
-  /* A 26px avatar is smaller than the numeral's design size can comfortably
-   * carry. The class raises the scaled numeral so a two-digit result still has
-   * a readable stroke; the central face has room for it. */
-
-  .bav--sm .bav__die text {
-    font-size: 32px;
+  .bav--xl .bav__die {
+    overflow: visible;
   }
 
   /* Shared multi-engine picture editor (BotPictureEditor + BotPictureDialog). */

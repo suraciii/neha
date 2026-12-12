@@ -1,9 +1,20 @@
-// The dice avatar. The d20 is drawn as a front-facing die icon: a central
-// triangular face carrying the roll, a faceted surround, and a cream numeral.
-// It is deliberately an icon, not an exact 20-face perspective render: it stays
-// legible at 26px and the number never falls outside its face.
+import rawPoses from "./poses.json";
+
+// Neha's v1.0 dice avatar: a rounded icosahedron with faceted shading and two
+// white eyes. Persisted values 1–20 index directly into the fixed `poses` table
+// (`poses[value - 1]`), giving each Bot a stable silhouette, facet lighting,
+// tilt, and gaze without numerals, stars, or rank badges.
 export const DICE_MIN = 1;
 export const DICE_MAX = 20;
+
+export interface DicePose {
+  readonly clip: string;
+  readonly planes: readonly (readonly [string, number])[];
+  readonly gaze: readonly [number, number, number];
+  readonly tilt: number;
+}
+
+export const DICE_POSES: readonly DicePose[] = rawPoses as unknown as readonly DicePose[];
 
 export function isValidDieValue(value: unknown): value is number {
   return (
@@ -16,48 +27,88 @@ export function dieValue(value: number | null | undefined, fallback: number): nu
   return fallback;
 }
 
-function numeral(value: number): string {
-  // Keep the result as large as the central face allows: at 26px a 23-unit
-  // numeral measured under 4px, so both forms use the same 30-unit cap.
-  return `<text data-die-numeral x="64" y="82" text-anchor="middle" font-family="Inter,ui-sans-serif,sans-serif" font-size="30" font-weight="700" fill="var(--die-number)" stroke="var(--die-ink)" stroke-width="0.7" paint-order="stroke">${value}</text>`;
+// Mixes the theme-provided `--bav-fill` coat colour toward white (positive
+// shade) or toward 42% of itself (negative shade: n * (1 - 0.58 * |v|)),
+// matching Neha Brand v1.0's channel shading in both light and dark themes
+// without duplicating palette hex values in JS.
+function planeFill(shade: number): string {
+  if (shade === 0) return "var(--bav-fill)";
+  if (shade > 0) {
+    return `color-mix(in srgb, var(--bav-fill), white ${(shade * 100).toFixed(2)}%)`;
+  }
+  return `color-mix(in srgb, var(--bav-fill), black ${(Math.abs(shade) * 58).toFixed(2)}%)`;
 }
 
-function crit(value: number): string {
-  if (value !== DICE_MAX) return "";
-  return [
-    `<g data-die-crit>`,
-    `<path d="M99 19L101 27L109 29L101 31L99 39L97 31L89 29L97 27Z" fill="var(--die-number)" stroke="var(--die-ink)" stroke-width="1.2" stroke-linejoin="round" />`,
-    `<path d="M22 90C30 83 38 79 42 77" fill="none" stroke="var(--die-number)" stroke-width="2.4" stroke-linecap="round" opacity="0.55" />`,
-    `<path d="M106 56C108 67 105 79 98 88" fill="none" stroke="var(--die-number)" stroke-width="2.2" stroke-linecap="round" opacity="0.45" />`,
-    `</g>`,
-  ].join("");
+export interface DiceArtOptions {
+  /** Unique clipPath id so side-by-side inline SVGs never collide. */
+  clipId?: string;
+  /** Compact sizes (<= 32px) enlarge the eyes and accentuate gaze angle. */
+  compact?: boolean;
+  /** Visual pose index (1–20) drawn for the current frame; defaults to `value`. */
+  poseValue?: number;
+  /** Body spin angle in degrees during the 760ms roll animation. */
+  turn?: number;
+  /** Eye vertical openness (0–1) during the roll blink. */
+  blink?: number;
+  /** Vertical hop offset in 256-unit viewBox space during the roll animation. */
+  hop?: number;
+  /** Marks an in-flight roll animation frame on the root SVG. */
+  rolling?: boolean;
 }
 
 export interface DiceArt {
   markup: string;
 }
 
-export function diceArt(value: number): DiceArt {
-  const roll = dieValue(value, DICE_MAX);
-  const light = "color-mix(in srgb, var(--bav-fill), white 28%)";
-  const mid = "var(--bav-fill)";
-  const soft = "color-mix(in srgb, var(--bav-fill), white 12%)";
-  const dark = "color-mix(in srgb, var(--bav-fill), black 24%)";
-  const deep = "color-mix(in srgb, var(--bav-fill), var(--die-ink) 58%)";
+export function diceArt(value: number, options: DiceArtOptions = {}): DiceArt {
+  const persisted = dieValue(value, DICE_MAX);
+  const shown = dieValue(options.poseValue ?? persisted, persisted);
+  const pose = DICE_POSES[shown - 1] ?? DICE_POSES[DICE_MAX - 1];
+  if (!pose) return { markup: "" };
+  const clipId = options.clipId ?? `neha-die-${shown}`;
+  const compact = options.compact === true;
+  const turn = options.turn ?? 0;
+  const blink = options.blink ?? 1;
+  const hop = options.hop ?? 0;
+
+  const [gx, gy, gr] = pose.gaze;
+  const eyeWidth = compact ? 29 : 27;
+  const eyeHeight = (compact ? 50 : 48) * blink;
+  const eyeRadius = eyeWidth / 2;
+  const eyeAngle = compact ? gr * 1.375 : gr;
+
+  const planes = pose.planes
+    .map(([path, shade]) => {
+      const colour = planeFill(shade);
+      return `<path d="${path}" fill="${colour}" stroke="${colour}" stroke-width="0.45" stroke-linejoin="round" />`;
+    })
+    .join("");
+
+  const eyes = [-25, 25]
+    .map(
+      (dx) =>
+        `<rect x="${(dx - eyeWidth / 2).toFixed(2)}" y="${(-eyeHeight / 2).toFixed(2)}" width="${eyeWidth}" height="${eyeHeight.toFixed(2)}" rx="${eyeRadius}" />`,
+    )
+    .join("");
+
+  const outerTransform =
+    hop !== 0
+      ? `translate(0 ${hop.toFixed(2)}) rotate(${pose.tilt} 128 128)`
+      : `rotate(${pose.tilt} 128 128)`;
+  const bodyTransform = turn !== 0 ? ` transform="rotate(${turn.toFixed(2)} 128 128)"` : "";
+  const rollingAttr = options.rolling ? ` data-die-rolling="true"` : "";
+  const compactAttr = compact ? ` data-die-compact="true"` : "";
+
   return {
     markup: [
-      `<svg xmlns="http://www.w3.org/2000/svg" class="bav__die" data-die-value="${roll}" viewBox="0 0 128 128" aria-hidden="true">`,
-      `<g data-die-live>`,
-      `<g transform="rotate(-7 64 64)">`,
-      `<path d="M64 8L111 36V92L64 120L17 92V36Z" fill="${dark}" stroke="var(--die-ink)" stroke-width="2.5" stroke-linejoin="round" />`,
-      `<path d="M64 8L17 36L22 90L64 18Z" fill="${light}" stroke="var(--die-ink)" stroke-width="2.2" stroke-linejoin="round" />`,
-      `<path d="M64 8L111 36L106 90L64 18Z" fill="${mid}" stroke="var(--die-ink)" stroke-width="2.2" stroke-linejoin="round" />`,
-      `<path d="M17 36V92L64 120L22 90Z" fill="${soft}" stroke="var(--die-ink)" stroke-width="2.2" stroke-linejoin="round" />`,
-      `<path d="M111 36V92L64 120L106 90Z" fill="${deep}" stroke="var(--die-ink)" stroke-width="2.2" stroke-linejoin="round" />`,
-      `<path data-die-face d="M64 18L106 90L22 90Z" fill="var(--die-ink)" stroke="var(--die-ink)" stroke-width="2.4" stroke-linejoin="round" />`,
-      numeral(roll),
+      `<svg xmlns="http://www.w3.org/2000/svg" class="bav__die" data-die-value="${persisted}" data-die-pose="${shown}"${compactAttr}${rollingAttr} viewBox="0 0 256 256" aria-hidden="true">`,
+      `<defs><clipPath id="${clipId}"><path d="${pose.clip}" /></clipPath></defs>`,
+      `<g transform="${outerTransform}">`,
+      `<g data-die-body clip-path="url(#${clipId})"${bodyTransform}>`,
+      `<rect width="256" height="256" fill="var(--bav-fill)" />`,
+      planes,
       `</g>`,
-      crit(roll),
+      `<g data-die-eyes transform="translate(${gx} ${gy}) rotate(${eyeAngle})" fill="white">${eyes}</g>`,
       `</g>`,
       `</svg>`,
     ].join(""),

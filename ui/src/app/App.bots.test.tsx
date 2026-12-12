@@ -609,7 +609,7 @@ describe("App bots", () => {
     expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
     expect(preview()?.classList.contains("bav-c--green")).toBe(true);
 
-    // A reroll replaces the result, and the twenty draws the crit star.
+    // A reroll replaces the pose, landing on pose 20 with this seed.
     vi.spyOn(Math, "random").mockReturnValue(0.999);
     flush(() => fireEvent.click(pressed(view, "Roll again")));
     expect(formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
