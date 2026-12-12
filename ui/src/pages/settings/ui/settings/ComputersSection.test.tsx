@@ -1144,6 +1144,13 @@ describe("ComputersSection SSH Computers", () => {
     expect(view.getByRole<HTMLButtonElement>("button", { name: "Test sign-in" }).disabled).toBe(
       true,
     );
+    // A changed host needs the host key checked again; the stored credential
+    // cannot be sent to the new endpoint before that confirmation.
+    const host = view.container.querySelector<HTMLInputElement>('[name="ssh_host"]');
+    if (!host) throw new Error("no host field");
+    flush(() => fireEvent.input(host, { target: { value: "other.example.com" } }));
+    expect(view.queryByRole("button", { name: "Test sign-in" })).toBeNull();
+    expect(view.getByRole("button", { name: "Check host" })).toBeTruthy();
   });
 
   it("reveals the host key then the sign-in step before Add SSH Computer is usable", async () => {

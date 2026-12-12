@@ -91,10 +91,14 @@ pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: Path
         derived.command_prefix.as_deref(),
         derived.path_prefix.as_deref(),
     ) {
-        // Only the same command prefix is removed. A narrower Ask must keep
-        // asking: its textual-prefix set is a separate boundary the User (or
-        // an old record) chose, even when this Allow also happens to match it.
-        (Some(prefix), _) => ask.command_prefix.as_deref() == Some(prefix),
+        // An Ask is a textual prefix, so an equal Allow prefix does not cover
+        // it (`git` also asks for `github`). A strictly longer Ask that starts
+        // at a word boundary is covered (`git status` only names commands the
+        // boundary-scoped Allow `git` already matches).
+        (Some(prefix), _) => ask
+            .command_prefix
+            .as_deref()
+            .is_some_and(|ask| ask != prefix && command_prefix_matches(ask, prefix)),
         (None, Some(prefix)) => ask
             .path_prefix
             .as_deref()
@@ -1590,15 +1594,15 @@ mod tests {
             rule_covers(&derived(tool, command_prefix, path_prefix), ask)
         };
 
-        // Only the same command prefix is covered; a narrower Ask keeps its
-        // own textual boundary instead of disappearing under a wider Allow.
-        assert!(!covers(
+        // A longer Ask at a word boundary is covered; an equal prefix is not,
+        // because the textual Ask also matches a longer command word.
+        assert!(covers(
             "shell",
             Some("git"),
             None,
             &ask("shell", Some("git status"), None)
         ));
-        assert!(covers(
+        assert!(!covers(
             "shell",
             Some("git"),
             None,
@@ -1752,19 +1756,19 @@ mod tests {
             &ask_rule,
             &call(neha_loop::tools::SHELL, json!({"command": "github"})),
         ));
-        // An Allow "git" does not cover an Ask "git status": the Ask still
-        // names commands that the boundary-scoped Allow does not.
+        // An Allow "git" covers an Ask "git status" at a word boundary; an
+        // equal prefix does not, because the textual Ask matches `github`.
         let status_ask = RuleView {
             effect: RuleEffect::Ask,
             tool: neha_loop::tools::SHELL.to_owned(),
             command_prefix: Some("git status".to_owned()),
             ..ask(neha_loop::tools::SHELL, None, None)
         };
-        assert!(!rule_covers(
+        assert!(rule_covers(
             &derived("shell", Some("git"), None),
             &status_ask
         ));
-        assert!(rule_covers(
+        assert!(!rule_covers(
             &derived("shell", Some("git status"), None),
             &status_ask
         ));
@@ -1785,6 +1789,9 @@ mod tests {
             "ls $(id)",
             "ls /var/log > /tmp/out",
             "`id`",
+            "\u{00A0}ls",
+            "ls\u{00A0}/var/log",
+            "ls\u{2003}/var/log",
         ] {
             assert!(
                 ambiguous_ssh_shell(&call(neha_loop::tools::SHELL, json!({"command": command}))),

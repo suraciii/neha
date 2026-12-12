@@ -89,36 +89,32 @@ pub(super) async fn plan_approval_async(
     log: &RunLog<'_>,
     call: &LoopCall,
 ) -> Result<ApprovalPlan, LoopError> {
-    // The evidence query may hit the record. Take the snapshot it needs, then
-    // release the lock; the plan itself is built from a fresh State below so a
-    // drain or rule written during the query is not lost.
-    let outside = {
+    // Read only the continuation identity and Hot flags, then release the lock
+    // for the record query. The plan itself is built from a fresh State below
+    // so a drain or rule written during the query is not lost.
+    let history = {
         let state = log
             .state()
             .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?
-            .clone();
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let run = state
             .runs
             .get(&log.run)
-            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
-        let bot = state
-            .bots
-            .get(&run.bot)
-            .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
-        match crate::bot::computer_access::resolve_tool_target(&state, run, bot, &call.arguments) {
-            Ok(target) => {
-                crate::bot::computer_access::tainted_outside_computer_async(
-                    &log.store().reader(),
-                    &state,
-                    run,
-                    target,
-                )
-                .await
-            }
-            Err(_) => false,
-        }
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?
+            .clone();
+        crate::bot::computer_access::subagent_history(&state, &run)
     };
+    let outside = match history {
+        Some(history) => {
+            crate::bot::computer_access::subagent_history_tainted(&log.store().reader(), &history)
+                .await
+        }
+        None => false,
+    };
+    // A Pod drain that began during the query must not write a card.
+    if log.pod_draining() {
+        return Err(LoopError::Draining);
+    }
     let state = log
         .state()
         .read()
@@ -482,9 +478,8 @@ fn plan_approval_bound_with_taint(
         granted,
         home_ssh,
         local || ssh,
-        outside_taint.unwrap_or_else(|| {
-            crate::bot::computer_access::tainted_outside_computer(state, &run, computer)
-        }),
+        outside_taint.unwrap_or(false)
+            || crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
     );
     let (reason, rule, ambiguous) = if cross_boundary {
         // A Granted SSH Computer joins the cross-boundary guard: the Run read

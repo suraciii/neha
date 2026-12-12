@@ -316,26 +316,23 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
     })
 }
 
-/// Returns whether a Run read outside its target, including a Subagent
-/// continuation's earlier turns whose evidence left Hot.
-///
-/// The synchronous scan proves the common case. A continuation's private
-/// history is authoritative in the record: a prior turn that is not proven
-/// clean makes the replayed history external. A query that cannot read every
-/// earlier turn fails closed rather than treating missing evidence as clean.
-pub(crate) async fn tainted_outside_computer_async(
-    reader: &crate::store::StoreReader,
-    state: &State,
-    run: &RunView,
-    target: Id,
-) -> bool {
-    if tainted_outside_computer(state, run, target) {
-        return true;
-    }
-    let Some(subagent) = run.subagent else {
-        return false;
-    };
+/// The earlier turns of one Subagent continuation whose evidence may be cold.
+pub(crate) struct SubagentHistory {
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    subagent: Id,
+    before: neha::seq::Seq,
+    known: std::collections::HashMap<Id, Option<bool>>,
+    hot_tainted: bool,
+}
+
+/// Captures the identity and Hot evidence of a Subagent continuation's earlier
+/// turns without cloning the whole State.
+pub(crate) fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory> {
+    let subagent = run.subagent?;
     let mut known = std::collections::HashMap::new();
+    let mut hot_tainted = false;
     for prior in state.runs.values().filter(|other| {
         other.id != run.id
             && other.subagent == Some(subagent)
@@ -345,15 +342,35 @@ pub(crate) async fn tainted_outside_computer_async(
             && other.seq < run.seq
     }) {
         known.insert(prior.id, prior.tainted);
-        if prior.tainted != Some(false) {
-            return true;
-        }
+        hot_tainted |= prior.tainted != Some(false);
+    }
+    Some(SubagentHistory {
+        chat: run.chat,
+        bot: run.bot,
+        acting: run.acting,
+        subagent,
+        before: run.seq,
+        known,
+        hot_tainted,
+    })
+}
+
+/// Resolves whether the continuation's earlier turns are proven clean.
+///
+/// A prior turn the record no longer returns fails closed; a query failure is
+/// treated the same way. The Hot answer is already enough to ask.
+pub(crate) async fn subagent_history_tainted(
+    reader: &crate::store::StoreReader,
+    history: &SubagentHistory,
+) -> bool {
+    if history.hot_tainted {
+        return true;
     }
     let query = crate::store::read::SubagentQuery {
-        chat: Some(run.chat),
-        bot: Some(run.bot),
-        acting: Some(run.acting),
-        subagent: Some(subagent),
+        chat: Some(history.chat),
+        bot: Some(history.bot),
+        acting: Some(history.acting),
+        subagent: Some(history.subagent),
         thread: None,
         limit: None,
         active_only: false,
@@ -362,14 +379,19 @@ pub(crate) async fn tainted_outside_computer_async(
         return true;
     };
     let mut returned = std::collections::HashSet::new();
-    for prior in batch.runs.iter().filter(|prior| prior.seq < run.seq) {
+    for prior in batch.runs.iter().filter(|prior| prior.seq < history.before) {
         returned.insert(prior.id);
-        let flag = known.get(&prior.id).copied().flatten().or(prior.tainted);
+        let flag = history
+            .known
+            .get(&prior.id)
+            .copied()
+            .flatten()
+            .or(prior.tainted);
         if flag != Some(false) {
             return true;
         }
     }
-    known.keys().any(|id| !returned.contains(id))
+    history.known.keys().any(|id| !returned.contains(id))
 }
 
 /// Whether one tool name is an execution or write action.
