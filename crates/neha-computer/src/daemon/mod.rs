@@ -158,8 +158,12 @@ pub async fn serve_space(
                 // blocking pool. Always join its ordinary cancellation path
                 // before the runtime shuts down.
                 channel_stop.send_replace(true);
-                let _ = serving.await;
-                return Ok(());
+                // The channel's own answer says whether every managed tree
+                // confirmed its exit; a daemon that stopped on request must
+                // report that as loudly as one that failed on its own.
+                return serving
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.to_string()));
             }
             served = &mut serving => served,
         };
