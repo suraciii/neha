@@ -231,7 +231,6 @@ function defaults(): Props {
       onAuthenticatorStart: async () => null,
       onAuthenticatorConfirm: async () => true,
       onAuthenticatorRemove: async () => true,
-      onAuthenticatorReset: async () => true,
       onRevokeSession: async () => true,
       onRefreshSessions: async () => {},
       onSignOut: () => {},
@@ -1159,33 +1158,49 @@ describe("SettingsDialog section boundaries", () => {
     await waitFor(() => expect(onSetMember).toHaveBeenCalledWith("u3", "custom", 15_000_000));
   });
 
-  it("loads and updates SingleOrigin registration admission in General", async () => {
-    const read = vi
-      .spyOn(api, "adminAdmission")
-      .mockResolvedValue({ registration_mode: "invite_only", default_space_quota: 1 });
-    const update = vi
-      .spyOn(api, "updateAdminAdmission")
-      .mockResolvedValue({ registration_mode: "open", default_space_quota: 1 });
+  it("renames the Space in General for the Owner and links Hosted Operators to Admin Console", async () => {
+    const onRenameSpace = vi.fn(async () => true);
+    const hostedDeployment: DeploymentConfig = {
+      ...deployment,
+      deployment_mode: "standalone",
+      space_name: "Core Space",
+      root_origin: "https://neha.test",
+    };
 
-    const view = renderDialog("general");
-    await waitFor(() => expect(read).toHaveBeenCalledOnce());
-    const modeGroup = await waitFor(() => {
-      const found = view.container.querySelector<HTMLFieldSetElement>(
-        'fieldset[aria-label="Registration mode"]',
-      );
-      if (!found) throw new Error("missing registration segmented control");
-      return found;
+    const ownerView = renderDialog("general", {
+      state: {
+        deployment: hostedDeployment,
+        account: { ...account, is_operator: true },
+      },
+      actions: { onRenameSpace },
     });
-    const modeButtons = () => Array.from(modeGroup.querySelectorAll<HTMLButtonElement>("button"));
-    expect(modeButtons()[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(modeButtons()[1]?.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(modeButtons()[1] as HTMLButtonElement);
-    await waitFor(() => expect(update).toHaveBeenCalledWith({ registration_mode: "open" }));
-    await waitFor(() => expect(modeButtons()[1]?.getAttribute("aria-pressed")).toBe("true"));
+    expect(
+      ownerView.container.querySelector('fieldset[aria-label="Registration mode"]'),
+    ).toBeNull();
+    const adminLink = ownerView.container.querySelector<HTMLAnchorElement>(".settings__nav-link");
+    expect(adminLink?.getAttribute("href")).toBe("https://neha.test/admin");
+    expect(adminLink?.getAttribute("target")).toBe("_blank");
+
+    const nameInput = field(ownerView.container, "space_name");
+    type(nameInput, "Platform Space");
+    fireEvent.submit(nameInput.closest("form") as HTMLFormElement);
+    await waitFor(() => expect(onRenameSpace).toHaveBeenCalledWith("Platform Space"));
+    ownerView.unmount();
+
+    const memberView = renderDialog("general", {
+      state: {
+        deployment: hostedDeployment,
+        account: { ...account, id: "u2", role: "member", is_admin: false, is_operator: false },
+        members: members.map((member) => ({ ...member, is_operator: false })),
+      },
+      actions: { onRenameSpace },
+    });
+    expect(memberView.container.querySelector('[name="space_name"]')).toBeNull();
+    expect(memberView.container.textContent).toContain("Core Space");
+    expect(memberView.container.querySelector(".settings__nav-link")).toBeNull();
   });
 
-  it("hides registration mode, multi-member General rows, Members nav, and Operator badges in Local loopback mode", () => {
-    const read = vi.spyOn(api, "adminAdmission");
+  it("hides multi-member General rows, Members nav, Admin Console link, and Operator badges in Local loopback mode", () => {
     const soloUsers = [users[0] as User];
     const soloMembers = [members[0] as SpaceMember];
     const localLoopback: DeploymentConfig = {
@@ -1197,12 +1212,13 @@ describe("SettingsDialog section boundaries", () => {
     const loopbackView = renderDialog("general", {
       state: {
         deployment: localLoopback,
+        account: { ...account, is_operator: true },
         users: soloUsers,
         members: soloMembers,
       },
       actions: { onAllowPersonalProviders: async () => true },
     });
-    expect(read).not.toHaveBeenCalled();
+    expect(loopbackView.container.querySelector(".settings__nav-link")).toBeNull();
     expect(loopbackView.container.querySelector('[name="automations_running"]')).toBeTruthy();
     expect(loopbackView.container.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(loopbackView.container.querySelector('[name="allow_personal_providers"]')).toBeNull();
@@ -1245,7 +1261,6 @@ describe("SettingsDialog section boundaries", () => {
       state: { deployment: localLoopback, users, members },
       actions: { onAllowPersonalProviders: async () => true },
     });
-    expect(read).not.toHaveBeenCalled();
     expect(multiLocalView.container.querySelector('[name="welcome_bot"]')).toBeTruthy();
     expect(
       multiLocalView.container.querySelector('[name="allow_personal_providers"]'),

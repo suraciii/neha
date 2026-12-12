@@ -30,7 +30,7 @@ Cache rules keep the shell fresh and content-named assets immutable.
 
 Without a public origin, the browser client uses its local hostname over `http`. An Origin is accepted only when it names the request's own host with the scheme the Space serves.
 
-A path that does not name a file returns `index.html` for a Space or SingleOrigin Control Plane page. A multi-Space root returns `host.html` for sign-in, Your Spaces, Account security, and Operator controls. Both entry points import the same authentication and Account security components.
+A path that does not name a file returns `index.html` for a Space or SingleOrigin Control Plane page, except Hosted SingleOrigin `/admin` which returns `host.html` for Operator controls. A multi-Space root returns `host.html` for sign-in, Your Spaces, Account security, and Operator controls. Both entry points import the same authentication and Account security components.
 
 The build also carries the desktop shell's local pages. A missing or escaping entry point is a start error, not a partial page.
 

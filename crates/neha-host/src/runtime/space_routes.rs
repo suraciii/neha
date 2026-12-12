@@ -467,11 +467,18 @@ async fn static_file(
     };
     let requested = uri.path().trim_start_matches('/');
     let single_origin = hosting.cp.single_origin();
-    let requested = if requested.is_empty()
+    let hosted_single_admin = single_origin
+        && hosting.cp.proxy.deployment() != neha_space::config::DeploymentMode::Local
+        && (requested == "admin" || requested.starts_with("admin/"));
+    let serve_host_shell = !single_origin || hosted_single_admin;
+    let requested = if hosted_single_admin {
+        PathBuf::from("host.html")
+    } else if requested.is_empty()
         || matches!(
             requested,
             "setup" | "login" | "invite" | "space-invite" | "admin" | "device" | "reset"
-        ) {
+        )
+    {
         PathBuf::from(if single_origin {
             "index.html"
         } else {
@@ -493,10 +500,10 @@ async fn static_file(
         _ if requested.extension().is_some() => {
             return HostApiError::not_found("no such file").into_response();
         }
-        _ => match tokio::fs::canonicalize(root.join(if single_origin {
-            "index.html"
-        } else {
+        _ => match tokio::fs::canonicalize(root.join(if serve_host_shell {
             "host.html"
+        } else {
+            "index.html"
         }))
         .await
         {
@@ -508,31 +515,30 @@ async fn static_file(
         return HostApiError::not_found("no such file").into_response();
     };
     let content_type = content_type(&target);
-    let cache = if single_origin {
+    let cache = if !serve_host_shell {
         neha_space::server::client_cache_control(&root, &target)
+    } else if target
+        .strip_prefix(&root)
+        .is_ok_and(|relative| relative.starts_with("assets"))
+    {
+        "public, max-age=31536000, immutable"
     } else {
-        if target
-            .strip_prefix(&root)
-            .is_ok_and(|relative| relative.starts_with("assets"))
-        {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        }
+        "no-cache"
     };
     let mut response = ([(CONTENT_TYPE, content_type)], bytes).into_response();
     response
         .headers_mut()
         .insert("cache-control", HeaderValue::from_static(cache));
-    if single_origin {
-        let host = headers
-            .get(axum::http::header::HOST)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or(&hosting.cp.config.domain);
-        let hsts =
-            hosting.cp.external_origin().is_some_and(|external| {
-                neha_space::server::same_authority(external, host, "https")
-            }) || hosting.cp.config.origin.starts_with("https://");
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or(&hosting.cp.config.domain);
+    let hsts = hosting
+        .cp
+        .external_origin()
+        .is_some_and(|external| neha_space::server::same_authority(external, host, "https"))
+        || hosting.cp.config.origin.starts_with("https://");
+    if !serve_host_shell {
         neha_space::server::add_space_security_headers(
             &mut response,
             Some(if hsts {
@@ -568,6 +574,12 @@ async fn static_file(
     response
         .headers_mut()
         .insert("x-frame-options", HeaderValue::from_static("DENY"));
+    if hsts {
+        response.headers_mut().insert(
+            "strict-transport-security",
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
     response
 }
 

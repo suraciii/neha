@@ -622,4 +622,33 @@ describe("the New menu", () => {
       "An offline or unreachable Computer cannot take a new Bot yet.",
     );
   });
+
+  it("shows Admin Console link to Hosted Operators in Space chip or Standalone account menu", () => {
+    hostedLocation("work.neha.test");
+    const multiView = render(() => (
+      <Roster
+        {...base}
+        hostedSpace={{ name: "Work", yourSpacesUrl: "https://neha.test/your-spaces" }}
+        adminUrl="https://neha.test/admin"
+      />
+    ));
+    flush(() => fireEvent.click(hostedChip(multiView)));
+    const chipLink = menuItem(multiView, "Admin Console") as HTMLAnchorElement;
+    expect(chipLink.getAttribute("href")).toBe("https://neha.test/admin");
+    expect(chipLink.getAttribute("target")).toBe("_blank");
+    cleanup();
+
+    const singleView = render(() => (
+      <Roster {...base} hostedSpace={null} adminUrl="https://team.neha.test/admin" />
+    ));
+    const accountTrigger =
+      singleView.container.querySelector<HTMLButtonElement>(".roster__account");
+    if (!accountTrigger) throw new Error("missing account trigger");
+    flush(() => fireEvent.click(accountTrigger));
+    const menuLink = singleView.container.querySelector<HTMLAnchorElement>(
+      '.roster__menu a[href="https://team.neha.test/admin"]',
+    );
+    expect(menuLink?.textContent?.trim()).toBe("Admin Console");
+    expect(menuLink?.getAttribute("target")).toBe("_blank");
+  });
 });

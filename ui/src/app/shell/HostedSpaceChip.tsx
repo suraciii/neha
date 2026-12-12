@@ -23,6 +23,8 @@ export interface HostedSpaceChipProps {
   role: string;
   // Opens this Space's Settings on its Space group.
   onSettings: () => void;
+  // Admin Console URL for Deployment Operators (absent for non-Operators).
+  adminUrl?: string | null;
 }
 
 export default function HostedSpaceChip(props: HostedSpaceChipProps) {
@@ -282,6 +284,22 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
             <Icon name="settings" size="sm" />
             {t("spaces.hosted.settings")}
           </button>
+          <Show when={props.adminUrl}>
+            {(url) => (
+              <a
+                class="roster__menu-item"
+                role="menuitem"
+                href={url()}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setOpen(false)}
+              >
+                <Icon name="shield" size="sm" />
+                {t("settings.adminConsole")}
+                <Icon name="arrow-up-right" size="sm" />
+              </a>
+            )}
+          </Show>
         </div>
       </Show>
     </div>

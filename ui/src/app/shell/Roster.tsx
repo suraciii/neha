@@ -159,6 +159,8 @@ interface RosterProps {
   hostedSpace?: { name: string | null; yourSpacesUrl: string } | null;
   // Opens Settings on this Space's Space group, from the Hosted chip.
   onSpaceSettings?: () => void;
+  // Admin Console URL for Hosted Deployment Operators (absent for Local or non-Operators).
+  adminUrl?: string | null;
   onSignOut: () => void;
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -928,6 +930,22 @@ export default function Roster(props: RosterProps) {
                 <Icon name="settings" size="sm" />
                 {t("roster.settings")}
               </button>
+              <Show when={!props.hostedSpace && props.adminUrl}>
+                {(url) => (
+                  <a
+                    class="roster__menu-item"
+                    role="menuitem"
+                    href={url()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setMenuOpen(false)}
+                  >
+                    <Icon name="shield" size="sm" />
+                    {t("settings.adminConsole")}
+                    <Icon name="arrow-up-right" size="sm" />
+                  </a>
+                )}
+              </Show>
               <button
                 class="roster__menu-item"
                 type="button"
@@ -969,6 +987,7 @@ export default function Roster(props: RosterProps) {
               name={hosted().name}
               yourSpacesUrl={hosted().yourSpacesUrl}
               role={roleLabel()}
+              adminUrl={props.adminUrl}
               onSettings={() => props.onSpaceSettings?.()}
             />
           )}

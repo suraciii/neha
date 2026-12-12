@@ -136,6 +136,7 @@ export interface SettingsDeps {
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
   readApprovalMode: () => Promise<void>;
   writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
+  onSpaceRenamed?: (name: string) => void;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
 }
@@ -878,12 +879,17 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function resetAuthenticator(localUserId: string): Promise<boolean> {
+  async function renameSpace(name: string): Promise<boolean> {
+    const trimmed = name.trim();
+    if (trimmed === "") return false;
     patch({ managing: true, manageError: null });
     try {
-      await api.resetMemberAuthenticator(localUserId);
-      await refreshUsers();
-      patch({ managing: false });
+      const answer = await api.renameSpace(trimmed);
+      setState((draft) => {
+        if (draft.deployment) draft.deployment.space_name = answer.name;
+        draft.managing = false;
+      });
+      deps.onSpaceRenamed?.(answer.name);
       return true;
     } catch (reason) {
       patch({ manageError: reason, managing: false });
@@ -1515,6 +1521,7 @@ export function createSettings(deps: SettingsDeps) {
     revokeInvitation,
     setUserRole,
     transferSpace,
+    renameSpace,
     setWelcomeBot,
     setStandingWorkPaused: preferences.setStandingWorkPaused,
     setAllowPersonalProviders: preferences.setAllowPersonalProviders,
@@ -1530,7 +1537,6 @@ export function createSettings(deps: SettingsDeps) {
     startAuthenticator: session.startAuthenticator,
     confirmAuthenticator: session.confirmAuthenticator,
     removeAuthenticator: session.removeAuthenticator,
-    resetAuthenticator,
     memberRemoveImpact,
     removeMember,
     leaveImpact,

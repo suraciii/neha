@@ -1429,6 +1429,9 @@ const app = {
   "settings.computers.ssh.workspace": "Default remote directory (optional)",
   "settings.computers.ssh.workspace.hint":
     "An absolute path such as /srv/app. Leave it empty to use the login directory.",
+  "settings.adminConsole": "Admin Console",
+  "settings.general.spaceName": "Space name",
+  "settings.general.spaceName.saved": "Space name saved",
   "settings.general.state.off": "Off",
   "settings.general.state.on": "On",
   "settings.general.state.paused": "Paused",

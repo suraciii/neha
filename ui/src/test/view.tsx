@@ -170,17 +170,6 @@ export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = 
     space.invitationRevokes.push(id);
     space.invitations = space.invitations.filter((invitation) => invitation.id !== id);
   });
-  vi.spyOn(api, "resetMemberAuthenticator").mockImplementation(async (id) => {
-    if (space.refuse.authenticator_reset) throw space.refuse.authenticator_reset;
-    if (!space.account.is_admin) throw new ProtocolError("forbidden", "an Admin must reset it");
-    if (!space.users.some((user) => user.id === id)) {
-      throw new ProtocolError("not_found", "no such User");
-    }
-    space.sent.push({ user: id });
-    space.users = space.users.map((user) =>
-      user.id === id ? { ...user, authenticator: false } : user,
-    );
-  });
   vi.spyOn(api, "sessions").mockImplementation(async () => {
     space.asked.push("session_list");
     const gate = space.holds.session_list?.shift();

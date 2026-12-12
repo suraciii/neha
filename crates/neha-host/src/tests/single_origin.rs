@@ -34,6 +34,11 @@ impl SingleFixture {
             ),
         )
         .expect("the client entry point");
+        std::fs::write(
+            ui.join("host.html"),
+            "<!doctype html><title>Neha Host</title>",
+        )
+        .expect("the host entry point");
         std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -3417,4 +3422,132 @@ async fn a_hosted_single_space_offers_the_browser_connect_ceremony_on_its_public
 
     let me = fixture.get("/api/host/me", Some(&host_cookie)).await;
     assert_eq!(me.status(), StatusCode::OK, "{}", me.text().await.unwrap());
+}
+
+#[tokio::test]
+async fn standalone_admin_serves_host_shell_and_system_config_while_local_serves_space_shell() {
+    let local = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let _local_cookie = local.set_up(false).await;
+    let local_admin = local.get("/admin", None).await;
+    assert_eq!(local_admin.status(), StatusCode::OK);
+    assert!(
+        local_admin
+            .text()
+            .await
+            .expect("local /admin html")
+            .contains("<title>Neha</title>"),
+        "Local /admin must keep serving index.html"
+    );
+
+    let hosted = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
+    let owner_cookie = hosted.set_up(true).await;
+    let hosted_admin = hosted.get("/admin", Some(&owner_cookie)).await;
+    assert_eq!(hosted_admin.status(), StatusCode::OK);
+    assert!(
+        hosted_admin
+            .text()
+            .await
+            .expect("standalone /admin html")
+            .contains("<title>Neha Host</title>"),
+        "Standalone /admin must serve host.html even after the default Space is active"
+    );
+
+    let system = hosted
+        .get("/api/host/admin/system", Some(&owner_cookie))
+        .await;
+    assert_eq!(system.status(), StatusCode::OK);
+    let system: Value = system.json().await.expect("admin system snapshot");
+    assert_eq!(system["deployment_mode"], json!("standalone"));
+    assert_eq!(system["address_mode"], json!("single_origin"));
+    assert_eq!(system["ux_mode"], json!("single"));
+    assert_eq!(system["database_backend"], json!("sqlite"));
+    assert_eq!(system["storage_backend"], json!("local"));
+
+    let billing = hosted
+        .get("/api/host/admin/billing/config", Some(&owner_cookie))
+        .await;
+    assert_eq!(billing.status(), StatusCode::OK);
+    let billing: Value = billing.json().await.expect("admin billing config");
+    assert_eq!(billing["config"]["hosted_compute_paused"], json!(false));
+
+    // Space Owner renames the Space via the Space-origin route and /api/me carries is_operator.
+    let me = hosted.get("/api/me", Some(&owner_cookie)).await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me: Value = me.json().await.expect("/api/me");
+    assert_eq!(me["is_operator"], json!(true));
+
+    let renamed = hosted
+        .patch(
+            "/api/space/name",
+            &owner_cookie,
+            json!({ "name": "  Ops Space  " }),
+        )
+        .await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+    assert_eq!(
+        renamed.json::<Value>().await.expect("rename answer")["name"],
+        json!("Ops Space")
+    );
+    let config: Value = hosted
+        .get("/api/host/config", Some(&owner_cookie))
+        .await
+        .json()
+        .await
+        .expect("config");
+    assert_eq!(config["space_name"], json!("Ops Space"));
+
+    // Invite a regular Member and confirm they are refused Operator endpoints and Space rename.
+    let invite = hosted
+        .post("/api/space/invitations", Some(&owner_cookie), json!({}))
+        .await;
+    assert_eq!(invite.status(), StatusCode::OK);
+    let invite_body: Value = invite.json().await.expect("invite");
+    let token = invite_body["url"]
+        .as_str()
+        .and_then(|url| url.split('#').nth(1))
+        .expect("invite token");
+    let joined = hosted
+        .post(
+            "/api/host/space-invitations/register",
+            None,
+            json!({
+                "token": token,
+                "email": "member@example.test",
+                "display_name": "Member",
+                "password": "member-password-123",
+            }),
+        )
+        .await;
+    assert_eq!(joined.status(), StatusCode::OK);
+    let member_cookie = session_cookie(&joined, "__Host-neha_host");
+
+    let member_me: Value = hosted
+        .get("/api/me", Some(&member_cookie))
+        .await
+        .json()
+        .await
+        .expect("member /api/me");
+    assert_eq!(member_me["is_operator"], json!(false));
+
+    assert_eq!(
+        hosted
+            .get("/api/host/admin/system", Some(&member_cookie))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        hosted
+            .get("/api/host/admin/billing/config", Some(&member_cookie))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        hosted
+            .patch("/api/space/name", &member_cookie, json!({ "name": "Nope" }))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
 }

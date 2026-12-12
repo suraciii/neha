@@ -211,3 +211,26 @@ pub(super) async fn revoke_invitation(
         .map_err(directory_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
+
+#[derive(Deserialize)]
+pub(super) struct RenameSpaceBody {
+    pub name: String,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct RenameSpaceAnswer {
+    pub name: String,
+}
+
+/// Renames this Space under Space Owner authority.
+pub(super) async fn rename_space(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { session, .. }: Authed,
+    Json(body): Json<RenameSpaceBody>,
+) -> Result<Json<RenameSpaceAnswer>, ApiError> {
+    let name = directory(&server)?
+        .rename_space(&server.space_id, session.id, &body.name)
+        .await
+        .map_err(directory_error)?;
+    Ok(Json(RenameSpaceAnswer { name }))
+}

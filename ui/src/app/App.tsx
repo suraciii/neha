@@ -50,6 +50,7 @@ import {
   type Account,
   ApiError,
   type ApprovalMode,
+  adminConsoleUrl,
   api,
   type Bot,
   type CatalogPreview,
@@ -60,6 +61,7 @@ import {
   deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
   type InFlightMode,
+  isLocalDeployment,
   type ProviderPreviewResult,
   type ProviderProtocol,
   type ProviderTestResult,
@@ -291,6 +293,20 @@ export default function App() {
     }
   }
 
+  function handleSpaceRenamed(name: string): void {
+    setHostedSpace((current) => (current ? { ...current, name } : current));
+    setDeployment((current) => (current ? { ...current, space_name: name } : current));
+  }
+
+  const isOperator = () =>
+    !isLocalDeployment(deployment()) &&
+    (shellState.account?.is_operator === true ||
+      deployment()?.account?.is_operator === true ||
+      settingsState.members.some(
+        (member) => member.local_user_id === shellState.account?.id && member.is_operator,
+      ));
+  const adminUrl = () => adminConsoleUrl(deployment(), isOperator());
+
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let recordFeed!: ReturnType<typeof createRecordFeed>;
   let session!: ReturnType<typeof createSession>;
@@ -394,7 +410,9 @@ export default function App() {
     chat: () => chatRuntime,
     chatState,
     shell: shellState,
-    hostedSpaceName: () => hostedSpace()?.name ?? null,
+    hostedSpaceName: () =>
+      hostedSpace()?.name ??
+      (!isLocalDeployment(deployment()) ? (deployment()?.space_name ?? null) : null),
     updateChat,
     updateSettings,
     ready: () => session?.ready() ?? false,
@@ -780,9 +798,13 @@ export default function App() {
       setDeployment(config);
       rememberDeploymentMode(config.deployment_mode);
       const atDeploymentRoot = config.root_origin.replace(/\/$/, "") === location.origin;
+      const normalizedPath = location.pathname.replace(/\/+$/, "");
+      const atAdminRoute = normalizedPath === "/admin" || normalizedPath.startsWith("/admin/");
       if (
         atDeploymentRoot &&
-        (config.ux_mode === "multi" || (config.initialized && config.default_space_id === null))
+        (config.ux_mode === "multi" ||
+          (config.initialized && config.default_space_id === null) ||
+          (config.ux_mode === "single" && !isLocalDeployment(config) && atAdminRoute))
       ) {
         setHostFallback(true);
         if (location.pathname === "/") history.replaceState(null, "", "/your-spaces");
@@ -792,7 +814,7 @@ export default function App() {
       setHostFallback(false);
       if (
         config.ux_mode === "single" &&
-        (location.pathname === "/your-spaces" || location.pathname === "/admin" || atAccountRoute())
+        (location.pathname === "/your-spaces" || atAdminRoute || atAccountRoute())
       ) {
         // A link's callback returns to the Account page with the value that
         // finishes it. The SingleOrigin entry renders Account security in
@@ -1559,6 +1581,7 @@ export default function App() {
                             chooseSettingsSection("general");
                           }}
                           hostedSpace={hostedSpace()}
+                          adminUrl={adminUrl()}
                           onSignOut={() => signOut()}
                           notificationMuted={notificationMuted}
                           notificationBusy={notificationBusy}
@@ -1880,6 +1903,7 @@ export default function App() {
                             writeInFlightMode={writeInFlightMode}
                             readApprovalMode={readApprovalMode}
                             writeApprovalMode={writeApprovalMode}
+                            onSpaceRenamed={handleSpaceRenamed}
                           />
                         </FaultBoundary>
                       </div>

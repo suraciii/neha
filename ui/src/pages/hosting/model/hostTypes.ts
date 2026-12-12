@@ -16,11 +16,13 @@ import type {
   AdminSpaceCreditDetail,
   AdminSpaceCreditRow,
   AdminSpaceView,
+  AdminSystemView,
   AdminUpdateModelRequest,
   AdminUsageSummary,
   HostDeploymentConfig,
   HostInvitation,
   HostSpaceCreditGrant,
+  MailTestResponse,
   SpaceView,
   CreatedInvitation as WireCreatedInvitation,
 } from "@/generated/host";
@@ -36,7 +38,14 @@ export type AdminAccount = AdminAccountView;
 
 export type AdminSpace = AdminSpaceView;
 
-export type AdminTab = "invitations" | "accounts" | "spaces" | "models" | "credits";
+export type AdminTab =
+  | "invitations"
+  | "access"
+  | "accounts"
+  | "spaces"
+  | "models"
+  | "credits"
+  | "system";
 
 export type {
   AcceptInvitationResponse,
@@ -60,10 +69,12 @@ export type {
   AdminProviderView,
   AdminSpaceCreditDetail,
   AdminSpaceCreditRow,
+  AdminSystemView,
   AdminUsageSummary,
   HostDeploymentConfig,
   HostInvitation,
   HostSpaceCreditGrant,
+  MailTestResponse,
 };
 
 export type AdminAddProviderInput = AdminAddProviderRequest;

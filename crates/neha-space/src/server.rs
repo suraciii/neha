@@ -548,8 +548,30 @@ impl SpaceServer {
     }
 }
 
-async fn me(Authed { account, .. }: Authed) -> Json<Account> {
-    Json(account)
+#[derive(serde::Serialize)]
+struct MeAnswer {
+    #[serde(flatten)]
+    account: Account,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_operator: Option<bool>,
+}
+
+async fn me(
+    axum::extract::State(server): axum::extract::State<Arc<SpaceServer>>,
+    Authed {
+        account, session, ..
+    }: Authed,
+) -> Json<MeAnswer> {
+    let is_operator = server
+        .directory
+        .caller_is_operator(&server.space_id, session.id)
+        .await
+        .ok()
+        .flatten();
+    Json(MeAnswer {
+        account,
+        is_operator,
+    })
 }
 
 /// How long a viewer waits for its Computer's screen before the Space calls

@@ -145,37 +145,7 @@ describe("Authenticator settings", () => {
     expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
   });
 
-  it("lets an Admin reset a User's Authenticator after confirmation", async () => {
-    space.users = space.users.map((user) =>
-      user.id === "u2" ? { ...user, authenticator: true } : user,
-    );
-    const view = await openSettings("Members");
-    await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator on"));
-    const row = Array.from(view.container.querySelectorAll<HTMLElement>(".row")).find((known) =>
-      known.querySelector(".row__name")?.textContent?.includes("Grace"),
-    );
-    if (!row) throw new Error("no Grace row");
-    const reset = Array.from(row.querySelectorAll("button")).find(
-      (known) => known.textContent?.trim() === "Reset Authenticator",
-    );
-    if (!reset) throw new Error("no Reset Authenticator button");
-    flush(() => fireEvent.click(reset));
-    expect(panelText(view, "Members")).toContain("Confirm reset");
-    expect(panelText(view, "Members")).toContain(
-      "This removes Grace's Authenticator. They can add one again from Account.",
-    );
-    expect(space.sent).toEqual([]);
-    flush(() => fireEvent.click(button(view, "Confirm reset")));
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Authenticator reset"),
-    );
-    expect(panelText(view, "Members")).not.toContain("Authenticator on");
-    expect(space.sent).toEqual([{ user: "u2" }]);
-    expect(space.users.find((user) => user.id === "u2")?.authenticator).toBe(false);
-    expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
-  });
-
-  it("shows a Member the indicator without an Admin's reset action", async () => {
+  it("shows the read-only Authenticator indicator in Members without a reset control", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
     space.users = space.users.map((user) =>

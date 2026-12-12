@@ -169,12 +169,21 @@ function mockHostApi(options: {
   spaceInviteRegisterCode?: string;
   spaceInviteRegisterAccount?: TestAccount;
   spaceInviteRegisterUrl?: string;
+  uxMode?: "single" | "multi";
+  addressMode?: "single_origin" | "subdomain";
+  deploymentMode?: "local" | "standalone" | "cluster";
+  workersEnabled?: boolean;
+  mailConfigured?: boolean;
+  hostedComputeRate?: number;
+  hostedComputePaused?: boolean;
 }) {
   let account = options.account ?? null;
   let accounts = options.accounts ?? [];
   let spaces = options.spaces ?? [];
   let billingConfig = {
     managed_models_paused: false,
+    hosted_compute_rate_micro_usd_per_hour: options.hostedComputeRate ?? 0,
+    hosted_compute_paused: options.hostedComputePaused ?? false,
     default_initial_credit_micro_usd: 5_000_000,
     default_model_id: null as string | null,
     updated_at: 1_700_000_000_000_000,
@@ -265,8 +274,9 @@ function mockHostApi(options: {
     if (path === "/api/host/config") {
       return answer({
         initialized: true,
-        ux_mode: "multi",
-        address_mode: "subdomain",
+        ux_mode: options.uxMode ?? "multi",
+        address_mode: options.addressMode ?? "subdomain",
+        deployment_mode: options.deploymentMode ?? "cluster",
         require_email: true,
         domain: "example.test",
         root_origin: "http://localhost:3000",
@@ -589,6 +599,50 @@ function mockHostApi(options: {
       return answer(updated);
     }
     if (path === "/api/host/admin/spaces") return answer({ spaces });
+    if (path === "/api/host/admin/spaces/release-address" && method === "POST") {
+      const body = JSON.parse(String(init?.body)) as { address: string };
+      spaces = spaces.filter((entry) => entry.address !== body.address);
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/api/host/admin/system" && method === "GET") {
+      return answer({
+        version: "0.1.0",
+        schema_version: 24,
+        deployment_mode: options.deploymentMode ?? "cluster",
+        address_mode: options.addressMode ?? "subdomain",
+        ux_mode: options.uxMode ?? "multi",
+        domain: "example.test",
+        origin: "http://localhost:3000",
+        database_backend: "postgres",
+        storage_backend: "s3",
+        require_email: true,
+        password_login: true,
+        passkey_enabled: true,
+        external_providers: [],
+        mail_configured: options.mailConfigured ?? true,
+        mail_transport: options.mailConfigured === false ? null : "smtp",
+        mail_from: options.mailConfigured === false ? null : "noreply@example.test",
+        workers_enabled: options.workersEnabled ?? false,
+        workers_always_on: false,
+        allow_private_endpoints: false,
+        allow_stdio_mcp: false,
+        outbound_proxy_configured: false,
+        max_spaces: 50,
+      });
+    }
+    if (path === "/api/host/admin/mail/test" && method === "POST") {
+      return answer({ sent: true });
+    }
+    if (path === "/api/host/admin/admission" && method === "PATCH") {
+      const body = JSON.parse(String(init?.body)) as {
+        registration_mode: "invite_only" | "open";
+        default_space_quota?: number;
+      };
+      return answer({
+        registration_mode: body.registration_mode,
+        default_space_quota: body.default_space_quota ?? 0,
+      });
+    }
     if (
       path.startsWith("/api/host/admin/spaces/") &&
       path.endsWith("/restore") &&
@@ -680,15 +734,28 @@ function mockHostApi(options: {
       const updated = billingModels.find((entry) => entry.id === id);
       return answer({ model: updated });
     }
+    if (path === "/api/host/admin/billing/config" && method === "GET") {
+      return answer({ config: billingConfig });
+    }
     if (path === "/api/host/admin/billing/config" && method === "PATCH") {
       const body = JSON.parse(String(init?.body)) as {
         managed_models_paused?: boolean;
+        hosted_compute_rate_micro_usd_per_hour?: number;
+        hosted_compute_paused?: boolean;
         default_initial_credit_micro_usd?: number;
       };
       billingConfig = {
         ...billingConfig,
         ...(body.managed_models_paused !== undefined
           ? { managed_models_paused: body.managed_models_paused }
+          : {}),
+        ...(body.hosted_compute_rate_micro_usd_per_hour !== undefined
+          ? {
+              hosted_compute_rate_micro_usd_per_hour: body.hosted_compute_rate_micro_usd_per_hour,
+            }
+          : {}),
+        ...(body.hosted_compute_paused !== undefined
+          ? { hosted_compute_paused: body.hosted_compute_paused }
           : {}),
         ...(body.default_initial_credit_micro_usd !== undefined
           ? { default_initial_credit_micro_usd: body.default_initial_credit_micro_usd }
@@ -1815,7 +1882,7 @@ describe("HostApp administration", () => {
     status: "active",
   };
 
-  it("shows Operators five keyboard-navigable Admin tabs", async () => {
+  it("shows Operators six keyboard-navigable Admin tabs in multi-Space mode", async () => {
     window.history.replaceState(null, "", "/admin");
     const fetchSpy = mockHostApi({ account: operator, quota: 1 });
     const view = render(() => <HostApp />);
@@ -1828,6 +1895,7 @@ describe("HostApp administration", () => {
       "Spaces",
       "Models",
       "Credits",
+      "System",
     ]);
     expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
     expect(fetchSpy).toHaveBeenCalledWith(
@@ -1847,8 +1915,8 @@ describe("HostApp administration", () => {
     flush(() =>
       fireEvent.keyDown(required(tabs[1], "the Accounts tab is missing"), { key: "End" }),
     );
-    await waitFor(() => expect(tabs[4]?.getAttribute("aria-selected")).toBe("true"));
-    expect(document.activeElement).toBe(tabs[4]);
+    await waitFor(() => expect(tabs[5]?.getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(tabs[5]);
   });
 
   it("refuses a non-Operator without requesting Admin data", async () => {
@@ -2138,6 +2206,12 @@ describe("HostApp administration", () => {
         "aria-label",
       ),
     ).toBe(`Restore Space ${deleted.name}`);
+    expect(
+      required(
+        buttonByText(deletedRow, "Release address"),
+        "the Release address action is missing",
+      ).getAttribute("aria-label"),
+    ).toBe(`Release sealed address ${deleted.address}`);
     for (const action of ["Disable", "Resume", "Pause"]) {
       expect(buttonByText(deletedRow, action)).toBeUndefined();
     }
@@ -2422,6 +2496,108 @@ describe("HostApp administration", () => {
     expect(
       view.container.querySelector(".host__ledger-item .host__badge.badge")?.textContent?.trim(),
     ).toBe("Grant");
+  });
+
+  it("releases a deleted Space's sealed address and sends a test email from System", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const deleted: TestAdminSpace = {
+      id: "space-del",
+      owner_account_id: member.id,
+      address: "retired",
+      name: "Retired Space",
+      owner_email: member.email,
+      status: "deleted",
+      deleted_at: 1_700_000_000_000_000,
+    };
+    const fetchSpy = mockHostApi({
+      account: operator,
+      quota: 1,
+      spaces: [deleted],
+      mailConfigured: true,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
+    await waitFor(() => expect(view.container.textContent).toContain("Retired Space"));
+
+    const row = rowByText(view.container, "Retired Space");
+    flush(() =>
+      fireEvent.click(required(buttonByText(row, "Release address"), "Release address missing")),
+    );
+    flush(() =>
+      fireEvent.click(required(buttonByText(row, "Confirm release"), "Confirm release missing")),
+    );
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/spaces/release-address",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    await waitFor(() => expect(view.container.textContent).toContain("Released address retired."));
+
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.container.textContent).toContain("PostgreSQL"));
+    expect(view.container.textContent).toContain("SMTP · noreply@example.test");
+
+    const mailInput = required(
+      view.container.querySelector<HTMLInputElement>('input[name="test_mail_to"]'),
+      "test email input missing",
+    );
+    flush(() => fireEvent.input(mailInput, { target: { value: "ops@example.test" } }));
+    flush(() => fireEvent.submit(required(mailInput.closest("form"), "mail form missing")));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/mail/test",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Test email sent to ops@example.test."),
+    );
+  });
+
+  it("renders a tailored 3-tab Admin Console for Standalone single-Space Operators", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({
+      account: operator,
+      accounts: [
+        { ...operator, status: "active" },
+        { ...member, status: "active" },
+      ],
+      quota: 0,
+      uxMode: "single",
+      addressMode: "single_origin",
+      deploymentMode: "standalone",
+      workersEnabled: true,
+      hostedComputeRate: 500_000,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
+    const tabs = [...view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["Accounts", "Access", "System"]);
+    expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(view.container.textContent).toContain("Back to Space");
+    expect(view.container.querySelector('a[href="/account"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Space quota");
+
+    // Multi-Space endpoints must never be called in Standalone single-Space mode.
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toBe("/api/host/spaces");
+      expect(String(url)).not.toBe("/api/host/invitations");
+      expect(String(url)).not.toBe("/api/host/admin/spaces");
+    }
+
+    // Access tab edits Registration mode without Space quota.
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Access" })));
+    await waitFor(() => expect(view.container.textContent).toContain("Registration"));
+    expect(view.container.textContent).not.toContain("Default Space quota");
+
+    // System tab includes Hosted Compute controls when workers are enabled.
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.container.textContent).toContain("Hosted Compute"));
+    expect(view.container.textContent).toContain("$0.50/hr");
   });
 });
 

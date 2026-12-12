@@ -42,7 +42,7 @@ A page that cannot reach its Local Space shows the offline-or-asleep state that 
 
 ## The deployment entry
 
-The Space entry point serves the browser client. In a SingleOrigin Deployment, the same origin and entry point also serve the Control Plane's setup, sign-in, invitation, device approval, and Account views.
+The Space entry point serves the browser client. In a SingleOrigin Deployment, the same origin serves the Control Plane's setup, sign-in, invitation, device approval, and Account views, and a Hosted SingleOrigin Deployment also serves `/admin` for its Operator.
 
 A multi-Space Deployment serves its root domain for sign-in, the **Your Spaces** view, Account security, and Operator controls, sharing authentication and Account security components with the Space entry point. In **Your Spaces**, an Account lists the Spaces it belongs to and creates, renames, opens, joins, or manages them.
 
@@ -62,7 +62,7 @@ A SingleOrigin Deployment shares one Host Session cookie between `/api/host/*` a
 
 Inside a Space on a browser, installed window, or Android app, the roster's Space chip names the Space from the deployment directory. Until that name arrives, or when the directory cannot answer, it names the Space by its host.
 
-In a multi-Space Deployment, the chip opens **Your Spaces**, **Join a Space**, and **Space settings**. A pasted link follows the same rule as Your Spaces, and the client reads no other Space's name or list.
+In a multi-Space Deployment, the chip opens **Your Spaces**, **Join a Space**, **Space settings**, and (for Operators) **Admin Console**. A pasted link follows the same rule as Your Spaces, and the client reads no other Space's name or list.
 
 The window title names the Space: `{name} — Neha`, and `({n}) {name} — Neha` while n Bots wait on the User. A Local Space keeps its host as the name.
 
@@ -84,9 +84,11 @@ A Space Owner MAY remove a non-Owner Member from Settings → Members after a co
 
 In a multi-Space Deployment, a Space Owner can delete a Space from Your Spaces after typing its name. The confirmation says service stops at once, the quota is released, data stays seven days, and an Operator MAY restore it or release its sealed address.
 
-The `/admin` Spaces view lists active, disabled, and deleted Spaces with their deletion time. A deleted Space offers Restore after a confirmation that says old Sessions, Space invitations, handoffs, Local Computer pairings, and Worker tokens end.
+The `/admin` Spaces view lists active, disabled, and deleted Spaces with their deletion time. A deleted Space offers Restore (noting old Sessions, Space invitations, handoffs, Local Computer pairings, and Worker tokens end) and Release address after confirmation.
 
-An Operator opens `/admin` for Invitations, Accounts, Spaces, Models, and Credits. The Accounts and Spaces views show metadata only and MAY disable or resume an Account or Space after confirmation. An Operator's own row and another Operator's row offer no disable action.
+An Operator opens `/admin` for server administration. Multi-Space `/admin` provides Invitations, Accounts, Spaces, Models, Credits, and System; Hosted SingleOrigin `/admin` provides Accounts, Access, and System (including Hosted Compute when Workers are enabled). Local Deployments expose no `/admin`.
+
+The Accounts and Spaces views show metadata only and MAY disable or resume an Account or Space after confirmation. An Operator's own row and another Operator's row offer no disable action. The System view shows a read-only server configuration snapshot and a mail delivery test form.
 
 The `/admin` Models view manages Deployment Providers, published Models, authoritative prices, the Deployment default Model, and the global hosted-Model pause switch. A custom Provider connection previews the endpoint's Models and offers a searchable selection; manual Model IDs remain as a fallback.
 
@@ -1130,11 +1132,11 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Personal | [Vault](#vault) | The signed-in User's Vault entries, with **Add credential**, search, filters, and row actions | The signed-in User |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created, and the Default Computer on a worker-backed Space | Each Computer's owner |
 | Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
-| Space | [General](#general) | First Bot, Automation pause, Personal Providers policy, and hosted SingleOrigin registration mode | The Space Owner or an Admin; registration mode is Operator-only |
+| Space | [General](#general) | Space name, First Bot, Automation pause, and Personal Providers policy | Space Owner (name); Space Owner or Admin (policies) |
 | Space | [Models](#models) | Deployment hosted Models, Space Providers, the signed-in User's Personal Providers, pricing overrides, default Model, and Catalog | An Admin; a User changes their own Personal Providers |
 | Space | [Usage & Limits](#space-usage-and-limits) | Space spend split by Models and Computers, Deployment credit balance, monthly Member quotas, and Space Computers detail | Space Owner (all); Admin (Members) |
 | Space | [Space Computers](#space-computers) | Hosted Computer quotas, Space Hosted Computers, and the effective Hosted Compute rate (shown when Hosted Computers are enabled or present) | The Space Owner or an Admin changes the quotas; the rate is read-only |
-| Space | [Members](#members) | Users, roles, removal, Operator Authenticator reset, and Space invitations (for Owner and Admins) | The Space Owner; an Admin removes only a Member and manages invitations |
+| Space | [Members](#members) | Users, roles, removal, and Space invitations (for Owner and Admins) | The Space Owner; an Admin removes only a Member and manages invitations |
 
 Every User reads Preferences, Usage, Notifications, Channels, Vault, Account, General, Models, and Members. A loopback-only single-Member Local Space hides Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and the Invitations block inside Members.
 
@@ -1424,11 +1426,11 @@ While the combined remaining balance is low or spent, the Chat header area displ
 
 ### General
 
-The General section holds Space-wide policies and emergency controls. Every User reads it; only the Space Owner or an Admin changes it.
+The General section holds the Space name, Space-wide policies, and emergency controls. Every User reads it; the Space Owner renames the Space there, and the Space Owner or an Admin changes the policies.
 
 The Space Owner or an Admin sets First Bot, toggles Personal Providers for Members, and pauses or resumes all Automations there. A single-Member Local Space hides First Bot and Personal Providers.
 
-In a hosted SingleOrigin Deployment, an Operator also sets the registration mode (`invite_only` or `open`) there; a Local Deployment never shows it. [Space settings](../space/product.md#settings) covers the Space policies.
+Deployment-level registration mode lives in `/admin`, not in Space Settings. [Space settings](../space/product.md#settings) covers the Space policies.
 
 ### Space Usage and Limits
 
@@ -1556,7 +1558,7 @@ The Members section lists the Space's Users and each User's role for every signe
 
 On every Space, the Space Owner changes a User's role there and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
-The section shows Authenticator state in every Deployment. Only an Operator sees the control to reset another User's Authenticator, and the control never targets the Operator's own Account.
+The section shows read-only Authenticator state in every Deployment. Operator Authenticator resets live in `/admin` → Accounts, and Hosted Operators see a quiet **Admin Console** link in the Settings navigation footer and roster menu.
 
 ### Invitations
 

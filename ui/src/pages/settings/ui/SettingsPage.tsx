@@ -66,6 +66,7 @@ export interface SettingsPageProps {
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
   readApprovalMode: () => Promise<void>;
   writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
+  onSpaceRenamed?: (name: string) => void;
 }
 
 export default function SettingsPage(props: SettingsPageProps) {
@@ -95,6 +96,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     writeInFlightMode: props.writeInFlightMode,
     readApprovalMode: props.readApprovalMode,
     writeApprovalMode: props.writeApprovalMode,
+    onSpaceRenamed: props.onSpaceRenamed,
     open,
     section,
   });
@@ -160,6 +162,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onRevokeInvitation: settings.revokeInvitation,
     onSetRole: settings.setUserRole,
     onTransfer: settings.transferSpace,
+    onRenameSpace: settings.renameSpace,
     onWelcomeBot: settings.setWelcomeBot,
     onStandingWorkPaused: settings.setStandingWorkPaused,
     onAllowPersonalProviders: settings.setAllowPersonalProviders,
@@ -171,7 +174,6 @@ export default function SettingsPage(props: SettingsPageProps) {
     onAuthenticatorStart: settings.startAuthenticator,
     onAuthenticatorConfirm: settings.confirmAuthenticator,
     onAuthenticatorRemove: settings.removeAuthenticator,
-    onAuthenticatorReset: settings.resetAuthenticator,
     onRemoveImpact: settings.memberRemoveImpact,
     onRemoveMember: settings.removeMember,
     onLeaveImpact: settings.leaveImpact,

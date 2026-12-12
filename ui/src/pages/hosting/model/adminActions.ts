@@ -9,7 +9,9 @@ import type {
   AdminAccountsResponse,
   AdminSpace,
   AdminSpacesResponse,
+  AdminSystemView,
   AdminTab,
+  MailTestResponse,
   Space,
 } from "./hostTypes";
 
@@ -25,10 +27,13 @@ export interface AdminActionsDeps {
 export function createAdminActions(deps: AdminActionsDeps) {
   const [adminAccounts, setAdminAccounts] = createSignal<AdminAccount[]>([]);
   const [adminSpaces, setAdminSpaces] = createSignal<AdminSpace[]>([]);
+  const [adminSystem, setAdminSystem] = createSignal<AdminSystemView | null>(null);
+  const [loadingSystem, setLoadingSystem] = createSignal(false);
   const [adminTab, setAdminTab] = createSignal<AdminTab>("invitations");
   const [armedAccount, setArmedAccount] = createSignal<string | null>(null);
   const [armedResetAuthenticator, setArmedResetAuthenticator] = createSignal<string | null>(null);
   const [armedSpace, setArmedSpace] = createSignal<string | null>(null);
+  const [armedReleaseAddress, setArmedReleaseAddress] = createSignal<string | null>(null);
 
   async function loadAdminAccounts() {
     const value = await call<AdminAccountsResponse>("GET", "/api/host/admin/accounts");
@@ -40,11 +45,24 @@ export function createAdminActions(deps: AdminActionsDeps) {
     setAdminSpaces(value.spaces);
   }
 
+  async function loadAdminSystem() {
+    setLoadingSystem(true);
+    try {
+      const value = await call<AdminSystemView>("GET", "/api/host/admin/system");
+      setAdminSystem(value);
+    } catch (reason) {
+      deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+    } finally {
+      setLoadingSystem(false);
+    }
+  }
+
   function selectAdminTab(tab: AdminTab) {
     setAdminTab(tab);
     setArmedAccount(null);
     setArmedResetAuthenticator(null);
     setArmedSpace(null);
+    setArmedReleaseAddress(null);
   }
 
   function protectedAccount(value: AdminAccount): boolean {
@@ -159,6 +177,8 @@ export function createAdminActions(deps: AdminActionsDeps) {
         }
         throw reason;
       }
+      setArmedSpace(null);
+      setArmedReleaseAddress(null);
       setAdminSpaces((current) =>
         current.map((entry) =>
           entry.id === value.id ? { ...entry, status: "active", deleted_at: null } : entry,
@@ -171,25 +191,66 @@ export function createAdminActions(deps: AdminActionsDeps) {
     });
   }
 
+  async function releaseSpaceAddress(value: AdminSpace): Promise<void> {
+    if (deps.busy() || value.status !== "deleted") return;
+    if (armedReleaseAddress() !== value.id) {
+      setArmedSpace(null);
+      setArmedReleaseAddress(value.id);
+      return;
+    }
+    await deps.withBusy(async () => {
+      await call("POST", "/api/host/admin/spaces/release-address", { address: value.address });
+      setArmedReleaseAddress(null);
+      setAdminSpaces((current) => current.filter((entry) => entry.id !== value.id));
+      deps.setNotice(t("host.admin.spaces.released", { address: value.address }));
+    });
+  }
+
+  async function sendTestEmail(to: string): Promise<boolean> {
+    if (deps.busy()) return false;
+    const recipient = to.trim();
+    if (recipient === "") return false;
+    let sent = false;
+    await deps.withBusy(async () => {
+      const answer = await call<MailTestResponse>("POST", "/api/host/admin/mail/test", {
+        to: recipient,
+      });
+      if (answer.sent) {
+        deps.setNotice(t("host.admin.system.mail.sent", { to: recipient }));
+        sent = true;
+      }
+    });
+    return sent;
+  }
+
   return {
     adminAccounts,
     setAdminAccounts,
     adminSpaces,
     setAdminSpaces,
+    adminSystem,
+    setAdminSystem,
+    loadingSystem,
     adminTab,
+    setAdminTab,
     armedAccount,
     setArmedAccount,
     armedResetAuthenticator,
     setArmedResetAuthenticator,
     armedSpace,
     setArmedSpace,
+    armedReleaseAddress,
+    setArmedReleaseAddress,
     loadAdminAccounts,
     loadAdminSpaces,
+    loadAdminSystem,
     selectAdminTab,
     protectedAccount,
     toggleAccount,
     resetAccountAuthenticator,
     toggleSpace,
     restoreSpace,
+    releaseSpaceAddress,
+    sendTestEmail,
   };
 }

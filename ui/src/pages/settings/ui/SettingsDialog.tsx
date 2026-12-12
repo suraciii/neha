@@ -36,7 +36,12 @@ import type {
   UsageSummaryResult,
   User,
 } from "@/shared/api";
-import { computerComputeSupported, isLocalDeployment, isLocalLoopbackOnly } from "@/shared/api";
+import {
+  adminConsoleUrl,
+  computerComputeSupported,
+  isLocalDeployment,
+  isLocalLoopbackOnly,
+} from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import type { UsageKind } from "@/shared/lib/usage";
@@ -321,6 +326,8 @@ export interface SettingsDialogActions {
   onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
   /** From createSettings().transferSpace. */
   onTransfer: (user: string) => Promise<boolean>;
+  /** From createSettings().renameSpace. */
+  onRenameSpace?: (name: string) => Promise<boolean>;
   /** From createSettings().setWelcomeBot. */
   onWelcomeBot: (value: boolean) => Promise<boolean>;
   /** From createSettings().setStandingWorkPaused. */
@@ -342,8 +349,6 @@ export interface SettingsDialogActions {
   onAuthenticatorConfirm: (code: string) => Promise<boolean>;
   /** From createSettings().removeAuthenticator. */
   onAuthenticatorRemove: (code: string) => Promise<boolean>;
-  /** From createSettings().resetAuthenticator. */
-  onAuthenticatorReset: (user: string) => Promise<boolean>;
   onRemoveImpact: (user: string) => Promise<DepartureImpact | null>;
   onRemoveMember: (user: string) => Promise<"removed" | "cleanup_pending" | false>;
   onLeaveImpact: () => Promise<DepartureImpact | null>;
@@ -442,11 +447,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const hasSpaceComputers = () =>
     props.state.computersCapability.desktops || props.state.adminComputers.length > 0;
   const isOperator = () =>
-    props.state.members.length > 0
-      ? props.state.members.some(
-          (member) => member.local_user_id === props.state.account.id && member.is_operator,
-        )
-      : props.state.account.role === "owner";
+    !localDeployment() &&
+    (props.state.account.is_operator === true ||
+      props.state.deployment?.account?.is_operator === true ||
+      props.state.members.some(
+        (member) => member.local_user_id === props.state.account.id && member.is_operator,
+      ));
+  const adminUrl = () => adminConsoleUrl(props.state.deployment, isOperator());
 
   const showMembers = () => !(localLoopbackOnly() && !multiMember());
 
@@ -681,6 +688,22 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   );
                 }}
               </For>
+              <Show when={adminUrl()}>
+                {(url) => (
+                  <div class="settings__nav-foot">
+                    <a
+                      class="settings__nav-link"
+                      href={url()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Icon name="shield" size="sm" />
+                      <span class="settings__item-name">{t("settings.adminConsole")}</span>
+                      <Icon name="arrow-up-right" size="sm" />
+                    </a>
+                  </div>
+                )}
+              </Show>
             </nav>
           </Show>
 
@@ -818,8 +841,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   state={sections.members}
                   shown={shown() === "general"}
                   account={props.state.account}
-                  isOperator={isOperator()}
                   deployment={props.state.deployment}
+                  spaceName={props.state.deployment?.space_name ?? null}
                   multiMember={multiMember()}
                   welcomeBot={props.state.welcomeBot}
                   standingWorkPaused={standingPaused()}
@@ -829,6 +852,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   canManage={administers() && props.state.deployment !== null}
                   busy={props.state.busy}
                   onRefresh={props.actions.onRefreshPolicies}
+                  onRenameSpace={props.actions.onRenameSpace}
                   onWelcomeBot={props.actions.onWelcomeBot}
                   onStandingWorkPaused={chooseStandingWorkPaused}
                   onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
@@ -902,7 +926,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   busy={props.state.busy}
                   onSetRole={props.actions.onSetRole}
                   onTransfer={props.actions.onTransfer}
-                  onAuthenticatorReset={props.actions.onAuthenticatorReset}
                   onRemoveImpact={props.actions.onRemoveImpact}
                   onRemove={props.actions.onRemoveMember}
                   onLeaveImpact={props.actions.onLeaveImpact}

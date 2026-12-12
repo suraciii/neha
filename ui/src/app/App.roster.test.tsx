@@ -731,10 +731,14 @@ describe("App roster", () => {
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
 
-    // The account menu offers Settings and Sign out.
+    // The account menu offers Settings, Admin Console (for Hosted Operators), and Sign out.
     flush(() => fireEvent.click(element(view, ".roster__account")));
     const items = Array.from(view.container.querySelectorAll<HTMLElement>(".roster__menu-item"));
-    expect(items.map((item) => item.textContent)).toEqual(["Settings", "Sign out"]);
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Settings",
+      "Admin Console",
+      "Sign out",
+    ]);
     fireEvent.click(button(view, "Sign out"));
     await waitFor(() => expect(element(view, ".auth")).toBeTruthy());
   });

@@ -60,7 +60,6 @@ function renderSection(overrides: Partial<Parameters<typeof MembersSection>[0]> 
       onRefresh={async () => {}}
       onSetRole={async () => true}
       onTransfer={async () => true}
-      onAuthenticatorReset={async () => true}
       onRemoveImpact={async () => impact}
       onRemove={async () => "removed"}
       onLeaveImpact={async () => impact}
@@ -88,17 +87,10 @@ describe("MembersSection", () => {
     await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
   });
 
-  it("shows Reset Authenticator only to an Operator and never for self", () => {
-    const operatorView = renderSection();
-    expect(operatorView.getAllByRole("button", { name: "Reset Authenticator" })).toHaveLength(1);
-    cleanup();
-
-    const adminView = renderSection({ members: [{ ...owner, is_operator: false }, member] });
-    expect(adminView.queryByRole("button", { name: "Reset Authenticator" })).toBeNull();
-    cleanup();
-
-    const selfView = renderSection({ members: [{ ...owner, has_authenticator: true }, member] });
-    expect(selfView.getAllByRole("button", { name: "Reset Authenticator" })).toHaveLength(1);
+  it("shows read-only Authenticator state without an in-client Operator reset action", () => {
+    const view = renderSection();
+    expect(view.getByText("Authenticator on")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Reset Authenticator" })).toBeNull();
   });
 
   it("keeps role changes on the Owner and hides Invitations-only actions for a Member", () => {

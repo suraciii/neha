@@ -41,6 +41,17 @@ impl From<&HostSpaceCreditRecord> for AdminCreditBalanceView {
 }
 
 impl ControlPlane {
+    /// Reads the Deployment billing configuration (including Hosted Compute
+    /// rate and pause state) for an Operator.
+    pub async fn admin_billing_config(
+        &self,
+        operator: &HostAccount,
+    ) -> Result<HostDeploymentConfig, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator views Deployment billing")
+            .await?;
+        Ok(self.store.deployment_config().await?)
+    }
+
     /// Updates global Deployment billing configuration (pause kill switch, initial credit, default model).
     ///
     /// A single-Space deployment accepts the Hosted Compute rate and pause

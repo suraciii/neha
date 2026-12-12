@@ -340,6 +340,34 @@ pub struct BillingConfigResponse {
     pub config: HostDeploymentConfig,
 }
 
+/// Read-only operational snapshot of the Deployment's effective configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminSystemView {
+    pub version: String,
+    pub schema_version: i64,
+    pub deployment_mode: DeploymentMode,
+    pub address_mode: AddressMode,
+    pub ux_mode: UxMode,
+    pub domain: String,
+    pub origin: String,
+    pub database_backend: String,
+    pub storage_backend: String,
+    pub require_email: bool,
+    pub password_login: bool,
+    pub passkey_enabled: bool,
+    pub external_providers: Vec<ExternalProviderView>,
+    pub mail_configured: bool,
+    pub mail_transport: Option<String>,
+    pub mail_from: Option<String>,
+    pub workers_enabled: bool,
+    pub workers_always_on: bool,
+    pub allow_private_endpoints: bool,
+    pub allow_stdio_mcp: bool,
+    pub outbound_proxy_configured: bool,
+    pub max_spaces: Option<u32>,
+}
+
 /// The answer that accepts an Account invitation.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]

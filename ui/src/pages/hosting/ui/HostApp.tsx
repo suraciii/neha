@@ -152,21 +152,30 @@ export default function HostApp() {
     setAdminAccounts,
     adminSpaces,
     setAdminSpaces,
+    adminSystem,
+    setAdminSystem,
+    loadingSystem,
     adminTab,
+    setAdminTab,
     armedAccount,
     setArmedAccount,
     armedResetAuthenticator,
     setArmedResetAuthenticator,
     armedSpace,
     setArmedSpace,
+    armedReleaseAddress,
+    setArmedReleaseAddress,
     loadAdminAccounts,
     loadAdminSpaces,
+    loadAdminSystem,
     selectAdminTab,
     protectedAccount,
     toggleAccount,
     resetAccountAuthenticator,
     toggleSpace,
     restoreSpace,
+    releaseSpaceAddress,
+    sendTestEmail,
   } = createAdminActions({
     busy,
     withBusy,
@@ -182,6 +191,8 @@ export default function HostApp() {
     setError,
   });
 
+  const singleSpace = () => config()?.ux_mode === "single";
+
   function handleSelectAdminTab(tab: Parameters<typeof selectAdminTab>[0]) {
     selectAdminTab(tab);
     adminBilling.disarmBilling();
@@ -189,6 +200,10 @@ export default function HostApp() {
     if (tab === "credits") {
       void adminBilling.loadAdminCredits();
       void adminBilling.loadAdminUsage();
+    }
+    if (tab === "system") {
+      void loadAdminSystem();
+      if (singleSpace()) void adminBilling.loadBillingConfig();
     }
   }
 
@@ -335,15 +350,17 @@ export default function HostApp() {
         if (device() || accountPage()) return;
       }
       if (value.account && !spaceJoining() && !resetting() && !device() && !accountPage()) {
-        await enterReturnSpace(value.account);
+        await enterReturnSpace(value.account, value.ux_mode);
       } else {
         setSpaces([]);
         setInvitations([]);
         setGenerated(null);
         setAdminAccounts([]);
         setAdminSpaces([]);
+        setAdminSystem(null);
         setArmedAccount(null);
         setArmedSpace(null);
+        setArmedReleaseAddress(null);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t("host.error.generic"));
@@ -357,11 +374,23 @@ export default function HostApp() {
     setSpaces(value.spaces);
   }
 
-  async function loadAccountData(value: Account, availableSpaces?: Space[]) {
+  async function loadAccountData(
+    value: Account,
+    availableSpaces?: Space[],
+    uxMode: Config["ux_mode"] | undefined = config()?.ux_mode,
+  ) {
     if (availableSpaces !== undefined) setSpaces(availableSpaces);
-    const requests = availableSpaces === undefined ? [loadSpaces()] : [];
+    const single = uxMode === "single";
+    const requests = !single && availableSpaces === undefined ? [loadSpaces()] : [];
     if (admin() && value.is_operator) {
-      requests.push(loadInvitations(), loadAdminAccounts(), loadAdminSpaces());
+      if (single) {
+        if (adminTab() !== "accounts" && adminTab() !== "access" && adminTab() !== "system") {
+          setAdminTab("accounts");
+        }
+        requests.push(loadAdminAccounts(), loadAdminSystem(), adminBilling.loadBillingConfig());
+      } else {
+        requests.push(loadInvitations(), loadAdminAccounts(), loadAdminSpaces());
+      }
     }
     await Promise.all(requests);
   }
@@ -375,19 +404,19 @@ export default function HostApp() {
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   }
 
-  async function enterReturnSpace(value: Account) {
+  async function enterReturnSpace(value: Account, uxMode?: Config["ux_mode"]) {
     const spaceId = returnSpaceId();
     if (!spaceId || returnFailed()) {
       const failed = returnFailed();
       clearSpaceReturn();
       setError(failed ? t("host.login.return_failed") : null);
-      await loadAccountData(value);
+      await loadAccountData(value, undefined, uxMode);
       return;
     }
     if (tookReturnAttempt(spaceId)) {
       clearSpaceReturn();
       setError(t("host.login.return_failed"));
-      await loadAccountData(value);
+      await loadAccountData(value, undefined, uxMode);
       return;
     }
     setReturning(true);
@@ -439,6 +468,16 @@ export default function HostApp() {
       await enterReturnSpace(value);
       return;
     }
+    if (singleSpace()) {
+      if (!admin()) {
+        browserLocation.assign("/");
+        return;
+      }
+      window.history.replaceState(null, "", "/admin");
+      syncRoute();
+      await loadAccountData(value);
+      return;
+    }
     window.history.replaceState(null, "", "/your-spaces");
     syncRoute();
     await loadAccountData(value);
@@ -446,6 +485,16 @@ export default function HostApp() {
 
   async function afterSetup(value: HostAccount) {
     setConfig((current) => (current ? { ...current, initialized: true, account: value } : current));
+    if (singleSpace()) {
+      if (!admin()) {
+        browserLocation.assign("/");
+        return;
+      }
+      window.history.replaceState(null, "", "/admin");
+      syncRoute();
+      await loadAccountData(value);
+      return;
+    }
     window.history.replaceState(null, "", "/your-spaces");
     syncRoute();
     await loadAccountData(value);
@@ -463,10 +512,12 @@ export default function HostApp() {
       setArmedRevoke(null);
       setAdminAccounts([]);
       setAdminSpaces([]);
+      setAdminSystem(null);
       adminBilling.resetAdminBilling();
       setArmedAccount(null);
       setArmedResetAuthenticator(null);
       setArmedSpace(null);
+      setArmedReleaseAddress(null);
     });
   }
 
@@ -670,9 +721,11 @@ export default function HostApp() {
               {(known) => (
                 <>
                   <span class="host__who">{known().display_name}</span>
-                  <a class="btn btn--quiet" href="/account">
-                    {t("settings.section.account")}
-                  </a>
+                  <Show when={!singleSpace()}>
+                    <a class="btn btn--quiet" href="/account">
+                      {t("settings.section.account")}
+                    </a>
+                  </Show>
                   <button class="btn btn--quiet" type="button" onClick={logout} disabled={busy()}>
                     {t("host.logout")}
                   </button>
@@ -838,6 +891,7 @@ export default function HostApp() {
 
               <Show
                 when={
+                  !singleSpace() &&
                   !joining() &&
                   !spaceJoining() &&
                   !resetting() &&
@@ -881,30 +935,38 @@ export default function HostApp() {
                       <h1>{t("host.admin.forbidden.title")}</h1>
                       <p class="host__muted">{t("host.admin.forbidden.hint")}</p>
                       <a class="btn btn--quiet" href="/">
-                        {t("host.admin.back")}
+                        {t(singleSpace() ? "host.admin.backToSpace" : "host.admin.back")}
                       </a>
                     </section>
                   }
                 >
                   <AdminView
+                    singleSpace={singleSpace()}
                     adminTab={adminTab()}
                     onTab={handleSelectAdminTab}
                     adminAccounts={adminAccounts()}
                     adminSpaces={adminSpaces()}
+                    adminSystem={adminSystem()}
+                    loadingSystem={loadingSystem()}
+                    operatorEmail={account()?.email}
                     busy={busy()}
                     domain={known().domain}
                     accountId={account()?.id}
                     armedAccount={armedAccount()}
                     armedResetAuthenticator={armedResetAuthenticator()}
                     armedSpace={armedSpace()}
+                    armedReleaseAddress={armedReleaseAddress()}
                     onCancelAccount={() => setArmedAccount(null)}
                     onCancelResetAuthenticator={() => setArmedResetAuthenticator(null)}
                     onCancelSpace={() => setArmedSpace(null)}
+                    onCancelReleaseAddress={() => setArmedReleaseAddress(null)}
                     protectedAccount={protectedAccount}
                     toggleAccount={toggleAccount}
                     resetAccountAuthenticator={resetAccountAuthenticator}
                     toggleSpace={toggleSpace}
                     restoreSpace={restoreSpace}
+                    releaseSpaceAddress={releaseSpaceAddress}
+                    onTestMail={sendTestEmail}
                     invitationControls={invitationControls}
                     billing={adminBilling}
                     registrationMode={known().registration_mode ?? "invite_only"}
