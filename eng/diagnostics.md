@@ -143,7 +143,7 @@ identifiers that connect it to the record, and no content.
 | `computer.control.changed` | info | `viewers`, `controlled` | the Local daemon updates a remote input route |
 | `computer.action` | debug | `bot_id`, `phase`, and `status` when it finished | a Computer Action starts, finishes, or is cancelled |
 | `worker.operation` | debug or warn | `computer_id`, `operation`, `outcome` | one Supervisor request ends |
-| `worker.demand.wake` | debug | `computer_id`, `run_id`, `reason`, `outcome`, `wait_ms` | the first lazy Computer bind of a Run settles |
+| `worker.demand.wake` | debug | `computer_id`, `run_id`, `reason`, `outcome`, `wait_ms` | the first lazy Computer bind of a Run settles, including a hot channel that binds at `wait_ms = 0` |
 | `push.delivery` | debug | `endpoint_host`, `status`, `outcome`, and `retry_ms` during backoff | one push delivery ends or is skipped during its in-memory cooldown |
 | `security.reject` | warn | `reason` | the Host/Origin guard refused a request |
 | `security.rate_limited` | warn | `operation`, `ip` | sign-in attempts were limited |

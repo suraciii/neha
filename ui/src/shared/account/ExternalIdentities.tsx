@@ -2,11 +2,9 @@ import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { ApiError, api, type ExternalProviderView, type LinkedIdentityView } from "@/shared/api";
 import {
   clearOAuthError,
-  clearOAuthLinked,
   clearOAuthPending,
   oauthErrorCode,
   oauthErrorText,
-  oauthLinkedProvider,
   oauthPendingLink,
 } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
@@ -56,18 +54,13 @@ export default function ExternalIdentities(props: {
     );
   }
 
-  // The callback returns here with the link it made or the failure it recorded.
-  // The reader sees each once; the address bar drops it so a reload stays quiet.
-  const initialLinked = oauthLinkedProvider();
+  // The callback returns here with the failure it recorded or the value that
+  // finishes the link. The reader sees each once; the address bar drops it so a
+  // reload stays quiet.
   const initialError = oauthErrorCode();
   const initialPending = oauthPendingLink();
   const [callbackError] = createSignal(initialError);
-  const [notice, setNotice] = createSignal<Notice | null>(
-    initialLinked === null
-      ? null
-      : { key: "settings.account.external.linked", provider: providerName(initialLinked) },
-  );
-  if (initialLinked !== null) clearOAuthLinked();
+  const [notice, setNotice] = createSignal<Notice | null>(null);
   if (initialError !== null) clearOAuthError();
 
   // The callback's failure is the same one the sign-in page explains.
@@ -229,105 +222,110 @@ export default function ExternalIdentities(props: {
   });
 
   return (
-    <div
-      class="panel__form settings-account__block"
-      aria-busy={loadStatus() === "idle" || loadStatus() === "loading" ? "true" : "false"}
-    >
-      <h3 class="panel__subtitle">{t("settings.account.external.title")}</h3>
-      <p class="panel__note">{t("settings.account.external.note")}</p>
-      <Show when={callbackErrorText()}>
-        {(text) => (
-          <p class="form__error" role="alert">
-            {text()}
+    // A Deployment that stopped configuring every provider still shows the
+    // links that outlived them, so the User can unlink what remains. With no
+    // providers and no links there is nothing to manage and nothing to say.
+    <Show when={props.providers.length > 0 || (identities()?.length ?? 0) > 0}>
+      <div
+        class="panel__form settings-account__block"
+        aria-busy={loadStatus() === "idle" || loadStatus() === "loading" ? "true" : "false"}
+      >
+        <h3 class="panel__subtitle">{t("settings.account.external.title")}</h3>
+        <p class="panel__note">{t("settings.account.external.note")}</p>
+        <Show when={callbackErrorText()}>
+          {(text) => (
+            <p class="form__error" role="alert">
+              {text()}
+            </p>
+          )}
+        </Show>
+        <Show when={noticeText()}>
+          {(text) => (
+            <p class="panel__note" role="status">
+              {text()}
+            </p>
+          )}
+        </Show>
+        <Show when={actionError()}>
+          {(text) => (
+            <p class="form__error" role="alert">
+              {text()}
+            </p>
+          )}
+        </Show>
+        <Show when={loadStatus() === "error"}>
+          <div class="settings-error-bar">
+            <p class="panel__note">{t("settings.account.external.unreadable")}</p>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={busy() !== null}
+              onClick={() => void load()}
+            >
+              {t("common.retry")}
+            </button>
+          </div>
+        </Show>
+        <Show when={loadStatus() === "idle" || loadStatus() === "loading"}>
+          <p class="rows__empty" role="status">
+            {t("settings.account.external.loading")}
           </p>
-        )}
-      </Show>
-      <Show when={noticeText()}>
-        {(text) => (
-          <p class="panel__note" role="status">
-            {text()}
-          </p>
-        )}
-      </Show>
-      <Show when={actionError()}>
-        {(text) => (
-          <p class="form__error" role="alert">
-            {text()}
-          </p>
-        )}
-      </Show>
-      <Show when={loadStatus() === "error"}>
-        <div class="settings-error-bar">
-          <p class="panel__note">{t("settings.account.external.unreadable")}</p>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={busy() !== null}
-            onClick={() => void load()}
-          >
-            {t("common.retry")}
-          </button>
-        </div>
-      </Show>
-      <Show when={loadStatus() === "idle" || loadStatus() === "loading"}>
-        <p class="rows__empty" role="status">
-          {t("settings.account.external.loading")}
-        </p>
-      </Show>
-      <Show when={loadStatus() === "ready"}>
-        <div class="rows">
-          <For each={rows()}>
-            {(row) => (
-              <div class="row">
-                <span class="row__text">
-                  <span class="row__name">{row.displayName}</span>
-                  <Show when={row.identity?.email}>
-                    {(email) => <span class="row__meta">{email()}</span>}
-                  </Show>
-                </span>
-                <div class="row__actions">
-                  <Show
-                    when={row.identity}
-                    fallback={
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        disabled={busy() !== null}
-                        aria-label={t("settings.account.external.link.aria", {
-                          provider: row.displayName,
-                        })}
-                        onClick={() => void link(row.providerId)}
-                      >
-                        {t("settings.account.external.link")}
-                      </button>
-                    }
-                  >
-                    {(identity) => (
-                      <InlineConfirm
-                        armed={armed() === identity().id}
-                        label={t("settings.account.external.unlink")}
-                        ariaLabel={t("settings.account.external.unlink.aria", {
-                          provider: row.displayName,
-                        })}
-                        confirmLabel={t("settings.account.external.unlink.confirm")}
-                        hint={t("settings.account.external.unlink.hint")}
-                        disabled={busy() !== null}
-                        onArm={() => {
-                          setNotice(null);
-                          setActionError(null);
-                          setArmed(identity().id);
-                        }}
-                        onCancel={() => setArmed(null)}
-                        onConfirm={() => unlink(row, identity())}
-                      />
-                    )}
-                  </Show>
+        </Show>
+        <Show when={loadStatus() === "ready"}>
+          <div class="rows">
+            <For each={rows()}>
+              {(row) => (
+                <div class="row">
+                  <span class="row__text">
+                    <span class="row__name">{row.displayName}</span>
+                    <Show when={row.identity?.email}>
+                      {(email) => <span class="row__meta">{email()}</span>}
+                    </Show>
+                  </span>
+                  <div class="row__actions">
+                    <Show
+                      when={row.identity}
+                      fallback={
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={busy() !== null}
+                          aria-label={t("settings.account.external.link.aria", {
+                            provider: row.displayName,
+                          })}
+                          onClick={() => void link(row.providerId)}
+                        >
+                          {t("settings.account.external.link")}
+                        </button>
+                      }
+                    >
+                      {(identity) => (
+                        <InlineConfirm
+                          armed={armed() === identity().id}
+                          label={t("settings.account.external.unlink")}
+                          ariaLabel={t("settings.account.external.unlink.aria", {
+                            provider: row.displayName,
+                          })}
+                          confirmLabel={t("settings.account.external.unlink.confirm")}
+                          hint={t("settings.account.external.unlink.hint")}
+                          disabled={busy() !== null}
+                          onArm={() => {
+                            setNotice(null);
+                            setActionError(null);
+                            setArmed(identity().id);
+                          }}
+                          onCancel={() => setArmed(null)}
+                          onConfirm={() => unlink(row, identity())}
+                        />
+                      )}
+                    </Show>
+                  </div>
                 </div>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
-    </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
+    </Show>
   );
 }

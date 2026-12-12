@@ -844,8 +844,10 @@ pub async fn identities(credential: &HostCredential) -> Result<LinkedIdentities>
 
 /// Unlinks one external identity from the signed-in Account.
 pub async fn unlink_identity(credential: &HostCredential, identity: &Id) -> Result<()> {
+    let origin = origin(&credential.url)?;
     let response = client()
         .delete(format!("{}/api/host/identities/{identity}", credential.url))
+        .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
         .await

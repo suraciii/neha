@@ -2281,3 +2281,134 @@ async fn a_waiting_delivery_reads_a_cold_child_from_the_record() {
         drop(directory);
     }
 }
+
+/// Starts a worker-backed Space whose `config.toml` is written first.
+async fn worker_running_with_config(
+    config: &str,
+) -> (
+    tempfile::TempDir,
+    Running,
+    String,
+    WorkerTokens,
+    tokio::task::JoinHandle<()>,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("config.toml"), config).unwrap();
+    let (supervisor, tokens, task) = worker_supervisor().await;
+    let running = start_with_worker_config(
+        test_home(directory.path()),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            std::time::Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    (directory, running, String::new(), tokens, task)
+}
+
+/// A draining Computer refuses its Computer tool at the approval gate without
+/// a review or a card, while a Space-served MCP write on the same Run proceeds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_computer_refuses_its_tool_but_lets_its_mcp_write_through() {
+    let (_dir, running, invite, tokens, supervisor_task) =
+        worker_running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tools(&[
+            ("shell", json!({"command": "printf one"})),
+            ("mcp__docs__create_issue", json!({"title": "the report"})),
+            ("shell", json!({"command": "printf three"})),
+        ]),
+        verdict("allow", "the report is routine"),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    let (bot, chat, computer) = hosted_bot(&mut socket).await;
+    let mut device = connect_worker(&running, &tokens, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (url, mcp_log, mcp_task) = fake_mcp_server_declaring_tool(
+        "create_issue",
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+    let worker = neha_space::test_support::server::worker_runtime(
+        &neha_space::test_support::server::server_for_test(&running),
+    )
+    .expect("the fixture runs Workers");
+    // The first shell is in flight when the drain starts; its result still
+    // arrives, and the Run must finish through the MCP write and a text answer.
+    let lifecycle = worker.lock_lifecycle_for_test(computer).await;
+    let run = run_of(&submit(&mut socket, chat, "create the report", None).await);
+    let (id, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action { id, action, .. } => break (id, action),
+            _ => continue,
+        }
+    };
+    assert!(matches!(action, WireAction::Shell { .. }), "{action:?}");
+    let reason = "the Deployment Hosted Compute credit is exhausted";
+    worker.mark_draining(computer, reason);
+    reply_action(&mut device, id, ActionStatus::Succeeded, "one").await;
+
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    let actions = finished["actions"].as_array().unwrap();
+    let shells: Vec<_> = actions
+        .iter()
+        .filter(|a| a["tool"] == json!("shell"))
+        .collect();
+    assert_eq!(
+        shells.len(),
+        2,
+        "the in-flight shell and the refused one: {finished}"
+    );
+    assert_eq!(shells[0]["status"], "succeeded", "{finished}");
+    assert_eq!(shells[1]["status"], "failed", "{finished}");
+    assert!(
+        shells[1]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains(reason)),
+        "the post-drain shell answers the drain: {finished}"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "a drained Computer writes no card for its refused tool"
+    );
+    assert!(
+        !review_requests(&recorded).is_empty(),
+        "the MCP write still receives Auto review"
+    );
+    assert!(
+        mcp_log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message["method"] == json!("tools/call")),
+        "the MCP write still reaches its server"
+    );
+
+    drop(lifecycle);
+    mcp_task.abort();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}

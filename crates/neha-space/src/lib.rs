@@ -90,6 +90,7 @@ pub use neha_mcp::plugins;
 pub mod remote;
 pub mod screens;
 pub(crate) mod ssh;
+mod wait_window;
 pub use neha_mcp::skills;
 pub use neha_mcp::stdio;
 mod vault;

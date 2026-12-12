@@ -1972,14 +1972,13 @@ async fn work_inner(
                     let revoking = deps.plane.links.lock_revocations().await;
                     let still_online = deps.plane.state.read().is_ok_and(|state| {
                         deps.plane.runtime.lock().is_ok_and(|runtime| {
-                            bot_computer_online(&state, &deps.plane.links, &runtime, pending.bot.id)
-                                && (run.origin != neha::record::RunOrigin::StandingWork
-                                    || bot_standing_work_online(
-                                        &state,
-                                        &deps.plane.links,
-                                        &runtime,
-                                        pending.bot.id,
-                                    ))
+                            queued_run_can_start(
+                                &state,
+                                &deps.plane.links,
+                                &runtime,
+                                &run,
+                                pending.bot.id,
+                            )
                         })
                     });
                     if !still_online {
@@ -2326,49 +2325,11 @@ fn next_resumable(
         .cloned()
 }
 
-/// Returns whether the Bot's current Computer can take a queued run now.
+/// Whether one Computer is ready for a Computer Action.
 ///
-/// A queued run may not name a Computer yet: the Bot's assignment decides,
-/// which is also the assignment `next_queued` read when it selected the run.
-pub(crate) fn bot_computer_online(
-    state: &crate::state::State,
-    links: &crate::computer_link::ComputerLinks,
-    runtime: &crate::state::runtime::RuntimeEphemeralState,
-    bot: Id,
-) -> bool {
-    let Some(computer) = state.bots.get(&bot).map(|bot| bot.computer) else {
-        return false;
-    };
-    let _ = links;
-    !runtime.is_resetting(computer)
-}
-
-/// Whether a Standing Work occurrence of this Bot waits for its Computer.
-///
-/// Local Standing Work keeps its 24h catch-up semantics: an offline machine
-/// supersedes the older occurrence instead of queuing it. A Hosted Computer
-/// wakes on the Watcher's first Action, so it never waits here.
-pub(crate) fn bot_standing_work_online(
-    state: &crate::state::State,
-    links: &crate::computer_link::ComputerLinks,
-    runtime: &crate::state::runtime::RuntimeEphemeralState,
-    bot: Id,
-) -> bool {
-    let Some(computer) = state.bots.get(&bot).map(|bot| bot.computer) else {
-        return false;
-    };
-    if runtime.is_resetting(computer) {
-        return false;
-    }
-    !state
-        .computers
-        .get(&computer)
-        .is_some_and(|view| view.kind == "local")
-        || links.online(computer)
-}
-
-/// Whether one target Computer is ready for an already approved action.
-fn computer_ready(
+/// A reset holds every Run. A Local Computer that is offline holds only the
+/// work that needs its channel; a purely textual Run never asks here.
+pub(crate) fn computer_ready(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
@@ -2382,6 +2343,32 @@ fn computer_ready(
         .get(&computer)
         .is_some_and(|view| view.kind == "local")
         || links.online(computer)
+}
+
+/// Whether the earliest queued Run of a Bot may start now.
+///
+/// Only a reset, Local Standing Work whose machine is offline, or a Local
+/// resume that would verify an approved Computer Action / unfinished
+/// `write_file` holds the queue. Every other interactive Run starts its Model
+/// turn without a Computer.
+fn queued_run_can_start(
+    state: &crate::state::State,
+    links: &crate::computer_link::ComputerLinks,
+    runtime: &crate::state::runtime::RuntimeEphemeralState,
+    run: &RunView,
+    bot: Id,
+) -> bool {
+    let Some(home) = run
+        .computer
+        .or_else(|| state.bots.get(&bot).map(|bot| bot.computer))
+    else {
+        return false;
+    };
+    if runtime.is_resetting(home) {
+        return false;
+    }
+    run.origin != neha::record::RunOrigin::StandingWork
+        || computer_ready(state, links, runtime, home)
 }
 
 /// Whether a resumable Run must wait for its offline Local Computer.
@@ -2469,18 +2456,11 @@ fn resumable_can_start(
             }
         }
         Some(crate::state::waits::ResumeKind::Recovering) => {
-            let Some(action) = run
-                .actions
-                .iter()
-                .find(|action| !action.finished && action.tool == "write_file")
-            else {
+            let Some(action) = run.actions.iter().find(|action| {
+                !action.finished && action.tool == "write_file" && action.server.is_none()
+            }) else {
                 return true;
             };
-            if action.server.is_some()
-                || !crate::bot::computer_access::is_computer_action_tool(&action.tool)
-            {
-                return true;
-            }
             targets.push(action.computer.unwrap_or(home));
         }
         _ => return true,
@@ -2528,17 +2508,7 @@ fn next_queued(
         return None;
     }
     let run = run.clone();
-    let computer = state.bots.get(&bot).map(|bot| bot.computer)?;
-    if runtime.is_resetting(computer) {
-        return None;
-    }
-    if run.origin == neha::record::RunOrigin::StandingWork
-        && state
-            .computers
-            .get(&computer)
-            .is_some_and(|view| view.kind == "local")
-        && !links.online(computer)
-    {
+    if !queued_run_can_start(state, links, runtime, &run, bot) {
         return None;
     }
 
@@ -2868,9 +2838,7 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        bot_computer_online, observe_recorded_events, resumable_can_start, terminal_status,
-    };
+    use super::{computer_ready, observe_recorded_events, resumable_can_start, terminal_status};
     use crate::state::RunStatus;
 
     fn event(
@@ -3036,9 +3004,10 @@ mod tests {
         let mut process = runtime.lock().unwrap();
 
         process.begin_reset(computer);
-        assert!(!bot_computer_online(&state, &links, &process, bot));
+        let computer = state.bots[&bot].computer;
+        assert!(!computer_ready(&state, &links, &process, computer));
         process.end_reset(computer);
-        assert!(bot_computer_online(&state, &links, &process, bot));
+        assert!(computer_ready(&state, &links, &process, computer));
     }
 
     #[test]

@@ -278,6 +278,62 @@ async fn a_run_does_not_wait_for_an_offline_computer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_to_an_offline_local_computer_refuses_before_its_paths() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "transfer_file",
+                json!({
+                    "from_computer": "laptop",
+                    "from_path": "notes.txt",
+                    "to_path": "/definitely/not/writable/report.txt",
+                }),
+            ),
+            text("The destination is offline, so I did not copy the file."),
+        ],
+    )
+    .await;
+    // A second Local grant makes transfer_file an offered tool. It is online,
+    // but the copy's destination (the Home Computer) is not.
+    let (source, source_machine) = paired_computer(&mut local.socket, &running).await;
+    let _source_device = connect_computer(&running, &source_machine, source).await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: source,
+            bot: local.bot,
+        },
+    )
+    .await;
+    local.device.close(None).await.unwrap();
+    wait_offline(&mut local.socket, local.computer).await;
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "copy the notes", None).await);
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    let action = &finished["actions"][0];
+    assert_eq!(action["status"], "failed", "{finished}");
+    assert!(
+        action["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("offline")),
+        "the Local destination answers offline before its path style: {finished}"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "an offline destination writes no approval card"
+    );
+
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_local_computer_that_is_offline_answers_without_a_card() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(

@@ -1721,6 +1721,7 @@ impl Recorder for RunRecorder<'_> {
                 .ok()?;
                 let view = state.computers.get(&computer)?;
                 (view.kind == "local"
+                    && self.log.links().online(computer)
                     && !state.first_use_allowed(bot.id, self.log.acting, computer)
                     && !state.local_run_allowed(self.log.run))
                 .then_some((bot.id, self.log.acting, computer))
@@ -1741,7 +1742,7 @@ impl Recorder for RunRecorder<'_> {
         if self.log.pod_draining() {
             return Err(LoopError::Draining);
         }
-        let plan = match self.log.state().read() {
+        let mut plan = match self.log.state().read() {
             Ok(state) => match approval::plan_approval(&state, &self.log, call) {
                 Ok(plan) => plan,
                 Err(error) => return Err(error),
@@ -1750,6 +1751,36 @@ impl Recorder for RunRecorder<'_> {
                 return Err(LoopError::Record("the Space state is locked".to_owned()));
             }
         };
+        // The target may reconnect between the online check and approval: the
+        // first pass then sees no FirstUseLocal claim but the planner writes
+        // one. Claim now and re-plan under that claim instead of writing an
+        // unclaimed card that lets another lane write a second one.
+        if claim.is_none()
+            && let ApprovalPlan::Wait(card) = &plan
+            && card.reason == neha::record::ApprovalReason::FirstUseLocal
+        {
+            let key = (self.log.bot, self.log.acting, card.computer);
+            claim = Some(
+                self.log
+                    .runs()
+                    .claim_first_use_with_state(key, self.log.run, self.log.state())
+                    .await,
+            );
+            // A drain can interrupt the claim while it waits. The invariant
+            // above still applies: no card may be written without a claim.
+            if self.log.pod_draining() {
+                return Err(LoopError::Draining);
+            }
+            plan = match self.log.state().read() {
+                Ok(state) => match approval::plan_approval(&state, &self.log, call) {
+                    Ok(plan) => plan,
+                    Err(error) => return Err(error),
+                },
+                Err(_) => {
+                    return Err(LoopError::Record("the Space state is locked".to_owned()));
+                }
+            };
+        }
         let keep_claim = matches!(
             &plan,
             ApprovalPlan::Wait(card) if card.reason == neha::record::ApprovalReason::FirstUseLocal

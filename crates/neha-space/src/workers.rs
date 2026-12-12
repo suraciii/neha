@@ -1685,6 +1685,34 @@ impl WorkerRuntime {
             .and_then(|draining| draining.get(&computer).and_then(|state| state.deadline))
     }
 
+    /// Sets a pull state for a lazy-bind test.
+    #[cfg(test)]
+    pub(crate) fn set_pulling_for_test(&self, computer: Id, pulling: bool) {
+        if let Ok(mut set) = self.pulling.lock() {
+            if pulling {
+                set.insert(computer);
+            } else {
+                set.remove(&computer);
+            }
+        }
+        self.notify_pull_change();
+    }
+
+    /// Records a pull failure for a lazy-bind test.
+    #[cfg(test)]
+    pub(crate) fn set_pull_failure_for_test(&self, computer: Id, message: &str) {
+        if let Ok(mut failures) = self.pull_failure.lock() {
+            failures.insert(
+                computer,
+                PullFailure {
+                    message: message.to_owned(),
+                    at: Instant::now(),
+                },
+            );
+        }
+        self.notify_pull_change();
+    }
+
     /// Whether the Supervisor is pulling this Computer's Worker image.
     #[must_use]
     pub(crate) fn pulling(&self, computer: Id) -> bool {
@@ -2426,9 +2454,15 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                                 runtime.clear_draining(computer);
                                 continue;
                             };
+                            let generation = runtime.drain_generation(computer);
                             let admitted = meter.check_allowed(owner, acting).await.is_ok();
                             if admitted {
-                                runtime.clear_draining(computer);
+                                // A concurrent refusal may have replaced the
+                                // mark while Billing awaited; only clear the
+                                // generation this check actually admitted.
+                                if let Some(generation) = generation {
+                                    runtime.clear_draining_if_generation(computer, generation);
+                                }
                                 runtime.notify_demand();
                             }
                         }

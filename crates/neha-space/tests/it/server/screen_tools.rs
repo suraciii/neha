@@ -32,8 +32,8 @@ async fn a_worker_bot_with_a_reading_model_is_offered_the_screen_tools() {
 
 // Hosted Compute that starts draining between two steps of one `screen_act`
 // batch stops the rest of the batch: the remaining command and the trailing
-// picture never reach the Worker, and the drain refusal ends the Run instead of
-// failing one Action the Model could retry.
+// picture never reach the Worker, and the tool returns the drain refusal so the
+// Model can finish the Run with text.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drain_between_batch_steps_stops_the_rest_of_the_batch() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
@@ -96,15 +96,16 @@ async fn a_drain_between_batch_steps_stops_the_rest_of_the_batch() {
     );
     let finished = wait_run(&mut socket, run).await;
     assert_eq!(
-        finished["status"], "failed",
-        "the drain refusal ends the Run: {finished}"
+        finished["status"], "succeeded",
+        "the tool refusal leaves the Run to answer with text: {finished}"
     );
-    let end = run_events(&running, run, EventKind::RunFinished).await;
+    let action = &finished["actions"][0];
+    assert_eq!(action["status"], "failed", "{finished}");
     assert!(
-        end.first().is_some_and(|event| event.data["error"]
+        action["error"]
             .as_str()
-            .is_some_and(|error| error.contains(reason))),
-        "the Run's failure names the drain: {end:?}"
+            .is_some_and(|error| error.contains(reason)),
+        "the failed tool names the drain: {finished}"
     );
     assert!(
         requested_approvals(&running, run).await.is_empty(),

@@ -739,17 +739,6 @@ impl RedactingRuntime<'_> {
         worker.draining_reason(target)
     }
 
-    /// Returns the failure that stops a `screen_act` batch, or the Run's
-    /// terminal refusal when the batch stopped because the Computer drained.
-    /// A drain refuses every later step, so the loop must end the Run instead
-    /// of reading it as one failed Action it may retry.
-    fn batch_stop(&self, failure: ActionResult) -> Result<ActionResult, LoopError> {
-        match self.draining_refusal() {
-            Some(reason) => Err(LoopError::Refused(reason)),
-            None => Ok(failure),
-        }
-    }
-
     /// Returns the screen generation one action's reply was decided from, when
     /// the action changes a Bot's screen.
     fn screen_input_generation(&self, action: &neha_computer::Action) -> Option<u64> {
@@ -822,7 +811,7 @@ impl RedactingRuntime<'_> {
         let mut details: Vec<String> = Vec::new();
         for (index, command) in batch.commands.iter().enumerate() {
             if let Some(refusal) = self.batch_step_refusal(Some(command.is_input())).await {
-                return self.batch_stop(refusal);
+                return Ok(refusal);
             }
             let result = self
                 .execute(Action::Screen {
@@ -849,7 +838,7 @@ impl RedactingRuntime<'_> {
             // batch from returning pixels: the picture is a fresh look, and a
             // look the run did not get leaves the batch with no image.
             if let Some(refusal) = self.batch_step_refusal(Some(false)).await {
-                return self.batch_stop(refusal);
+                return Ok(refusal);
             }
             let result = self
                 .execute(Action::Screen {
@@ -1482,6 +1471,16 @@ impl RedactingRuntime<'_> {
             })?;
             (view.kind.clone(), view.owner)
         };
+        if plane
+            .runtime
+            .lock()
+            .map(|runtime| runtime.is_resetting(computer))
+            .unwrap_or(true)
+        {
+            return Err(neha_computer::ByteError::Failed(
+                "the Computer is resetting".to_owned(),
+            ));
+        }
         // A process-local Hosted Computer has no channel: its own sandbox
         // runtime writes inside its Workspace, never the Home Computer's.
         if kind == "hosted" && !plane.links.hosted_workers() {

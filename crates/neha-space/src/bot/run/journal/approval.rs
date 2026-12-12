@@ -146,18 +146,6 @@ pub(super) fn plan_approval_bound(
     {
         return Ok(ApprovalPlan::Refuse(reason));
     }
-    // A file copy is checked at both ends before its card: a card that cannot
-    // run because the source is unreadable or the destination unwritable must
-    // not ask the User to approve it. The source the precheck resolved travels
-    // with the card so dispatch cannot resolve another one.
-    let transfer_from = if call.tool == neha_loop::tools::TRANSFER_FILE {
-        match transfer_precheck(state, log, &run, &bot, home, computer, call) {
-            Ok(source) => Some(source),
-            Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
-        }
-    } else {
-        None
-    };
     let mut computer_view = state
         .computers
         .get(&computer)
@@ -176,13 +164,27 @@ pub(super) fn plan_approval_bound(
     // rule; a sleeping Hosted Computer still asks and wakes on approval. An SSH
     // Computer is never offline in that sense: the Space dials it when the
     // action runs, and a host that cannot answer fails the action instead of
-    // the card.
+    // the card. This check runs before a transfer's path precheck, which would
+    // otherwise use the style of an absent machine and report a misleading
+    // write refusal.
     if computer_view.kind == "local" && !log.links().online(computer) {
         return Ok(ApprovalPlan::Refuse(format!(
             "{} is offline, so nothing can run there now",
             computer_view.name
         )));
     }
+    // A file copy is checked at both ends before its card: a card that cannot
+    // run because the source is unreadable or the destination unwritable must
+    // not ask the User to approve it. The source the precheck resolved travels
+    // with the card so dispatch cannot resolve another one.
+    let transfer_from = if call.tool == neha_loop::tools::TRANSFER_FILE {
+        match transfer_precheck(state, log, &run, &bot, home, computer, call) {
+            Ok(source) => Some(source),
+            Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
+        }
+    } else {
+        None
+    };
     let style = log.links().path_style(computer);
     // First-use answers belong to a Local Computer's file fence. An SSH host
     // has no fence to consent to, so its own guard below decides every action.

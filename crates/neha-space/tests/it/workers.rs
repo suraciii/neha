@@ -4933,12 +4933,17 @@ async fn a_draining_computer_waits_for_its_pending_action() {
 
     let reason = "the Deployment Hosted Compute credit is exhausted";
     let worker = worker_manager(&running);
-    // Hold the lifecycle lock so the test observes the Run's own drain gate,
-    // not a manager stop racing the next dispatch.
-    let lifecycle = worker.lock_lifecycle_for_test(computer).await;
     worker.mark_draining(computer, reason);
     worker.notify_demand();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        assert_eq!(
+            actions_for(&calls, computer, "stop"),
+            0,
+            "the manager stopped the Worker while an Action was still owed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let listed = command(&mut socket, CommandCall::ComputerList).await;
     assert_eq!(listed[0]["draining_reason"], json!(reason));
     assert!(
@@ -4980,14 +4985,19 @@ async fn a_draining_computer_waits_for_its_pending_action() {
             Err(_) => break,
         }
     }
-    // Releasing the lifecycle lock lets the manager stop the Worker and end
-    // the drain grace; the next Computer tool now answers the refusal.
-    drop(lifecycle);
+    // The Action's answer lets the manager stop the Worker; the next Computer
+    // tool would answer the drain refusal.
     wait_for_actions(&calls, computer, "stop", 1).await;
     // End the Run so its demand is released and the manager may clear the
-    // drain once the channel is gone.
-    command(&mut socket, CommandCall::RunStop { run }).await;
-    let _ = worker;
+    // drain once the channel is gone. A Run that already ended on its own has
+    // nothing to stop.
+    let shown = command(&mut socket, CommandCall::RunShow { run }).await;
+    if matches!(
+        shown["status"].as_str(),
+        Some("running" | "waiting" | "queued")
+    ) {
+        command(&mut socket, CommandCall::RunStop { run }).await;
+    }
     device.close(None).await.ok();
     // The close reaches the socket handler asynchronously: poll until the
     // final slice settled and `awake_since` cleared.
@@ -5580,8 +5590,145 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     assert_eq!(firing["outcome"]["kind"], "checked", "{firing}");
     assert_eq!(firing["outcome"]["run"], json!(check_run), "{firing}");
 
+    // With the Home draining, a later quiet check is refused at its first
+    // Computer Action and never starts another Worker.
+    let worker = worker_manager(&running);
+    let reason = "the Deployment Hosted Compute credit is exhausted";
+    worker.mark_draining(computer, reason);
+    worker.notify_demand();
+    let second = command(&mut socket, CommandCall::StandingWorkRun { work }).await;
+    let second_run: Id = serde_json::from_value(second["run"].clone()).unwrap();
+    let failed = wait_for_run(&mut socket, second_run, "failed").await;
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|error| error.contains(reason)),
+        "the quiet check answers the drain: {failed}"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        1,
+        "a draining Home started another Worker for the quiet check"
+    );
+
     device.close(None).await.ok();
     _provider_task.abort();
+    running.shutdown().await;
+}
+
+/// A draining Hosted Home refuses its own Computer tools, but an online
+/// granted Local Computer still serves the same Run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    );
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let (source, mut source_device) = pair_local_computer(&running, &mut socket).await;
+    let (provider, provider_task) = fake_scripted_provider(vec![
+        provider_tool_reply(
+            "shell",
+            json!({"command": "printf source", "computer": source.to_string()}),
+        ),
+        provider_text_reply("done on the laptop"),
+    ])
+    .await;
+    add_test_provider(&mut socket, provider).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Courier".to_owned(),
+            computer: Some(BotComputer::Hosted),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let home: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
+    let created_worker = wait_for_create(&calls, home).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Keep the Home worker channel up while draining: its grace path keeps
+    // the drain so this test really exercises the granted Local bypass.
+    let mut home_device = connect_worker_channel(&running, &worker_token, home).await;
+    assert!(matches!(
+        next_device_frame(&mut home_device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
+    wait_worker_online(&mut socket, home).await;
+    command(
+        &mut socket,
+        CommandCall::ComputerGrantAdd {
+            computer: source,
+            bot,
+        },
+    )
+    .await;
+
+    let worker = worker_manager(&running);
+    let reason = "the Deployment Hosted Compute credit is exhausted";
+    worker.mark_draining(home, reason);
+    worker.notify_demand();
+    let listed = command(&mut socket, CommandCall::ComputerList).await;
+    assert!(
+        listed.as_array().is_some_and(|views| views
+            .iter()
+            .any(|view| { view["id"] == json!(home) && view["draining_reason"] == json!(reason) })),
+        "the Home must still be draining when the granted action runs: {listed}"
+    );
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "run on the laptop".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    decide_run_approval(&mut socket, chat, run).await;
+
+    let (id, action) = wait_for_device_action(&mut source_device).await;
+    assert!(matches!(
+        action,
+        neha_computer::channel::WireAction::Shell { .. }
+    ));
+    reply_succeeded(&mut source_device, id, "source").await;
+    let shown = wait_for_run(&mut socket, run, "succeeded").await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    assert_eq!(
+        actions_for(&calls, home, "start"),
+        0,
+        "the draining Home was never started"
+    );
+    assert!(
+        shown["error"].is_null(),
+        "the granted Local action does not inherit the Home refusal: {shown}"
+    );
+
+    home_device.close(None).await.ok();
+    provider_task.abort();
     running.shutdown().await;
 }
 

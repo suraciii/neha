@@ -95,13 +95,21 @@ export default function HostApp() {
   const [emailCodeBusy, setEmailCodeBusy] = createSignal<"request" | "verify" | null>(null);
   const [emailVerificationError, setEmailVerificationError] = createSignal<string | null>(null);
   const account = () => config()?.account ?? null;
+  // A browser sent to the root to sign in for one Space names it in `?space=`.
+  // The provider round trip must come back to this same entry, or the callback
+  // lands on Your Spaces and loses the Space the visitor was opening.
+  const loginReturnTarget = () =>
+    loginReturnTo() !== ""
+      ? loginReturnTo()
+      : returnSpaceId() !== ""
+        ? `/login?space=${encodeURIComponent(returnSpaceId())}`
+        : "";
   const joinRefs: JoinRefs = {};
   const spaceActionRefs: SpaceActionRefs = {};
   let emailCodeInput: HTMLInputElement | undefined;
 
   const {
     email,
-    setEmail,
     displayName,
     setDisplayName,
     password,
@@ -443,22 +451,6 @@ export default function HostApp() {
     await loadAccountData(value);
   }
 
-  // The invitation join form signs an existing Account in; the shared
-  // LoginView owns the credential step everywhere else.
-  function login(event: SubmitEvent) {
-    event.preventDefault();
-    void withBusy(async () => {
-      const value = await call<Account>("POST", "/api/host/login", {
-        email: email().trim(),
-        password: password(),
-      });
-      setConfig((current) => (current ? { ...current, account: value } : current));
-      setPassword("");
-      if (spaceJoining()) return;
-      await enterReturnSpace(value);
-    });
-  }
-
   function logout() {
     void withBusy(async () => {
       await call("POST", "/api/host/logout", {});
@@ -726,15 +718,17 @@ export default function HostApp() {
               </Show>
 
               <Show when={joining() && inviteLogin() && !resetting()}>
-                <LoginView config={known()} clearFragmentOnSubmit onAuthed={resumeAfterLogin} />
+                <LoginView
+                  config={known()}
+                  accountInvitationToken={inviteToken()}
+                  clearFragmentOnSubmit
+                  onAuthed={resumeAfterLogin}
+                />
               </Show>
 
               <Show when={joining() && !inviteLogin() && !resetting()}>
                 <JoinView
                   inviteToken={inviteToken()}
-                  inviteLogin={inviteLogin()}
-                  login={login}
-                  setEmail={setEmail}
                   account={account()}
                   config={known()}
                   busy={busy()}
@@ -825,7 +819,7 @@ export default function HostApp() {
               >
                 <LoginView
                   config={known()}
-                  returnTo={loginReturnTo()}
+                  returnTo={loginReturnTarget()}
                   invitationToken={loginJoin() ? spaceInviteToken() : undefined}
                   onAuthed={afterLogin}
                 />

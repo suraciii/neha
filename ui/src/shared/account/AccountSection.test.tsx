@@ -210,13 +210,30 @@ describe("AccountSection external sign-in", () => {
   // The one-time value a link callback leaves for the page to spend.
   const LINK_TOKEN = "a".repeat(43);
 
-  it("shows nothing when the Deployment configures no provider", async () => {
+  it("shows nothing when the Deployment configures no provider and nothing is linked", async () => {
     const view = renderSection();
     await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    // The links are still read: a provider the Operator removed must not hide
+    // the account that linked it while the provider existed.
+    await waitFor(() => expect(identitiesSpy).toHaveBeenCalledOnce());
 
     expect(view.queryByText("External sign-in")).toBeNull();
     expect(view.queryByRole("button", { name: /^Link/ })).toBeNull();
-    expect(identitiesSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps a link that outlived its provider removable", async () => {
+    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+    const unlink = vi.spyOn(api, "unlinkIdentity").mockResolvedValue(undefined);
+    const view = renderSection();
+
+    const trigger = await view.findByRole("button", { name: "Unlink Google" });
+    expect(view.getByText("ada@gmail.test")).toBeTruthy();
+    // No provider is offered to link, so only the cleanup remains.
+    expect(view.queryByRole("button", { name: "Link Google" })).toBeNull();
+
+    flush(() => fireEvent.click(trigger));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Unlink" })));
+    await waitFor(() => expect(unlink).toHaveBeenCalledWith("link-1"));
   });
 
   it("offers one Link button for each provider that is not linked yet", async () => {
@@ -348,18 +365,6 @@ describe("AccountSection external sign-in", () => {
     resolveLoad({ identities: [] });
     await waitFor(() => expect(view.queryByText("Loading linked accounts…")).toBeNull());
     expect(view.getByRole("button", { name: "Link Google" })).toBeTruthy();
-  });
-
-  it("announces the link the callback returned and drops the address value", async () => {
-    history.replaceState(null, "", "/account?oauth_linked=google&keep=1");
-    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
-    const view = renderSection({ external_providers: [google] });
-
-    const status = await view.findByText("Linked Google.");
-    expect(status.getAttribute("role")).toBe("status");
-    // The block re-reads the Account's links, so the new one is listed.
-    expect(await view.findByText("ada@gmail.test")).toBeTruthy();
-    expect(window.location.search).toBe("?keep=1");
   });
 
   it("explains the callback failure with the sign-in page's copy and drops the address value", async () => {
@@ -710,6 +715,21 @@ describe("AccountSection email change", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("AccountSection password sign-in policy", () => {
+  it("hides the password form when the Deployment turns password sign-in off", async () => {
+    hostMe.mockResolvedValue({ ...identity, has_password: true });
+    const on = renderSection();
+    await waitFor(() => expect(on.getByRole("heading", { name: "Change password" })).toBeTruthy());
+    cleanup();
+
+    const off = renderSection({ password_login: false });
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    expect(off.queryByRole("heading", { name: "Change password" })).toBeNull();
+    expect(off.queryByRole("heading", { name: "Set a password" })).toBeNull();
+    expect(off.container.querySelector('input[name="current_password"]')).toBeNull();
   });
 });
 

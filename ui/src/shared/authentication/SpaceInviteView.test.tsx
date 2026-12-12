@@ -325,9 +325,13 @@ describe("Space invitation external sign-in", () => {
     ...config,
     external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
   };
+  const providerUrl = "https://accounts.google.test/o/oauth2/auth?state=abc";
 
-  it("carries the Space invitation into the provider start on the invitation page", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+  it("carries the Space invitation in the provider start body, never its URL", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ url: providerUrl }));
     const view = render(() => <SpaceInviteView config={withProviders} token="space-secret" />);
 
     await waitFor(() =>
@@ -341,9 +345,43 @@ describe("Space invitation external sign-in", () => {
       ),
     );
 
-    expect(assign).toHaveBeenCalledWith(
-      `${window.location.origin}/api/host/oauth/google/start?space_invite=space-secret`,
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(providerUrl));
+    // The invitation is a secret: it travels in the request body, so reverse
+    // proxies and browser history never record it.
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      "/api/host/oauth/google/start",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ space_invite: "space-secret" }),
+      }),
     );
+  });
+
+  it("keeps the Space invitation on a refused return so the sign-in can be retried", async () => {
+    history.replaceState(null, "", "/space-invite?oauth_error=cancelled#space-secret");
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ url: providerUrl }));
+    const view = render(() => <SpaceInviteView config={withProviders} token="space-secret" />);
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain(
+        "Sign-in was cancelled before it finished",
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(providerUrl));
   });
 
   it("offers the same providers on the registration page", async () => {

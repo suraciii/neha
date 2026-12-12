@@ -109,7 +109,9 @@ A link keys on `(provider_id, subject)`, not on an email address. A subject stay
 
 An external address links to an existing Account only when the provider reports it verified and the Account's own address is verified. An address that matches an unverified Account MUST NOT merge into it; that User signs in another way, verifies the address, and links the provider afterward.
 
-A provider that reports no verified address MUST be refused unless its standard OIDC configuration asserts the address verified. A GitHub sign-in uses GitHub's primary verified address, including one that ends in `users.noreply.github.com`; without one it is refused.
+A Microsoft provider verifies an address when Entra ID says so, when the token comes from the consumer tenant, or when the `xms_edov` claim says Microsoft proved the domain. A single-tenant Microsoft provider MAY trust an address the token leaves unverified when its Operator turns that on; a multi-tenant one MUST NOT.
+
+A provider that reports no verified address MUST be refused unless its configuration asserts the address verified, which for a Microsoft provider means one tenant's explicit trust. A GitHub sign-in uses GitHub's primary verified address, including one that ends in `users.noreply.github.com`; without one it is refused.
 
 An external sign-in admits an existing Account without an Authenticator code, as a passkey does. The Authenticator still guards password sign-in, Email-code sign-in, and the changes that [Changing the sign-in email](#changing-the-sign-in-email) lists.
 

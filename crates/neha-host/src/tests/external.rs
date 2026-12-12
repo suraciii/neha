@@ -254,6 +254,8 @@ async fn space_invitation_token(fixture: &Fixture, operator: &str, space_id: Id)
 
 /// One started authorization: the values the browser carries back.
 struct StartedSignIn {
+    /// The provider address the browser follows, query and all.
+    authorize_url: String,
     /// The one-time state the callback must present.
     state: String,
     /// The one-time nonce the identity token must repeat.
@@ -272,7 +274,8 @@ async fn begin(fixture: &Fixture, idp: &MockIdp) -> StartedSignIn {
     begin_with(fixture, idp, "").await
 }
 
-/// Starts one sign-in carrying the given query, as an invitation page would.
+/// Starts one sign-in carrying the given query, which never names an
+/// invitation: those travel in a request body.
 async fn begin_with(fixture: &Fixture, idp: &MockIdp, query: &str) -> StartedSignIn {
     let response = fixture
         .get(
@@ -282,11 +285,38 @@ async fn begin_with(fixture: &Fixture, idp: &MockIdp, query: &str) -> StartedSig
         )
         .await;
     assert_eq!(response.status(), StatusCode::FOUND);
-    let location = response
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-        .expect("the provider redirect");
+    let location = location(&response);
+    let binding_header =
+        cookie_header(&response, "__Host-neha_oauth").expect("the browser-binding cookie");
+    started_sign_in(idp, &location, binding_header)
+}
+
+/// Starts one sign-in whose invitation travels in the request body.
+///
+/// The answer is the provider address a page follows, rather than a redirect,
+/// so no invitation ever reaches a URL that a log records.
+async fn begin_with_body(fixture: &Fixture, idp: &MockIdp, body: Value) -> StartedSignIn {
+    let response = fixture
+        .post(
+            &format!("/api/host/oauth/{PROVIDER}/start"),
+            DOMAIN,
+            None,
+            body,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let binding_header =
+        cookie_header(&response, "__Host-neha_oauth").expect("the browser-binding cookie");
+    let answer: Value = response.json().await.expect("the start answer");
+    let url = answer["url"]
+        .as_str()
+        .expect("the provider address")
+        .to_owned();
+    started_sign_in(idp, &url, binding_header)
+}
+
+/// Reads one started authorization out of the provider address it answers.
+fn started_sign_in(idp: &MockIdp, location: &str, binding_header: String) -> StartedSignIn {
     let url = reqwest::Url::parse(location).expect("the provider redirect");
     assert!(
         location.starts_with(&format!("{}/authorize?", idp.issuer())),
@@ -310,8 +340,6 @@ async fn begin_with(fixture: &Fixture, idp: &MockIdp, query: &str) -> StartedSig
     assert_eq!(state.len(), 43, "the state carries 32 random bytes");
     let nonce = query_value(&url, "nonce").expect("an OIDC nonce");
     assert_eq!(nonce.len(), 43, "the nonce carries 32 random bytes");
-    let binding_header =
-        cookie_header(&response, "__Host-neha_oauth").expect("the browser-binding cookie");
     let binding = cookie_pair(&binding_header);
     assert!(
         binding.len() == "__Host-neha_oauth=".len() + 43,
@@ -319,6 +347,7 @@ async fn begin_with(fixture: &Fixture, idp: &MockIdp, query: &str) -> StartedSig
     );
 
     StartedSignIn {
+        authorize_url: location.to_owned(),
         state,
         nonce,
         binding,
@@ -347,6 +376,33 @@ async fn callback(
         path.push_str(error);
     }
     fixture.get(&path, DOMAIN, binding).await
+}
+
+/// Sends one request with the given `Origin`, as a page on another site does.
+///
+/// `None` names no Origin at all, which is how a CLI caller reaches the route.
+async fn send_with_origin(
+    fixture: &Fixture,
+    method: reqwest::Method,
+    path: &str,
+    cookie: Option<&str>,
+    origin: Option<&str>,
+    body: Option<Value>,
+) -> reqwest::Response {
+    let mut request = fixture
+        .client
+        .request(method, format!("{}{path}", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN);
+    if let Some(origin) = origin {
+        request = request.header(reqwest::header::ORIGIN, origin);
+    }
+    if let Some(cookie) = cookie {
+        request = request.header(reqwest::header::COOKIE, cookie);
+    }
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    request.send().await.expect("a response")
 }
 
 /// Asserts one callback signed a new Account in and returns its Session cookie.
@@ -1089,6 +1145,197 @@ async fn a_provider_cancellation_returns_to_the_sign_in_page() {
 }
 
 #[tokio::test]
+async fn a_cancelled_sign_in_restores_the_invitation_it_started_from() {
+    let idp = MockIdp::start().await;
+    let mut provider = provider(&idp);
+    provider.allow_sign_up = Some(false);
+    let (fixture, operator) = fixture_with_operator(auth(provider)).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::InviteOnly).await;
+    let created = fixture.create_invitation(&operator, 1).await;
+    let invite = invitation_token(&created);
+
+    // A cancelled Account invitation returns to the invitation page with the
+    // token it started from, so the User can retry instead of losing it.
+    let started = begin_with_body(&fixture, &idp, json!({"invite": invite})).await;
+    let response = callback(
+        &fixture,
+        &started,
+        None,
+        Some("access_denied"),
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&response),
+        format!("/invite?oauth_error=cancelled#{invite}")
+    );
+
+    // Only a browser that proved it started the trip gets the token back: a
+    // callback without the binding cookie is refused without it.
+    let started = begin_with_body(&fixture, &idp, json!({"invite": invite})).await;
+    let refused = callback(&fixture, &started, None, Some("access_denied"), None).await;
+    assert_eq!(refused.status(), StatusCode::FOUND);
+    assert_eq!(location(&refused), "/invite?oauth_error=expired");
+
+    // The same holds for a Space invitation, on the page that owns it.
+    let space = default_space(&fixture).await;
+    let space_invite = space_invitation_token(&fixture, &operator, space).await;
+    let started = begin_with_body(&fixture, &idp, json!({"space_invite": space_invite})).await;
+    let response = callback(
+        &fixture,
+        &started,
+        None,
+        Some("access_denied"),
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&response),
+        format!("/space-invite?oauth_error=cancelled#{space_invite}")
+    );
+}
+
+#[tokio::test]
+async fn a_refused_token_exchange_reads_as_refused() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    // The provider answers the code exchange with `invalid_grant`; that is a
+    // refusal, not an unreachable provider, and the sign-in page says so.
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some("a-code-the-provider-refuses"),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    assert_refused(&response, "refused");
+}
+
+#[tokio::test]
+async fn a_get_start_ignores_invitation_tokens() {
+    let idp = MockIdp::start().await;
+    let mut provider = provider(&idp);
+    provider.allow_sign_up = Some(false);
+    let (fixture, operator) = fixture_with_operator(auth(provider)).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::InviteOnly).await;
+    let created = fixture.create_invitation(&operator, 1).await;
+    let token = invitation_token(&created);
+    let before = accounts(&fixture).await.len();
+
+    // A query token never reaches the provider, and the request it started
+    // cannot restore it: the refusal lands on the sign-in page with no fragment.
+    let started = begin_with(&fixture, &idp, &format!("?invite={token}")).await;
+    assert!(
+        !started.authorize_url.contains(&token),
+        "the start redirect carries no invitation: {}",
+        started.authorize_url
+    );
+    let response = callback(
+        &fixture,
+        &started,
+        None,
+        Some("access_denied"),
+        Some(&started.binding),
+    )
+    .await;
+    assert_refused(&response, "cancelled");
+
+    // A new Account cannot be created either: the invite-only deployment saw
+    // no invitation, because the GET dropped the one it named.
+    let started = begin_with(&fixture, &idp, &format!("?invite={token}")).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_refused(&response, "allows_no_sign_up");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before,
+        "the dropped invitation creates no Account"
+    );
+    let invitations = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .list_account_invitations()
+        .await
+        .expect("the invitations");
+    assert!(
+        invitations[0].used_at.is_none(),
+        "the dropped invitation is not spent"
+    );
+}
+
+#[tokio::test]
+async fn a_post_start_redeems_an_account_invitation() {
+    let idp = MockIdp::start().await;
+    let mut provider = provider(&idp);
+    provider.allow_sign_up = Some(false);
+    let (fixture, operator) = fixture_with_operator(auth(provider)).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::InviteOnly).await;
+    let created = fixture.create_invitation(&operator, 1).await;
+    let token = invitation_token(&created);
+    let before = accounts(&fixture).await.len();
+
+    // Another site may not start the ceremony the body carries.
+    let refused = send_with_origin(
+        &fixture,
+        reqwest::Method::POST,
+        &format!("/api/host/oauth/{PROVIDER}/start"),
+        None,
+        Some("https://evil.example"),
+        Some(json!({"invite": token})),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    let started = begin_with_body(&fixture, &idp, json!({"invite": token})).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    // The invitation itself was the admission and is spent by this sign-in.
+    let cookie = assert_signed_in_at_root(&response);
+    let account = me(&fixture, &cookie).await;
+    assert_eq!(account["email"], json!(MEMBER_EMAIL));
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before + 1,
+        "the body invitation creates one Account"
+    );
+    let invitations = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .list_account_invitations()
+        .await
+        .expect("the invitations");
+    assert!(
+        invitations[0].used_at.is_some(),
+        "the body invitation is spent"
+    );
+}
+
+#[tokio::test]
 async fn an_account_with_an_authenticator_signs_in_through_the_provider_without_a_code() {
     let idp = MockIdp::start().await;
     let fixture = fixture_with(auth(provider(&idp))).await;
@@ -1305,6 +1552,76 @@ async fn the_external_sign_in_cookies_carry_their_security_attributes() {
     assert!(cleared.ends_with("; Secure"), "{cleared}");
 }
 
+#[test]
+fn the_external_sign_in_debug_impls_print_no_secret() {
+    use crate::control_plane::{ExternalCallback, ExternalStart, ExternalStep};
+    use crate::oauth::{PendingLink, PendingSignIn};
+
+    let start = ExternalStart {
+        return_to: Some("/device?code=device-code".to_owned()),
+        invite: Some("invite-secret".to_owned()),
+        space_invite: Some("space-secret".to_owned()),
+        link_account: None,
+        link_session: None,
+    };
+    let callback = ExternalCallback {
+        state: Some("state-secret".to_owned()),
+        code: Some("code-secret".to_owned()),
+        error: Some("access_denied".to_owned()),
+    };
+    let step = ExternalStep {
+        location: "https://idp.example/authorize?state=state-secret".to_owned(),
+        cookies: vec!["__Host-neha_oauth=binding-secret; Path=/".to_owned()],
+    };
+    let pending = PendingSignIn {
+        provider_id: PROVIDER.to_owned(),
+        binding: "binding-digest".to_owned(),
+        verifier: "verifier-secret".to_owned(),
+        nonce: Some("nonce-secret".to_owned()),
+        return_to: Some("/device?code=device-code".to_owned()),
+        invite: Some("invite-secret".to_owned()),
+        space_invite: Some("space-secret".to_owned()),
+        link_account_id: None,
+        link_session_id: None,
+    };
+    let link = PendingLink {
+        account_id: "an-account".to_owned(),
+        session_id: "a-session".to_owned(),
+        provider_id: PROVIDER.to_owned(),
+        subject: "subject-secret".to_owned(),
+        email: Some(MEMBER_EMAIL.to_owned()),
+    };
+
+    let printed = [
+        format!("{start:?}"),
+        format!("{callback:?}"),
+        format!("{step:?}"),
+        format!("{pending:?}"),
+        format!("{link:?}"),
+    ];
+    for line in &printed {
+        for secret in [
+            "invite-secret",
+            "space-secret",
+            "device-code",
+            "state-secret",
+            "code-secret",
+            "binding-secret",
+            "binding-digest",
+            "verifier-secret",
+            "nonce-secret",
+            "subject-secret",
+            MEMBER_EMAIL,
+        ] {
+            assert!(!line.contains(secret), "{secret} leaked: {line}");
+        }
+        assert!(
+            line.contains("<redacted>"),
+            "a redacted field names its placeholder: {line}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_external_sign_in_never_creates_the_first_account() {
     let idp = MockIdp::start().await;
@@ -1353,7 +1670,7 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
     let token = space_invitation_token(&fixture, &operator, space).await;
     let before = accounts(&fixture).await.len();
 
-    let sign_in = begin_with(&fixture, &idp, &format!("?space_invite={token}")).await;
+    let sign_in = begin_with_body(&fixture, &idp, json!({"space_invite": token})).await;
     idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
     let response = callback(
         &fixture,
@@ -1498,7 +1815,7 @@ async fn an_existing_account_from_a_space_invitation_lands_on_its_invitation_pag
     let token = space_invitation_token(&fixture, &operator, space).await;
 
     // The same identity comes back carrying the invitation.
-    let sign_in = begin_with(&fixture, &idp, &format!("?space_invite={token}")).await;
+    let sign_in = begin_with_body(&fixture, &idp, json!({"space_invite": token})).await;
     idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
     let response = callback(
         &fixture,
@@ -1553,25 +1870,156 @@ async fn begin_link(fixture: &Fixture, idp: &MockIdp, cookie: &str) -> StartedSi
     assert_eq!(response.status(), StatusCode::OK);
     let binding_header =
         cookie_header(&response, "__Host-neha_oauth").expect("the browser-binding cookie");
-    let binding = cookie_pair(&binding_header);
     let answer: Value = response.json().await.expect("the link answer");
-    let location = answer["url"].as_str().expect("the provider address");
-    assert!(
-        location.starts_with(&format!("{}/authorize?", idp.issuer())),
-        "the browser leaves for the provider's authorize endpoint: {location}"
-    );
-    let url = reqwest::Url::parse(location).expect("the provider redirect");
-    StartedSignIn {
-        state: query_value(&url, "state").expect("a state"),
-        nonce: query_value(&url, "nonce").expect("an OIDC nonce"),
-        binding,
-        binding_header,
-    }
+    let url = answer["url"].as_str().expect("the provider address");
+    started_sign_in(idp, url, binding_header)
 }
 
 /// Creates one password-protected Account and its Session cookie.
 async fn password_account(fixture: &Fixture, email: &str) -> (HostAccount, String) {
     fixture.account_cookie_named(email, "Secured", 1).await
+}
+
+#[tokio::test]
+async fn a_cross_site_origin_cannot_link_or_unlink_an_identity() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    // A provider-only Account gains a password, so nothing but the Origin
+    // stands between a cross-site page and the removal.
+    let started = begin(&fixture, &idp).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let cookie = assert_signed_in(
+        &callback(
+            &fixture,
+            &started,
+            Some(TEST_CODE),
+            None,
+            Some(&started.binding),
+        )
+        .await,
+    );
+    let me: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the signed-in Account");
+    let account: Id = me["id"].as_str().expect("an id").parse().expect("an id");
+    let password = fixture
+        .post(
+            "/api/host/password/change",
+            DOMAIN,
+            Some(&cookie),
+            json!({"current": "", "new": "a long enough password"}),
+        )
+        .await;
+    assert_eq!(password.status(), StatusCode::NO_CONTENT);
+    let link = format!("/api/host/oauth/{PROVIDER}/link");
+
+    // The deployment's own page starts a link.
+    let same = fixture.post(&link, DOMAIN, Some(&cookie), json!({})).await;
+    assert_eq!(same.status(), StatusCode::OK);
+
+    // A second way in is seeded directly, so one link can go and another can
+    // still be the target of the cross-site attempt below.
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .link_identity(account, PROVIDER, "second-subject", None)
+        .await
+        .expect("a second linked identity");
+    let linked = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .identities(account)
+        .await
+        .expect("the linked identities");
+    assert_eq!(linked.len(), 2);
+    let first = linked
+        .iter()
+        .find(|identity| identity.subject == SUBJECT)
+        .expect("the provider's first link")
+        .id;
+    let second = linked
+        .iter()
+        .find(|identity| identity.subject == "second-subject")
+        .expect("the seeded link")
+        .id;
+
+    // The deployment's own page removes one link.
+    let removed = fixture
+        .delete(
+            &format!("/api/host/identities/{first}"),
+            DOMAIN,
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+
+    // A page on another site may neither start a link nor spend one.
+    let unlink = format!("/api/host/identities/{second}");
+    let cross = send_with_origin(
+        &fixture,
+        reqwest::Method::POST,
+        &link,
+        Some(&cookie),
+        Some("https://evil.example"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(cross.status(), StatusCode::FORBIDDEN);
+    let cross = send_with_origin(
+        &fixture,
+        reqwest::Method::DELETE,
+        &unlink,
+        Some(&cookie),
+        Some("https://evil.example"),
+        None,
+    )
+    .await;
+    assert_eq!(cross.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store
+            .identities(account)
+            .await
+            .expect("the linked identities")
+            .len(),
+        1,
+        "the cross-site removal spends nothing"
+    );
+
+    // A caller that names no Origin is not a browser carrying another site's
+    // page; `neha account identities unlink` reaches the route this way.
+    let removed = send_with_origin(
+        &fixture,
+        reqwest::Method::DELETE,
+        &unlink,
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store
+            .identities(account)
+            .await
+            .expect("the linked identities")
+            .is_empty()
+    );
 }
 
 #[tokio::test]

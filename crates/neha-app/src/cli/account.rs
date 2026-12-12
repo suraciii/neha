@@ -497,6 +497,13 @@ pub(super) async fn login(
     if device_code {
         return login_with_device_code(&server, &config).await;
     }
+    if !config.password_login {
+        bail!(
+            "this deployment signs in with an external identity in the browser, so a password \
+             cannot sign in here; run `neha login --device-code --url {server}` and approve the \
+             code it prints in a browser"
+        );
+    }
     let identifier = match name {
         Some(name) => name,
         None => read_identifier(&config)?,
@@ -1114,12 +1121,30 @@ async fn identities(command: IdentitiesCommand) -> Result<()> {
                 let mut output = std::io::stdout().lock();
                 confirm_identity_unlink(&identity, yes, interactive, &mut input, &mut output)?;
             }
+            // Name only the sign-in methods this deployment can offer. A read
+            // that fails keeps a neutral sentence rather than a command the
+            // deployment would refuse.
+            let password_login = host::config(&credential.url)
+                .await
+                .ok()
+                .map(|config| config.password_login);
             match host::unlink_identity(&credential, &identity).await {
                 Ok(()) => println!("Unlinked the external identity {identity}."),
-                Err(error) if last_sign_in_method(&error) => bail!(
-                    "this is the only way this Account can sign in; set a password with \
-                     `neha password` or add a passkey in the browser before unlinking it"
-                ),
+                Err(error) if last_sign_in_method(&error) => match password_login {
+                    Some(false) => bail!(
+                        "this is the only way this Account can sign in; add another sign-in \
+                         method in the browser (a passkey or another external provider) before \
+                         unlinking it"
+                    ),
+                    Some(true) => bail!(
+                        "this is the only way this Account can sign in; set a password with \
+                         `neha password` or add a passkey in the browser before unlinking it"
+                    ),
+                    None => bail!(
+                        "this is the only way this Account can sign in; add another sign-in \
+                         method in the browser before unlinking it"
+                    ),
+                },
                 Err(error) if identity_missing(&error) => bail!(
                     "the external identity {identity} is not linked to this Account; it may \
                      belong to another Account or have been unlinked already"

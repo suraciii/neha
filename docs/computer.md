@@ -506,7 +506,7 @@ The channel speaks version 12, and a Space accepts versions 11 and 12 during an 
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.
 
-When the daemon starts again with `neha computer run`, it reconnects; a Computer tool that was waiting for it can bind, and an already approved Local action resumes. Read the Chat later for the reply; do not send the same Message again. `neha chat list` names the Chats, and `neha chat read <chat-id>` shows their Messages.
+When the daemon starts again with `neha computer run`, it reconnects. A Computer tool never waits for an offline Local machine: it answers offline. Only an already approved Local action or Local Standing Work stays queued and resumes when the machine returns. Read the Chat later for the reply; do not send the same Message again. `neha chat list` names the Chats, and `neha chat read <chat-id>` shows their Messages.
 
 If the connection drops while an action runs, the Space records that action as unknown and fails the run. The Bot tells the Chat that it lost its Computer. The run does not resume.
 

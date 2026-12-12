@@ -41,6 +41,7 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use neha_space::config::{MicrosoftTenantMode, is_tenant_id};
 use neha_space::net::{EgressResolver, SecurityPolicy, endpoint_is_allowed};
 use rand::Rng as _;
 use serde::Deserialize;
@@ -56,6 +57,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The largest answer this module reads for one request.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
+
+/// The largest signing-key answer this module reads.
+///
+/// A key set outgrows the other answers because an Entra ID rotation publishes
+/// a certificate chain beside each key.
+const MAX_JWKS_BYTES: usize = 256 * 1024;
 
 /// How far a provider's clock may differ from ours.
 const CLOCK_SKEW_SECONDS: i64 = 60;
@@ -75,12 +82,24 @@ const GITHUB_EMAILS: &str = "https://api.github.com/user/emails";
 /// The one Microsoft issuer host a multi-tenant sign-in accepts.
 const MICROSOFT_ISSUER_HOST: &str = "login.microsoftonline.com";
 
+/// The `/v2.0` segment every Microsoft issuer names.
+const MICROSOFT_ISSUER_VERSION: &str = "v2.0";
+
+/// The tenant Microsoft gives a personal Microsoft account.
+///
+/// Microsoft verifies the address of a personal account when the account is
+/// created, so a token from this tenant proves its `email` claim without the
+/// `email_verified` claim Entra ID does not publish.
+pub(crate) const MICROSOFT_CONSUMER_TENANT_ID: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
 /// Builds the one HTTP client every external sign-in request uses.
 ///
 /// A User-Agent is required by GitHub and by several identity providers behind
 /// edge proxies. Redirects stay unfollowed so an endpoint cannot hand a code,
-/// a secret, or a token to another address, and no proxy resolves the
-/// destination outside the deployment's outbound policy.
+/// a secret, or a token to another address. The environment's proxy variables
+/// are disabled before the deployment's own proxy is added, so only the
+/// deployment's outbound boundary routes a request: an operator's `NO_PROXY`
+/// or `HTTPS_PROXY` must not reach around `NEHA_OUTBOUND_PROXY`.
 ///
 /// `None` means the deployment configured an outbound proxy this build cannot
 /// parse: external sign-in then answers its refusal instead of quietly reaching
@@ -89,7 +108,10 @@ pub(crate) fn build_client(policy: &SecurityPolicy) -> Option<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none());
+        .redirect(reqwest::redirect::Policy::none())
+        // Clears `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`; the deployment's
+        // proxy below is added to the cleared list.
+        .no_proxy();
     match policy.outbound_proxy.as_deref() {
         // A configured proxy is the operator's outbound boundary: it filters
         // the destination, so this client keeps no resolver of its own.
@@ -97,7 +119,6 @@ pub(crate) fn build_client(policy: &SecurityPolicy) -> Option<reqwest::Client> {
             builder = builder.proxy(reqwest::Proxy::all(proxy).ok()?);
         }
         None => {
-            builder = builder.no_proxy();
             if !policy.allow_private_endpoints {
                 // A public name must not resolve to a private or loopback
                 // address, and the operator's own exceptions stay admitted.
@@ -158,7 +179,7 @@ pub(crate) async fn discover(
     egress: &SecurityPolicy,
 ) -> Result<OidcEndpoints, ProtocolError> {
     let issuer_url = parse_identifier(issuer, "the issuer", egress)?;
-    let url = openid_configuration_url(&issuer_url)?;
+    let url = openid_configuration_url(&issuer_url);
     let value = get_json(client, url, egress, "the discovery document").await?;
     let document = value
         .as_object()
@@ -203,13 +224,18 @@ pub(crate) async fn discover(
 
 /// The OpenID Connect configuration address of one issuer: the well-known
 /// suffix follows the issuer's own path.
-fn openid_configuration_url(issuer: &reqwest::Url) -> Result<reqwest::Url, ProtocolError> {
+///
+/// The path is set rather than resolved. `Url::join` reads a path that begins
+/// with `//` as another authority, which would let a configured issuer send the
+/// discovery request, and the code it carries, to a host of its choosing.
+fn openid_configuration_url(issuer: &reqwest::Url) -> reqwest::Url {
     let mut base = issuer.clone();
     base.set_query(None);
     base.set_fragment(None);
     let path = base.path().trim_end_matches('/');
-    base.join(&format!("{path}/.well-known/openid-configuration"))
-        .map_err(|_| refused("the discovery address is not valid"))
+    base.set_path(&format!("{path}/.well-known/openid-configuration"));
+
+    base
 }
 
 /// One required endpoint of a discovery document, already accepted by the
@@ -247,17 +273,21 @@ pub(crate) struct AuthorizeRequest<'a> {
 }
 
 /// Builds the URL the browser opens for an OIDC authorization request.
-pub(crate) fn authorize_url(request: &AuthorizeRequest<'_>) -> Result<String, ProtocolError> {
-    authorization_url(request, true)
+pub(crate) fn authorize_url(
+    request: &AuthorizeRequest<'_>,
+    egress: &SecurityPolicy,
+) -> Result<String, ProtocolError> {
+    authorization_url(request, true, egress)
 }
 
 /// Builds one authorization URL, with or without the OIDC nonce.
 fn authorization_url(
     request: &AuthorizeRequest<'_>,
     with_nonce: bool,
+    egress: &SecurityPolicy,
 ) -> Result<String, ProtocolError> {
     let mut url = parse_url(request.authorization_endpoint, "the authorization endpoint")?;
-    require_transport(&url, "the authorization endpoint")?;
+    require_transport(&url, "the authorization endpoint", egress)?;
     {
         let mut parameters = url.query_pairs_mut();
         parameters.append_pair("response_type", "code");
@@ -292,12 +322,30 @@ pub(crate) fn random_token() -> String {
 }
 
 /// The tokens one code exchange returned.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct TokenSet {
     /// The signed identity token, when the provider issued one.
     pub id_token: Option<String>,
     /// The bearer token the UserInfo endpoint accepts.
     pub access_token: Option<String>,
+}
+
+/// Prints which tokens the exchange returned, never the tokens.
+///
+/// An access token is a bearer credential and an identity token carries the
+/// person's claims, so neither may reach a log line. Which of the two the
+/// provider issued is what explains a refused sign-in.
+impl std::fmt::Debug for TokenSet {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TokenSet")
+            .field("id_token", &self.id_token.as_ref().map(|_| "<redacted>"))
+            .field(
+                "access_token",
+                &self.access_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// Exchanges one authorization code for tokens with `client_secret_post`.
@@ -328,7 +376,7 @@ pub(crate) async fn exchange_code(
         .send()
         .await
         .map_err(|_| ProtocolError::Unreachable)?;
-    let value = answer_json(response, "the token endpoint").await?;
+    let value = answer_json(response, "the token endpoint", MAX_ANSWER_BYTES).await?;
     let tokens = value
         .as_object()
         .ok_or_else(|| refused("the token endpoint's answer is not a JSON object"))?;
@@ -345,7 +393,7 @@ pub(crate) async fn exchange_code(
 }
 
 /// The identity facts one external sign-in establishes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Identity {
     /// The provider's stable subject identifier.
     pub subject: String,
@@ -357,6 +405,23 @@ pub(crate) struct Identity {
     pub name: Option<String>,
 }
 
+/// Prints whether the provider proved an address, never the person.
+///
+/// A subject, an address, and a name identify the Account, so they stay out of
+/// a log line; the verification outcome is the one fact a refused sign-in turns
+/// on, and it names nobody.
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Identity")
+            .field("subject", &"<redacted>")
+            .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .field("email_verified", &self.email_verified)
+            .field("name", &self.name.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// Everything one `id_token` verification checks.
 pub(crate) struct IdTokenRules<'a> {
     /// The issuer expected in `iss`, or the Microsoft sentinel it stands in for.
@@ -365,8 +430,13 @@ pub(crate) struct IdTokenRules<'a> {
     pub audience: &'a str,
     /// The one-time nonce the token must repeat, when the sign-in sent one.
     pub nonce: Option<&'a str>,
-    /// Whether `expected_issuer` names a Microsoft multi-tenant sentinel.
-    pub microsoft_multi_tenant: bool,
+    /// The Microsoft tenant form this provider signs in against, or `None` for
+    /// any other provider.
+    ///
+    /// Present exactly when the provider's kind is Microsoft. A Microsoft
+    /// token is held to `iss`/`tid` rules and to the provider's own way of
+    /// proving an address; every other provider keeps the standard rules.
+    pub microsoft_tenant: Option<MicrosoftTenantMode>,
     /// The current UNIX time in seconds.
     pub now: i64,
 }
@@ -404,14 +474,16 @@ pub(crate) async fn verify_id_token(
 
     let mut keys = cached_keys(client, &jwks_url, egress).await?;
     let key = match decoding_key_for(&keys, kid, header.alg) {
-        Some(key) => key?,
-        None => {
+        KeyLookup::Found(key) => key,
+        KeyLookup::Unusable(error) => return Err(error),
+        KeyLookup::Unknown => {
             // A provider rotates keys without notice; one early refresh is the
             // only retry this layer spends on an unknown key id.
             keys = fetch_keys(client, &jwks_url, egress).await?;
             match decoding_key_for(&keys, kid, header.alg) {
-                Some(key) => key?,
-                None => {
+                KeyLookup::Found(key) => key,
+                KeyLookup::Unusable(error) => return Err(error),
+                KeyLookup::Unknown => {
                     return Err(refused(
                         "the identity token is signed by a key the provider does not publish",
                     ));
@@ -434,8 +506,8 @@ pub(crate) async fn verify_id_token(
     if !issuer_allowed(&claims.iss, rules) {
         return Err(refused("the identity token names another issuer"));
     }
-    if rules.microsoft_multi_tenant
-        && !microsoft_tenant_matches_issuer(claims.tid.as_deref(), &claims.iss)
+    if let Some(mode) = rules.microsoft_tenant
+        && !microsoft_tenant_allowed(claims.tid.as_deref(), &claims.iss, mode)
     {
         return Err(refused(
             "the identity token names a tenant or issuer it does not belong to",
@@ -462,10 +534,22 @@ pub(crate) async fn verify_id_token(
     // lists this one as an audience would pass the audience check alone.
     if let Audience::Many(audiences) = &claims.aud
         && audiences.len() > 1
-        && claims.azp.as_deref() != Some(rules.audience)
+        && claims.azp.is_none()
     {
         return Err(refused(
             "the identity token is issued for more than one client",
+        ));
+    }
+    // An authorized party that is present must name this client however many
+    // audiences the token carries (OpenID Connect Core §3.1.3.7 rule 5): a
+    // token another client's authorization produced must not sign in here.
+    if claims
+        .azp
+        .as_deref()
+        .is_some_and(|authorized| authorized != rules.audience)
+    {
+        return Err(refused(
+            "the identity token names another client as its authorized party",
         ));
     }
     if claims.sub.is_empty() {
@@ -478,25 +562,22 @@ pub(crate) async fn verify_id_token(
         email_verified: claims.email_verified,
         name: claims.name,
     };
-    if let (None, Some(userinfo), Some(access_token)) = (
-        &identity.email,
-        endpoints.userinfo_endpoint.as_deref(),
-        access_token,
-    ) {
-        let claims =
-            userinfo_claims(client, userinfo, access_token, &identity.subject, egress).await?;
-        identity.email_verified = claims.email_verified;
-        if identity.name.is_none() {
-            identity.name = claims.name;
-        }
-        identity.email = claims.email;
-    }
+    complete_from_userinfo(client, endpoints, &mut identity, access_token, egress).await?;
+    // The provider's own way of proving an address is applied once, after every
+    // source of the address and its verification has contributed.
+    identity.email_verified = email_verified(
+        rules.microsoft_tenant,
+        claims.tid.as_deref(),
+        claims.xms_edov,
+        identity.email.as_deref(),
+        identity.email_verified,
+    );
 
     Ok(identity)
 }
 
 /// The claims of one `id_token` this layer trusts after verification.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct IdClaims {
     /// The provider's stable subject identifier.
     sub: String,
@@ -524,13 +605,43 @@ struct IdClaims {
     /// Whether the provider verified the asserted email.
     #[serde(default, deserialize_with = "optional_flexible_bool")]
     email_verified: Option<bool>,
+    /// Whether Microsoft proved the asserted address's domain belongs to the
+    /// organization (Email Domain Owner Verified).
+    #[serde(default, deserialize_with = "optional_flexible_bool")]
+    xms_edov: Option<bool>,
     /// The asserted display name.
     #[serde(default)]
     name: Option<String>,
 }
 
+/// Prints the token's protocol facts, never the person's claims.
+///
+/// An issuer, an audience, a tenant, and an authorized party are published
+/// identifiers that explain which rules a token is held to; a subject, a
+/// one-time nonce, an address, and a name identify or reach the person, so none
+/// of them enters a log line.
+impl std::fmt::Debug for IdClaims {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("IdClaims")
+            .field("sub", &"<redacted>")
+            .field("iss", &self.iss)
+            .field("tid", &self.tid)
+            .field("aud", &self.aud)
+            .field("exp", &self.exp)
+            .field("nbf", &self.nbf)
+            .field("nonce", &self.nonce.as_ref().map(|_| "<redacted>"))
+            .field("azp", &self.azp)
+            .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .field("email_verified", &self.email_verified)
+            .field("xms_edov", &self.xms_edov)
+            .field("name", &self.name.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// The claims one UserInfo answer carries.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct UserInfoClaims {
     /// The subject the answer speaks for; it must match the token's.
     #[serde(default)]
@@ -544,6 +655,22 @@ struct UserInfoClaims {
     /// The asserted display name.
     #[serde(default)]
     name: Option<String>,
+}
+
+/// Prints the protocol facts of one UserInfo answer, never the person's.
+///
+/// The address and the name may not reach a log line, and the subject names the
+/// person; whether the provider verified the address is the fact that matters.
+impl std::fmt::Debug for UserInfoClaims {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UserInfoClaims")
+            .field("sub", &"<redacted>")
+            .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .field("email_verified", &self.email_verified)
+            .field("name", &self.name.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// The `aud` claim: one client, or several.
@@ -573,7 +700,7 @@ async fn userinfo_claims(
         .send()
         .await
         .map_err(|_| ProtocolError::Unreachable)?;
-    let value = answer_json(response, "the user information endpoint").await?;
+    let value = answer_json(response, "the user information endpoint", MAX_ANSWER_BYTES).await?;
     let claims = serde_json::from_value::<UserInfoClaims>(value)
         .map_err(|_| refused("the user information answer is not valid"))?;
     match claims.sub.as_deref() {
@@ -583,120 +710,218 @@ async fn userinfo_claims(
     }
 }
 
+/// Completes one identity from the provider's UserInfo endpoint.
+///
+/// A token that names no address is completed from UserInfo, as it always was.
+/// A token that names one but carries no `email_verified` gets one UserInfo
+/// request to look for that claim, and the answer only counts for the same
+/// address: UserInfo speaking for another mailbox must not verify this one.
+/// That second request is best-effort — a complete token does not fail because
+/// a supplementary lookup did.
+async fn complete_from_userinfo(
+    client: &reqwest::Client,
+    endpoints: &OidcEndpoints,
+    identity: &mut Identity,
+    access_token: Option<&str>,
+    egress: &SecurityPolicy,
+) -> Result<(), ProtocolError> {
+    let (Some(userinfo), Some(access_token)) =
+        (endpoints.userinfo_endpoint.as_deref(), access_token)
+    else {
+        return Ok(());
+    };
+    if identity.email.is_none() {
+        let claims =
+            userinfo_claims(client, userinfo, access_token, &identity.subject, egress).await?;
+        identity.email_verified = claims.email_verified;
+        if identity.name.is_none() {
+            identity.name = claims.name;
+        }
+        identity.email = claims.email;
+
+        return Ok(());
+    }
+    if identity.email_verified.is_some() {
+        return Ok(());
+    }
+    let Ok(claims) =
+        userinfo_claims(client, userinfo, access_token, &identity.subject, egress).await
+    else {
+        return Ok(());
+    };
+    let speaks_for_the_token = match (identity.email.as_deref(), claims.email.as_deref()) {
+        (Some(asserted), Some(found)) => same_address(asserted, found),
+        _ => false,
+    };
+    if speaks_for_the_token {
+        identity.email_verified = claims.email_verified;
+    }
+
+    Ok(())
+}
+
+/// Whether two asserted addresses name the same mailbox.
+///
+/// The Account layer normalizes an address before it stores it, so the same
+/// normalization decides here whether UserInfo speaks for the token's address.
+fn same_address(one: &str, other: &str) -> bool {
+    match (
+        crate::store::normalize_email(one),
+        crate::store::normalize_email(other),
+    ) {
+        (Ok(one), Ok(other)) => one == other,
+        _ => false,
+    }
+}
+
+/// Whether one provider's token proves the asserted email address.
+///
+/// `claimed` is the `email_verified` claim the token or UserInfo carried, which
+/// is the whole answer for every provider but Microsoft. Entra ID usually
+/// publishes no such claim, so a Microsoft provider proves the address another
+/// way: Microsoft verifies a personal account's address when it creates the
+/// account, and an organization that enabled the optional `xms_edov` claim has
+/// proved it owns the address's domain. A multi-tenant organization account
+/// that proves neither leaves its address unverified, because any tenant could
+/// otherwise assert any address.
+fn email_verified(
+    microsoft_tenant: Option<MicrosoftTenantMode>,
+    tid: Option<&str>,
+    domain_owner: Option<bool>,
+    email: Option<&str>,
+    claimed: Option<bool>,
+) -> Option<bool> {
+    if microsoft_tenant.is_none() {
+        return claimed;
+    }
+    let named = email.is_some_and(|email| !email.trim().is_empty());
+    if claimed == Some(true) && named {
+        return Some(true);
+    }
+    let personal = tid.is_some_and(|tid| {
+        tid.trim()
+            .eq_ignore_ascii_case(MICROSOFT_CONSUMER_TENANT_ID)
+    });
+    let domain_owner = domain_owner == Some(true);
+
+    Some(named && (personal || domain_owner))
+}
+
 /// Whether one `iss` claim names the issuer this sign-in expects.
 fn issuer_allowed(issuer: &str, rules: &IdTokenRules<'_>) -> bool {
-    if same_issuer(issuer, rules.expected_issuer) {
-        return true;
+    match rules.microsoft_tenant {
+        // Every other provider names exactly one issuer, compared as a string.
+        None => same_issuer(issuer, rules.expected_issuer),
+        Some(mode) => microsoft_issuer_allowed(issuer, rules.expected_issuer, mode),
     }
-
-    rules.microsoft_multi_tenant && microsoft_multi_tenant_issuer(issuer, rules.expected_issuer)
 }
 
-/// Whether one Microsoft `iss` names the tenant its `tid` carries.
+/// Whether one Microsoft `iss` names a tenant the configured mode admits.
 ///
-/// A multi-tenant sentinel stands for whichever tenant issued the token, so the
-/// signed `tid` is what binds the two together; a token without one, or one
-/// whose `iss` names another tenant, is refused.
-fn microsoft_tenant_matches_issuer(tid: Option<&str>, issuer: &str) -> bool {
-    let Some(tid) = tid.filter(|tid| !tid.is_empty()) else {
+/// Microsoft signs every token with the issuing tenant's GUID, never with the
+/// sentinel the deployment configured, so a literal `/common/v2.0` is another
+/// issuer and a `{tenantid}` template is no tenant at all.
+fn microsoft_issuer_allowed(issuer: &str, expected: &str, mode: MicrosoftTenantMode) -> bool {
+    let Some(tenant) = microsoft_issuer_tenant(issuer) else {
         return false;
     };
-    let Ok(issuer) = reqwest::Url::parse(issuer) else {
-        return false;
-    };
-    if issuer.scheme() != "https"
-        || issuer.host_str() != Some(MICROSOFT_ISSUER_HOST)
-        || issuer.port().is_some()
-        || issuer.query().is_some()
-        || issuer.fragment().is_some()
-        || !issuer.username().is_empty()
-        || issuer.password().is_some()
-    {
-        return false;
+    match mode {
+        MicrosoftTenantMode::Single => {
+            microsoft_issuer_tenant(expected).is_some_and(|expected| expected == tenant)
+        }
+        MicrosoftTenantMode::Common => true,
+        MicrosoftTenantMode::Organizations => tenant != MICROSOFT_CONSUMER_TENANT_ID,
+        MicrosoftTenantMode::Consumers => tenant == MICROSOFT_CONSUMER_TENANT_ID,
     }
-    let Some(segments) = issuer
-        .path_segments()
-        .map(|segments| segments.collect::<Vec<_>>())
-    else {
-        return false;
-    };
-    segments.len() == 2 && segments[0] == tid && segments[1] == "v2.0"
 }
 
-/// Whether one Microsoft `iss` claim names a tenant behind a multi-tenant
-/// sentinel: the sentinel stands for any tenant GUID, and nothing else.
-fn microsoft_multi_tenant_issuer(issuer: &str, expected: &str) -> bool {
-    let (Ok(issuer), Ok(expected)) = (reqwest::Url::parse(issuer), reqwest::Url::parse(expected))
-    else {
+/// Whether one Microsoft token's `tid` names the tenant its `iss` names, and
+/// whether the configured mode admits that tenant.
+///
+/// A sentinel stands for whichever tenant issued the token, so the signed
+/// `tid` is what binds the two together; a token without one, or one whose
+/// `tid` names another tenant, is refused.
+fn microsoft_tenant_allowed(tid: Option<&str>, issuer: &str, mode: MicrosoftTenantMode) -> bool {
+    let (Some(tenant), Some(tid)) = (microsoft_issuer_tenant(issuer), tid) else {
         return false;
     };
-    if issuer.scheme() != "https"
-        || expected.scheme() != "https"
-        || issuer.host_str() != Some(MICROSOFT_ISSUER_HOST)
-        || expected.host_str() != Some(MICROSOFT_ISSUER_HOST)
-        || issuer.port().is_some()
-        || expected.port().is_some()
-        || issuer.query().is_some()
-        || expected.query().is_some()
-        || issuer.fragment().is_some()
-        || expected.fragment().is_some()
-        || !issuer.username().is_empty()
-        || !expected.username().is_empty()
-        || issuer.password().is_some()
-        || expected.password().is_some()
-    {
+    let tid = tid.trim().to_ascii_lowercase();
+    if tid != tenant {
         return false;
     }
-    let (Some((tenant, version)), Some((sentinel, sentinel_version))) =
-        (tenant_path(&issuer), tenant_path(&expected))
-    else {
-        return false;
-    };
-
-    version == "v2.0"
-        && sentinel_version == "v2.0"
-        && matches!(sentinel, "common" | "organizations" | "consumers")
-        && is_tenant_id(tenant)
+    match mode {
+        MicrosoftTenantMode::Single | MicrosoftTenantMode::Common => true,
+        MicrosoftTenantMode::Organizations => tid != MICROSOFT_CONSUMER_TENANT_ID,
+        MicrosoftTenantMode::Consumers => tid == MICROSOFT_CONSUMER_TENANT_ID,
+    }
 }
 
-/// The `<tenant>/<version>` path segments of one Microsoft issuer, if it has
-/// exactly those two.
-fn tenant_path(url: &reqwest::Url) -> Option<(&str, &str)> {
-    let mut segments = url.path_segments()?;
-    let tenant = segments.next()?;
-    let version = segments.next()?;
-    if segments.next().is_some() {
+/// The lowercase tenant GUID one Microsoft issuer names.
+///
+/// The issuer is exactly `https://login.microsoftonline.com/<tenant-id>/v2.0`.
+/// A sentinel, the `{tenantid}` template a discovery document publishes, and
+/// any other host, port, credentials, query, fragment, or path segment name no
+/// tenant and are refused, so a token's issuer can never be another provider or
+/// a template standing in for one.
+fn microsoft_issuer_tenant(issuer: &str) -> Option<String> {
+    let url = reqwest::Url::parse(issuer).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some(MICROSOFT_ISSUER_HOST)
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
-
-    Some((tenant, version))
+    let mut segments = url.path_segments()?;
+    let (tenant, version) = (segments.next()?, segments.next()?);
+    if segments.next().is_some() || version != MICROSOFT_ISSUER_VERSION {
+        return None;
+    }
+    let tenant = tenant.to_ascii_lowercase();
+    is_tenant_id(&tenant).then_some(tenant)
 }
 
-/// Whether one text is the canonical GUID form Microsoft uses for a tenant.
-fn is_tenant_id(tenant: &str) -> bool {
-    let bytes = tenant.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
+/// What one published key set says about the `kid` a token names.
+enum KeyLookup {
+    /// A published key can verify this token.
+    Found(DecodingKey),
+    /// Keys name this `kid`, but none of them may verify this token.
+    Unusable(ProtocolError),
+    /// No published key names this `kid` at all.
+    Unknown,
 }
 
-/// The decoding key one JWKS entry publishes for one algorithm, if the entry
-/// names this `kid` and may verify that algorithm at all.
-fn decoding_key_for(
-    keys: &[Jwk],
-    kid: &str,
-    algorithm: Algorithm,
-) -> Option<Result<DecodingKey, ProtocolError>> {
-    let jwk = keys
+/// The first decoding key the published set holds for one `kid` and algorithm.
+///
+/// RFC 7517 §4.5 lets several keys share a `kid` when they differ in `use` or
+/// `alg`, and a provider may publish an encryption key in front of the signing
+/// key. Every entry with this `kid` is tried, and the first one that may verify
+/// this token wins; an entry published for encryption, for another algorithm,
+/// or with the wrong shape is skipped rather than refused.
+fn decoding_key_for(keys: &[Jwk], kid: &str, algorithm: Algorithm) -> KeyLookup {
+    let mut named = keys
         .iter()
-        .find(|jwk| jwk.common.key_id.as_deref() == Some(kid))?;
+        .filter(|jwk| jwk.common.key_id.as_deref() == Some(kid));
+    let Some(first) = named.next() else {
+        return KeyLookup::Unknown;
+    };
+    let mut refusal = None;
+    for jwk in std::iter::once(first).chain(named) {
+        match decoding_key(jwk, algorithm) {
+            Ok(key) => return KeyLookup::Found(key),
+            Err(error) => refusal = refusal.or(Some(error)),
+        }
+    }
 
-    Some(decoding_key(jwk, algorithm))
+    // Every matching key was unusable, so the first refusal found describes
+    // the whole set; the set is not refreshed for a key that is published.
+    match refusal {
+        Some(error) => KeyLookup::Unusable(error),
+        None => KeyLookup::Unknown,
+    }
 }
 
 /// The decoding key of one JWK, refused unless the key is published for
@@ -811,7 +1036,7 @@ async fn fetch_keys(
         .send()
         .await
         .map_err(|_| ProtocolError::Unreachable)?;
-    let value = answer_json(response, "the signing key endpoint").await?;
+    let value = answer_json(response, "the signing key endpoint", MAX_JWKS_BYTES).await?;
     let set = serde_json::from_value::<JwkSet>(value)
         .map_err(|_| refused("the signing key set is not valid"))?;
     if set.keys.is_empty() {
@@ -843,12 +1068,16 @@ async fn get_json(
         .await
         .map_err(|_| ProtocolError::Unreachable)?;
 
-    answer_json(response, what).await
+    answer_json(response, what, MAX_ANSWER_BYTES).await
 }
 
 /// Reads one answer's JSON, refusing a server error, a non-2xx status, an
 /// unreadable body, an oversized body, or invalid JSON.
-async fn answer_json(response: reqwest::Response, what: &str) -> Result<Value, ProtocolError> {
+async fn answer_json(
+    response: reqwest::Response,
+    what: &str,
+    limit: usize,
+) -> Result<Value, ProtocolError> {
     let status = response.status();
     if !status.is_success() {
         if status.is_server_error() {
@@ -859,19 +1088,22 @@ async fn answer_json(response: reqwest::Response, what: &str) -> Result<Value, P
             status.as_u16()
         )));
     }
-    let body = read_capped(response).await?;
+    let body = read_capped(response, limit).await?;
     serde_json::from_slice(&body).map_err(|_| refused(format!("{what}'s answer is not valid JSON")))
 }
 
 /// Reads one answer body under the size cap.
-async fn read_capped(mut response: reqwest::Response) -> Result<Vec<u8>, ProtocolError> {
+async fn read_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, ProtocolError> {
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|_| ProtocolError::Unreachable)?
     {
-        if body.len().saturating_add(chunk.len()) > MAX_ANSWER_BYTES {
+        if body.len().saturating_add(chunk.len()) > limit {
             return Err(refused("the identity provider's answer is too large"));
         }
         body.extend_from_slice(&chunk);
@@ -892,15 +1124,29 @@ fn optional_string(
     }
 }
 
-/// Whether one JSON value is a boolean or the strings "true"/"false".
+/// Whether one JSON value says true or false.
 ///
-/// Some providers publish `email_verified` as text; both spellings carry the
+/// Providers spell a boolean three ways: as a boolean, as the strings
+/// "true"/"false", and as `1`/`0` — Microsoft publishes `xms_edov` as `1`, and
+/// some providers publish `email_verified` as text. Every spelling carries the
 /// same fact, and any other value means the provider declared nothing usable.
 fn flexible_bool(value: Option<&Value>) -> Option<bool> {
+    const TRUE: [&str; 2] = ["true", "1"];
+    const FALSE: [&str; 2] = ["false", "0"];
+
     match value? {
         Value::Bool(value) => Some(*value),
-        Value::String(value) if value.eq_ignore_ascii_case("true") => Some(true),
-        Value::String(value) if value.eq_ignore_ascii_case("false") => Some(false),
+        Value::String(value) if TRUE.iter().any(|word| value.eq_ignore_ascii_case(word)) => {
+            Some(true)
+        }
+        Value::String(value) if FALSE.iter().any(|word| value.eq_ignore_ascii_case(word)) => {
+            Some(false)
+        }
+        Value::Number(number) => match number.as_i64() {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -943,7 +1189,7 @@ fn require_endpoint(
     what: &str,
     egress: &SecurityPolicy,
 ) -> Result<(), ProtocolError> {
-    require_transport(url, what)?;
+    require_transport(url, what, egress)?;
     // reqwest connects an IP literal without calling the DNS resolver, so the
     // literal itself must pass the deployment's address policy.
     if !egress.allow_private_endpoints
@@ -957,12 +1203,22 @@ fn require_endpoint(
     Ok(())
 }
 
-/// Accepts one address as HTTPS anywhere, or HTTP on a loopback address, with
-/// no credentials and no fragment.
-fn require_transport(url: &reqwest::Url, what: &str) -> Result<(), ProtocolError> {
+/// Accepts one address under the transport rule, with no credentials and no
+/// fragment.
+///
+/// HTTPS is the only transport a deployment reaches, except for one address
+/// that is this machine's own loopback and only where the deployment admits
+/// private endpoints. A deployment that refuses them refuses loopback over TLS
+/// too: the browser must not be redirected to it, and the client must not send
+/// it a client secret or an authorization code.
+fn require_transport(
+    url: &reqwest::Url,
+    what: &str,
+    egress: &SecurityPolicy,
+) -> Result<(), ProtocolError> {
     let transport = match url.scheme() {
-        "https" => url.has_host(),
-        "http" => url.has_host() && is_loopback(url),
+        "https" => url.has_host() && (egress.allow_private_endpoints || !is_loopback(url)),
+        "http" => egress.allow_private_endpoints && url.has_host() && is_loopback(url),
         _ => false,
     };
     if !transport
@@ -971,8 +1227,8 @@ fn require_transport(url: &reqwest::Url, what: &str) -> Result<(), ProtocolError
         || url.fragment().is_some()
     {
         return Err(refused(format!(
-            "{what} must be an https:// address, or http:// on a loopback address, with no \
-             credentials or fragment"
+            "{what} must be an https:// address, or http:// on a loopback address where the \
+             deployment admits private endpoints, with no credentials or fragment"
         )));
     }
 
@@ -981,15 +1237,24 @@ fn require_transport(url: &reqwest::Url, what: &str) -> Result<(), ProtocolError
 
 /// Whether the URL's host is this machine.
 fn is_loopback(url: &reqwest::Url) -> bool {
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        None => false,
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    // A trailing dot names the same host; `localhost.` must not slip past the
+    // rule as an ordinary name.
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
     }
+
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|address| match address {
+            // `::ffff:127.0.0.1` reaches the same loopback interface.
+            std::net::IpAddr::V6(address) => address.to_canonical().is_loopback(),
+            std::net::IpAddr::V4(address) => address.is_loopback(),
+        })
 }
 
 /// Whether two issuer identifiers name the same provider.
@@ -1023,9 +1288,11 @@ fn same_issuer(one: &str, other: &str) -> bool {
 /// Whether a discovery document's published issuer answers the issuer asked
 /// for.
 ///
-/// A Microsoft multi-tenant issuer publishes its tenant template in place of
-/// the sentinel it was asked for. That substitution belongs to discovery only:
-/// a signed `id_token` names one concrete tenant and is checked against `tid`.
+/// A Microsoft sentinel publishes either a concrete tenant or the tenant
+/// template in place of the sentinel it was asked for. `consumers` answers with
+/// the consumer tenant, while `common` and `organizations` answer with the
+/// template. The substitution belongs to discovery only, because a signed
+/// `id_token` carries the concrete tenant in `tid`.
 fn discovery_issuer_matches(published: &str, requested: &str) -> bool {
     if same_issuer(published, requested) {
         return true;
@@ -1036,7 +1303,8 @@ fn discovery_issuer_matches(published: &str, requested: &str) -> bool {
     ) else {
         return false;
     };
-    microsoft_sentinel_issuer(&published, &requested)
+    microsoft_published_tenant(&published, &requested)
+        || microsoft_sentinel_issuer(&published, &requested)
         || microsoft_sentinel_issuer(&requested, &published)
 }
 
@@ -1048,6 +1316,10 @@ const MICROSOFT_TENANT_TEMPLATE: &str = "{tenantid}";
 const MICROSOFT_TENANT_TEMPLATE_ENCODED: &str = "%7Btenantid%7D";
 
 /// Whether one issuer is the published template of the other's sentinel.
+///
+/// Both addresses are compared whole: a query, a fragment, user information, or
+/// a port names something other than the issuer, so none of them may ride along
+/// on a template substitution.
 fn microsoft_sentinel_issuer(published: &reqwest::Url, requested: &reqwest::Url) -> bool {
     if published.scheme() != "https"
         || requested.scheme() != "https"
@@ -1055,6 +1327,14 @@ fn microsoft_sentinel_issuer(published: &reqwest::Url, requested: &reqwest::Url)
         || requested.host_str() != Some(MICROSOFT_ISSUER_HOST)
         || published.port().is_some()
         || requested.port().is_some()
+        || published.query().is_some()
+        || requested.query().is_some()
+        || published.fragment().is_some()
+        || requested.fragment().is_some()
+        || !published.username().is_empty()
+        || !requested.username().is_empty()
+        || published.password().is_some()
+        || requested.password().is_some()
     {
         return false;
     }
@@ -1072,10 +1352,59 @@ fn microsoft_sentinel_issuer(published: &reqwest::Url, requested: &reqwest::Url)
         && requested.len() == 2
         && (published[0] == MICROSOFT_TENANT_TEMPLATE
             || published[0] == MICROSOFT_TENANT_TEMPLATE_ENCODED)
-        && requested[0] != MICROSOFT_TENANT_TEMPLATE
-        && requested[0] != MICROSOFT_TENANT_TEMPLATE_ENCODED
+        // Only a sentinel is answered with the template; a tenant the
+        // configuration named must answer with that tenant.
+        && matches!(requested[0], "common" | "organizations" | "consumers")
         && published[1] == "v2.0"
         && requested[1] == "v2.0"
+}
+
+/// Whether a published issuer names the tenant `consumers` stands for.
+///
+/// `consumers` is the one sentinel that publishes a concrete tenant instead of
+/// the template, and that tenant is always the consumer one. `common` and
+/// `organizations` publish the template, which [`microsoft_sentinel_issuer`]
+/// accepts; anything else is another provider.
+fn microsoft_published_tenant(published: &reqwest::Url, requested: &reqwest::Url) -> bool {
+    if published.scheme() != "https"
+        || requested.scheme() != "https"
+        || published.host_str() != Some(MICROSOFT_ISSUER_HOST)
+        || requested.host_str() != Some(MICROSOFT_ISSUER_HOST)
+        || published.port().is_some()
+        || requested.port().is_some()
+        || published.query().is_some()
+        || requested.query().is_some()
+        || published.fragment().is_some()
+        || requested.fragment().is_some()
+        || !published.username().is_empty()
+        || !requested.username().is_empty()
+        || published.password().is_some()
+        || requested.password().is_some()
+    {
+        return false;
+    }
+    let (Some(published), Some(requested)) = (
+        published
+            .path_segments()
+            .map(|segments| segments.collect::<Vec<_>>()),
+        requested
+            .path_segments()
+            .map(|segments| segments.collect::<Vec<_>>()),
+    ) else {
+        return false;
+    };
+    if published.len() != 2
+        || requested.len() != 2
+        || published[1] != "v2.0"
+        || requested[1] != "v2.0"
+    {
+        return false;
+    }
+    let published_tenant = published[0];
+    if !neha_space::config::is_tenant_id(published_tenant) {
+        return false;
+    }
+    requested[0] == "consumers" && published_tenant == MICROSOFT_CONSUMER_TENANT_ID
 }
 
 /// The GitHub OAuth 2.0 endpoints one sign-in calls.
@@ -1103,7 +1432,7 @@ impl Default for GitHubEndpoints {
 }
 
 /// The stable facts one GitHub sign-in establishes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct GitHubUser {
     /// The numeric account id as text; `login` is mutable and never the subject.
     pub subject: String,
@@ -1113,17 +1442,28 @@ pub(crate) struct GitHubUser {
     pub name: Option<String>,
 }
 
+impl std::fmt::Debug for GitHubUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubUser")
+            .field("subject", &"<redacted>")
+            .field("login", &self.login)
+            .field("name", &self.name.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// Builds the URL the browser opens for a GitHub authorization request.
 ///
-/// GitHub's OAuth 2.0 authorization does not take a nonce, and its code
-/// exchange sends no PKCE verifier, so neither a nonce nor a challenge is
-/// claimed here; the state and the redirect rule still apply.
+/// GitHub's OAuth 2.0 authorization takes no nonce. Its code exchange ignores
+/// the PKCE verifier, and the challenge still rides along so a server that
+/// adopts PKCE binds the code to this browser without a change here.
 pub(crate) async fn github_authorize_url(
     request: &AuthorizeRequest<'_>,
     endpoints: &GitHubEndpoints,
+    egress: &SecurityPolicy,
 ) -> Result<String, ProtocolError> {
     let mut url = parse_url(&endpoints.authorize, "the authorization endpoint")?;
-    require_transport(&url, "the authorization endpoint")?;
+    require_transport(&url, "the authorization endpoint", egress)?;
     {
         let mut parameters = url.query_pairs_mut();
         parameters.append_pair("response_type", "code");
@@ -1170,7 +1510,7 @@ pub(crate) async fn github_exchange_code(
         .send()
         .await
         .map_err(|_| ProtocolError::Unreachable)?;
-    let value = answer_json(response, "the GitHub token endpoint").await?;
+    let value = answer_json(response, "the GitHub token endpoint", MAX_ANSWER_BYTES).await?;
     let tokens = value
         .as_object()
         .ok_or_else(|| refused("the GitHub token endpoint's answer is not a JSON object"))?;
@@ -1197,6 +1537,7 @@ pub(crate) async fn github_user(
     let id = profile
         .get("id")
         .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
         .ok_or_else(|| refused("GitHub's user answer names no account"))?;
     let login = profile
         .get("login")
@@ -1264,7 +1605,7 @@ async fn github_get_json(
         .await
         .map_err(|_| ProtocolError::Unreachable)?;
 
-    answer_json(response, "the GitHub endpoint").await
+    answer_json(response, "the GitHub endpoint", MAX_ANSWER_BYTES).await
 }
 
 #[cfg(test)]
@@ -1591,6 +1932,57 @@ mod tests {
         }
     }
 
+    /// One outbound proxy that records the target each request names.
+    struct FakeProxy {
+        base: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    async fn fake_proxy(
+        axum::extract::State(requests): axum::extract::State<Arc<Mutex<Vec<String>>>>,
+        uri: axum::http::Uri,
+    ) -> Response {
+        requests
+            .lock()
+            .expect("the fake proxy state")
+            .push(uri.to_string());
+
+        axum::Json(json!({ "via": "proxy" })).into_response()
+    }
+
+    impl FakeProxy {
+        async fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a fake proxy listener");
+            let address = listener.local_addr().expect("a fake proxy address");
+            let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let router = Router::new()
+                .fallback(axum::routing::any(fake_proxy))
+                .with_state(Arc::clone(&requests));
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+
+            Self {
+                base: format!("http://{address}"),
+                requests,
+                task,
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().expect("the fake proxy state").clone()
+        }
+    }
+
+    impl Drop for FakeProxy {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
     /// One signing key the fake provider publishes.
     struct TestKey {
         kid: &'static str,
@@ -1669,9 +2061,36 @@ mod tests {
             expected_issuer: issuer,
             audience: AUDIENCE,
             nonce: Some(NONCE),
-            microsoft_multi_tenant: false,
+            microsoft_tenant: None,
             now,
         }
+    }
+
+    /// The rules a Microsoft token of one tenant mode is checked under.
+    fn microsoft_rules(
+        expected_issuer: &str,
+        mode: MicrosoftTenantMode,
+        now: i64,
+    ) -> IdTokenRules<'_> {
+        IdTokenRules {
+            microsoft_tenant: Some(mode),
+            ..rules(expected_issuer, now)
+        }
+    }
+
+    /// The claims of a token Microsoft signed for one tenant.
+    fn microsoft_claims(tenant: &str, now: i64) -> Value {
+        json!({
+            "iss": format!("https://login.microsoftonline.com/{tenant}/v2.0"),
+            "aud": AUDIENCE,
+            "sub": "subject-1",
+            "iat": now,
+            "exp": now + 300,
+            "nonce": NONCE,
+            "tid": tenant,
+            "email": "person@example.com",
+            "name": "Person Example",
+        })
     }
 
     /// The client request config every test may use.
@@ -1765,6 +2184,36 @@ mod tests {
         // A concrete tenant is its own issuer and keeps matching itself.
         let tenant = "https://login.microsoftonline.com/7f1d2c3b-0000-4000-8000-000000000000/v2.0";
         assert!(same_issuer(tenant, tenant));
+        // A configured tenant is never answered with the template.
+        assert!(!discovery_issuer_matches(template, tenant));
+        assert!(!discovery_issuer_matches(tenant, template));
+        assert!(discovery_issuer_matches(tenant, tenant));
+        // A sentinel is answered either with the consumer tenant or with the
+        // template: `consumers` names the consumer tenant and nothing else.
+        let consumer =
+            "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
+        assert!(discovery_issuer_matches(
+            consumer,
+            "https://login.microsoftonline.com/consumers/v2.0"
+        ));
+        assert!(!discovery_issuer_matches(
+            tenant,
+            "https://login.microsoftonline.com/consumers/v2.0"
+        ));
+        // `common` and `organizations` publish the template and nothing else, so
+        // a concrete organization answer is not one of their issuers.
+        for sentinel in ["common", "organizations"] {
+            let requested = format!("https://login.microsoftonline.com/{sentinel}/v2.0");
+            assert!(!discovery_issuer_matches(tenant, &requested), "{sentinel}");
+            assert!(
+                !discovery_issuer_matches(consumer, &requested),
+                "{sentinel}"
+            );
+            assert!(
+                discovery_issuer_matches(template, &requested),
+                "{sentinel} publishes the template"
+            );
+        }
         // Another host, another API version, or an extra segment is another
         // provider.
         assert!(!discovery_issuer_matches(
@@ -1783,19 +2232,56 @@ mod tests {
             "http://login.microsoftonline.com/{tenantid}/v2.0",
             "http://login.microsoftonline.com/common/v2.0"
         ));
-        // A token's tenant and issuer name each other.
-        assert!(microsoft_tenant_matches_issuer(
-            Some("7f1d2c3b-0000-4000-8000-000000000000"),
-            "https://login.microsoftonline.com/7f1d2c3b-0000-4000-8000-000000000000/v2.0"
-        ));
-        assert!(!microsoft_tenant_matches_issuer(
-            None,
-            "https://login.microsoftonline.com/7f1d2c3b-0000-4000-8000-000000000000/v2.0"
-        ));
-        assert!(!microsoft_tenant_matches_issuer(
-            Some("7f1d2c3b-0000-4000-8000-000000000000"),
-            "https://login.microsoftonline.com/other-tenant/v2.0"
-        ));
+        // The substitution never carries extra addressing: a query, a fragment,
+        // user information, or a port names something other than the issuer.
+        for (published, requested) in [
+            (
+                "https://login.microsoftonline.com/{tenantid}/v2.0?x=1",
+                "https://login.microsoftonline.com/common/v2.0",
+            ),
+            (
+                "https://login.microsoftonline.com/{tenantid}/v2.0#x",
+                "https://login.microsoftonline.com/common/v2.0",
+            ),
+            (
+                "https://login.microsoftonline.com/{tenantid}/v2.0",
+                "https://login.microsoftonline.com/common/v2.0?x=1",
+            ),
+            (
+                "https://user:secret@login.microsoftonline.com/{tenantid}/v2.0",
+                "https://login.microsoftonline.com/common/v2.0",
+            ),
+            (
+                "https://login.microsoftonline.com:8443/{tenantid}/v2.0",
+                "https://login.microsoftonline.com/common/v2.0",
+            ),
+        ] {
+            assert!(
+                !discovery_issuer_matches(published, requested),
+                "{published} vs {requested}"
+            );
+        }
+        // A token's tenant and issuer name each other, under every sentinel.
+        for mode in [
+            MicrosoftTenantMode::Common,
+            MicrosoftTenantMode::Organizations,
+        ] {
+            assert!(microsoft_tenant_allowed(
+                Some("7f1d2c3b-0000-4000-8000-000000000000"),
+                "https://login.microsoftonline.com/7f1d2c3b-0000-4000-8000-000000000000/v2.0",
+                mode
+            ));
+            assert!(!microsoft_tenant_allowed(
+                None,
+                "https://login.microsoftonline.com/7f1d2c3b-0000-4000-8000-000000000000/v2.0",
+                mode
+            ));
+            assert!(!microsoft_tenant_allowed(
+                Some("7f1d2c3b-0000-4000-8000-000000000000"),
+                "https://login.microsoftonline.com/other-tenant/v2.0",
+                mode
+            ));
+        }
     }
 
     #[tokio::test]
@@ -1867,6 +2353,128 @@ mod tests {
     }
 
     #[test]
+    fn a_hosted_policy_refuses_cleartext_and_loopback_published_endpoints() {
+        // Every address a discovery document publishes is an endpoint, and a
+        // deployment that refuses private endpoints refuses this machine: a
+        // cleartext or loopback endpoint would send the browser, the client
+        // secret, or the authorization code somewhere the policy forbids.
+        for (field, what) in [
+            ("authorization_endpoint", "the authorization endpoint"),
+            ("token_endpoint", "the token endpoint"),
+            ("jwks_uri", "the signing key endpoint"),
+            ("userinfo_endpoint", "the user information endpoint"),
+        ] {
+            for endpoint in [
+                "http://localhost/x",
+                "http://localhost./x",
+                "http://127.0.0.1/x",
+                "http://127.9.9.9/x",
+                "http://[::1]/x",
+                "https://localhost/x",
+                "https://127.0.0.1/x",
+                "http://idp.example.test/x",
+            ] {
+                let document: serde_json::Map<String, Value> =
+                    [(field.to_owned(), json!(endpoint))].into_iter().collect();
+                match published_endpoint(&document, field, what, &hosted_egress()) {
+                    Err(ProtocolError::Refused(_)) => {}
+                    other => panic!("{field} accepted {endpoint}: {other:?}"),
+                }
+            }
+            // The same loopback provider is one Local deployment's own machine.
+            let document: serde_json::Map<String, Value> =
+                [(field.to_owned(), json!("http://127.0.0.1:8099/x"))]
+                    .into_iter()
+                    .collect();
+            assert!(
+                published_endpoint(&document, field, what, &egress()).is_ok(),
+                "{field} refused a Local deployment's own provider"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_authorization_url_refuses_an_endpoint_the_deployment_cannot_reach() {
+        let scopes = ["openid".to_owned()];
+        for endpoint in [
+            "http://localhost/authorize",
+            "http://127.0.0.1/authorize",
+            "https://localhost/authorize",
+        ] {
+            let request = AuthorizeRequest {
+                authorization_endpoint: endpoint,
+                client_id: "client-id",
+                redirect_uri: "https://neha.example/api/host/oauth/corp/callback",
+                scopes: &scopes,
+                state: "state",
+                nonce: Some(NONCE),
+                code_challenge: "challenge",
+            };
+            assert!(
+                authorize_url(&request, &hosted_egress()).is_err(),
+                "{endpoint}"
+            );
+            // A Local deployment signs in with the provider on its own machine.
+            assert!(authorize_url(&request, &egress()).is_ok(), "{endpoint}");
+        }
+
+        let request = AuthorizeRequest {
+            authorization_endpoint: "http://localhost/login/oauth/authorize",
+            client_id: "client-id",
+            redirect_uri: "https://neha.example/api/host/oauth/github/callback",
+            scopes: &[],
+            state: "state",
+            nonce: None,
+            code_challenge: "challenge",
+        };
+        let endpoints = GitHubEndpoints {
+            authorize: "http://localhost/login/oauth/authorize".to_owned(),
+            ..GitHubEndpoints::default()
+        };
+        assert!(
+            github_authorize_url(&request, &endpoints, &hosted_egress())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_discovery_address_follows_the_issuers_own_path() {
+        for (issuer, expected) in [
+            (
+                "https://idp.example",
+                "https://idp.example/.well-known/openid-configuration",
+            ),
+            (
+                "https://idp.example/",
+                "https://idp.example/.well-known/openid-configuration",
+            ),
+            (
+                "https://idp.example/oauth2",
+                "https://idp.example/oauth2/.well-known/openid-configuration",
+            ),
+            (
+                "https://idp.example/oauth2/",
+                "https://idp.example/oauth2/.well-known/openid-configuration",
+            ),
+        ] {
+            let url = openid_configuration_url(&reqwest::Url::parse(issuer).expect("an issuer"));
+            assert_eq!(url.as_str(), expected, "{issuer}");
+        }
+
+        // A path that begins with another authority stays on the configured
+        // host: `Url::join` would have read it as one.
+        let url = openid_configuration_url(
+            &reqwest::Url::parse("https://idp.example//another.example").expect("an issuer"),
+        );
+        assert_eq!(url.host_str(), Some("idp.example"));
+        assert_eq!(
+            url.path(),
+            "//another.example/.well-known/openid-configuration"
+        );
+    }
+
+    #[test]
     fn authorization_url_carries_every_parameter_encoded_once() {
         let scopes = [
             "openid".to_owned(),
@@ -1883,7 +2491,7 @@ mod tests {
             code_challenge: "challenge-value",
         };
 
-        let url = authorize_url(&request).expect("an authorization URL");
+        let url = authorize_url(&request, &egress()).expect("an authorization URL");
         assert!(
             url.starts_with("https://idp.example/authorize?prompt=consent&"),
             "{url}"
@@ -1941,9 +2549,55 @@ mod tests {
             nonce: None,
             ..request
         };
-        let url = authorize_url(&bare).expect("an authorization URL");
+        let url = authorize_url(&bare, &egress()).expect("an authorization URL");
         assert!(!url.contains("nonce="), "{url}");
         assert!(!url.contains("scope="), "{url}");
+    }
+
+    #[tokio::test]
+    async fn a_configured_proxy_carries_every_request() {
+        let configured = FakeProxy::start().await;
+        let policy = SecurityPolicy {
+            outbound_proxy: Some(configured.base.as_str().into()),
+            ..hosted_egress()
+        };
+        let client = build_client(&policy).expect("a client with the deployment's proxy");
+        // The target resolves nowhere: only the deployment's proxy can answer,
+        // and a client whose proxy this build dropped would fail to connect.
+        let answer: Value = client
+            .get("http://idp.example.test/jwks")
+            .send()
+            .await
+            .expect("a request through the deployment's proxy")
+            .json()
+            .await
+            .expect("the proxy's answer");
+
+        assert_eq!(answer["via"], json!("proxy"));
+        assert_eq!(configured.requests(), ["http://idp.example.test/jwks"]);
+    }
+
+    #[test]
+    fn a_client_the_environment_could_route_through_a_proxy_is_never_built() {
+        // `no_proxy()` runs before anything is added to the builder, so the
+        // environment's proxy slot is closed whatever `HTTP_PROXY`,
+        // `HTTPS_PROXY`, or `NO_PROXY` says: a client built without a
+        // deployment proxy describes none at all. A build that let reqwest
+        // install the system proxy describes one here, in any environment.
+        let direct = build_client(&egress()).expect("a client without a proxy");
+        let described = format!("{direct:?}");
+        assert!(!described.contains("proxies"), "{described}");
+
+        // With a deployment proxy the client describes exactly that one, added
+        // after the environment's slot was cleared.
+        let policy = SecurityPolicy {
+            outbound_proxy: Some("http://127.0.0.1:3128".into()),
+            ..hosted_egress()
+        };
+        let proxied = build_client(&policy).expect("a client with a proxy");
+        let described = format!("{proxied:?}");
+        assert_eq!(described.matches("Matcher").count(), 1, "{described}");
+        assert!(described.contains("127.0.0.1:3128"), "{described}");
     }
 
     #[test]
@@ -2167,6 +2821,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_authorized_party_always_names_this_client() {
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
+        let now = 1_800_000_000;
+        let issuer = idp.issuer();
+
+        // One audience, and an authorized party naming another client: the
+        // token another client's authorization produced must not sign in here
+        // (OpenID Connect Core §3.1.3.7 rule 5).
+        let mut claims = claims(&issuer, now);
+        claims["azp"] = json!("another-client");
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims);
+        let error = verify_id_token(
+            &client(),
+            &idp.endpoints_without_userinfo(),
+            &token,
+            &rules(&issuer, now),
+            None,
+            &egress(),
+        )
+        .await
+        .expect_err("a single-audience token naming another authorized party");
+        assert!(matches!(&error, ProtocolError::Refused(_)), "{error:?}");
+
+        claims["azp"] = json!(AUDIENCE);
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims);
+        verify_id_token(
+            &client(),
+            &idp.endpoints_without_userinfo(),
+            &token,
+            &rules(&issuer, now),
+            None,
+            &egress(),
+        )
+        .await
+        .expect("a token whose authorized party names this client");
+    }
+
+    #[tokio::test]
     async fn unsigned_and_symmetric_identity_tokens_are_refused() {
         let idp = FakeIdp::start().await;
         idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
@@ -2238,7 +2931,7 @@ mod tests {
         // valid key set and accept the token.
         idp.set_jwks(json!({
             "keys": [rsa_key().jwk.clone()],
-            "padding": "x".repeat(70_000),
+            "padding": "x".repeat(300_000),
         }));
         let now = 1_800_000_000;
         let token = id_token(rsa_key(), Algorithm::RS256, &claims(&idp.issuer(), now));
@@ -2254,6 +2947,79 @@ mod tests {
         .await
         .expect_err("an oversized signing key answer");
         assert!(matches!(&error, ProtocolError::Refused(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_signing_key_set_may_carry_certificate_chains() {
+        let idp = FakeIdp::start().await;
+        // An Entra ID key rotation publishes an `x5c` chain beside each key, so
+        // a set well past the answer cap still has to verify.
+        let mut jwk = rsa_key().jwk.clone();
+        jwk["x5c"] = json!(["A".repeat(120_000)]);
+        idp.set_jwks(json!({ "keys": [jwk] }));
+        let now = 1_800_000_000;
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims(&idp.issuer(), now));
+
+        let identity = verify_id_token(
+            &client(),
+            &idp.endpoints_without_userinfo(),
+            &token,
+            &rules(&idp.issuer(), now),
+            None,
+            &egress(),
+        )
+        .await
+        .expect("an identity from a key set carrying certificate chains");
+        assert_eq!(identity.email_verified, Some(true));
+    }
+
+    #[tokio::test]
+    async fn an_encryption_key_sharing_a_kid_does_not_hide_the_signing_key() {
+        // RFC 7517 §4.5: one `kid` may name several keys that differ in `use`
+        // or `alg`, and an encryption key may be published first.
+        let mut encryption = rsa_key().jwk.clone();
+        encryption["use"] = json!("enc");
+        encryption["alg"] = json!("RSA-OAEP");
+        let mut another_algorithm = rsa_key().jwk.clone();
+        another_algorithm["alg"] = json!("RS384");
+
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [
+            encryption.clone(),
+            another_algorithm,
+            rsa_key().jwk.clone(),
+        ] }));
+        let now = 1_800_000_000;
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims(&idp.issuer(), now));
+        let identity = verify_id_token(
+            &client(),
+            &idp.endpoints_without_userinfo(),
+            &token,
+            &rules(&idp.issuer(), now),
+            None,
+            &egress(),
+        )
+        .await
+        .expect("an identity from the signing key behind the encryption key");
+        assert_eq!(identity.email_verified, Some(true));
+
+        // A key set whose only key under that `kid` is for encryption is
+        // refused, and a published key set is not refreshed for it.
+        let refused = FakeIdp::start().await;
+        refused.set_jwks(json!({ "keys": [encryption] }));
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims(&refused.issuer(), now));
+        let error = verify_id_token(
+            &client(),
+            &refused.endpoints_without_userinfo(),
+            &token,
+            &rules(&refused.issuer(), now),
+            None,
+            &egress(),
+        )
+        .await
+        .expect_err("a signing key published for encryption only");
+        assert!(matches!(&error, ProtocolError::Refused(_)), "{error:?}");
+        assert_eq!(refused.jwks_fetches(), 1);
     }
 
     #[tokio::test]
@@ -2338,6 +3104,80 @@ mod tests {
         .await
         .expect_err("a UserInfo answer for another subject");
         assert!(matches!(&error, ProtocolError::Refused(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn userinfo_proves_the_address_the_token_leaves_unverified() {
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
+        let now = 1_800_000_000;
+        let client = client();
+        let endpoints = idp.endpoints();
+        let issuer = idp.issuer();
+        let rules = rules(&issuer, now);
+
+        // The token names an address but carries no `email_verified` claim.
+        let mut unverified = claims(&issuer, now);
+        unverified
+            .as_object_mut()
+            .expect("claims")
+            .remove("email_verified");
+
+        // UserInfo naming the same address in another case proves it.
+        idp.set_userinfo(json!({
+            "sub": "subject-1",
+            "email": "Person@Example.com",
+            "email_verified": true,
+        }));
+        let token = id_token(rsa_key(), Algorithm::RS256, &unverified);
+        let identity = verify_id_token(
+            &client,
+            &endpoints,
+            &token,
+            &rules,
+            Some("the-access-token"),
+            &egress(),
+        )
+        .await
+        .expect("an identity UserInfo verified");
+        assert_eq!(identity.email.as_deref(), Some("person@example.com"));
+        assert_eq!(identity.email_verified, Some(true));
+        assert_eq!(idp.requests_to("/userinfo").len(), 1);
+
+        // UserInfo speaking for another mailbox proves nothing about this one.
+        idp.set_userinfo(json!({
+            "sub": "subject-1",
+            "email": "other@example.com",
+            "email_verified": true,
+        }));
+        let token = id_token(rsa_key(), Algorithm::RS256, &unverified);
+        let identity = verify_id_token(
+            &client,
+            &endpoints,
+            &token,
+            &rules,
+            Some("the-access-token"),
+            &egress(),
+        )
+        .await
+        .expect("an identity UserInfo does not speak for");
+        assert_eq!(identity.email.as_deref(), Some("person@example.com"));
+        assert_eq!(identity.email_verified, None);
+
+        // A token that already names the verification needs no request.
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims(&issuer, now));
+        let identity = verify_id_token(
+            &client,
+            &endpoints,
+            &token,
+            &rules,
+            Some("the-access-token"),
+            &egress(),
+        )
+        .await
+        .expect("an identity the token completed");
+        assert_eq!(identity.email_verified, Some(true));
+        assert_eq!(idp.requests_to("/userinfo").len(), 2);
     }
 
     #[tokio::test]
@@ -2447,7 +3287,7 @@ mod tests {
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let mut request = request;
         request.code_challenge = &challenge;
-        let url = github_authorize_url(&request, &endpoints)
+        let url = github_authorize_url(&request, &endpoints, &egress())
             .await
             .expect("a GitHub authorization URL");
         let parsed = reqwest::Url::parse(&url).expect("a URL");
@@ -2513,6 +3353,17 @@ mod tests {
         assert_eq!(exchange.form.code_verifier.as_deref(), Some(verifier));
         assert_eq!(exchange.accept.as_deref(), Some("application/json"));
 
+        // An id the provider cannot mean is refused rather than becoming a
+        // subject every malformed answer shares.
+        for id in [0_i64, -1] {
+            idp.set_github_user(json!({ "id": id, "login": "octocat" }));
+            assert!(
+                github_user(&client(), &endpoints, &token, &egress())
+                    .await
+                    .is_err(),
+                "id {id}"
+            );
+        }
         idp.set_github_user(json!({
             "id": 42,
             "login": "octocat",
@@ -2583,51 +3434,353 @@ mod tests {
         }
     }
 
-    #[test]
-    fn microsoft_multi_tenant_issuers_accept_only_a_tenant_guid() {
-        let sentinel = rules("https://login.microsoftonline.com/common/v2.0", 0);
-        let mut sentinel = IdTokenRules {
-            microsoft_multi_tenant: true,
-            ..sentinel
-        };
-        sentinel.nonce = None;
-        let tenant = "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0";
-        assert!(issuer_allowed(tenant, &sentinel));
-        assert!(issuer_allowed(
-            "https://login.microsoftonline.com/common/v2.0",
-            &sentinel
-        ));
-        assert!(!issuer_allowed(
-            "https://login.microsoftonline.com/not-a-tenant/v2.0",
-            &sentinel
-        ));
-        assert!(!issuer_allowed(
-            "https://another.example/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0",
-            &sentinel
-        ));
-        assert!(!issuer_allowed(
-            "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v1.0",
-            &sentinel
-        ));
-        let mut single = IdTokenRules {
-            microsoft_multi_tenant: false,
-            ..sentinel
-        };
-        single.expected_issuer = "https://login.microsoftonline.com/common/v2.0";
-        assert!(!issuer_allowed(tenant, &single));
+    /// One tenant GUID a test uses as a work or school tenant.
+    const ORGANIZATION_TENANT_ID: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
 
-        // A configured specific tenant expects exactly that tenant.
-        let specific = IdTokenRules {
-            expected_issuer: tenant,
-            audience: AUDIENCE,
-            nonce: None,
-            microsoft_multi_tenant: true,
-            now: 0,
-        };
-        assert!(issuer_allowed(tenant, &specific));
-        assert!(!issuer_allowed(
-            "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0",
-            &specific
+    /// One Microsoft issuer naming one tenant.
+    fn microsoft_issuer(tenant: &str) -> String {
+        format!("https://login.microsoftonline.com/{tenant}/v2.0")
+    }
+
+    #[test]
+    fn microsoft_issuers_follow_the_configured_tenant_mode() {
+        // A single tenant matches its own GUID in either case, and nothing else.
+        let single_issuer = microsoft_issuer(ORGANIZATION_TENANT_ID);
+        let single = microsoft_rules(&single_issuer, MicrosoftTenantMode::Single, 0);
+        assert!(issuer_allowed(
+            &microsoft_issuer(&ORGANIZATION_TENANT_ID.to_ascii_uppercase()),
+            &single
         ));
+        assert!(microsoft_tenant_allowed(
+            Some(&ORGANIZATION_TENANT_ID.to_ascii_uppercase()),
+            &single_issuer,
+            MicrosoftTenantMode::Single
+        ));
+        assert!(!issuer_allowed(
+            &microsoft_issuer(MICROSOFT_CONSUMER_TENANT_ID),
+            &single
+        ));
+        assert!(!issuer_allowed(&microsoft_issuer("common"), &single));
+        // The published template stands for a tenant during discovery only: a
+        // signed token never names one.
+        assert!(!issuer_allowed(
+            "https://login.microsoftonline.com/{tenantid}/v2.0",
+            &single
+        ));
+
+        // `common` signs in any tenant, but never the literal sentinel, and the
+        // signed tenant is what binds `iss` to `tid`.
+        let common_issuer = microsoft_issuer("common");
+        let common = microsoft_rules(&common_issuer, MicrosoftTenantMode::Common, 0);
+        assert!(issuer_allowed(&single_issuer, &common));
+        assert!(!issuer_allowed(&common_issuer, &common));
+        assert!(microsoft_tenant_allowed(
+            Some(ORGANIZATION_TENANT_ID),
+            &single_issuer,
+            MicrosoftTenantMode::Common
+        ));
+        assert!(!microsoft_tenant_allowed(
+            Some(MICROSOFT_CONSUMER_TENANT_ID),
+            &single_issuer,
+            MicrosoftTenantMode::Common
+        ));
+
+        // `organizations` takes a work account and refuses a personal one.
+        let organizations_issuer = microsoft_issuer("organizations");
+        let organizations =
+            microsoft_rules(&organizations_issuer, MicrosoftTenantMode::Organizations, 0);
+        assert!(issuer_allowed(&single_issuer, &organizations));
+        assert!(!issuer_allowed(
+            &microsoft_issuer(MICROSOFT_CONSUMER_TENANT_ID),
+            &organizations
+        ));
+        assert!(!microsoft_tenant_allowed(
+            Some(MICROSOFT_CONSUMER_TENANT_ID),
+            &microsoft_issuer(MICROSOFT_CONSUMER_TENANT_ID),
+            MicrosoftTenantMode::Organizations
+        ));
+
+        // `consumers` takes a personal account and refuses a work one.
+        let consumers_issuer = microsoft_issuer("consumers");
+        let consumers = microsoft_rules(&consumers_issuer, MicrosoftTenantMode::Consumers, 0);
+        assert!(issuer_allowed(
+            &microsoft_issuer(MICROSOFT_CONSUMER_TENANT_ID),
+            &consumers
+        ));
+        assert!(!issuer_allowed(&single_issuer, &consumers));
+        assert!(!microsoft_tenant_allowed(
+            Some(ORGANIZATION_TENANT_ID),
+            &single_issuer,
+            MicrosoftTenantMode::Consumers
+        ));
+        assert!(microsoft_tenant_allowed(
+            Some(MICROSOFT_CONSUMER_TENANT_ID),
+            &microsoft_issuer(MICROSOFT_CONSUMER_TENANT_ID),
+            MicrosoftTenantMode::Consumers
+        ));
+    }
+
+    #[test]
+    fn a_microsoft_issuer_is_exactly_the_v2_login_host_and_a_tenant_guid() {
+        assert_eq!(
+            microsoft_issuer_tenant(&microsoft_issuer(ORGANIZATION_TENANT_ID)).as_deref(),
+            Some(ORGANIZATION_TENANT_ID)
+        );
+        assert_eq!(
+            microsoft_issuer_tenant(&microsoft_issuer(
+                &ORGANIZATION_TENANT_ID.to_ascii_uppercase()
+            ))
+            .as_deref(),
+            Some(ORGANIZATION_TENANT_ID)
+        );
+        for refused in [
+            format!("http://login.microsoftonline.com/{ORGANIZATION_TENANT_ID}/v2.0"),
+            format!("https://login.microsoftonline.com:8443/{ORGANIZATION_TENANT_ID}/v2.0"),
+            format!("https://user:secret@login.microsoftonline.com/{ORGANIZATION_TENANT_ID}/v2.0"),
+            format!("https://login.microsoftonline.com/{ORGANIZATION_TENANT_ID}/v2.0?x=1"),
+            format!("https://login.microsoftonline.com/{ORGANIZATION_TENANT_ID}/v2.0#x"),
+            format!("https://login.microsoftonline.com/{ORGANIZATION_TENANT_ID}/v1.0"),
+            format!("https://login.microsoftonline.com/{ORGANIZATION_TENANT_ID}"),
+            format!("https://login.microsoftonline.com/{ORGANIZATION_TENANT_ID}/v2.0/extra"),
+            format!("https://login.example.com/{ORGANIZATION_TENANT_ID}/v2.0"),
+            "https://login.microsoftonline.com/common/v2.0".to_owned(),
+            "https://login.microsoftonline.com/{tenantid}/v2.0".to_owned(),
+            "https://login.microsoftonline.com/{tenantid}/v2.0/".to_owned(),
+        ] {
+            assert!(microsoft_issuer_tenant(&refused).is_none(), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_microsoft_personal_account_is_verified_without_the_claim() {
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
+        let now = 1_800_000_000;
+        let expected = microsoft_issuer("common");
+        // Microsoft verifies a personal account's address at sign-up and never
+        // publishes `email_verified` for it.
+        let claims = microsoft_claims(MICROSOFT_CONSUMER_TENANT_ID, now);
+        assert!(claims.get("email_verified").is_none());
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims);
+
+        let identity = verify_id_token(
+            &client(),
+            &idp.endpoints_without_userinfo(),
+            &token,
+            &microsoft_rules(&expected, MicrosoftTenantMode::Common, now),
+            None,
+            &egress(),
+        )
+        .await
+        .expect("a personal Microsoft account");
+        assert_eq!(
+            identity,
+            Identity {
+                subject: "subject-1".to_owned(),
+                email: Some("person@example.com".to_owned()),
+                email_verified: Some(true),
+                name: Some("Person Example".to_owned()),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_microsoft_organization_proves_the_domain_owner_verified() {
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
+        let now = 1_800_000_000;
+        let expected = microsoft_issuer("common");
+        let issuer = idp.issuer();
+        let rules = microsoft_rules(&expected, MicrosoftTenantMode::Common, now);
+
+        // Microsoft publishes the optional claim as `1`/`0` or as text; every
+        // spelling that says the domain is verified proves the address.
+        for (spelling, verified) in [
+            (json!(1), Some(true)),
+            (json!(0), Some(false)),
+            (json!(true), Some(true)),
+            (json!("1"), Some(true)),
+            (json!("true"), Some(true)),
+            (json!("0"), Some(false)),
+            (json!("false"), Some(false)),
+        ] {
+            let mut claims = microsoft_claims(ORGANIZATION_TENANT_ID, now);
+            claims["xms_edov"] = spelling.clone();
+            let token = id_token(rsa_key(), Algorithm::RS256, &claims);
+            let identity = verify_id_token(
+                &client(),
+                &idp.endpoints_without_userinfo(),
+                &token,
+                &rules,
+                None,
+                &egress(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{spelling}: {error:?} {issuer}"));
+            assert_eq!(identity.email_verified, verified, "{spelling}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_microsoft_organization_that_proves_nothing_stays_unverified() {
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
+        let now = 1_800_000_000;
+        let expected = microsoft_issuer("common");
+        let rules = microsoft_rules(&expected, MicrosoftTenantMode::Common, now);
+        let claims = microsoft_claims(ORGANIZATION_TENANT_ID, now);
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims);
+
+        // Any tenant may assert any address, so a multi-tenant work account
+        // proves nothing without its own verification.
+        let identity = verify_id_token(
+            &client(),
+            &idp.endpoints_without_userinfo(),
+            &token,
+            &rules,
+            None,
+            &egress(),
+        )
+        .await
+        .expect("an unverified multi-tenant work account");
+        assert_eq!(identity.email_verified, Some(false));
+
+        // A token that names no address is not verified either, whatever its
+        // tenant.
+        let mut bare = microsoft_claims(MICROSOFT_CONSUMER_TENANT_ID, now);
+        bare.as_object_mut().expect("claims").remove("email");
+        let token = id_token(rsa_key(), Algorithm::RS256, &bare);
+        let identity = verify_id_token(
+            &client(),
+            &idp.endpoints_without_userinfo(),
+            &token,
+            &rules,
+            None,
+            &egress(),
+        )
+        .await
+        .expect("a personal account with no address");
+        assert_eq!(identity.email_verified, Some(false));
+    }
+
+    #[tokio::test]
+    async fn the_microsoft_address_rule_does_not_apply_to_another_provider() {
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
+        let now = 1_800_000_000;
+        let issuer = idp.issuer();
+        let mut claims = claims(&issuer, now);
+        claims
+            .as_object_mut()
+            .expect("claims")
+            .remove("email_verified");
+        claims["tid"] = json!(MICROSOFT_CONSUMER_TENANT_ID);
+        claims["xms_edov"] = json!(1);
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims);
+
+        // The same claims prove nothing to a standard OpenID Connect provider:
+        // only a Microsoft sign-in reads them.
+        let identity = verify_id_token(
+            &client(),
+            &idp.endpoints_without_userinfo(),
+            &token,
+            &rules(&issuer, now),
+            None,
+            &egress(),
+        )
+        .await
+        .expect("a standard provider's identity");
+        assert_eq!(identity.email_verified, None);
+    }
+
+    #[test]
+    fn every_boolean_spelling_a_provider_publishes_is_read() {
+        for (value, expected) in [
+            (json!(true), Some(true)),
+            (json!(false), Some(false)),
+            (json!(1), Some(true)),
+            (json!(0), Some(false)),
+            (json!("1"), Some(true)),
+            (json!("true"), Some(true)),
+            (json!("TRUE"), Some(true)),
+            (json!("0"), Some(false)),
+            (json!("false"), Some(false)),
+            (json!("yes"), None),
+            (json!(2), None),
+            (Value::Null, None),
+        ] {
+            let claims: IdClaims = serde_json::from_value(json!({
+                "sub": "subject-1",
+                "iss": "https://idp.example",
+                "aud": AUDIENCE,
+                "exp": 1_800_000_300_i64,
+                "email": "person@example.com",
+                "email_verified": value.clone(),
+                "xms_edov": value.clone(),
+            }))
+            .expect("claims");
+            assert_eq!(claims.email_verified, expected, "{value}");
+            assert_eq!(claims.xms_edov, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_debug_line_never_carries_a_token_the_subject_or_an_address() {
+        const ID_TOKEN: &str = "SECRET-ID-TOKEN";
+        const ACCESS_TOKEN: &str = "SECRET-ACCESS-TOKEN";
+        const SUBJECT: &str = "subject-sentinel";
+        const EMAIL: &str = "secret@example.com";
+        const NONCE: &str = "nonce-sentinel";
+        const NAME: &str = "Name Sentinel";
+
+        let tokens = TokenSet {
+            id_token: Some(ID_TOKEN.to_owned()),
+            access_token: Some(ACCESS_TOKEN.to_owned()),
+        };
+        let identity = Identity {
+            subject: SUBJECT.to_owned(),
+            email: Some(EMAIL.to_owned()),
+            email_verified: Some(true),
+            name: Some(NAME.to_owned()),
+        };
+        let claims: IdClaims = serde_json::from_value(json!({
+            "iss": "https://login.microsoftonline.com/common/v2.0",
+            "aud": AUDIENCE,
+            "sub": SUBJECT,
+            "exp": 1_800_000_300_i64,
+            "nonce": NONCE,
+            "email": EMAIL,
+            "email_verified": true,
+            "name": NAME,
+            "xms_edov": 1,
+        }))
+        .expect("claims");
+        let userinfo: UserInfoClaims = serde_json::from_value(json!({
+            "sub": SUBJECT,
+            "email": EMAIL,
+            "email_verified": true,
+            "name": NAME,
+        }))
+        .expect("user information claims");
+
+        for described in [
+            format!("{tokens:?}"),
+            format!("{identity:?}"),
+            format!("{claims:?}"),
+            format!("{userinfo:?}"),
+        ] {
+            assert!(described.contains("<redacted>"), "{described}");
+            for sentinel in [ID_TOKEN, ACCESS_TOKEN, SUBJECT, EMAIL, NONCE, NAME] {
+                assert!(!described.contains(sentinel), "{sentinel}: {described}");
+            }
+        }
+
+        // What a refused sign-in turns on stays readable: the verification
+        // outcome, and the issuer the token's tenant rules are checked against.
+        assert!(
+            format!("{identity:?}").contains("Some(true)"),
+            "{identity:?}"
+        );
+        assert!(format!("{claims:?}").contains("common"), "{claims:?}");
     }
 }

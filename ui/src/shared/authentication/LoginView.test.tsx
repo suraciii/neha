@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { ApiError, api, type DeploymentConfig } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
@@ -310,6 +310,11 @@ describe("LoginView external sign-in", () => {
     { id: "acme", kind: "oidc", display_name: "Acme SSO" },
   ];
   const externalConfig: DeploymentConfig = { ...baseConfig, external_providers: providers };
+  const providerUrl = "https://accounts.google.test/o/oauth2/auth?state=abc";
+
+  function startSpy(): MockInstance<typeof api.startExternalSignIn> {
+    return vi.spyOn(api, "startExternalSignIn").mockResolvedValue({ url: providerUrl });
+  }
 
   it("lists the configured providers in order under the password form", () => {
     const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
@@ -327,7 +332,7 @@ describe("LoginView external sign-in", () => {
     expect(view.container.querySelectorAll(".auth__provider").length).toBe(0);
   });
 
-  it("keeps Email OTP and the providers when password sign-in is off", async () => {
+  it("opens a passwordless Deployment on its email code instead of an empty password form", async () => {
     const config: DeploymentConfig = {
       ...externalConfig,
       password_login: false,
@@ -342,19 +347,13 @@ describe("LoginView external sign-in", () => {
     expect(view.queryByRole("button", { name: "Sign in" })).toBeNull();
     expect(view.queryByRole("button", { name: "Create an account" })).toBeNull();
     expect(view.queryByText("Forgot password?")).toBeNull();
-    expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy();
-    expect(
-      view.getByText("This Deployment signs people in with an identity provider."),
-    ).toBeTruthy();
-
-    // The emailed code keeps working: it is a sign-in method of its own, not
-    // part of the password form the Deployment left off.
-    flush(() =>
-      fireEvent.click(
-        view.getByRole<HTMLButtonElement>("button", { name: "Sign in with email code" }),
-      ),
-    );
+    // The page opens on the method it actually has, not on the hint and empty
+    // password form a password Deployment would show.
     expect(view.getByRole("heading", { name: "Sign in with email code" })).toBeTruthy();
+    expect(view.getByText("Enter your email to receive a one-time 6-digit code.")).toBeTruthy();
+    expect(view.queryByText("Use the account that already belongs to this Space.")).toBeNull();
+    expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy();
+
     flush(() =>
       fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
     );
@@ -404,7 +403,8 @@ describe("LoginView external sign-in", () => {
     ));
 
     expect(view.queryByRole("alert")).toBeNull();
-    expect(view.getByRole("button", { name: "Sign in with email code" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Send code" })).toBeTruthy();
+    expect(view.getByLabelText("Email")).toBeTruthy();
   });
 
   it("says the Deployment offers no sign-in method when nothing can sign in", () => {
@@ -477,12 +477,9 @@ describe("LoginView external sign-in", () => {
     });
   }
 
-  it("carries the page's return and invitation values into the provider start", () => {
-    history.replaceState(
-      null,
-      "",
-      "/login?return_to=%2Fdevice%3Fcode%3DABCD&invite=invite-1&space_invite=space-1",
-    );
+  it("carries the page's return target into the provider start", async () => {
+    history.replaceState(null, "", "/login?return_to=%2Fdevice%3Fcode%3DABCD");
+    const start = startSpy();
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
     const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
 
@@ -492,15 +489,43 @@ describe("LoginView external sign-in", () => {
       ),
     );
 
-    expect(assign).toHaveBeenCalledWith(
-      `${window.location.origin}/api/host/oauth/google/start?return_to=%2Fdevice%3Fcode%3DABCD&invite=invite-1&space_invite=space-1`,
+    await vi.waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        `${window.location.origin}/api/host/oauth/google/start?return_to=%2Fdevice%3Fcode%3DABCD`,
+      ),
     );
+    expect(start).not.toHaveBeenCalled();
   });
 
-  it("carries an invitation held by the view into the provider start", () => {
+  it("ignores an invitation carried only in the query", async () => {
+    // An invitation is read from the POST body, so a stale link's query value
+    // must not put the token back on the wire in any form.
+    history.replaceState(null, "", "/login?invite=from-query&space_invite=from-query");
+    const start = startSpy();
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
+
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    await vi.waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(`${window.location.origin}/api/host/oauth/google/start`),
+    );
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("carries an Account invitation held by the view into the provider start", async () => {
+    const start = startSpy();
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
     const view = render(() => (
-      <LoginView config={externalConfig} invitationToken="space-secret" onAuthed={() => {}} />
+      <LoginView
+        config={externalConfig}
+        accountInvitationToken="account-secret"
+        onAuthed={() => {}}
+      />
     ));
 
     flush(() =>
@@ -509,8 +534,9 @@ describe("LoginView external sign-in", () => {
       ),
     );
 
-    expect(assign).toHaveBeenCalledWith(
-      `${window.location.origin}/api/host/oauth/google/start?space_invite=space-secret`,
+    await vi.waitFor(() =>
+      expect(start).toHaveBeenCalledWith({ providerId: "google", invite: "account-secret" }),
     );
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(providerUrl));
   });
 });

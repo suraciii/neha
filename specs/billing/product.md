@@ -88,7 +88,7 @@ On a multi-Space Deployment, a Space with no remaining credit refuses a nonzero 
 
 A single-Space Deployment has no credit to exhaust, so a nonzero rate passes on the Member limit alone.
 
-A refusal names the amount spent, the limit, and the reset date to the Computer's owner. Another caller reads that the Computer reached its owner's monthly limit and whom to ask, with no amount.
+A Computer tool refusal is privacy-safe for every reader, including the owner: it names the reached limit and whom to ask, with no exact amount or reset date.
 
 ## Draining
 

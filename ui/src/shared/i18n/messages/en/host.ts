@@ -256,8 +256,6 @@ const host = {
   "host.join.external_hint":
     "This Deployment signs people in with an identity provider. Choose yours to accept this invitation.",
   "host.join.hint": "This invitation can add Spaces to an Account on this deployment.",
-  "host.join.login_hint":
-    "Sign in with your existing deployment account to accept this invitation.",
   "host.join.login_switch": "Already have an account? Sign in",
   "host.join.missing": "This invitation link is incomplete. Ask the Operator for the full link.",
   "host.join.not_consumed": "Your quota is already high enough. The invitation was not consumed.",
@@ -270,7 +268,6 @@ const host = {
   "host.join.sending_code": "Sending…",
   "host.join.title": "Accept your invitation",
   "host.loading": "Opening your Spaces…",
-  "host.login.action": "Sign in",
   "host.login.return_failed": "The Space could not finish signing you in.",
   "host.login.return_unavailable": "This Space is not available to your Account.",
   "host.logout": "Sign out",

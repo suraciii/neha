@@ -123,7 +123,9 @@ fn seed_identity(
 /// Creates a verified passwordless Account with one identity and a working
 /// session, then saves the credential that session signs in with.
 fn seed_external_account(
-    deployment: &SeededDeployment,
+    home: &Path,
+    credential: &Path,
+    url: &str,
     token: &str,
     provider: &str,
     subject: &str,
@@ -135,7 +137,7 @@ fn seed_external_account(
         .build()
         .expect("a test runtime")
         .block_on(async {
-            let store = neha_host::HostStore::open(&deployment.home)
+            let store = neha_host::HostStore::open(home)
                 .await
                 .expect("the stopped deployment's Host store");
             let (account, _session) = store
@@ -162,15 +164,15 @@ fn seed_external_account(
 
             (account, identity)
         });
-    if let Some(parent) = deployment.credential.parent() {
+    if let Some(parent) = credential.parent() {
         std::fs::create_dir_all(parent).expect("the credential directory");
     }
     std::fs::write(
-        &deployment.credential,
+        credential,
         serde_json::to_vec(&json!({
             "version": 1,
             "kind": "host",
-            "url": deployment.url,
+            "url": url,
             "token": token,
             "account": account,
             "space_id": Value::Null,
@@ -181,6 +183,114 @@ fn seed_external_account(
     .expect("the saved credential file");
 
     identity
+}
+
+/// The `[auth]` section of a deployment that signs in only through one
+/// external provider.
+const EXTERNAL_ONLY_AUTH: &str = "\
+[auth]
+password_login = false
+
+[[auth.providers]]
+id = \"corp\"
+kind = \"oidc\"
+display_name = \"Corp\"
+client_id = \"cli-test-client\"
+client_secret_env = \"NEHA_TEST_OIDC_SECRET\"
+issuer = \"http://127.0.0.1:9\"
+";
+
+/// Starts a Hosted deployment that admits no password on one loopback port,
+/// and returns its one-time setup link on a fresh home.
+fn serve_external_only(home: &Path, port: u16) -> (SpaceProcess, Option<String>) {
+    std::fs::create_dir_all(home.join("host")).expect("the Host configuration directory");
+    std::fs::write(home.join("host").join("config.toml"), EXTERNAL_ONLY_AUTH)
+        .expect("the Host authentication configuration");
+    let public_url = format!("http://localhost:{port}");
+    let (server, _, setup) = serve_on_with_environment(
+        home,
+        port,
+        None,
+        &[
+            ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_PUBLIC_URL", &public_url),
+            ("NEHA_TEST_OIDC_SECRET", "test-client-secret"),
+        ],
+    );
+    (server, setup)
+}
+
+/// A free loopback port, and the origin a Hosted deployment serves on it.
+fn loopback_origin() -> (u16, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("a local address").port();
+    drop(listener);
+    (port, format!("http://localhost:{port}"))
+}
+
+/// Writes a copy of one saved sign-in that reaches the deployment through
+/// another origin.
+fn credential_through(original: &Path, destination: &Path, url: &str) {
+    let mut saved: Value =
+        serde_json::from_slice(&std::fs::read(original).expect("the saved credential"))
+            .expect("the credential is JSON");
+    saved["url"] = json!(url);
+    std::fs::create_dir_all(destination.parent().expect("a credential directory"))
+        .expect("the credential directory");
+    std::fs::write(
+        destination,
+        serde_json::to_vec(&saved).expect("the saved credential"),
+    )
+    .expect("the saved credential file");
+}
+
+/// Forwards a CLI request to a deployment the way a reverse proxy on another
+/// origin would: the deployment sees its own `Host` and the client's `Origin`.
+async fn foreign_proxy(upstream: &str) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{Request, StatusCode, header};
+    use axum::response::Response;
+
+    async fn forward(State(upstream): State<String>, request: Request<Body>) -> Response {
+        let path = request
+            .uri()
+            .path_and_query()
+            .map_or_else(|| "/".to_owned(), |query| query.as_str().to_owned());
+        let mut outbound =
+            reqwest::Client::new().request(request.method().clone(), format!("{upstream}{path}"));
+        if let Some(origin) = request.headers().get(header::ORIGIN) {
+            outbound = outbound.header("origin", origin.clone());
+        }
+        if let Some(authorization) = request.headers().get(header::AUTHORIZATION) {
+            outbound = outbound.header("authorization", authorization.clone());
+        }
+        let Ok(response) = outbound.send().await else {
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(Body::empty())
+                .expect("a gateway response");
+        };
+        let status =
+            StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let body = response.bytes().await.unwrap_or_default();
+        Response::builder()
+            .status(status)
+            .body(Body::from(body))
+            .expect("a forwarded response")
+    }
+
+    let router = axum::Router::new()
+        .fallback(forward)
+        .with_state(upstream.to_owned());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a proxy listener");
+    let address = listener.local_addr().expect("the proxy address");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (format!("http://{address}"), task)
 }
 
 #[test]
@@ -728,7 +838,9 @@ fn unlinking_the_last_sign_in_method_is_refused_with_a_way_forward() {
     let directory = tempfile::tempdir().expect("directory");
     let mut deployment = SeededDeployment::new(directory.path());
     let identity = seed_external_account(
-        &deployment,
+        &deployment.home,
+        &deployment.credential,
+        &deployment.url,
         "external-account-token",
         "corp",
         "external-subject",
@@ -765,5 +877,192 @@ fn unlinking_the_last_sign_in_method_is_refused_with_a_way_forward() {
         )
         .contains(&identity_text),
         "the refused unlink removed the Account's only way in"
+    );
+}
+
+#[test]
+fn a_passwordless_deployment_login_guides_the_device_code() {
+    let directory = tempfile::tempdir().expect("directory");
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (port, root) = loopback_origin();
+    let (_server, _) = serve_external_only(&home, port);
+
+    let refused = cli(&home, &credential, &["login", "--url", &root]);
+    assert!(!refused.status.success(), "a password signed in nowhere");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("signs in with an external identity in the browser"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("neha login --device-code --url {root}")),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&refused.stdout);
+    assert!(
+        !stdout.contains("Email:") && !stdout.contains("Password:"),
+        "the refused login prompted for credentials it cannot use: {stdout}"
+    );
+    assert!(
+        !credential.exists(),
+        "the refused password login saved a credential"
+    );
+
+    // The guidance names a way in this deployment really offers.
+    let mut child = cli_command(&home, &credential)
+        .args(["login", "--url", &root, "--device-code"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("the device login starts");
+    let lines = line_reader(child.stdout.take().unwrap());
+    let code = lines
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the device code");
+    assert!(code.starts_with("  Code  "), "{code}");
+    let open = lines
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the approval link");
+    assert!(open.starts_with("  Open  "), "{open}");
+    assert!(open.contains("/device?code="), "{open}");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
+    let directory = tempfile::tempdir().expect("directory");
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (port, _) = loopback_origin();
+    let (server, setup) = serve_external_only(&home, port);
+    let setup = setup.expect("a fresh deployment prints its setup link");
+    let joined = cli_command(&home, &credential)
+        .args(["join", &setup, "--name", "Owner"])
+        .env("NEHA_EMAIL", "owner@example.com")
+        .output()
+        .expect("neha join runs");
+    assert!(
+        joined.status.success(),
+        "{}",
+        String::from_utf8_lossy(&joined.stderr)
+    );
+    drop(server);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&credential).expect("the credential"))
+        .expect("the credential is JSON");
+    let account = saved["account"]["id"]
+        .as_str()
+        .expect("the Account id")
+        .parse()
+        .expect("an Account identifier");
+    let identity = seed_identity(
+        &home,
+        account,
+        "corp",
+        "owner-subject",
+        Some("owner@example.com"),
+    );
+    let _server = serve_external_only(&home, port);
+    let identity_text = identity.to_string();
+
+    let refused = cli(
+        &home,
+        &credential,
+        &["account", "identities", "unlink", &identity_text, "--yes"],
+    );
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("is the only way this Account can sign in"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "add another sign-in method in the browser (a passkey or another external provider)"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("neha password"),
+        "the advice named a command the deployment refuses: {stderr}"
+    );
+    let listed = run(&home, &credential, &["account", "identities", "list"]);
+    assert!(
+        listed.contains(&identity_text),
+        "the refused unlink removed the Account's only way in"
+    );
+}
+
+#[test]
+fn a_foreign_origin_unlink_reports_the_deployment_refusal() {
+    let directory = tempfile::tempdir().expect("directory");
+    let mut deployment = SeededDeployment::new(directory.path());
+    let identity = seed_identity(
+        &deployment.home,
+        deployment.account,
+        "corp",
+        "ada-subject",
+        Some("ada@example.com"),
+    );
+    let _server = deployment.start();
+    let identity_text = identity.to_string();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a test runtime");
+    let (proxy_url, _proxy) = runtime.block_on(foreign_proxy(&deployment.url));
+    let foreign = directory.path().join("foreign").join("credential.json");
+    credential_through(&deployment.credential, &foreign, &proxy_url);
+
+    let home = deployment.home.clone();
+    let identity_argument = identity_text.clone();
+    let refused = runtime.block_on(async move {
+        tokio::task::spawn_blocking(move || {
+            cli(
+                &home,
+                &foreign,
+                &[
+                    "account",
+                    "identities",
+                    "unlink",
+                    &identity_argument,
+                    "--yes",
+                ],
+            )
+        })
+        .await
+        .expect("the CLI run")
+    });
+    assert!(!refused.status.success(), "a foreign origin unlinked it");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains(
+            "the deployment refused (forbidden): the request did not come from this deployment"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        run(
+            &deployment.home,
+            &deployment.credential,
+            &["account", "identities", "list"],
+        )
+        .contains(&identity_text),
+        "the refused unlink removed the identity"
+    );
+
+    // The same request through the deployment's own origin removes the link,
+    // so the refusal above is the origin and not the request.
+    let removed = run(
+        &deployment.home,
+        &deployment.credential,
+        &["account", "identities", "unlink", &identity_text, "--yes"],
+    );
+    assert_eq!(
+        removed.trim(),
+        format!("Unlinked the external identity {identity_text}.")
     );
 }

@@ -13,9 +13,6 @@ import { t } from "@/shared/i18n";
 
 export interface JoinViewProps {
   inviteToken: string;
-  inviteLogin: boolean;
-  login: (event: SubmitEvent) => void;
-  setEmail: (value: string) => void;
   account: { email: string | null; display_name?: string; space_quota?: number } | null;
   config: {
     email_delivery?: boolean;
@@ -107,58 +104,7 @@ export default function JoinView(props: JoinViewProps) {
         <Show
           when={props.account}
           fallback={
-            <Show
-              when={!props.inviteLogin}
-              fallback={
-                <>
-                  <Show
-                    when={passwordLogin()}
-                    fallback={<p class="host__muted">{t("host.join.external_hint")}</p>}
-                  >
-                    <p class="host__muted">{t("host.join.login_hint")}</p>
-                    <form onSubmit={props.login} aria-busy={props.busy ? "true" : "false"}>
-                      <label class="field">
-                        <span class="field__label">{t("host.email")}</span>
-                        <input
-                          class="input"
-                          type="email"
-                          value={props.email}
-                          onInput={(event) => props.setEmail(event.currentTarget.value)}
-                          autocomplete="email"
-                          required
-                        />
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("host.password")}</span>
-                        <input
-                          class="input"
-                          type="password"
-                          value={props.password}
-                          onInput={(event) => props.setPassword(event.currentTarget.value)}
-                          autocomplete="current-password"
-                          required
-                        />
-                      </label>
-                      <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                        {props.busy ? t("host.working") : t("host.login.action")}
-                      </button>
-                    </form>
-                  </Show>
-                  <Show when={passwordLogin()}>
-                    <div class="host__join-switch">
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        onClick={() => props.switchInviteMode(false)}
-                        disabled={props.busy}
-                      >
-                        {t("host.join.create")}
-                      </button>
-                    </div>
-                  </Show>
-                </>
-              }
-            >
+            <>
               <Show
                 when={passwordLogin()}
                 fallback={<p class="host__muted">{t("host.join.external_hint")}</p>}
@@ -268,7 +214,7 @@ export default function JoinView(props: JoinViewProps) {
                 invite={props.inviteToken}
                 disabled={props.busy}
               />
-            </Show>
+            </>
           }
         >
           <form onSubmit={props.acceptInvitation} aria-busy={props.busy ? "true" : "false"}>

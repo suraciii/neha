@@ -13,8 +13,11 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
   const [done, setDone] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // A Deployment that turned password sign-in off has no password to reset:
+  // an email code would only lead to a form that cannot be used.
+  const passwordLogin = () => props.config?.password_login !== false;
   const available = () =>
-    props.config?.require_email === true && props.config.email_delivery === true;
+    props.config?.require_email === true && props.config.email_delivery === true && passwordLogin();
 
   async function request(event: SubmitEvent) {
     event.preventDefault();
@@ -59,7 +62,11 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
         when={available()}
         fallback={
           <div class="auth__error" role="status">
-            <p>{t("auth.reset.unavailable")}</p>
+            <p>
+              {passwordLogin()
+                ? t("auth.reset.unavailable")
+                : t("auth.reset.passwordLoginDisabled")}
+            </p>
             <a class="btn btn--quiet" href="/login">
               {t("auth.reset.back")}
             </a>

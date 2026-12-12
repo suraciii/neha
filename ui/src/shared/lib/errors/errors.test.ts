@@ -46,4 +46,11 @@ describe("credential field failures", () => {
       "There is a problem with that value.",
     );
   });
+
+  it("names a Deployment that turned password sign-in off", () => {
+    const refusal = new ApiError(403, "password_login_disabled", "password sign-in is off");
+    expect(messageFor(refusal)).toBe(
+      "This Deployment signs people in with an identity provider, so password sign-in is turned off.",
+    );
+  });
 });

@@ -206,6 +206,39 @@ pub enum ExternalProviderKind {
     Oidc,
 }
 
+/// The tenant form one Microsoft Entra ID provider signs in against.
+///
+/// A tenant is either a multi-tenant sentinel or one tenant's GUID, never a
+/// domain name: Entra ID writes the tenant GUID into `iss` and `tid` whatever
+/// the portal shows, so the configuration parses to this mode and every token
+/// rule reads the mode instead of re-testing the string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicrosoftTenantMode {
+    /// One tenant, named by its GUID: every token names exactly that tenant.
+    Single,
+    /// The `common` sentinel: work, school, and personal accounts.
+    Common,
+    /// The `organizations` sentinel: work and school accounts only.
+    Organizations,
+    /// The `consumers` sentinel: personal accounts only.
+    Consumers,
+}
+
+/// Whether one text is the canonical GUID form Microsoft uses for a tenant: 36
+/// characters in the `8-4-4-4-12` hexadecimal shape, in either case.
+#[must_use]
+pub fn is_tenant_id(tenant: &str) -> bool {
+    let bytes = tenant.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
 /// One external sign-in provider a deployment offers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ExternalProvider {
@@ -221,7 +254,9 @@ pub struct ExternalProvider {
     pub client_secret: String,
     /// The OpenID Connect issuer; present only for `kind = "oidc"`.
     pub issuer: Option<String>,
-    /// The Microsoft Entra ID tenant; present only for `kind = "microsoft"`.
+    /// The Microsoft Entra ID tenant; present only for `kind = "microsoft"`,
+    /// and lowercase: one of `common`, `organizations`, `consumers`, or the
+    /// tenant's GUID.
     pub tenant: Option<String>,
     /// The scopes the authorization request asks for.
     pub scopes: Vec<String>,
@@ -282,6 +317,26 @@ impl ExternalProvider {
             ExternalProviderKind::Microsoft => "Microsoft",
             ExternalProviderKind::Oidc => &self.display_name,
         }
+    }
+
+    /// Returns the Microsoft tenant mode this provider signs in against, or
+    /// `None` for every other provider.
+    ///
+    /// A parsed configuration normalized `tenant` to a sentinel or a GUID, so
+    /// the only tenant that is not a sentinel is one tenant's id; an
+    /// un-normalized value is read as `Single`, which token verification then
+    /// refuses unless it is exactly the configured issuer.
+    #[must_use]
+    pub fn microsoft_tenant_mode(&self) -> Option<MicrosoftTenantMode> {
+        if self.kind != ExternalProviderKind::Microsoft {
+            return None;
+        }
+        Some(match self.tenant.as_deref() {
+            Some("organizations") => MicrosoftTenantMode::Organizations,
+            Some("consumers") => MicrosoftTenantMode::Consumers,
+            Some("common") | None => MicrosoftTenantMode::Common,
+            Some(_) => MicrosoftTenantMode::Single,
+        })
     }
 }
 
@@ -1888,13 +1943,12 @@ impl ExternalProviderSettings {
         let display_name = provider_display_name(index, kind, self.display_name)?;
         let issuer = provider_issuer(index, kind, self.issuer)?;
         let tenant = provider_tenant(index, kind, self.tenant)?;
-        // An identity without a verified email may only be trusted where the
-        // Operator said so; a preset speaks a protocol whose claims are known.
-        if self.trust_unverified_email && kind != ExternalProviderKind::Oidc {
-            return Err(ConfigError::Invalid(format!(
-                "auth.providers[{index}].trust_unverified_email is only allowed when kind = \"oidc\""
-            )));
-        }
+        let trust_unverified_email = provider_trust_unverified_email(
+            index,
+            kind,
+            tenant.as_deref(),
+            self.trust_unverified_email,
+        )?;
         let client_id = self.client_id.trim().to_owned();
         if client_id.is_empty() || client_id.chars().any(char::is_control) {
             return Err(ConfigError::Invalid(format!(
@@ -1916,7 +1970,7 @@ impl ExternalProviderSettings {
             scopes,
             allowed_email_domains,
             allow_sign_up: self.allow_sign_up,
-            trust_unverified_email: self.trust_unverified_email,
+            trust_unverified_email,
         })
     }
 }
@@ -1979,6 +2033,10 @@ fn provider_issuer(
 }
 
 /// Returns the Microsoft tenant, which only an Entra ID provider carries.
+///
+/// The tenant is normalized to lowercase because the tenant GUID names the
+/// `/v2.0` issuer exactly as Microsoft writes it, so an Operator copying a GUID
+/// from the portal does not have to match its case.
 fn provider_tenant(
     index: usize,
     kind: ExternalProviderKind,
@@ -1997,14 +2055,49 @@ fn provider_tenant(
         .map(str::trim)
         .filter(|tenant| !tenant.is_empty())
         .unwrap_or("common")
-        .to_owned();
+        .to_ascii_lowercase();
     if !valid_tenant(&tenant) {
         return Err(ConfigError::Invalid(format!(
-            "auth.providers[{index}].tenant is `common`, `organizations`, `consumers`, or a tenant id of letters, digits, hyphens, and dots"
+            "auth.providers[{index}].tenant is `common`, `organizations`, `consumers`, or the tenant's GUID; Entra ID signs every token with the tenant ID, so use the Azure Tenant ID instead of a domain name"
         )));
     }
 
     Ok(Some(tenant))
+}
+
+/// Returns whether one provider may trust an email the provider left unverified.
+///
+/// An identity without a verified email may only be trusted where the Operator
+/// said so. A custom OpenID Connect provider may assert the address verified
+/// itself, and a Microsoft provider may only do so for one concrete tenant: on
+/// a multi-tenant sign-in any tenant can assert any address, so nothing there
+/// proves the address belongs to the account.
+fn provider_trust_unverified_email(
+    index: usize,
+    kind: ExternalProviderKind,
+    tenant: Option<&str>,
+    trusted: bool,
+) -> Result<bool, ConfigError> {
+    if !trusted {
+        return Ok(false);
+    }
+    match kind {
+        ExternalProviderKind::Oidc => Ok(true),
+        ExternalProviderKind::Microsoft => {
+            if tenant.is_some_and(is_tenant_id) {
+                Ok(true)
+            } else {
+                Err(ConfigError::Invalid(format!(
+                    "auth.providers[{index}].trust_unverified_email is only allowed for a single-tenant Microsoft provider, because a `common`, `organizations`, or `consumers` sign-in cannot prove an address belongs to the account; configure the Azure Tenant ID (a GUID), or rely on the `xms_edov` claim"
+                )))
+            }
+        }
+        ExternalProviderKind::Google | ExternalProviderKind::GitHub => {
+            Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].trust_unverified_email is only allowed when kind = \"oidc\" or a single-tenant kind = \"microsoft\""
+            )))
+        }
+    }
 }
 
 /// Returns the client secret, which only the named environment variable holds.
@@ -2070,8 +2163,27 @@ fn provider_scopes(
             )));
         }
     }
+    // The identity token every OpenID Connect provider signs is asked for with
+    // `openid`; a scope list that drops it silently turns the sign-in into one
+    // that never proves an identity, so the deployment refuses to start.
+    if kind != ExternalProviderKind::GitHub && !scopes.iter().any(|scope| scope == "openid") {
+        return Err(ConfigError::Invalid(format!(
+            "auth.providers[{index}].scopes must include `openid` when kind = {}",
+            kind_name(kind)
+        )));
+    }
 
     Ok(scopes)
+}
+
+/// Returns the configuration name of one provider kind.
+fn kind_name(kind: ExternalProviderKind) -> &'static str {
+    match kind {
+        ExternalProviderKind::Google => "\"google\"",
+        ExternalProviderKind::GitHub => "\"github\"",
+        ExternalProviderKind::Microsoft => "\"microsoft\"",
+        ExternalProviderKind::Oidc => "\"oidc\"",
+    }
 }
 
 /// Returns the admitted email domains, normalized to lowercase and deduplicated.
@@ -2106,20 +2218,28 @@ fn valid_provider_id(id: &str) -> bool {
 /// Whether an issuer is a base HTTPS (or loopback HTTP) address.
 ///
 /// The query and fragment are refused because an issuer names an identity, not
-/// a resource; userinfo would put a credential in the configuration.
+/// a resource; userinfo would put a credential in the configuration. A path
+/// with a doubled slash is refused as well: to a URL parser `//` begins another
+/// authority, so such an issuer could name a different host than it reads.
 fn valid_issuer(issuer: &str) -> bool {
-    !issuer.contains('?') && neha::record::McpServerAdded::valid_url(issuer)
+    if issuer.contains('?') || !neha::record::McpServerAdded::valid_url(issuer) {
+        return false;
+    }
+    let path = issuer
+        .split_once("://")
+        .map(|(_, rest)| rest.find('/').map_or("", |start| &rest[start..]))
+        .unwrap_or_default();
+
+    !path.contains("//")
 }
 
-/// Whether a tenant is an Entra ID multi-tenant token or a tenant identifier.
+/// Whether a tenant is one Entra ID sentinel or one tenant's GUID.
+///
+/// A domain name is not a tenant: Entra ID writes the tenant ID into `iss` and
+/// `tid` however the portal names the tenant, so a configured domain could
+/// never match a signed token.
 fn valid_tenant(tenant: &str) -> bool {
-    (1..=128).contains(&tenant.len())
-        && !tenant.starts_with('.')
-        && !tenant.ends_with('.')
-        && !tenant.contains("..")
-        && tenant
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+    matches!(tenant, "common" | "organizations" | "consumers") || is_tenant_id(tenant)
 }
 
 /// Whether a domain admits an email address.
