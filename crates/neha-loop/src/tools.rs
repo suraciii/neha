@@ -31,13 +31,16 @@ use crate::model::ToolSpec;
 mod space_management;
 
 pub use space_management::{
-    SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOT,
+    BoardCanvasMode, BoardCanvasWriteArguments, BoardTaskArguments, CreateBoardArguments,
+    ReadBoardArguments, RouteToBoardArguments, SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOARD,
+    SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_LIST_BOARDS,
     SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS,
-    SPACE_MANAGEMENT_NAMES, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
-    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOT, SpaceManagementCall,
-    SpaceManagementRisk, is_space_management, is_space_management_read,
-    space_management_always_asks, space_management_lasting_scope, space_management_risk,
-    space_management_rule_may_cover, space_management_specs,
+    SPACE_MANAGEMENT_NAMES, SPACE_READ_BOARD, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
+    SPACE_ROUTE_TO_BOARD, SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOARD,
+    SPACE_UPDATE_BOT, SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments,
+    is_space_management, is_space_management_read, space_management_always_asks,
+    space_management_lasting_scope, space_management_risk, space_management_rule_may_cover,
+    space_management_specs,
 };
 
 /// The largest path a file tool accepts.
@@ -203,7 +206,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 60] = [
+pub const NAMES: [&str; 66] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -243,6 +246,8 @@ pub const NAMES: [&str; 60] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
+    SPACE_LIST_BOARDS,
+    SPACE_READ_BOARD,
     SPACE_LIST_CAPABILITIES,
     SPACE_CREATE_BOT,
     SPACE_UPDATE_BOT,
@@ -253,6 +258,10 @@ pub const NAMES: [&str; 60] = [
     SPACE_SET_GROUP_GRANT,
     SPACE_REVOKE_GROUP_GRANT,
     SPACE_SUBSCRIBE_GROUP_BOT,
+    SPACE_CREATE_BOARD,
+    SPACE_UPDATE_BOARD,
+    SPACE_DELETE_BOARD,
+    SPACE_ROUTE_TO_BOARD,
     SCREENSHOT,
     SCREEN_ACT,
     APP_NAMES[0],
@@ -4410,7 +4419,7 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            60,
+            66,
             "a rename keeps every built-in slot; the loader and screen_act differ from the plan's count"
         );
         let declared = specs();

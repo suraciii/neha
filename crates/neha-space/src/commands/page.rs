@@ -304,7 +304,7 @@ pub(super) async fn page_show(
 
 /// The Hot ACL selects Pages by Board. SQL supplies their current summaries
 /// and Files, and the final read fences revocation while those reads ran.
-pub(super) async fn board_outputs(
+pub(crate) async fn board_outputs(
     context: &CommandContext<'_>,
     account: &Account,
     board: Id,

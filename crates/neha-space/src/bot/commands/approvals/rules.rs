@@ -136,12 +136,15 @@ pub(crate) async fn rule_add(
         return Err(ApiError::not_found("no such Bot"));
     }
     // A User's Ask rule tightens a Hosted Computer's sandbox actions too, so
-    // a Computer-action rule is recorded for either Computer kind.
+    // a Computer-action rule is recorded for either Computer kind. A rule may
+    // never be the whole answer to a boundary Space management action: those
+    // always ask once, so no Allow rule may name one.
     if effect == RuleEffect::Allow
         && resolved.server.is_none()
         && matches!(
             rule.tool.as_str(),
             neha_loop::tools::SPACE_DELETE_BOT
+                | neha_loop::tools::SPACE_DELETE_BOARD
                 | neha_loop::tools::SPACE_SET_GROUP_GRANT
                 | neha_loop::tools::SPACE_REVOKE_GROUP_GRANT
         )

@@ -4691,6 +4691,13 @@ fn named_bots_owned(state: &State, acting: Id, arguments: &Value) -> bool {
     {
         return false;
     }
+    // A Task routed to a Board may name the Bot that works it.
+    if arguments
+        .get("assignee")
+        .is_some_and(|assignee| !owned(assignee))
+    {
+        return false;
+    }
     true
 }
 
@@ -4728,9 +4735,10 @@ fn management_reviewable(state: &State, acting: Id, call: &LoopCall) -> bool {
 /// The user-facing summary of one Space management Approval.
 fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> String {
     use neha_loop::tools::{
-        SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOT,
-        SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_SET_GROUP_GRANT,
-        SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOT,
+        SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP,
+        SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
+        SPACE_ROUTE_TO_BOARD, SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOARD,
+        SPACE_UPDATE_BOT,
     };
     let text_argument = |field: &str| {
         call.arguments
@@ -4738,6 +4746,12 @@ fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> Strin
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned()
+    };
+    let count = |field: &str| {
+        call.arguments
+            .get(field)
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
     };
     let (named, other) =
         crate::bot::management::summary_names(state, acting, &call.tool, &call.arguments);
@@ -4844,6 +4858,84 @@ fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> Strin
             "Set {other:?} to {} in Group {group:?}",
             text_argument("subscription")
         ),
+        SPACE_CREATE_BOARD => {
+            let users = count("users");
+            let bots = count("bots");
+            let claimants = count("claimants");
+            let public = call.arguments.get("public").and_then(Value::as_bool) == Some(true);
+            let sharing = users + bots + claimants + usize::from(public);
+            let mut text = if sharing == 0 {
+                format!("Create solo Board {:?}", text_argument("name"))
+            } else {
+                format!("Create shared Board {:?}", text_argument("name"))
+            };
+            let mut parts = Vec::new();
+            if users > 0 {
+                parts.push(format!("{users} User(s)"));
+            }
+            if bots > 0 {
+                parts.push(format!("{bots} Bot(s)"));
+            }
+            if claimants > 0 {
+                parts.push(format!("{claimants} claimant(s)"));
+            }
+            if public {
+                parts.push("Everyone".to_owned());
+            }
+            if count("canvas") > 0 {
+                parts.push(format!("{} Canvas document(s)", count("canvas")));
+            }
+            if count("tasks") > 0 {
+                parts.push(format!("{} Task(s)", count("tasks")));
+            }
+            if !parts.is_empty() {
+                text.push_str(&format!(" with {}", parts.join(", ")));
+            }
+            text
+        }
+        SPACE_UPDATE_BOARD => {
+            let mut changes = Vec::new();
+            if call.arguments.get("name").and_then(Value::as_str).is_some() {
+                changes.push("name".to_owned());
+            }
+            if call.arguments.get("claimants").is_some() {
+                changes.push("claimants".to_owned());
+            }
+            if call.arguments.get("tags").is_some() {
+                changes.push("labels".to_owned());
+            }
+            if count("grants") > 0 {
+                changes.push(format!("{} Grant(s)", count("grants")));
+            }
+            if count("revoke_grants") > 0 {
+                changes.push(format!("{} revoked Grant(s)", count("revoke_grants")));
+            }
+            match call.arguments.get("archived").and_then(Value::as_bool) {
+                Some(true) => changes.push("archive".to_owned()),
+                Some(false) => changes.push("restore".to_owned()),
+                None => {}
+            }
+            if changes.is_empty() {
+                format!("Update Board {group:?}")
+            } else {
+                format!("Update Board {group:?}: {}", changes.join(", "))
+            }
+        }
+        SPACE_DELETE_BOARD => format!("Delete Board {group:?}"),
+        SPACE_ROUTE_TO_BOARD => {
+            let Some(canvas) = call.arguments.get("canvas") else {
+                return clip_summary(&sanitize_text(&format!("Create Task in Board {group:?}")));
+            };
+            let doc = canvas
+                .get("doc")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mode = match canvas.get("mode").and_then(Value::as_str) {
+                Some("append") => "Append to",
+                _ => "Replace",
+            };
+            format!("{mode} Canvas document {doc:?} on Board {group:?}")
+        }
         _ => format!("Manage Space with {}", call.tool),
     };
     clip_summary(&sanitize_text(&text))

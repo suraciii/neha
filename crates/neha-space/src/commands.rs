@@ -69,8 +69,11 @@ pub(crate) use crate::commit::{
     append_confirming, append_request, append_with_secrets, append_with_vault, apply, store_error,
 };
 pub(crate) use board::{
-    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_container, settle_from_bot,
+    BoardRun, BoardWrite, board_archive, board_canvas_save, board_create, board_delete,
+    board_grant, board_update, create_from_bot, list_from_bot, schedule_container, settle_from_bot,
+    task_create,
 };
+pub(crate) use page::board_outputs;
 
 use neha_computer::LocalRuntime;
 

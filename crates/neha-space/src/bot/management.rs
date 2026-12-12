@@ -3,16 +3,20 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha::record::{GroupMemberRef, GroupPrincipal, McpScope, RunStatus, SkillLibrary};
+use neha::record::{GroupMemberRef, GroupPrincipal, McpScope, RunStatus, SkillLibrary, TaskState};
 use neha::surface::{BotCreate, BotUpdate, GroupCreate};
-use neha_loop::tools::{SpaceManagementCall, is_space_management_read};
+use neha_loop::tools::{
+    BoardCanvasMode, BoardCanvasWriteArguments, CreateBoardArguments, ReadBoardArguments,
+    RouteToBoardArguments, SpaceManagementCall, UpdateBoardArguments, is_space_management_read,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::bot::run::RunLog;
 use crate::commands::plane::CommandPlane;
+use crate::commands::responses::BoardOutputsResult;
 use crate::error::ApiError;
-use crate::state::State;
+use crate::state::{State, TaskView};
 
 use crate::commands::viewed_computer;
 
@@ -40,7 +44,7 @@ async fn serve(
     call: SpaceManagementCall,
 ) -> Result<Value, ApiError> {
     if is_space_management_read(tool_name(&call)) {
-        return read(plane, log, call);
+        return read(plane, log, action, call).await;
     }
     let _management = plane.locks.management().await;
     check_authority(log)?;
@@ -53,9 +57,9 @@ async fn serve(
     // Every write below passes the same first-layer admission as the command
     // surface; the dispatched action already checked the acting Member.
     crate::commands::admit_write_gate(&context, log.acting, true, false).await?;
-    let outcome = match call {
+    let (result, queued) = match call {
         SpaceManagementCall::CreateBot(arguments) => {
-            crate::bot::commands::bots::bot_create(
+            let outcome = crate::bot::commands::bots::bot_create(
                 &context,
                 &account,
                 command,
@@ -69,10 +73,11 @@ async fn serve(
                     instructions: None,
                 },
             )
-            .await?
+            .await?;
+            (outcome.result, outcome.queued)
         }
         SpaceManagementCall::UpdateBot(arguments) => {
-            crate::bot::commands::bots::bot_update(
+            let outcome = crate::bot::commands::bots::bot_update(
                 &context,
                 &account,
                 command,
@@ -100,7 +105,8 @@ async fn serve(
                     clear_instructions: arguments.clear_instructions,
                 },
             )
-            .await?
+            .await?;
+            (outcome.result, outcome.queued)
         }
         SpaceManagementCall::DeleteBot { bot } => {
             if bot == log.bot {
@@ -108,11 +114,18 @@ async fn serve(
                     "a Bot cannot delete the Bot running this call",
                 ));
             }
-            crate::bot::commands::bots::bot_delete(&context, &account, command, fingerprint, bot)
-                .await?
+            let outcome = crate::bot::commands::bots::bot_delete(
+                &context,
+                &account,
+                command,
+                fingerprint,
+                bot,
+            )
+            .await?;
+            (outcome.result, outcome.queued)
         }
         SpaceManagementCall::CreateGroup(arguments) => {
-            crate::commands::group_create(
+            let outcome = crate::commands::group_create(
                 &context,
                 &account,
                 command,
@@ -124,10 +137,11 @@ async fn serve(
                     public: arguments.public,
                 },
             )
-            .await?
+            .await?;
+            (outcome.result, outcome.queued)
         }
         SpaceManagementCall::AddGroupMember(arguments) => {
-            crate::commands::group_member_add(
+            let outcome = crate::commands::group_member_add(
                 &context,
                 &account,
                 command,
@@ -135,10 +149,11 @@ async fn serve(
                 arguments.group,
                 arguments.member,
             )
-            .await?
+            .await?;
+            (outcome.result, outcome.queued)
         }
         SpaceManagementCall::RemoveGroupMember(arguments) => {
-            crate::commands::group_member_remove(
+            let outcome = crate::commands::group_member_remove(
                 &context,
                 &account,
                 command,
@@ -146,10 +161,11 @@ async fn serve(
                 arguments.group,
                 arguments.member,
             )
-            .await?
+            .await?;
+            (outcome.result, outcome.queued)
         }
         SpaceManagementCall::SetGroupGrant(arguments) => {
-            crate::commands::group_grant_set(
+            let outcome = crate::commands::group_grant_set(
                 &context,
                 &account,
                 command,
@@ -158,10 +174,11 @@ async fn serve(
                 arguments.principal,
                 arguments.role,
             )
-            .await?
+            .await?;
+            (outcome.result, outcome.queued)
         }
         SpaceManagementCall::RevokeGroupGrant(arguments) => {
-            crate::commands::group_grant_revoke(
+            let outcome = crate::commands::group_grant_revoke(
                 &context,
                 &account,
                 command,
@@ -169,10 +186,11 @@ async fn serve(
                 arguments.group,
                 arguments.principal,
             )
-            .await?
+            .await?;
+            (outcome.result, outcome.queued)
         }
         SpaceManagementCall::SubscribeGroupBot(arguments) => {
-            crate::commands::group_bot_subscribe(
+            let outcome = crate::commands::group_bot_subscribe(
                 &context,
                 &account,
                 command,
@@ -181,18 +199,433 @@ async fn serve(
                 arguments.bot,
                 arguments.subscription,
             )
-            .await?
+            .await?;
+            (outcome.result, outcome.queued)
+        }
+        SpaceManagementCall::CreateBoard(arguments) => {
+            let (result, queued) =
+                create_board(&context, &account, action, &fingerprint, arguments).await?;
+            // The composite answer is recorded under the action's own command
+            // so a restart between the writes and the loop's result replays it.
+            record_composite(plane, command, &fingerprint, &result).await?;
+            (result, queued)
+        }
+        SpaceManagementCall::UpdateBoard(arguments) => {
+            let (result, queued) =
+                update_board(&context, &account, action, &fingerprint, arguments).await?;
+            record_composite(plane, command, &fingerprint, &result).await?;
+            (result, queued)
+        }
+        SpaceManagementCall::DeleteBoard { board } => {
+            let outcome = crate::commands::board_delete(
+                &context,
+                &account,
+                step_command(action, "delete"),
+                fingerprint.clone(),
+                board,
+            )
+            .await?;
+            let result = json!({"board": board, "deleted": true});
+            record_composite(plane, command, &fingerprint, &result).await?;
+            (result, outcome.queued)
+        }
+        SpaceManagementCall::RouteToBoard(arguments) => {
+            let (result, queued) =
+                route_to_board(&context, &account, action, &fingerprint, arguments).await?;
+            record_composite(plane, command, &fingerprint, &result).await?;
+            (result, queued)
         }
         SpaceManagementCall::ListBots
         | SpaceManagementCall::ListComputers
         | SpaceManagementCall::ListGroups
+        | SpaceManagementCall::ListBoards
+        | SpaceManagementCall::ReadBoard(_)
         | SpaceManagementCall::ListCapabilities => {
             return Err(ApiError::internal(
                 "a read call reached the write dispatcher",
             ));
         }
     };
-    Ok(outcome.result)
+    // The caller wakes every queue a handler scheduled.
+    for bot in queued {
+        plane.runs.enqueue_deps(log.deps, bot);
+    }
+    Ok(result)
+}
+
+/// Returns the identifier of one step inside a multi-step management write.
+///
+/// The action's own command records the composite answer; each step names a
+/// place inside it, so a replay after a restart rewrites nothing.
+fn step_command(action: Id, label: &str) -> Id {
+    Id::from_deterministic(
+        0,
+        &[b"space-tool", action.as_uuid().as_bytes(), label.as_bytes()],
+    )
+}
+
+/// Builds the envelope one step of a management write runs with.
+fn envelope<'a>(
+    context: &'a crate::commands::CommandContext<'a>,
+    account: &'a crate::identity::Account,
+    command: Id,
+    fingerprint: &str,
+) -> crate::commands::CommandEnvelope<'a> {
+    crate::commands::CommandEnvelope {
+        context,
+        account,
+        command_id: command,
+        fingerprint: fingerprint.to_owned(),
+    }
+}
+
+/// Records the answer of a multi-step management write under its action.
+async fn record_composite(
+    plane: &CommandPlane,
+    command: Id,
+    fingerprint: &str,
+    result: &Value,
+) -> Result<(), ApiError> {
+    plane
+        .store
+        .record_command_result(command, fingerprint, result.clone())
+        .await
+        .map_err(crate::commands::store_error)
+}
+
+/// Creates a Board with its initial Canvas and Tasks.
+async fn create_board(
+    context: &crate::commands::CommandContext<'_>,
+    account: &crate::identity::Account,
+    action: Id,
+    fingerprint: &str,
+    arguments: CreateBoardArguments,
+) -> Result<(Value, Vec<Id>), ApiError> {
+    let CreateBoardArguments {
+        name,
+        users,
+        bots,
+        claimants,
+        tags,
+        public,
+        canvas,
+        tasks,
+    } = arguments;
+    // A claimant claims a Task only while it holds Board Post, so every
+    // claimant becomes a Board Bot unless the call already named it.
+    let mut members = bots;
+    for claimant in &claimants {
+        if !members.contains(claimant) {
+            members.push(*claimant);
+        }
+    }
+    let outcome = crate::commands::board_create(
+        envelope(
+            context,
+            account,
+            step_command(action, "create"),
+            fingerprint,
+        ),
+        name.clone(),
+        users,
+        members,
+        claimants.clone(),
+        tags,
+        public,
+    )
+    .await?;
+    let board: Id = serde_json::from_value(outcome.result["board"].clone())
+        .map_err(|_| ApiError::internal("the Board handler returned no Board"))?;
+    let mut queued = outcome.queued;
+    let mut documents = Vec::new();
+    for (index, document) in canvas.into_iter().enumerate() {
+        let outcome = crate::commands::board_canvas_save(
+            envelope(
+                context,
+                account,
+                step_command(action, &format!("canvas-{index}")),
+                fingerprint,
+            ),
+            board,
+            document.doc,
+            0,
+            document.content,
+        )
+        .await?;
+        queued.extend(outcome.queued);
+        documents.push(json!({
+            "doc": outcome.result["doc"],
+            "revision": outcome.result["revision"],
+        }));
+    }
+    let mut created = Vec::new();
+    for (index, task) in tasks.into_iter().enumerate() {
+        let outcome = crate::commands::task_create(
+            envelope(
+                context,
+                account,
+                step_command(action, &format!("task-{index}")),
+                fingerprint,
+            ),
+            board,
+            task.text,
+            task.assignee,
+            task.tags,
+            task.needs,
+        )
+        .await?;
+        queued.extend(outcome.queued);
+        created.push(json!({
+            "task": outcome.result["task"],
+            "message": outcome.result["message"],
+            "state": outcome.result["state"],
+        }));
+    }
+    Ok((
+        json!({
+            "board": board,
+            "name": name,
+            "archived": false,
+            "claimants": claimants,
+            "canvas": documents,
+            "tasks": created,
+        }),
+        queued,
+    ))
+}
+
+/// Changes one Board's fields, Grants, or archive state.
+async fn update_board(
+    context: &crate::commands::CommandContext<'_>,
+    account: &crate::identity::Account,
+    action: Id,
+    fingerprint: &str,
+    arguments: UpdateBoardArguments,
+) -> Result<(Value, Vec<Id>), ApiError> {
+    let UpdateBoardArguments {
+        board,
+        name,
+        claimants,
+        tags,
+        grants,
+        revoke_grants,
+        archived,
+    } = arguments;
+    let mut queued = Vec::new();
+    let mut changed = Vec::new();
+    if name.is_some() || claimants.is_some() || tags.is_some() {
+        let outcome = crate::commands::board_update(
+            envelope(
+                context,
+                account,
+                step_command(action, "update"),
+                fingerprint,
+            ),
+            board,
+            name,
+            claimants,
+            tags,
+        )
+        .await?;
+        queued.extend(outcome.queued);
+        changed.push("fields");
+    }
+    for (index, grant) in grants.into_iter().enumerate() {
+        let outcome = crate::commands::board_grant(
+            envelope(
+                context,
+                account,
+                step_command(action, &format!("grant-{index}")),
+                fingerprint,
+            ),
+            board,
+            grant.principal,
+            Some(grant.role),
+        )
+        .await?;
+        queued.extend(outcome.queued);
+        changed.push("grants");
+    }
+    for (index, principal) in revoke_grants.into_iter().enumerate() {
+        let outcome = crate::commands::board_grant(
+            envelope(
+                context,
+                account,
+                step_command(action, &format!("revoke-{index}")),
+                fingerprint,
+            ),
+            board,
+            principal,
+            None,
+        )
+        .await?;
+        queued.extend(outcome.queued);
+        changed.push("grants");
+    }
+    if let Some(archived) = archived {
+        let outcome = crate::commands::board_archive(
+            envelope(
+                context,
+                account,
+                step_command(action, "archive"),
+                fingerprint,
+            ),
+            board,
+            archived,
+        )
+        .await?;
+        queued.extend(outcome.queued);
+        changed.push("archived");
+    }
+    changed.sort_unstable();
+    changed.dedup();
+    Ok((
+        json!({"board": board, "changed": changed, "archived": archived}),
+        queued,
+    ))
+}
+
+/// Adds one document or Task to one Board.
+async fn route_to_board(
+    context: &crate::commands::CommandContext<'_>,
+    account: &crate::identity::Account,
+    action: Id,
+    fingerprint: &str,
+    arguments: RouteToBoardArguments,
+) -> Result<(Value, Vec<Id>), ApiError> {
+    let RouteToBoardArguments {
+        board,
+        canvas,
+        task,
+    } = arguments;
+    match (canvas, task) {
+        (Some(canvas), None) => {
+            let (document, queued) =
+                route_canvas(context, account, board, action, fingerprint, canvas).await?;
+            Ok((json!({"board": board, "document": document}), queued))
+        }
+        (None, Some(task)) => {
+            let outcome = crate::commands::task_create(
+                envelope(context, account, step_command(action, "task"), fingerprint),
+                board,
+                task.text,
+                task.assignee,
+                task.tags,
+                task.needs,
+            )
+            .await?;
+            Ok((
+                json!({
+                    "board": board,
+                    "task": outcome.result["task"],
+                    "message": outcome.result["message"],
+                    "state": outcome.result["state"],
+                }),
+                outcome.queued,
+            ))
+        }
+        _ => Err(ApiError::invalid_argument(
+            "a Board route names one Canvas document or one Task",
+        )),
+    }
+}
+
+/// Appends to or replaces one Board Canvas document.
+///
+/// An append reads the current text and saves the combination; a writer that
+/// lands in between makes the save conflict, so the append reads again and
+/// retries a bounded number of times instead of overwriting the other writer.
+async fn route_canvas(
+    context: &crate::commands::CommandContext<'_>,
+    account: &crate::identity::Account,
+    board: Id,
+    action: Id,
+    fingerprint: &str,
+    canvas: BoardCanvasWriteArguments,
+) -> Result<(Value, Vec<Id>), ApiError> {
+    let command = step_command(action, "canvas");
+    for attempt in 0..3 {
+        let (content, revision) = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            // Read the document only for a Board the acting User may read, so
+            // a revision in a refusal never describes an unreadable Board.
+            state
+                .reads_board(board, account.id)
+                .ok_or_else(|| ApiError::not_found("no such Board"))?;
+            let current = state.board_canvas(board).and_then(|canvas_view| {
+                canvas_view
+                    .document_index(&canvas.doc)
+                    .map(|index| &canvas_view.docs[index])
+            });
+            match canvas.mode {
+                BoardCanvasMode::Append => {
+                    let text = current.map_or("", |document| document.content.as_str());
+                    let separator = if text.is_empty() || text.ends_with('\n') {
+                        ""
+                    } else {
+                        "\n"
+                    };
+                    (
+                        format!("{text}{separator}{}", canvas.content),
+                        current.map_or(0, |document| document.revision),
+                    )
+                }
+                BoardCanvasMode::Replace => match canvas.expected_revision {
+                    Some(expected) => {
+                        if let Some(document) = current
+                            && document.revision != expected
+                        {
+                            return Err(ApiError::conflict(format!(
+                                "the Canvas document is at revision {}, expected {expected}",
+                                document.revision
+                            )));
+                        }
+                        (canvas.content.clone(), expected)
+                    }
+                    None if current.is_some() => {
+                        return Err(ApiError::invalid_argument(
+                            "replacing an existing Canvas document needs expected_revision or mode append",
+                        ));
+                    }
+                    None => (canvas.content.clone(), 0),
+                },
+            }
+        };
+        match crate::commands::board_canvas_save(
+            envelope(context, account, command, fingerprint),
+            board,
+            canvas.doc.clone(),
+            revision,
+            content,
+        )
+        .await
+        {
+            Ok(outcome) => {
+                return Ok((
+                    json!({
+                        "doc": outcome.result["doc"],
+                        "revision": outcome.result["revision"],
+                    }),
+                    outcome.queued,
+                ));
+            }
+            Err(error)
+                if attempt < 2
+                    && canvas.mode == BoardCanvasMode::Append
+                    && error.code() == neha::error::ErrorCode::Conflict
+                    && error.message().contains("revision") =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(ApiError::conflict(
+        "the Canvas document changed while the note was appended; try again",
+    ))
 }
 
 /// Fails unless the Run still manages the acting User's Space.
@@ -242,6 +675,8 @@ fn tool_name(call: &SpaceManagementCall) -> &'static str {
         SpaceManagementCall::ListBots => neha_loop::tools::SPACE_LIST_BOTS,
         SpaceManagementCall::ListComputers => neha_loop::tools::SPACE_LIST_COMPUTERS,
         SpaceManagementCall::ListGroups => neha_loop::tools::SPACE_LIST_GROUPS,
+        SpaceManagementCall::ListBoards => neha_loop::tools::SPACE_LIST_BOARDS,
+        SpaceManagementCall::ReadBoard(_) => neha_loop::tools::SPACE_READ_BOARD,
         SpaceManagementCall::ListCapabilities => neha_loop::tools::SPACE_LIST_CAPABILITIES,
         SpaceManagementCall::CreateBot(_) => neha_loop::tools::SPACE_CREATE_BOT,
         SpaceManagementCall::UpdateBot(_) => neha_loop::tools::SPACE_UPDATE_BOT,
@@ -252,38 +687,309 @@ fn tool_name(call: &SpaceManagementCall) -> &'static str {
         SpaceManagementCall::SetGroupGrant(_) => neha_loop::tools::SPACE_SET_GROUP_GRANT,
         SpaceManagementCall::RevokeGroupGrant(_) => neha_loop::tools::SPACE_REVOKE_GROUP_GRANT,
         SpaceManagementCall::SubscribeGroupBot(_) => neha_loop::tools::SPACE_SUBSCRIBE_GROUP_BOT,
+        SpaceManagementCall::CreateBoard(_) => neha_loop::tools::SPACE_CREATE_BOARD,
+        SpaceManagementCall::UpdateBoard(_) => neha_loop::tools::SPACE_UPDATE_BOARD,
+        SpaceManagementCall::DeleteBoard { .. } => neha_loop::tools::SPACE_DELETE_BOARD,
+        SpaceManagementCall::RouteToBoard(_) => neha_loop::tools::SPACE_ROUTE_TO_BOARD,
     }
 }
 
-fn read(
+async fn read(
     plane: &CommandPlane,
     log: &RunLog<'_>,
+    action: Id,
     call: SpaceManagementCall,
 ) -> Result<Value, ApiError> {
-    let state = plane
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    // The check and the answer read the same snapshot.
-    check_authority_state(&state, log)?;
     match call {
-        SpaceManagementCall::ListBots => Ok(json!({"bots": list_bots(&state, plane, log.acting)})),
+        SpaceManagementCall::ListBots => {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            // The check and the answer read the same snapshot.
+            check_authority_state(&state, log)?;
+            Ok(json!({"bots": list_bots(&state, plane, log.acting)}))
+        }
         SpaceManagementCall::ListComputers => {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            check_authority_state(&state, log)?;
             Ok(json!({"computers": list_computers(&state, plane, log.acting)}))
         }
-        SpaceManagementCall::ListGroups => Ok(json!({
-            "groups": state
-                .group_order
-                .iter()
-                .filter_map(|group| state.reads_group(*group, log.acting))
-                .cloned()
-                .collect::<Vec<_>>()
-        })),
-        SpaceManagementCall::ListCapabilities => Ok(list_capabilities(&state, log)),
+        SpaceManagementCall::ListGroups => {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            check_authority_state(&state, log)?;
+            Ok(json!({
+                "groups": state
+                    .group_order
+                    .iter()
+                    .filter_map(|group| state.reads_group(*group, log.acting))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            }))
+        }
+        SpaceManagementCall::ListBoards => {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            check_authority_state(&state, log)?;
+            Ok(list_boards(&state, log.acting))
+        }
+        SpaceManagementCall::ReadBoard(arguments) => {
+            read_board(plane, log, action, arguments).await
+        }
+        SpaceManagementCall::ListCapabilities => {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            check_authority_state(&state, log)?;
+            Ok(list_capabilities(&state, log))
+        }
         _ => Err(ApiError::internal(
             "a write call reached the read dispatcher",
         )),
     }
+}
+
+/// The most Boards one list answers with.
+const MAX_LISTED_BOARDS: usize = 100;
+/// The most Tasks one Board read answers with.
+const MAX_BOARD_TASKS: usize = 50;
+/// The most recent Outputs one Board read answers with.
+const MAX_BOARD_OUTPUTS: usize = 5;
+
+/// The Task counts one Board row carries.
+#[derive(Clone, Default)]
+struct BoardTaskCounts {
+    total: u32,
+    waiting: u32,
+    ready: u32,
+    claimed: u32,
+    blocked: u32,
+    completed: u32,
+    failed: u32,
+    canceled: u32,
+}
+
+impl BoardTaskCounts {
+    fn add(&mut self, state: TaskState) {
+        self.total += 1;
+        match state {
+            TaskState::Waiting => self.waiting += 1,
+            TaskState::Ready => self.ready += 1,
+            TaskState::Claimed => self.claimed += 1,
+            TaskState::Blocked => self.blocked += 1,
+            TaskState::Completed => self.completed += 1,
+            TaskState::Failed => self.failed += 1,
+            TaskState::Canceled => self.canceled += 1,
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "total": self.total,
+            "blocked": self.blocked,
+            "by_state": {
+                "waiting": self.waiting,
+                "ready": self.ready,
+                "claimed": self.claimed,
+                "blocked": self.blocked,
+                "completed": self.completed,
+                "failed": self.failed,
+                "canceled": self.canceled,
+            },
+        })
+    }
+}
+
+fn list_boards(state: &State, acting: Id) -> Value {
+    let mut boards = state
+        .boards
+        .values()
+        .filter(|board| state.reads_board(board.board, acting).is_some())
+        .collect::<Vec<_>>();
+    boards.sort_by_key(|board| (board.archived, board.created, board.board));
+    let truncated = boards.len() > MAX_LISTED_BOARDS;
+    boards.truncate(MAX_LISTED_BOARDS);
+    let mut counts = std::collections::HashMap::<Id, BoardTaskCounts>::new();
+    for task in state.tasks.values() {
+        counts.entry(task.group).or_default().add(task.state);
+    }
+    let rows = boards
+        .into_iter()
+        .map(|board| {
+            let counts = counts.get(&board.board).cloned().unwrap_or_default();
+            json!({
+                "board": board.board,
+                "name": board.name,
+                "owner": board.owner,
+                "archived": board.archived,
+                "created": board.created,
+                "tasks": counts.json(),
+                "claimants": board.claimants.iter().map(|bot| bot_ref(state, acting, *bot)).collect::<Vec<_>>(),
+                "canvas_documents": state.board_canvas(board.board).map_or(0, |canvas| canvas.docs.len()),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({"boards": rows, "truncated": truncated})
+}
+
+async fn read_board(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    action: Id,
+    arguments: ReadBoardArguments,
+) -> Result<Value, ApiError> {
+    let board = arguments.board;
+    let (view, canvas, claimants) = {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        check_authority_state(&state, log)?;
+        let view = state
+            .reads_board(board, log.acting)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        let claimants = view
+            .claimants
+            .iter()
+            .map(|bot| bot_ref(&state, log.acting, *bot))
+            .collect::<Vec<_>>();
+        let canvas = state
+            .board_canvas(board)
+            .map(|canvas| {
+                canvas
+                    .docs
+                    .iter()
+                    .map(|doc| {
+                        json!({
+                            "doc": doc.doc,
+                            "revision": doc.revision,
+                            "updated_at": doc.updated_at,
+                            "updated_by": doc.updated_by,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        (view, canvas, claimants)
+    };
+    // The Task list is the Board's own read path, so a Grant change between
+    // the two reads refuses the Tasks instead of exposing them.
+    let tasks =
+        crate::commands::list_from_bot(&plane.store, &plane.state, board, log.acting).await?;
+    let tasks = serde_json::from_value::<Vec<TaskView>>(tasks)
+        .map_err(|_| ApiError::internal("the Task read returned no Tasks"))?;
+    let tasks_total = tasks.len();
+    let selected = select_board_tasks(&tasks);
+    let tasks_truncated = selected.len() < tasks_total;
+    let account = plane.acting_account(log.acting)?;
+    let context = plane.context(action);
+    let outputs = crate::commands::board_outputs(&context, &account, board)
+        .await?
+        .result;
+    let outputs = serde_json::from_value::<BoardOutputsResult>(outputs)
+        .map_err(|_| ApiError::internal("the Outputs read returned no Outputs"))?;
+    let pages = outputs
+        .pages
+        .iter()
+        .take(MAX_BOARD_OUTPUTS)
+        .map(|page| {
+            json!({
+                "page": page.id,
+                "title": page.title,
+                "access": page.access,
+                "bot": page.bot,
+                "updated": page.updated,
+            })
+        })
+        .collect::<Vec<_>>();
+    let files = outputs
+        .files
+        .iter()
+        .rev()
+        .take(MAX_BOARD_OUTPUTS)
+        .map(|file| {
+            json!({
+                "file": file.id,
+                "name": file.name,
+                "media_type": file.media_type,
+                "size": file.size,
+                "author": file.author,
+                "at": file.at,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "board": {
+            "board": view.board,
+            "name": view.name,
+            "owner": view.owner,
+            "archived": view.archived,
+            "created": view.created,
+            "tags": view.tags,
+            "claimants": claimants,
+        },
+        "canvas": canvas,
+        "tasks": selected,
+        "tasks_total": tasks_total,
+        "tasks_truncated": tasks_truncated,
+        "outputs": {"pages": pages, "files": files},
+    }))
+}
+
+/// Returns the Tasks one Board read shows: the open work plus recent results.
+fn select_board_tasks(tasks: &[TaskView]) -> Vec<Value> {
+    let mut ordered = tasks.to_vec();
+    ordered.sort_by_key(|task| (task.created, task.task));
+    let (mut selected, mut closed): (Vec<TaskView>, Vec<TaskView>) = ordered
+        .into_iter()
+        .partition(|task| !is_terminal(task.state));
+    closed.sort_by_key(|task| std::cmp::Reverse((task.changed_seq, task.task)));
+    for task in closed {
+        if selected.len() >= MAX_BOARD_TASKS {
+            break;
+        }
+        selected.push(task);
+    }
+    selected.truncate(MAX_BOARD_TASKS);
+    selected
+        .into_iter()
+        .map(|task| {
+            json!({
+                "task": task.task,
+                "thread": task.thread,
+                "root_message": task.root_message,
+                "state": task.state,
+                "owner": task.owner,
+                "assignee": task.assignee,
+                "claimed_by": task.claimed_by,
+                "tags": task.tags,
+                "needs": task.needs,
+            })
+        })
+        .collect()
+}
+
+fn is_terminal(state: TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Completed | TaskState::Failed | TaskState::Canceled
+    )
+}
+
+/// Returns a Bot identifier with its name when the acting User may use it.
+fn bot_ref(state: &State, acting: Id, bot: Id) -> Value {
+    let name = state.can_use_bot(bot, acting).map(|view| view.name.clone());
+    json!({"id": bot, "name": name})
 }
 
 fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
@@ -520,6 +1226,34 @@ pub(crate) fn summary_names(
                 .filter(|bot| bot.access.allows(bot.owner, acting));
             let name = group.name.clone();
             (Some(name), bot.map(|bot| bot.name.clone()))
+        }
+        neha_loop::tools::SPACE_UPDATE_BOARD
+        | neha_loop::tools::SPACE_DELETE_BOARD
+        | neha_loop::tools::SPACE_ROUTE_TO_BOARD => {
+            let board = id("board")
+                .and_then(|board| state.boards.get(&board))
+                .filter(|board| state.reads_board(board.board, acting).is_some());
+            let Some(board) = board else {
+                return (None, None);
+            };
+            // One Grant change names its principal on the card; several do not.
+            let principal = arguments
+                .get("grants")
+                .and_then(Value::as_array)
+                .filter(|grants| grants.len() == 1)
+                .and_then(|grants| grants[0].get("principal").cloned())
+                .or_else(|| {
+                    arguments
+                        .get("revoke_grants")
+                        .and_then(Value::as_array)
+                        .filter(|principals| principals.len() == 1)
+                        .and_then(|principals| principals.first().cloned())
+                })
+                .and_then(|value| serde_json::from_value::<GroupPrincipal>(value).ok());
+            (
+                Some(board.name.clone()),
+                principal.map(|principal| principal_name(state, acting, principal)),
+            )
         }
         _ => (None, None),
     }

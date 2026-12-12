@@ -238,7 +238,7 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
 }
 
 /// The management guidance added only when this Run offers the Space tools.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can inspect and help the acting User manage their Bots and Groups with the `space_*` tools. Use them only for the User's intent; a write asks for Approval. These tools expose metadata, never another Bot's private Chats or Memory, and they do not grant a role or management capability.";
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can inspect and help the acting User manage their Bots, Groups, and Boards with the `space_*` tools. Use `space_list_boards` and `space_read_board` to survey the acting User's Boards, see blocked work, and find the right place for a note or Task; create a Board, update, archive, or delete it, or route a note or Task to it. Use them only for the User's intent; a write asks for Approval. These tools expose metadata, never private Chats or Memory, and they do not grant a role or management capability.";
 
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
