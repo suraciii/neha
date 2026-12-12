@@ -1709,14 +1709,6 @@ if (!app.requestSingleInstanceLock()) {
     ctx.createWindow();
     ctx.archiveLegacyData();
     ctx.registerIpc();
-    // A cold start can carry the link in its own argv; start redeeming the
-    // ones the OS delivered before this point as well.
-    ctx.markDesktopLinkReady();
-    for (const argument of process.argv ?? []) {
-      if (typeof argument === "string" && argument.startsWith("neha://")) {
-        ctx.handleDesktopLink(argument);
-      }
-    }
     // The first pairing read happens while a Space opens; a cold binary
     // would otherwise stall the menu that asks for it.
     void prefetchPairings(ctx.binaryPath(), ctx.computerConfigFile()).catch(() => {});
@@ -1752,6 +1744,14 @@ if (!app.requestSingleInstanceLock()) {
       void ctx.stopAllLocalComputers({ force: true });
       await ctx.stopSpace();
       await ctx.showLauncher();
+    }
+    // Opening the saved Space comes first, so an invitation link that
+    // arrived during startup replaces it instead of racing it.
+    ctx.markDesktopLinkReady();
+    for (const argument of process.argv ?? []) {
+      if (typeof argument === "string" && argument.startsWith("neha://")) {
+        ctx.handleDesktopLink(argument);
+      }
     }
   }).catch(ctx.fail);
 }

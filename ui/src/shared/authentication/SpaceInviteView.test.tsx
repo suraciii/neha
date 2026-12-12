@@ -574,4 +574,59 @@ describe("Space invitation external sign-in", () => {
     const primary = await again.findByRole("button", { name: "Join in browser" });
     expect(primary.className).toContain("btn--primary");
   });
+
+  it("leaves a desktop-started approval to the browser", async () => {
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    history.replaceState(null, "", "/space-invite?device=ABCD-EFGH#space-secret");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const view = render(() => (
+      <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+    ));
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Join in browser" })).toBeTruthy(),
+    );
+    expect(view.queryByRole("button", { name: "Open in Neha Desktop" })).toBeNull();
+  });
+
+  it("hands a dual-origin page's invitation to the external origin", async () => {
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ code: "handoff-code-1234", expires_in: 600 }));
+    const view = render(() => (
+      <SpaceInviteView
+        config={{ ...config, account: signedIn, external_origin: "https://acme.example" }}
+        token="space-secret"
+      />
+    ));
+
+    const desktop = await view.findByRole("button", { name: "Open in Neha Desktop" });
+    flush(() => fireEvent.click(desktop));
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        "neha://join?code=handoff-code-1234&origin=https%3A%2F%2Facme.example",
+      ),
+    );
+  });
 });

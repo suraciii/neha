@@ -198,8 +198,14 @@ impl ControlPlane {
                 "the Desktop Session is unavailable".to_owned(),
             ));
         };
-        self.accept_space_invitation(&account, &session, &state.invitation, None)
-            .await?;
+        if let Err(error) = self
+            .accept_space_invitation(&account, &session, &state.invitation, None)
+            .await
+        {
+            // A handoff that never completed must not leave a Session behind.
+            let _ = self.revoke_session(session.id).await;
+            return Err(error);
+        }
         let url = self.shared_space_origin(&address);
         Ok(DesktopRedeem { session_token, url })
     }

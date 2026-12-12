@@ -2,10 +2,19 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const createDesktopLink = require("../src/desktop-link");
 
-function shell(handler) {
+const CODE = "a".repeat(43);
+
+function shell(handler, { confirm = 1 } = {}) {
   const opened = [];
   const requests = [];
+  const dialogs = [];
   const electron = {
+    dialog: {
+      showMessageBox: async (...args) => {
+        dialogs.push(args.length);
+        return { response: confirm };
+      },
+    },
     session: {
       defaultSession: {
         fetch: async (url, init = {}) => {
@@ -38,7 +47,7 @@ function shell(handler) {
       },
     },
   });
-  return { link, opened, requests };
+  return { link, opened, requests, dialogs };
 }
 
 test("a join link redeems its code and opens the Space it names", async () => {
@@ -47,7 +56,7 @@ test("a join link redeems its code and opens the Space it names", async () => {
       url,
       "https://acme.example/api/host/space-invitations/desktop-redeem",
     );
-    assert.deepEqual(JSON.parse(init.body), { code: "handoff-code-1234" });
+    assert.deepEqual(JSON.parse(init.body), { code: CODE });
     return {
       ok: true,
       status: 200,
@@ -56,7 +65,7 @@ test("a join link redeems its code and opens the Space it names", async () => {
   });
   link.markDesktopLinkReady();
   await link.handleDesktopLink(
-    "neha://join?code=handoff-code-1234&origin=https%3A%2F%2Facme.example",
+    `neha://join?code=${CODE}&origin=https%3A%2F%2Facme.example`,
   );
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(opened, ["https://design.acme.example/"]);
@@ -70,7 +79,7 @@ test("a link that arrives before startup waits for it", async () => {
     json: async () => ({ url: "https://space.example/" }),
   }));
   await link.handleDesktopLink(
-    "neha://join?code=handoff-code-5678&origin=https%3A%2F%2Facme.example",
+    `neha://join?code=${"b".repeat(43)}&origin=https%3A%2F%2Facme.example`,
   );
   assert.equal(requests.length, 0);
   link.markDesktopLinkReady();
@@ -89,8 +98,9 @@ test("anything but a join link on a safe origin is ignored", async () => {
     "neha://ui/desktop.html",
     "neha://open?url=https://acme.example",
     "neha://join?code=short&origin=https%3A%2F%2Facme.example",
-    "neha://join?code=handoff-code-1234",
-    "neha://join?code=handoff-code-1234&origin=http%3A%2F%2Fremote.example",
+    `neha://join?code=${CODE}`,
+    `neha://join?code=${CODE}&origin=http%3A%2F%2Fremote.example`,
+    `neha://join/path?code=${CODE}&origin=https%3A%2F%2Facme.example`,
   ]) {
     await link.handleDesktopLink(value);
   }
@@ -103,8 +113,25 @@ test("a refused code opens nothing", async () => {
   const { link, opened } = shell(() => ({ ok: false, status: 404 }));
   link.markDesktopLinkReady();
   await link.handleDesktopLink(
-    "neha://join?code=handoff-code-9999&origin=https%3A%2F%2Facme.example",
+    `neha://join?code=${"c".repeat(43)}&origin=https%3A%2F%2Facme.example`,
   );
   await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(opened, []);
+});
+
+test("a person who declines the confirmation spends no code", async () => {
+  const { link, opened, requests, dialogs } = shell(
+    () => {
+      throw new Error("no request expected");
+    },
+    { confirm: 0 },
+  );
+  link.markDesktopLinkReady();
+  await link.handleDesktopLink(
+    `neha://join?code=${"d".repeat(43)}&origin=https%3A%2F%2Facme.example`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(dialogs.length, 1);
+  assert.equal(requests.length, 0);
   assert.deepEqual(opened, []);
 });

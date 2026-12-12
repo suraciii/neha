@@ -61,6 +61,8 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   // The preference is cosmetic and never authority: a failed write keeps the
   // first-visit desktop offer.
   const [prefersDesktop, setPrefersDesktop] = createSignal(readPreference() !== "browser");
+  // Which action is in flight, so only the button the person used reports it.
+  const [pendingAction, setPendingAction] = createSignal<"desktop" | "browser" | null>(null);
   function readPreference(): string | null {
     try {
       return window.localStorage.getItem(PREFERENCE_KEY);
@@ -185,6 +187,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
       setError(entryError(reason, "space-invite", props.config?.require_email));
     } finally {
       setPending(false);
+      setPendingAction(null);
     }
   }
 
@@ -192,7 +195,26 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   function joinInBrowser(): void {
     rememberPreference("browser");
     setPrefersDesktop(false);
+    setPendingAction("browser");
     void accept();
+  }
+
+  /**
+   * The deployment origin the desktop should redeem at.
+   *
+   * A dual-origin page served over loopback hands over the external origin:
+   * that is where the desktop can hold the Session the Space view uses.
+   */
+  function handoffOrigin(): string {
+    const external = props.config?.external_origin;
+    if (window.location.protocol === "http:" && typeof external === "string" && external !== "") {
+      try {
+        return new URL(external).origin;
+      } catch {
+        // A malformed recorded origin falls back to this page's own.
+      }
+    }
+    return window.location.origin;
   }
 
   /**
@@ -202,14 +224,18 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
    * Account and the invitation, and expires on its own.
    */
   async function openInDesktop(): Promise<void> {
-    if (pending() || props.token === "") return;
+    // A Desktop-started approval owns this page: the browser must return to
+    // the approval instead of handing the invitation away.
+    if (pending() || props.token === "" || deviceCode !== "") return;
     setPending(true);
+    setPendingAction("desktop");
     setError(null);
     try {
       const answer = await api.desktopHandoff(props.token);
       rememberPreference("desktop");
       setPrefersDesktop(true);
-      const origin = encodeURIComponent(window.location.origin);
+      clearFragment();
+      const origin = encodeURIComponent(handoffOrigin());
       browserLocation.assign(
         `neha://join?code=${encodeURIComponent(answer.code)}&origin=${origin}`,
       );
@@ -217,6 +243,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
       setError(entryError(reason, "space-invite", props.config?.require_email));
     } finally {
       setPending(false);
+      setPendingAction(null);
     }
   }
 
@@ -386,44 +413,61 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                       </p>
                     )}
                   </Show>
-                  <div class="auth__actions auth__actions--stack">
-                    <Show
-                      when={prefersDesktop()}
-                      fallback={
-                        <>
-                          <button
-                            class="btn btn--primary btn--wide"
-                            type="submit"
-                            disabled={pending()}
-                          >
-                            {pending() ? t("auth.working") : t("auth.spaceInvite.joinBrowser")}
-                          </button>
-                          <button
-                            class="btn btn--quiet btn--wide"
-                            type="button"
-                            disabled={pending()}
-                            onClick={() => void openInDesktop()}
-                          >
-                            {t("auth.spaceInvite.openDesktop")}
-                          </button>
-                        </>
-                      }
-                    >
-                      <button
-                        class="btn btn--primary btn--wide"
-                        type="button"
-                        disabled={pending()}
-                        onClick={() => void openInDesktop()}
-                      >
-                        {t("auth.spaceInvite.openDesktop")}
-                      </button>
-                      <button class="btn btn--quiet btn--wide" type="submit" disabled={pending()}>
+                  <Show
+                    when={deviceCode === ""}
+                    fallback={
+                      <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
                         {pending() ? t("auth.working") : t("auth.spaceInvite.joinBrowser")}
                       </button>
+                    }
+                  >
+                    <div class="auth__actions auth__actions--stack">
+                      <Show
+                        when={prefersDesktop()}
+                        fallback={
+                          <>
+                            <button
+                              class="btn btn--primary btn--wide"
+                              type="submit"
+                              disabled={pending()}
+                            >
+                              {pendingAction() === "browser"
+                                ? t("auth.working")
+                                : t("auth.spaceInvite.joinBrowser")}
+                            </button>
+                            <button
+                              class="btn btn--quiet btn--wide"
+                              type="button"
+                              disabled={pending()}
+                              onClick={() => void openInDesktop()}
+                            >
+                              {pendingAction() === "desktop"
+                                ? t("auth.working")
+                                : t("auth.spaceInvite.openDesktop")}
+                            </button>
+                          </>
+                        }
+                      >
+                        <button
+                          class="btn btn--primary btn--wide"
+                          type="button"
+                          disabled={pending()}
+                          onClick={() => void openInDesktop()}
+                        >
+                          {pendingAction() === "desktop"
+                            ? t("auth.working")
+                            : t("auth.spaceInvite.openDesktop")}
+                        </button>
+                        <button class="btn btn--quiet btn--wide" type="submit" disabled={pending()}>
+                          {pendingAction() === "browser"
+                            ? t("auth.working")
+                            : t("auth.spaceInvite.joinBrowser")}
+                        </button>
+                      </Show>
+                    </div>
+                    <Show when={prefersDesktop()}>
+                      <p class="auth__hint">{t("auth.spaceInvite.desktopHint")}</p>
                     </Show>
-                  </div>
-                  <Show when={prefersDesktop()}>
-                    <p class="auth__hint">{t("auth.spaceInvite.desktopHint")}</p>
                   </Show>
                 </form>
               )}

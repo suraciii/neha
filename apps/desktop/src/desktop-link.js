@@ -2,11 +2,12 @@
 //
 // The invitation page creates a single-use code for a Space invitation and
 // opens `neha://join?code=…&origin=…`. The shell redeems the code through its
-// own Session, saves the Space, and opens it. Nothing secret rides in the
-// link: the code is single-use, bound to the invitation and the person, and
-// short-lived.
+// own Session, saves the Space, and opens it. The code is a short-lived bearer
+// credential; the invitation token itself never rides in the link, and the
+// person confirms the deployment before the shell spends the code.
 
-const CODE = /^[A-Za-z0-9_-]{16,256}$/;
+// The server mints 32 random bytes as base64url: exactly 43 characters.
+const CODE = /^[A-Za-z0-9_-]{43}$/;
 const REDEEM_TIMEOUT_MS = 10_000;
 
 module.exports = function createDesktopLink({ ctx, electron, lib }) {
@@ -27,6 +28,8 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       return null;
     }
     if (link.protocol !== "neha:" || link.hostname !== "join") return null;
+    if (link.pathname !== "" && link.pathname !== "/") return null;
+    if (link.username !== "" || link.password !== "") return null;
     const code = link.searchParams.get("code") ?? "";
     const origin = link.searchParams.get("origin") ?? "";
     if (!CODE.test(code) || origin === "") return null;
@@ -42,11 +45,35 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     return { code, origin: target.origin };
   }
 
+  /** Asks the person before a link spends its code. */
+  async function confirmLink(origin) {
+    const dialog = electron.dialog;
+    if (!dialog?.showMessageBox) return true;
+    const chinese = ctx.effectiveLocale?.() === "zh-CN";
+    const options = {
+      type: "question",
+      buttons: chinese ? ["取消", "打开"] : ["Cancel", "Open"],
+      defaultId: 1,
+      cancelId: 0,
+      noLink: true,
+      title: chinese ? "在 Neha 中打开邀请" : "Open invitation in Neha",
+      message: chinese ? "在 Neha 中打开这个邀请？" : "Open this invitation in Neha?",
+      detail: chinese
+        ? `来自 ${origin}。桌面端会使用该部署中已登录的账号。`
+        : `From ${origin}. The desktop app will use the account signed in there.`,
+    };
+    const answer = ctx.mainWindow
+      ? await dialog.showMessageBox(ctx.mainWindow, options)
+      : await dialog.showMessageBox(options);
+    return answer.response === 1;
+  }
+
   /** Redeems one link and opens the Space it hands over. */
   async function redeem(value) {
     const link = parse(value);
     if (link === null) return;
     try {
+      if (!(await confirmLink(link.origin))) return;
       const response = await session.defaultSession.fetch(
         `${link.origin}/api/host/space-invitations/desktop-redeem`,
         {
