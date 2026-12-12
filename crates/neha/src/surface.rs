@@ -2349,6 +2349,15 @@ pub enum BotPicture {
         /// The d20 result, 1 through 20.
         value: u8,
     },
+    /// The Grok Bot silhouette engine: a body shape, a gaze direction, and a coat colour.
+    Grokbot {
+        /// One of the eight flat silhouettes.
+        shape: GrokbotShape,
+        /// Which way the Bot looks.
+        gaze: GrokbotGaze,
+        /// The coat colour.
+        colour: BotPictureColour,
+    },
 }
 
 impl BotPicture {
@@ -2363,8 +2372,52 @@ impl BotPicture {
                     Err("a Bot picture's d20 result is 1 through 20")
                 }
             }
+            Self::Grokbot { .. } => Ok(()),
         }
     }
+}
+
+/// The eight silhouettes of the Grok Bot avatar engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum GrokbotShape {
+    Blob,
+    Pebble,
+    Squircle,
+    Tablet,
+    Wedge,
+    Hex,
+    Cloud,
+    Teardrop,
+}
+
+impl GrokbotShape {
+    /// All eight silhouettes in catalogue order.
+    pub const ALL: [Self; 8] = [
+        Self::Blob,
+        Self::Pebble,
+        Self::Squircle,
+        Self::Tablet,
+        Self::Wedge,
+        Self::Hex,
+        Self::Cloud,
+        Self::Teardrop,
+    ];
+}
+
+/// The gaze direction of the Grok Bot avatar engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum GrokbotGaze {
+    Up,
+    Left,
+}
+
+impl GrokbotGaze {
+    /// Both gaze directions in catalogue order.
+    pub const ALL: [Self; 2] = [Self::Up, Self::Left];
 }
 
 /// The colours a Bot's picture may use.

@@ -589,10 +589,9 @@ describe("App bots", () => {
     chooseNewBot(view);
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
 
-    // The create dialog offers the eleven coat colours and opens on violet
-    // with the first roll (and hides the series switcher while only one engine
-    // is registered).
-    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(0);
+    // The create dialog offers both built-in series (defaulting to dice) and
+    // the eleven coat colours, opening on violet with the first roll.
+    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(2);
     expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
     const preview = () => formRoot().querySelector(".create-bot__preview .bav");
     expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
@@ -630,6 +629,43 @@ describe("App bots", () => {
     expect(space.creates.at(-1)).toMatchObject({
       name: "Nova",
       picture: { engine: "dice", colour: "green", value: 20 },
+    });
+  });
+
+  it("can create a Bot with the Grok Bot avatar series", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = await openBotsList();
+    chooseNewBot(view);
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
+
+    type(view, "bot_name", "Grok");
+    await readyToCreate(view);
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="grokbot"]')),
+    );
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-grokbot-shape-option="cloud"]')),
+    );
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-grokbot-gaze-option="left"]')),
+    );
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-colour-swatch][aria-label="Blue"]')),
+    );
+
+    const preview = formRoot().querySelector(".create-bot__preview .bav");
+    expect(preview?.getAttribute("data-avatar-engine")).toBe("grokbot");
+    expect(preview?.classList.contains("bav-c--blue")).toBe(true);
+    expect(preview?.querySelector("svg")?.getAttribute("data-grokbot-shape")).toBe("cloud");
+    expect(preview?.querySelector("svg")?.getAttribute("data-grokbot-gaze")).toBe("left");
+
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Grok",
+      picture: { engine: "grokbot", shape: "cloud", gaze: "left", colour: "blue" },
     });
   });
 

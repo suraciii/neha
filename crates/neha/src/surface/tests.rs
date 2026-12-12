@@ -1,12 +1,12 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, COMPACTION_CAPABILITY,
-    ClientFrame, CommandCall, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
-    MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelSpec,
-    PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect,
-    ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking,
-    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
-    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate, event_capability,
+    ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, MCP_OAUTH_CLIENT_CAPABILITY,
+    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource,
+    McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
+    PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY,
+    STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -240,6 +240,32 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
         .validate()
         .is_err()
     );
+
+    let grokbot = BotPicture::Grokbot {
+        shape: GrokbotShape::Cloud,
+        gaze: GrokbotGaze::Left,
+        colour: BotPictureColour::Blue,
+    };
+    let grokbot_json = serde_json::to_string(&grokbot).unwrap();
+    assert_eq!(
+        grokbot_json,
+        "{\"engine\":\"grokbot\",\"shape\":\"cloud\",\"gaze\":\"left\",\"colour\":\"blue\"}"
+    );
+    assert_eq!(
+        serde_json::from_str::<BotPicture>(&grokbot_json).unwrap(),
+        grokbot
+    );
+    assert!(grokbot.validate().is_ok());
+
+    let bad_shape: Result<BotPicture, _> = serde_json::from_str(
+        "{\"engine\":\"grokbot\",\"shape\":\"triangle\",\"gaze\":\"up\",\"colour\":\"blue\"}",
+    );
+    assert!(bad_shape.is_err(), "an unknown grokbot shape is refused");
+
+    let bad_gaze: Result<BotPicture, _> = serde_json::from_str(
+        "{\"engine\":\"grokbot\",\"shape\":\"blob\",\"gaze\":\"down\",\"colour\":\"blue\"}",
+    );
+    assert!(bad_gaze.is_err(), "an unknown grokbot gaze is refused");
 }
 
 #[test]

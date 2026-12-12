@@ -99,7 +99,8 @@
     --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
     --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
 
-    /* A Bot's picture: the measured eleven coat colours. */
+    /* A Bot's picture: the measured eleven coat colours and eye fill. */
+    --bav-eye: #ffffff;
     --bav-c-black: #000000;
     --bav-c-blue: #1e86fc;
     --bav-c-brown: #a06b39;
@@ -234,7 +235,8 @@
     --danger-line: #5b2a24;
     --success: #3fb950;
 
-    /* The dark-theme steps for the same eleven coat colours. */
+    /* The dark-theme steps for the same eleven coat colours and eye fill. */
+    --bav-eye: #ffffff;
     --bav-c-black: #d4d4d4;
     --bav-c-blue: #1884fc;
     --bav-c-brown: #a16b39;

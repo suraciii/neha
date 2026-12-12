@@ -95,7 +95,19 @@ colour: BotPictureColour,
 /**
  * The d20 result, 1 through 20.
  */
-value: number, };
+value: number, } | { "engine": "grokbot", 
+/**
+ * One of the eight flat silhouettes.
+ */
+shape: GrokbotShape, 
+/**
+ * Which way the Bot looks.
+ */
+gaze: GrokbotGaze, 
+/**
+ * The coat colour.
+ */
+colour: BotPictureColour, };
 
 /**
  * The colours a Bot's picture may use.
@@ -1335,6 +1347,16 @@ at: string,
  * The cursor of the event that recorded it.
  */
 seq: string, };
+
+/**
+ * The gaze direction of the Grok Bot avatar engine.
+ */
+export type GrokbotGaze = "up" | "left";
+
+/**
+ * The eight silhouettes of the Grok Bot avatar engine.
+ */
+export type GrokbotShape = "blob" | "pebble" | "squircle" | "tablet" | "wedge" | "hex" | "cloud" | "teardrop";
 
 /**
  * The parameters of `group_create`.

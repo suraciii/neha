@@ -116,3 +116,109 @@ async fn a_bot_picture_result_outside_the_d20_is_refused() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    // Create a Bot directly with a Grok Bot picture.
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Grok".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: Some(neha::surface::BotPicture::Grokbot {
+                shape: neha::surface::GrokbotShape::Cloud,
+                gaze: neha::surface::GrokbotGaze::Left,
+                colour: neha::surface::BotPictureColour::Blue,
+            }),
+            instructions: None,
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        created["bot"]["picture"],
+        serde_json::json!({
+            "engine": "grokbot",
+            "shape": "cloud",
+            "gaze": "left",
+            "colour": "blue"
+        })
+    );
+
+    // Create a default-dice Bot and switch it to Grok Bot via bot_update.
+    let dice_bot = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Switch".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        dice_bot["bot"]["picture"]["engine"],
+        serde_json::json!("dice")
+    );
+    let bot_id: Id = serde_json::from_value(dice_bot["bot"]["id"].clone()).unwrap();
+
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            bot: bot_id,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            picture: Some(neha::surface::BotPicture::Grokbot {
+                shape: neha::surface::GrokbotShape::Teardrop,
+                gaze: neha::surface::GrokbotGaze::Up,
+                colour: neha::surface::BotPictureColour::Orange,
+            }),
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+
+    let expected = serde_json::json!({
+        "engine": "grokbot",
+        "shape": "teardrop",
+        "gaze": "up",
+        "colour": "orange"
+    });
+    assert_eq!(updated["picture"], expected);
+
+    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    let switched = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == dice_bot["bot"]["id"])
+        .expect("Switch is listed");
+    assert_eq!(switched["picture"], expected);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

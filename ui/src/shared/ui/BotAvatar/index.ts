@@ -11,7 +11,16 @@ export type {
   BotPictureEngine,
 } from "./engine";
 export { eraseAvatarEngine } from "./engine";
-export type { DiceArt, DiceArtOptions, DicePicture, DicePose } from "./engines";
+export type {
+  DiceArt,
+  DiceArtOptions,
+  DicePicture,
+  DicePose,
+  GrokbotArt,
+  GrokbotArtOptions,
+  GrokbotPicture,
+  GrokbotPoseArt,
+} from "./engines";
 export {
   AVATAR_ENGINES,
   botValue,
@@ -20,7 +29,15 @@ export {
   diceArt,
   diceEngine,
   dieValue,
+  GROKBOT_ART_TABLE,
+  GROKBOT_GAZES,
+  GROKBOT_SHAPES,
+  grokbotArt,
+  grokbotEngine,
+  grokbotGazeForName,
+  grokbotShapeForName,
   loadPreferredEngine,
+  nextGrokbotLook,
   randomPicture,
   resolvePicture,
   savePreferredEngine,

@@ -8,9 +8,21 @@ import {
 } from "../engine";
 import { type BotColour, pictureColour } from "../palette";
 import { diceEngine } from "./dice";
+import { grokbotEngine } from "./grokbot";
 
 export type { DiceArt, DiceArtOptions, DicePicture, DicePose } from "./dice";
 export { botValue, DICE_POSES, diceArt, diceEngine, dieValue } from "./dice";
+export type { GrokbotArt, GrokbotArtOptions, GrokbotPicture, GrokbotPoseArt } from "./grokbot";
+export {
+  GROKBOT_ART_TABLE,
+  GROKBOT_GAZES,
+  GROKBOT_SHAPES,
+  grokbotArt,
+  grokbotEngine,
+  grokbotGazeForName,
+  grokbotShapeForName,
+  nextGrokbotLook,
+} from "./grokbot";
 
 // Exhaustive static registry of built-in avatar engines. Adding a new variant
 // to Rust's BotPicture and regenerating wire types causes TypeScript to require
@@ -18,13 +30,17 @@ export { botValue, DICE_POSES, diceArt, diceEngine, dieValue } from "./dice";
 // own variant.
 export const ENGINE_REGISTRY = {
   dice: diceEngine,
+  grokbot: grokbotEngine,
 } satisfies {
   [K in BotPictureEngine]: AvatarEngine<Extract<BotPicture, { engine: K }>>;
 };
 
 const DEFAULT_ERASED_ENGINE: AnyAvatarEngine = eraseAvatarEngine(ENGINE_REGISTRY.dice);
 
-export const AVATAR_ENGINES: readonly AnyAvatarEngine[] = [DEFAULT_ERASED_ENGINE];
+export const AVATAR_ENGINES: readonly AnyAvatarEngine[] = [
+  DEFAULT_ERASED_ENGINE,
+  eraseAvatarEngine(ENGINE_REGISTRY.grokbot),
+];
 
 const LAST_ENGINE_STORAGE_KEY = "neha.avatarEngine";
 
