@@ -446,6 +446,12 @@ pub(crate) struct Visibility {
     pub(crate) approval_runs: HashMap<Id, Id>,
     /// The Pages the account may read.
     pub(crate) readable_pages: HashSet<Id>,
+    /// The source Chat, Group, or Board of each Page a page event names.
+    ///
+    /// A Page shared with a Group or Board follows that container's audience;
+    /// an access change must reach the readers of both the old and the new
+    /// source container.
+    pub(crate) page_sources: HashMap<Id, Id>,
     /// The Group that holds each Task.
     pub(crate) task_groups: HashMap<Id, Id>,
     /// Boards the account may see, including legacy attached Boards.
@@ -731,6 +737,12 @@ impl Visibility {
         for page in pages {
             if state.page_readable(page, account) {
                 view.readable_pages.insert(page);
+            }
+            if let Some(acl) = state.page_acls.get(&page) {
+                view.page_sources.insert(page, acl.source_chat);
+                // An access change must reach the readers of the source
+                // container too: they are the ones that lose the Page.
+                conversations.insert(acl.source_chat);
             }
         }
 
@@ -1411,6 +1423,26 @@ fn add_page_access(
     }
 }
 
+/// Whether one Page access reaches one viewer through the containers it names.
+fn page_access_visible(
+    access: &PageAccess,
+    owner: Id,
+    account: Id,
+    source: Option<Id>,
+    view: &Visibility,
+) -> bool {
+    if owner == account {
+        return true;
+    }
+    match access {
+        PageAccess::Group => source.is_some_and(|group| view.readable_groups.contains(&group)),
+        PageAccess::Board => source.is_some_and(|board| {
+            view.known_boards.contains(&board) && view.readable_boards.contains(&board)
+        }),
+        access => access.allows(owner, account),
+    }
+}
+
 fn add_task_audience(
     state: &State,
     task: Id,
@@ -1607,9 +1639,15 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
                 .get("access")
                 .cloned()
                 .and_then(|value| serde_json::from_value::<PageAccess>(value).ok());
+            let source =
+                event_id(event, "page").and_then(|page| view.page_sources.get(&page).copied());
             owner == account
-                || previous.is_some_and(|access| access.allows(owner, account))
-                || access.is_some_and(|access| access.allows(owner, account))
+                || previous.is_some_and(|access| {
+                    page_access_visible(&access, owner, account, source, view)
+                })
+                || access.is_some_and(|access| {
+                    page_access_visible(&access, owner, account, source, view)
+                })
         }
         Kind::PageDeletion => {
             let Author::User(owner) = event.author else {

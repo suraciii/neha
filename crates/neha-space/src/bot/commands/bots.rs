@@ -1030,7 +1030,9 @@ pub(crate) async fn bot_delete_inner(
     };
     let _library = context.locks.library().await;
     let _decisions = context.locks.approvals().await;
-    let groups = {
+    // A standalone Board holds its own Grants, claimant list, and Task
+    // assignees, so its container lock serializes with the deletion too.
+    let containers = {
         let state = context
             .state
             .read()
@@ -1038,11 +1040,23 @@ pub(crate) async fn bot_delete_inner(
         state
             .owned_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-        let mut groups = state.groups.keys().copied().collect::<Vec<_>>();
-        groups.sort_unstable();
-        groups
+        let mut containers = state
+            .groups
+            .keys()
+            .copied()
+            .chain(
+                state
+                    .boards
+                    .values()
+                    .filter(|board| board.standalone)
+                    .map(|board| board.board),
+            )
+            .collect::<Vec<_>>();
+        containers.sort_unstable();
+        containers.dedup();
+        containers
     };
-    let _groups = context.locks.groups().lock_many(&groups).await;
+    let _groups = context.locks.groups().lock_many(&containers).await;
     let _admit = context.runs.admit(bot).await;
     let _gate = context.runs.gate(bot).await;
     // Viewer registration and its final ScreenOpen take this lock. The
@@ -1119,6 +1133,70 @@ pub(crate) async fn bot_delete_inner(
             .collect::<Vec<_>>();
         (runs, bound_tasks)
     };
+    // A deleted Bot leaves no standalone Board Grant, claimant entry, or Task
+    // assignee behind. The cleanup commits with the deletion, so no scheduler
+    // or reader observes the Bot gone while a Board still names it.
+    let (board_grants, board_claimants, assigned_tasks, scheduled_boards) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut board_grants = Vec::new();
+        let mut board_claimants = Vec::new();
+        let mut scheduled_boards = std::collections::BTreeSet::new();
+        for board in state.boards.values().filter(|board| board.standalone) {
+            if board
+                .members
+                .iter()
+                .any(|grant| grant.member == neha::record::GroupMemberRef::Bot { id: bot })
+            {
+                board_grants.push(board.board);
+                scheduled_boards.insert(board.board);
+            }
+            if board.claimants.contains(&bot) {
+                board_claimants.push((
+                    board.board,
+                    board
+                        .claimants
+                        .iter()
+                        .copied()
+                        .filter(|claimant| *claimant != bot)
+                        .collect::<Vec<_>>(),
+                ));
+                scheduled_boards.insert(board.board);
+            }
+        }
+        let assigned_tasks = state
+            .tasks
+            .values()
+            .filter(|task| task.assignee == Some(bot))
+            .map(|task| (task.task, task.group))
+            .collect::<Vec<_>>();
+        for (_, group) in &assigned_tasks {
+            if state
+                .boards
+                .get(group)
+                .is_some_and(|board| board.standalone)
+            {
+                scheduled_boards.insert(*group);
+            }
+        }
+        for (_, group, _, _) in &bound_tasks {
+            if state
+                .boards
+                .get(group)
+                .is_some_and(|board| board.standalone)
+            {
+                scheduled_boards.insert(*group);
+            }
+        }
+        (
+            board_grants,
+            board_claimants,
+            assigned_tasks,
+            scheduled_boards,
+        )
+    };
     let notice_drafts = match notice_reason {
         Some(reason) => {
             let affected_work = crate::commands::member_leave::affected_work_by_others_for_bot(
@@ -1150,6 +1228,20 @@ pub(crate) async fn bot_delete_inner(
             .map_err(crate::commands::json_error)?,
         ));
     }
+    for (task, _) in assigned_tasks {
+        drafts.push(EventDraft::new(
+            EventKind::TaskUpdated,
+            Author::User(account.id),
+            serde_json::to_value(neha::record::TaskUpdated {
+                task,
+                assignee: None,
+                clear_assignee: Some(true),
+                tags: None,
+                needs: None,
+            })
+            .map_err(json_error)?,
+        ));
+    }
     for run in runs {
         let (mut ended, confirmation) = stop_end_events(context, &run)?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(
@@ -1167,6 +1259,30 @@ pub(crate) async fn bot_delete_inner(
                 "group": group,
                 "principal": {"kind": "bot", "id": bot},
             }),
+        ));
+    }
+    for board in &board_grants {
+        drafts.push(EventDraft::new(
+            EventKind::BoardGrantRevoked,
+            Author::User(account.id),
+            serde_json::to_value(neha::record::BoardGrantRevoked {
+                board: *board,
+                principal: neha::record::GroupPrincipal::Bot { id: bot },
+            })
+            .map_err(json_error)?,
+        ));
+    }
+    for (board, claimants) in board_claimants {
+        drafts.push(EventDraft::new(
+            EventKind::BoardUpdated,
+            Author::User(account.id),
+            serde_json::to_value(neha::record::BoardUpdated {
+                board,
+                name: None,
+                claimants: Some(claimants),
+                tags: None,
+            })
+            .map_err(json_error)?,
         ));
     }
     for page in archived_pages {
@@ -1200,7 +1316,7 @@ pub(crate) async fn bot_delete_inner(
         None => Vec::new(),
     };
     resumed.retain(|draft| !matches!(draft.author, Author::Bot(owner) if owner == bot));
-    let queued = crate::screens::control::resumed_bots(&resumed);
+    let mut queued = crate::screens::control::resumed_bots(&resumed);
     if let Some(control) = &ended.control {
         drafts.push(crate::server::control_released_draft(control, bot));
     }
@@ -1223,8 +1339,20 @@ pub(crate) async fn bot_delete_inner(
         confirmations,
     )
     .await?;
+    // The deletion is committed; container locks are no longer needed, and
+    // scheduling below acquires them in the documented order.
+    drop(_groups);
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        let mut outcome = recorded_outcome(context.store, command_id).await?;
+        drop(guards);
+        drop(_assignment);
+        drop(_gate);
+        drop(_admit);
+        drop(_decisions);
+        drop(_library);
+        drop(_management);
+        outcome.queued = schedule_deleted_bot_boards(context, &scheduled_boards).await?;
+        return Ok(outcome);
     }
     // Nothing was torn down before the append. A failed delete left the watch
     // and its control intact for a retry; a committed delete now ends both.
@@ -1240,6 +1368,16 @@ pub(crate) async fn bot_delete_inner(
         crate::server::notify_control_moved(context.links, context.state, control, bot);
     }
     drop(guards);
+    drop(_assignment);
+    drop(_gate);
+    drop(_admit);
+    drop(_decisions);
+    drop(_library);
+    drop(_management);
+
+    // Releasing a claimed Task or clearing an assignee can make a ready Task
+    // runnable on a Board that still has an idle claimant.
+    queued.extend(schedule_deleted_bot_boards(context, &scheduled_boards).await?);
 
     // A deleted Bot must not stay a channel's target: the connection is
     // revoked here, credentials included, so nothing posts to a removed Bot.
@@ -1258,6 +1396,27 @@ pub(crate) async fn bot_delete_inner(
         queued,
         events: appended.events,
     })
+}
+
+/// Schedules every Board a Bot deletion left with work that may now run.
+async fn schedule_deleted_bot_boards(
+    context: &CommandContext<'_>,
+    boards: &std::collections::BTreeSet<Id>,
+) -> Result<Vec<Id>, ApiError> {
+    let mut queued = Vec::new();
+    for board in boards {
+        queued.extend(
+            crate::commands::schedule_container(
+                context.store,
+                context.state,
+                context.locks.groups(),
+                context.runs,
+                *board,
+            )
+            .await?,
+        );
+    }
+    Ok(queued)
 }
 
 /// Revokes every channel connection whose target is one deleted Bot.

@@ -171,6 +171,18 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
             .iter()
             .any(|entry| entry["scope"] == json!(mute))
     );
+    let shared = GroupPrincipal::User {
+        id: fixture.owner_id,
+    };
+    command(
+        &mut fixture.member,
+        CommandCall::BoardGrantSet {
+            board,
+            principal: shared,
+            role: GroupRole::Read,
+        },
+    )
+    .await;
     command(
         &mut fixture.member,
         CommandCall::BoardArchive {
@@ -189,6 +201,34 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
         .is_err()
     );
     assert_eq!(command(&mut fixture.member, read(board)).await, json!([]));
+    // An archived Board still lets its manager revoke a Grant and rename it:
+    // neither writes Board content, and revoking a leaked Grant is urgent.
+    command(
+        &mut fixture.member,
+        CommandCall::BoardGrantRevoke {
+            board,
+            principal: shared,
+        },
+    )
+    .await;
+    assert!(
+        try_command(&mut fixture.owner, read(board)).await.is_err(),
+        "the revoked reader loses the archived Board at once"
+    );
+    command(
+        &mut fixture.member,
+        CommandCall::BoardUpdate {
+            board,
+            name: Some("Archived launch".to_owned()),
+            claimants: None,
+            tags: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        command(&mut fixture.member, CommandCall::BoardShow { board }).await["name"],
+        json!("Archived launch")
+    );
     let doc = command(
         &mut fixture.member,
         CommandCall::BoardCanvasRead {
@@ -357,5 +397,116 @@ async fn promoting_to_a_board_writes_a_new_root_and_preserves_the_source_group()
         .unwrap();
     assert_eq!(created.data["source_group"], json!(fixture.group));
     assert_eq!(created.data["source_message"], json!(message));
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_member_edits_the_board_canvas() {
+    let (mut fixture, mut outsider) = group_fixture(&[], Vec::new()).await;
+    let board = id(&command(&mut fixture.member, create(vec![], vec![])).await["board"]);
+    command(
+        &mut fixture.member,
+        CommandCall::BoardGrantSet {
+            board,
+            principal: GroupPrincipal::User {
+                id: fixture.owner_id,
+            },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    let save = |revision: u64| CommandCall::BoardCanvasSave {
+        board,
+        doc: "Overview".to_owned(),
+        expected_revision: revision,
+        content: "Plan".to_owned(),
+    };
+    let saved = command(&mut fixture.owner, save(0)).await;
+    assert_eq!(saved["revision"], 1);
+    assert!(
+        try_command(&mut outsider, save(1)).await.is_err(),
+        "a User without a Board Grant writes no Canvas"
+    );
+    let saved = command(&mut fixture.member, save(1)).await;
+    assert_eq!(saved["revision"], 2);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_thread_reply_is_not_promoted_to_a_task() {
+    let (mut fixture, _outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Text("bot reply".to_owned())]).await;
+    let bot = fixture.bots[0];
+    let board = id(&command(&mut fixture.owner, create(vec![], vec![bot])).await["board"]);
+    let mut root = group_message(board, "thread root");
+    root.mentions = vec![bot];
+    let sent = group_send(&mut fixture.owner, root).await;
+    let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+    let history = command(&mut fixture.owner, read(board)).await;
+    let reply = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["text"] == json!("bot reply"))
+        .expect("the Bot replied in the Board Thread");
+    assert!(
+        reply["reply_to"].is_null(),
+        "the Bot's reply names no parent Message"
+    );
+    assert_eq!(
+        reply["thread_id"], history[0]["thread_id"],
+        "the reply belongs to the Thread Root"
+    );
+    let reply = id(&reply["id"]);
+    let refused = try_command(
+        &mut fixture.owner,
+        CommandCall::TaskPromote {
+            message: reply,
+            board: Some(board),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "a non-root Thread Message cannot become a Task"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_owner_removes_its_bot_from_a_board_it_does_not_manage() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    let board = id(&command(
+        &mut fixture.member,
+        CommandCall::BoardCreate {
+            name: "Launch notes".to_owned(),
+            users: Vec::new(),
+            bots: vec![bot],
+            claimants: vec![bot],
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await["board"]);
+    // The member manages the Board; the owner owns the Bot and deletes it.
+    command(&mut fixture.owner, CommandCall::BotDelete { bot }).await;
+    let view = command(&mut fixture.member, CommandCall::BoardShow { board }).await;
+    assert!(
+        !view["claimants"].as_array().unwrap().contains(&json!(bot)),
+        "the deleted Bot leaves the claimant list"
+    );
+    assert!(
+        !view["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|grant| grant["member"]["id"] == json!(bot)),
+        "the deleted Bot loses its Grant"
+    );
     fixture.close().await;
 }

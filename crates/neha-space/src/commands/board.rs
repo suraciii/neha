@@ -415,6 +415,13 @@ pub(super) async fn task_promote(
             "only a root Message becomes a Task",
         ));
     }
+    // A Message that a Run recorded inside a Thread inherits the Thread without
+    // naming a reply, so the reply check alone would promote a Bot's follow-up.
+    if projected_message.thread_id != Some(message) {
+        return Err(ApiError::invalid_argument(
+            "only a root Message becomes a Task",
+        ));
+    }
     let group = projected_message.chat;
     if let Some(board) = board {
         return create_task(
@@ -1292,7 +1299,6 @@ pub(super) async fn board_grant(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = managed_board(&state, board, actor)?;
-        require_writable(view)?;
         if principal == (GroupPrincipal::User { id: view.owner }) {
             return Err(ApiError::invalid_argument(
                 "the Board Owner's role is implicit",
@@ -1328,7 +1334,21 @@ pub(super) async fn board_grant(
             )
         }
     };
-    append_board_change(command, vec![draft], json!({"board": board}), None).await
+    let mut outcome =
+        append_board_change(command, vec![draft], json!({"board": board}), None).await?;
+    // A new Grant or claimant makes an already ready Task runnable. Waiting
+    // for the next unrelated commit would leave it ready indefinitely, so the
+    // Board is scheduled once its lock is released.
+    drop(_group);
+    outcome.queued = schedule_container(
+        context.store,
+        context.state,
+        context.locks.groups(),
+        context.runs,
+        board,
+    )
+    .await?;
+    Ok(outcome)
 }
 
 /// The caller holds the Board lock. Fence each Bot before re-reading its
@@ -1521,9 +1541,7 @@ pub(super) async fn board_canvas_save(
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
         require_writable(view)?;
         if !state.can_save_board_canvas(board, Author::User(command.account.id), None) {
-            return Err(ApiError::forbidden(
-                "only a manager writes the Board Canvas",
-            ));
+            return Err(ApiError::forbidden("only a writer saves the Board Canvas"));
         }
         let canvas = state.board_canvas(board);
         let current = canvas.and_then(|view| view.document_index(&save.doc).map(|i| &view.docs[i]));
@@ -1587,7 +1605,7 @@ pub(super) async fn board_update(
             .get(&board)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
         if view.standalone {
-            require_writable(managed_board(&state, board, account.id)?)?;
+            managed_board(&state, board, account.id)?;
             for bot in claimants.iter().flatten() {
                 check_board_bot(&state, *bot, account.id, view.grants().is_shared())?;
             }
@@ -1616,14 +1634,36 @@ pub(super) async fn board_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        let mut outcome = recorded_outcome(context.store, command_id).await?;
+        drop(_group);
+        outcome.queued = schedule_container(
+            context.store,
+            context.state,
+            context.locks.groups(),
+            context.runs,
+            board,
+        )
+        .await?;
+        return Ok(outcome);
     }
-    Ok(Outcome {
+    let mut outcome = Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
         queued: Vec::new(),
         events: appended.events,
-    })
+    };
+    // A changed claimant set or tag filter can make an already ready Task
+    // runnable. Scheduling happens once the Board lock is released.
+    drop(_group);
+    outcome.queued = schedule_container(
+        context.store,
+        context.state,
+        context.locks.groups(),
+        context.runs,
+        board,
+    )
+    .await?;
+    Ok(outcome)
 }
 
 pub(super) async fn board_delete(
@@ -1818,12 +1858,15 @@ async fn schedule_container_locked(
                 let matches_tags = board.is_some_and(|board| {
                     board.tags.is_empty() || task.tags.iter().any(|tag| board.tags.contains(tag))
                 });
-                if standalone && !matches_tags {
-                    continue;
-                }
+                // An assignee was chosen by a User and runs even when the Task
+                // carries no label the Board schedules. Only the unassigned
+                // candidates are the Board's claimants filtered by its tags.
+                let assigned = task.assignee.is_some();
                 let mut bots = if let Some(assignee) = task.assignee {
                     vec![assignee]
-                } else if let Some(board) = board.filter(|_| matches_tags) {
+                } else if standalone && !matches_tags {
+                    Vec::new()
+                } else if let Some(board) = board {
                     board.claimants.clone()
                 } else {
                     Vec::new()
@@ -1831,7 +1874,9 @@ async fn schedule_container_locked(
                 bots.sort_unstable();
                 bots.dedup();
                 bots.retain(|bot| {
-                    (!standalone || board.is_some_and(|view| view.claimants.contains(bot)))
+                    (assigned
+                        || !standalone
+                        || board.is_some_and(|view| view.claimants.contains(bot)))
                         && state.bots.contains_key(bot)
                         && state
                             .bot_container_role(group, *bot)

@@ -773,6 +773,14 @@ async fn deliver_finished_result(
     }
 }
 
+/// Whether one Conversation is the private Chat a 1:1 channel carries.
+///
+/// A Group, a standalone Board, or a legacy Board never reaches the phone: the
+/// channel's contract is one User's Chat with one Bot.
+fn private_chat(state: &crate::state::State, conversation: Id) -> bool {
+    state.chats.contains_key(&conversation)
+}
+
 /// Reads the Run and its reply from the projection.
 ///
 /// Hot state evicts a terminal Run with every Message and File after each
@@ -785,11 +793,12 @@ async fn finished_run(server: &SpaceServer, data: &RunFinished) -> Option<Finish
     if run.quiet || run.subagent.is_some() {
         return None;
     }
-    // A Group is never pushed to a 1:1 channel.
-    if server
+    // The channel is one User's private Chat with one Bot. Nothing shared or
+    // Board-shaped may leak into it.
+    if !server
         .state
         .read()
-        .is_ok_and(|state| state.groups.contains_key(&run.chat))
+        .is_ok_and(|state| private_chat(&state, run.chat))
     {
         return None;
     }
@@ -1074,12 +1083,13 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
     else {
         return;
     };
-    // A Group is never pushed to a 1:1 channel.
+    // The channel is one User's private Chat with one Bot. Nothing shared or
+    // Board-shaped may leak into it.
     {
         let Ok(state) = server.state.read() else {
             return;
         };
-        if state.groups.contains_key(&chat) {
+        if !private_chat(&state, chat) {
             return;
         }
     }
@@ -1590,6 +1600,7 @@ async fn stop_typing(server: &Arc<SpaceServer>, connection: Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{BoardView, ChatView, GroupView, State};
 
     fn smart() -> DeliveryInput {
         DeliveryInput {
@@ -2030,5 +2041,72 @@ mod tests {
         assert_eq!(media_kind("video/mp4"), MediaKind::Video);
         assert_eq!(media_kind("application/pdf"), MediaKind::File);
         assert_eq!(media_kind("IMAGE/JPEG"), MediaKind::Image);
+    }
+
+    #[test]
+    fn only_a_private_chat_reaches_the_channel() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let board = Id::new();
+        let mut state = State::default();
+        state.chats.insert(
+            chat,
+            ChatView {
+                id: chat,
+                owner,
+                bot,
+                status: crate::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+                background: None,
+            },
+        );
+        state.groups.insert(
+            group,
+            GroupView {
+                id: group,
+                owner,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members: Vec::new(),
+                everyone: None,
+                status: crate::state::ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+                board_id: None,
+                background: None,
+                canvas: None,
+                canvas_present: None,
+            },
+        );
+        state.boards.insert(
+            board,
+            BoardView {
+                board,
+                owner,
+                name: "Launch".to_owned(),
+                claimants: Vec::new(),
+                tags: Vec::new(),
+                created: Timestamp::UNIX_EPOCH,
+                standalone: true,
+                members: Vec::new(),
+                everyone: None,
+                archived: false,
+                canvas_present: Some(false),
+            },
+        );
+        assert!(private_chat(&state, chat));
+        assert!(
+            !private_chat(&state, group),
+            "a Group never reaches the phone"
+        );
+        assert!(
+            !private_chat(&state, board),
+            "a Board never reaches the phone"
+        );
+        assert!(!private_chat(&state, Id::new()));
     }
 }

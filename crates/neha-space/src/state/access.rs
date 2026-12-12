@@ -358,8 +358,12 @@ pub(crate) trait StateAccess: StateCollections {
             .is_some_and(|role| role.includes(GroupRole::Read))
     }
 
-    /// Board Canvas tools act under a manager's authority, independently of
+    /// Board Canvas tools act under a writer's authority, independently of
     /// whether the Bot is a Task claimant. Recheck this rule during replay.
+    ///
+    /// A Bot edits the Canvas only while it holds a Board Grant, and its acting
+    /// User must be able to post to the Board. A User edits it with `Post` or
+    /// `Manage`.
     fn can_save_board_canvas(
         &self,
         id: Id,
@@ -374,7 +378,7 @@ pub(crate) trait StateAccess: StateCollections {
         };
         self.user(&actor).is_some()
             && self.board(&id).is_some_and(|board| {
-                board.standalone && !board.archived && board.grants().can_manage(actor)
+                board.standalone && !board.archived && board.grants().can_post(actor)
             })
     }
 

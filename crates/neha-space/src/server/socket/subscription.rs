@@ -1148,6 +1148,11 @@ mod tests {
                 .filter(|page| state.page_readable(**page, account))
                 .copied()
                 .collect(),
+            page_sources: state
+                .page_acls
+                .iter()
+                .map(|(page, acl)| (*page, acl.source_chat))
+                .collect(),
             task_groups: state
                 .tasks
                 .values()

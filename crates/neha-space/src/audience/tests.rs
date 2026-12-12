@@ -15,8 +15,8 @@ use crate::commit::{
 };
 use crate::state::{
     ApprovalView, BoardView, BotView, ChatView, CompactionView, FileView, GroupView, MessageView,
-    PageRecord, QuestionView, RunView, StandingWorkFireView, State, TaskView, ThreadView, UserView,
-    VaultRequestView,
+    PageAcl, PageRecord, QuestionView, RunView, StandingWorkFireView, State, TaskView, ThreadView,
+    UserView, VaultRequestView,
 };
 use crate::store::{ApprovalRouting, PageRouting, Routing, RunRouting, TaskRouting};
 
@@ -1530,6 +1530,72 @@ fn a_page_event_follows_page_access_not_the_chat() {
         )
         .is_none(),
         "a private Page's deletion stays with its owner"
+    );
+}
+
+#[test]
+fn a_page_access_change_reaches_the_source_board_reader() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let reader = Id::new();
+    let board = Id::new();
+    let page = Id::new();
+    let board_view: BoardView = serde_json::from_value(json!({
+        "board": board,
+        "owner": owner,
+        "name": "Launch",
+        "standalone": true,
+        "claimants": [],
+        "tags": [],
+        "created": Timestamp::UNIX_EPOCH,
+        "members": [{"member": {"kind": "user", "id": reader}, "role": "post"}],
+    }))
+    .unwrap();
+    state.boards.insert(board, board_view);
+    state.page_acls.insert(
+        page,
+        PageAcl {
+            owner,
+            access: PageAccess::Board,
+            source_chat: board,
+            bot: Id::new(),
+            read_only: false,
+        },
+    );
+    let context = AudienceContext::FullState(&state);
+    let left = event(
+        EventKind::PageAccessChanged,
+        Author::User(owner),
+        json!({
+            "page": page,
+            "previous": {"kind": "board"},
+            "access": {"kind": "owner_only"},
+        }),
+    );
+    let view = Visibility::for_events(&context, reader, std::slice::from_ref(&left));
+    assert!(
+        visible_to(reader, &left, &view),
+        "the Board reader learns the Page left the Board"
+    );
+    let stranger = Id::new();
+    let view = Visibility::for_events(&context, stranger, std::slice::from_ref(&left));
+    assert!(
+        !visible_to(stranger, &left, &view),
+        "a private Page's departure stays with its audience"
+    );
+    let shared = event(
+        EventKind::PageAccessChanged,
+        Author::User(owner),
+        json!({
+            "page": page,
+            "previous": {"kind": "owner_only"},
+            "access": {"kind": "board"},
+        }),
+    );
+    let view = Visibility::for_events(&context, reader, std::slice::from_ref(&shared));
+    assert!(
+        visible_to(reader, &shared, &view),
+        "the Board reader learns the Page joined the Board"
     );
 }
 

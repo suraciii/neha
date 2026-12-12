@@ -5,7 +5,9 @@ use neha::time::Timestamp;
 use super::*;
 use crate::home::Home;
 use crate::secrets::Secrets;
-use crate::state::{BotView, ChatView, RunView};
+use crate::state::{
+    BoardView, BotView, ChatView, GroupMemberView, MessageView, RunView, TaskView, UserView,
+};
 
 const P256DH: &str =
     "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
@@ -2106,4 +2108,194 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
     server.runs.shutdown().await;
     server.store.drain().await;
     server.store.checkpoint().await.unwrap();
+}
+
+/// A standalone Board, its Task Root, and a Run that claimed the Task.
+fn board_state() -> (State, Id, Id, Id, Id, Id) {
+    let (mut state, owner, bot, _chat, run) = state();
+    state.chats.clear();
+    state.messages = crate::state::HistoryCollection::default();
+    let board = Id::new();
+    let root = Id::new();
+    state.boards.insert(
+        board,
+        BoardView {
+            board,
+            owner,
+            name: "Launch".to_owned(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            created: Timestamp::UNIX_EPOCH,
+            standalone: true,
+            members: vec![GroupMemberView {
+                member: neha::record::GroupMemberRef::User { id: owner },
+                added_by: None,
+                role: neha::record::GroupRole::Manage,
+                subscription: None,
+            }],
+            everyone: None,
+            archived: false,
+            canvas_present: Some(false),
+        },
+    );
+    state
+        .messages
+        .push(board_message(root, board, Author::User(owner), Vec::new()));
+    let run_view = state.runs.get_mut(&run).unwrap();
+    run_view.chat = board;
+    run_view.message = root;
+    run_view.origin = neha::record::RunOrigin::BoardTask;
+    run_view.reply = None;
+    let task = Id::new();
+    state.tasks.insert(
+        task,
+        TaskView {
+            task,
+            group: board,
+            root_message: root,
+            thread: root,
+            owner,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: neha::record::TaskState::Completed,
+            active_run: None,
+            claimed_by: None,
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::ZERO,
+        },
+    );
+    (state, owner, bot, board, run, root)
+}
+
+fn board_message(id: Id, board: Id, author: Author, mentions: Vec<Id>) -> MessageView {
+    MessageView {
+        id,
+        chat: board,
+        author,
+        acting: None,
+        text: "work".to_owned(),
+        file: None,
+        card: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::ZERO,
+        run: None,
+        runs: Vec::new(),
+        mentions,
+        all_bots: false,
+        thread_id: Some(id),
+        reply_to: None,
+        handoff: None,
+        compacted: Some(false),
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+        app_context: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() {
+    let (mut state, owner, _bot, board, run, _root) = board_state();
+    let (_directory, push) = push().await;
+    let succeeded = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    let notices = push.notices(&succeeded, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].scope, NotificationScope::Board { board });
+    assert_eq!(notices[0].kind, "finished");
+    assert!(notices[0].url.contains(&format!("chat={board}")));
+
+    state.tasks.values_mut().next().unwrap().state = neha::record::TaskState::Failed;
+    let failed = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "failed"}),
+    );
+    let notices = push.notices(&failed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, "failed");
+
+    // A Board Mute silences the result, and the notice follows the Board Grant
+    // rather than the Bot's usability.
+    state
+        .notification_mutes
+        .insert((owner, NotificationScope::Board { board }), true);
+    assert!(push.notices(&succeeded, &state).is_empty());
+}
+
+#[tokio::test]
+async fn a_board_address_reaches_its_grantees_and_everyone_but_not_outsiders() {
+    let (mut state, owner, _bot, board, _run, _root) = board_state();
+    let member = Id::new();
+    let stranger = Id::new();
+    for id in [member, stranger] {
+        state.users.insert(
+            id,
+            UserView {
+                id,
+                display_name: "Eve".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+    state
+        .boards
+        .get_mut(&board)
+        .unwrap()
+        .members
+        .push(GroupMemberView {
+            member: neha::record::GroupMemberRef::User { id: member },
+            added_by: Some(owner),
+            role: neha::record::GroupRole::Post,
+            subscription: None,
+        });
+    let (_directory, push) = push().await;
+    let addressed_id = Id::new();
+    state.messages.push(board_message(
+        addressed_id,
+        board,
+        Author::User(owner),
+        vec![member, stranger],
+    ));
+    let mut addressed = event(
+        EventKind::MessageAdded,
+        owner,
+        serde_json::json!({
+            "message": addressed_id,
+            "chat": board,
+            "text": "@Eve look",
+            "mentions": [member, stranger],
+        }),
+    );
+    addressed.author = Author::User(owner);
+    addressed.acting = None;
+    let notices = push.notices(&addressed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, member);
+    assert_eq!(notices[0].scope, NotificationScope::Board { board });
+    assert_eq!(notices[0].kind, "message");
+
+    // An Everyone Board addresses every Space Member.
+    state.boards.get_mut(&board).unwrap().everyone = Some(neha::record::GroupRole::Read);
+    let notices = push.notices(&addressed, &state);
+    let mut accounts = notices
+        .iter()
+        .map(|notice| notice.account)
+        .collect::<Vec<_>>();
+    accounts.sort_unstable();
+    assert_eq!(accounts, vec![member, stranger]);
+
+    // A Board Mute silences the address too.
+    state
+        .notification_mutes
+        .insert((member, NotificationScope::Board { board }), true);
+    let notices = push.notices(&addressed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, stranger);
 }

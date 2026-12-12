@@ -1612,6 +1612,186 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
     running.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assigned_board_task_runs_even_when_its_bot_is_not_a_claimant() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider) = scripted_provider(vec![text("assigned work")]).await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![], vec![]).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "report".to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    // Only a Run the Board scheduled can move the Task to `completed`.
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["state"], "completed");
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_a_claimant_or_a_tag_change_wakes_a_ready_board_task() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider) =
+        scripted_provider(vec![text("first"), text("second"), text("third")]).await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let claimant_board = standalone_board(&mut socket, vec![bot], vec![], vec![]).await;
+    let grant_board = standalone_board(&mut socket, vec![], vec![bot], vec![]).await;
+    let tag_board =
+        standalone_board(&mut socket, vec![bot], vec![bot], vec!["ops".to_owned()]).await;
+    let create = |board: Id, tags: Vec<String>| CommandCall::TaskCreate {
+        group: board,
+        text: "work".to_owned(),
+        assignee: None,
+        tags,
+        needs: Vec::new(),
+    };
+    let claimant_task =
+        id_of(&command(&mut socket, Id::new(), create(claimant_board, Vec::new())).await["task"]);
+    let grant_task =
+        id_of(&command(&mut socket, Id::new(), create(grant_board, Vec::new())).await["task"]);
+    let tag_task =
+        id_of(&command(&mut socket, Id::new(), create(tag_board, Vec::new())).await["task"]);
+    for task in [claimant_task, grant_task, tag_task] {
+        assert_eq!(
+            task_show(&mut socket, task).await["state"],
+            "ready",
+            "the Task waits for the candidate set it is not in"
+        );
+    }
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            board: claimant_board,
+            name: None,
+            claimants: Some(vec![bot]),
+            tags: None,
+        },
+    )
+    .await;
+    wait_task_state(&mut socket, claimant_task, "completed").await;
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardGrantSet {
+            board: grant_board,
+            principal: GroupPrincipal::Bot { id: bot },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    wait_task_state(&mut socket, grant_task, "completed").await;
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            board: tag_board,
+            name: None,
+            claimants: None,
+            tags: Some(Vec::new()),
+        },
+    )
+    .await;
+    wait_task_state(&mut socket, tag_task, "completed").await;
+
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    // Both Bots use the Space's Model, so one scripted Provider answers both.
+    let (base, provider, gates, _recorded) =
+        gated_provider(vec![hold("busy"), text("rescued")]).await;
+    let (victim, victim_chat, _) = tool_bot(&mut socket, base).await;
+    let (rescuer, _, _) = hosted_bot(&mut socket).await;
+    let board = standalone_board(
+        &mut socket,
+        vec![victim, rescuer],
+        vec![victim, rescuer],
+        vec![],
+    )
+    .await;
+    // A working Bot cannot start its assigned Task, so the Task waits on it.
+    let busy = run_of(&submit(&mut socket, victim_chat, "hold", None).await);
+    wait_status(&mut socket, busy, "running").await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "victim work".to_owned(),
+            assignee: Some(victim),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    let waiting = task_show(&mut socket, task).await;
+    assert_eq!(waiting["state"], "ready");
+    assert_eq!(waiting["assignee"], json!(victim));
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotDelete { bot: victim },
+    )
+    .await;
+    // The delete stops the held Run; release its Provider request so the
+    // Space Computer can serve the claimant's Run.
+    gates[0].open();
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(
+        completed["assignee"],
+        json!(null),
+        "the deleted Bot is no longer the assignee"
+    );
+    assert!(
+        task_state_events(&running, task).await.iter().any(|event| {
+            event.data["state"] == json!("claimed") && event.data["bot"] == json!(rescuer)
+        }),
+        "an idle claimant takes the released Task"
+    );
+    let shown = command(&mut socket, Id::new(), CommandCall::BoardShow { board }).await;
+    assert!(
+        !shown["claimants"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(victim))
+    );
+    assert!(
+        !shown["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|grant| grant["member"]["id"] == json!(victim))
+    );
+
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 /// Waits until the scripted Provider has received `count` requests, so a test
 /// releases a paused child only after a parent's request is in flight.
 async fn wait_for_requests(recorded: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>, count: usize) {
