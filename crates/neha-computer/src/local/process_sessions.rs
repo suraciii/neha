@@ -996,7 +996,7 @@ impl ProcessManager {
             written = session.write_text(text).await?;
         } else if let Some(signal) = signal {
             session.signal(signal).await?;
-            note = interrupt_note(cfg!(windows), session.pty);
+            note = signal_note(cfg!(windows), session.pty, signal);
         }
         Ok(ProcessReply {
             session: session.id.clone(),
@@ -1231,6 +1231,18 @@ impl Drop for StartKeeper {
         if self.armed {
             self.session.kill();
         }
+    }
+}
+
+/// Returns the note one signal's answer carries, when it has one.
+///
+/// Only an interrupt can end a session's whole tree on a platform without a
+/// console: an end-of-file closes the input and leaves the process running, so
+/// it carries no note.
+fn signal_note(windows: bool, pty: bool, signal: ProcessSignal) -> Option<String> {
+    match signal {
+        ProcessSignal::Interrupt => interrupt_note(windows, pty),
+        ProcessSignal::Eof => None,
     }
 }
 
@@ -1558,6 +1570,14 @@ mod tests {
         assert!(
             super::interrupt_note(false, false).is_none(),
             "a Unix pipe session's process group receives SIGINT"
+        );
+        assert!(
+            super::signal_note(true, false, ProcessSignal::Eof).is_none(),
+            "an end-of-file ends no tree, so its answer carries no termination note"
+        );
+        assert!(
+            super::signal_note(true, false, ProcessSignal::Interrupt).is_some(),
+            "only the interrupt announces the tree ending"
         );
     }
 

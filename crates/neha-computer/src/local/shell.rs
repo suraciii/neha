@@ -501,6 +501,11 @@ impl LocalRuntime {
         // they must stay open until the child that starts bubblewrap exists.
         #[cfg(target_os = "linux")]
         let mut grant_handles: Vec<std::fs::File> = Vec::new();
+        // The macOS fence one fenced shell keeps alive while it runs. It is
+        // built in the match below and attached after the common stream setup,
+        // so a fenced pipe session gets the same standards as every other one.
+        #[cfg(target_os = "macos")]
+        let mut seatbelt: Option<super::seatbelt::Fence> = None;
         let process = if let Some(bwrap) = &self.hosted {
             let mut arguments = hosted_sandbox_args(
                 bwrap,
@@ -605,7 +610,7 @@ impl LocalRuntime {
                 }
                 #[cfg(target_os = "macos")]
                 Mode::Machine { folder, .. } => {
-                    let (mut process, fence) = super::seatbelt::shell(
+                    let (process, fence) = super::seatbelt::shell(
                         self,
                         folder,
                         command,
@@ -619,16 +624,9 @@ impl LocalRuntime {
                     // them with the shell.
                     let secret = SecretFiles::in_directory(fence.temporary.path(), secret_entries)
                         .map_err(ActionResult::failed)?;
-                    process = self.configure_shell_command(process, io.env);
-                    process.env("TMPDIR", fence.temporary.path());
-                    process.envs(secret.env.iter().cloned());
-                    #[cfg(unix)]
-                    self.configure_terminal_session(&mut process, io.pty, io.env)?;
-                    return Ok(PreparedShell {
-                        command: process,
-                        _secret_files: secret,
-                        _seatbelt: Some(fence),
-                    });
+                    secrets = Some(secret);
+                    seatbelt = Some(fence);
+                    process
                 }
                 #[cfg(not(any(windows, target_os = "macos")))]
                 Mode::Machine { bwrap, folder } => {
@@ -824,6 +822,12 @@ impl LocalRuntime {
         };
         let mut process = self.configure_shell_command(process, io.env);
         process.envs(secrets.env.iter().cloned());
+        #[cfg(target_os = "macos")]
+        if let Some(fence) = &seatbelt {
+            // The fence allows writes in its own scratch directory only, so a
+            // shell that writes a temporary file keeps writing there.
+            process.env("TMPDIR", fence.temporary.path());
+        }
         if io.session && io.pty.is_none() {
             // A pipe session receives input, so its standard input stays open.
             process.stdin(Stdio::piped());
@@ -838,7 +842,7 @@ impl LocalRuntime {
             #[cfg(target_os = "linux")]
             _grant_handles: grant_handles,
             #[cfg(target_os = "macos")]
-            _seatbelt: None,
+            _seatbelt: seatbelt,
             #[cfg(windows)]
             _temporary_files: temporary_script.into_iter().collect(),
             #[cfg(windows)]
