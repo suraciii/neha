@@ -199,6 +199,22 @@ impl ClaimSpace {
         .acting(self.owner)
     }
 
+    /// `neha.action.started` for one Action of `run` that never finished.
+    fn action_started(&self, run: Id, action: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(self.bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": "shell",
+                "arguments": {"command": "printf x"},
+            }),
+        )
+        .acting(self.owner)
+    }
+
     /// `neha.task.state_changed` binding the Task to `run`.
     fn claimed(&self, run: Id) -> EventDraft {
         EventDraft::new(
@@ -790,4 +806,87 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
         crate::commands::DeliveryDecision::Wait,
         "no delivery continues a claim the record cannot walk to its start"
     );
+}
+
+#[tokio::test]
+async fn canceling_a_task_ends_each_run_and_action_exactly_once() {
+    let mut scope = ClaimSpace::open().await;
+    let (child, subagent, binding_action, child_action) =
+        (Id::new(), Id::new(), Id::new(), Id::new());
+    // The binding and its child each left an Action unfinished.
+    scope
+        .record(
+            vec![
+                scope.queued(
+                    child,
+                    "subagent",
+                    Some(scope.parent),
+                    Some((subagent, "Worker")),
+                ),
+                scope.started(child, Some(subagent)),
+                scope.action_started(scope.parent, binding_action),
+                scope.action_started(child, child_action),
+            ],
+            "unfinished",
+        )
+        .await;
+    {
+        let space = &scope.space;
+        let account = crate::identity::Account {
+            id: scope.owner,
+            ..account(false)
+        };
+        let canceled = crate::commands::board::task_cancel(
+            &space.context(),
+            &account,
+            Id::new(),
+            "cancel".to_owned(),
+            scope.task,
+        )
+        .await;
+        assert!(canceled.is_ok(), "the Task is canceled");
+    }
+
+    let events = scope
+        .space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events;
+    let mut ended: Vec<Id> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .filter_map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect();
+    ended.sort_unstable();
+    let mut unique = ended.clone();
+    unique.dedup();
+    assert_eq!(ended, unique, "a Run ends at most once: {ended:?}");
+    for run in [scope.parent, child] {
+        assert!(ended.contains(&run), "the cancel ends {run}");
+    }
+    let mut actions: Vec<(Id, Id)> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ActionFinished)
+        .filter_map(|event| {
+            Some((
+                serde_json::from_value(event.data["run"].clone()).ok()?,
+                serde_json::from_value(event.data["action"].clone()).ok()?,
+            ))
+        })
+        .collect();
+    actions.sort_unstable();
+    let mut unique = actions.clone();
+    unique.dedup();
+    assert_eq!(actions, unique, "an Action ends at most once: {actions:?}");
+    for unfinished in [(scope.parent, binding_action), (child, child_action)] {
+        assert!(
+            actions.contains(&unfinished),
+            "the cancel ends {unfinished:?}"
+        );
+    }
+    let (hot, _, _) = scope.task_everywhere().await;
+    assert_eq!(hot.state, neha::record::TaskState::Canceled);
 }

@@ -928,13 +928,19 @@ pub(super) async fn task_cancel(
         };
         // Cancel always ends the Task's claim, even when the bound Run already
         // ended and has no end left to write: its live children and the delivery
-        // Runs that continue it stop in this transaction.
+        // Runs that continue it stop in this transaction. A binding that was
+        // still active was ended above, with the Actions it left unfinished,
+        // so the cascade leaves it to that one end.
         {
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            drafts.extend(claim_cascade_drafts(&state, &chain));
+            let ended = active
+                .iter()
+                .map(|run| run.id)
+                .collect::<std::collections::HashSet<_>>();
+            drafts.extend(claim_cascade_drafts_except(&state, &chain, &ended));
         };
         drafts.insert(
             0,
