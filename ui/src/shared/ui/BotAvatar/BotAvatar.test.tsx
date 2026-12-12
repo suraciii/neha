@@ -24,6 +24,12 @@ import BotAvatar, {
   grokbotGazeForName,
   grokbotShapeForName,
   nextGrokbotLook,
+  nextPixelGuildLook,
+  PIXEL_GUILD_COMPANIONS,
+  PIXEL_GUILD_VARIANTS,
+  pixelGuildArt,
+  pixelGuildCompanionForName,
+  pixelGuildVariantForName,
   renderCatSvg,
   resolvePicture,
   staticCatPose,
@@ -810,5 +816,75 @@ describe("BotAvatar", () => {
       if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
       else delete (document as { hidden?: unknown }).hidden;
     }
+  });
+
+  it("draws all 32 Pixel Guild sprites cleanly, shuffles without repeating, and settles live transitions", () => {
+    const companions = new Set<string>();
+    const variants = new Set<string>();
+    for (const name of CORPUS.slice(0, 300)) {
+      companions.add(pixelGuildCompanionForName(name));
+      variants.add(pixelGuildVariantForName(name));
+    }
+    expect(companions.size).toBe(16);
+    expect(variants.size).toBe(2);
+
+    for (const companion of PIXEL_GUILD_COMPANIONS) {
+      for (const variant of PIXEL_GUILD_VARIANTS) {
+        const host = document.createElement("div");
+        host.innerHTML = pixelGuildArt(companion, variant).markup;
+        const svg = host.querySelector("svg");
+        expect(svg?.getAttribute("viewBox")).toBe("0 0 32 32");
+        expect(svg?.getAttribute("shape-rendering")).toBe("crispEdges");
+        expect(svg?.getAttribute("data-pixel-companion")).toBe(companion);
+        expect(svg?.getAttribute("data-pixel-variant")).toBe(variant);
+        expect(svg?.querySelectorAll("path").length).toBeGreaterThan(3);
+
+        const next = nextPixelGuildLook({ companion, variant });
+        expect(next.companion !== companion || next.variant !== variant).toBe(true);
+      }
+    }
+
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextFrameId++;
+      callbacks.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      callbacks.delete(id);
+    });
+
+    const [picture, setPicture] = createSignal<BotPicture>({
+      engine: "pixel_guild",
+      companion: "die",
+      variant: "a",
+    });
+    const stillView = render(() => <BotAvatar name="Ember" picture={picture()} pose="still" />);
+    const liveView = render(() => (
+      <BotAvatar name="Ember" picture={picture()} size="xl" pose="front" />
+    ));
+    expect(callbacks.size).toBe(0);
+
+    flush(() => setPicture({ engine: "pixel_guild", companion: "dragon", variant: "b" }));
+    expect(
+      stillView.container.querySelector("svg")?.getAttribute("data-pixel-settling"),
+    ).toBeNull();
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-pixel-settling")).toBe(
+      "true",
+    );
+    expect(callbacks.size).toBeGreaterThan(0);
+
+    clock = 1400;
+    for (const cb of [...callbacks.values()]) {
+      callbacks.clear();
+      cb(clock);
+    }
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-pixel-settling")).toBeNull();
+    expect(callbacks.size).toBe(0);
+    liveView.unmount();
+    stillView.unmount();
   });
 });

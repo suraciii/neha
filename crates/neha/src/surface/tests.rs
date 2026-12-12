@@ -3,10 +3,11 @@ use super::{
     CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape,
     MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd,
     McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
-    PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
-    SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
+    PLAN_CAPABILITY, PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant, ProviderAdd,
+    ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame,
+    Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -299,6 +300,37 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
     let bad_cat: Result<BotPicture, _> =
         serde_json::from_str("{\"engine\":\"cat_coats\",\"cat\":\"sphynx\"}");
     assert!(bad_cat.is_err(), "an unknown cat coat is refused");
+
+    let pixel_guild = BotPicture::PixelGuild {
+        companion: PixelGuildCompanion::Dragon,
+        variant: PixelGuildVariant::B,
+    };
+    let pixel_json = serde_json::to_string(&pixel_guild).unwrap();
+    assert_eq!(
+        pixel_json,
+        "{\"engine\":\"pixel_guild\",\"companion\":\"dragon\",\"variant\":\"b\"}"
+    );
+    assert_eq!(
+        serde_json::from_str::<BotPicture>(&pixel_json).unwrap(),
+        pixel_guild
+    );
+    assert!(pixel_guild.validate().is_ok());
+
+    let bad_companion: Result<BotPicture, _> = serde_json::from_str(
+        "{\"engine\":\"pixel_guild\",\"companion\":\"slime\",\"variant\":\"a\"}",
+    );
+    assert!(
+        bad_companion.is_err(),
+        "an unknown pixel guild companion is refused"
+    );
+
+    let bad_variant: Result<BotPicture, _> = serde_json::from_str(
+        "{\"engine\":\"pixel_guild\",\"companion\":\"dragon\",\"variant\":\"c\"}",
+    );
+    assert!(
+        bad_variant.is_err(),
+        "an unknown pixel guild variant is refused"
+    );
 }
 
 #[test]

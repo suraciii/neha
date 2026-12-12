@@ -10,6 +10,7 @@ import { type BotColour, pictureColour } from "../palette";
 import { catCoatsEngine, catEarsEngine } from "./cats";
 import { diceEngine } from "./dice";
 import { grokbotEngine } from "./grokbot";
+import { pixelGuildEngine } from "./pixelGuild";
 
 export type {
   CatCoatsPicture,
@@ -49,6 +50,16 @@ export {
   grokbotShapeForName,
   nextGrokbotLook,
 } from "./grokbot";
+export type { PixelGuildArt, PixelGuildArtOptions, PixelGuildPicture } from "./pixelGuild";
+export {
+  nextPixelGuildLook,
+  PIXEL_GUILD_COMPANIONS,
+  PIXEL_GUILD_VARIANTS,
+  pixelGuildArt,
+  pixelGuildCompanionForName,
+  pixelGuildEngine,
+  pixelGuildVariantForName,
+} from "./pixelGuild";
 
 // Exhaustive static registry of built-in avatar engines. Adding a new variant
 // to Rust's BotPicture and regenerating wire types causes TypeScript to require
@@ -59,6 +70,7 @@ export const ENGINE_REGISTRY = {
   grokbot: grokbotEngine,
   cat_ears: catEarsEngine,
   cat_coats: catCoatsEngine,
+  pixel_guild: pixelGuildEngine,
 } satisfies {
   [K in BotPictureEngine]: AvatarEngine<Extract<BotPicture, { engine: K }>>;
 };
@@ -70,6 +82,7 @@ export const AVATAR_ENGINES: readonly AnyAvatarEngine[] = [
   eraseAvatarEngine(ENGINE_REGISTRY.grokbot),
   eraseAvatarEngine(ENGINE_REGISTRY.cat_ears),
   eraseAvatarEngine(ENGINE_REGISTRY.cat_coats),
+  eraseAvatarEngine(ENGINE_REGISTRY.pixel_guild),
 ];
 
 const LAST_ENGINE_STORAGE_KEY = "neha.avatarEngine";

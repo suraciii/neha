@@ -2370,6 +2370,13 @@ pub enum BotPicture {
         /// Which illustrated cat (B1 through B8).
         cat: CatCoatsId,
     },
+    /// Neha Pixel Guild: one of sixteen 32×32 pixel companions in outfit variant A or B.
+    PixelGuild {
+        /// Which of the sixteen Guild companions (C1 through C16).
+        companion: PixelGuildCompanion,
+        /// Which of the two outfits (`a` or `b`).
+        variant: PixelGuildVariant,
+    },
 }
 
 impl BotPicture {
@@ -2384,9 +2391,71 @@ impl BotPicture {
                     Err("a Bot picture's d20 result is 1 through 20")
                 }
             }
-            Self::Grokbot { .. } | Self::CatEars { .. } | Self::CatCoats { .. } => Ok(()),
+            Self::Grokbot { .. }
+            | Self::CatEars { .. }
+            | Self::CatCoats { .. }
+            | Self::PixelGuild { .. } => Ok(()),
         }
     }
+}
+
+/// The sixteen companions of the Neha Pixel Guild engine (`pixel_guild`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum PixelGuildCompanion {
+    Die,
+    Cat,
+    Kingfisher,
+    Mage,
+    Botanist,
+    Tinker,
+    Ghost,
+    Rabbit,
+    Crafter,
+    Bear,
+    Owl,
+    Dragon,
+    Penguin,
+    Jelly,
+    Fox,
+    Shroom,
+}
+
+impl PixelGuildCompanion {
+    /// All sixteen companions in catalogue order (C1 through C16).
+    pub const ALL: [Self; 16] = [
+        Self::Die,
+        Self::Cat,
+        Self::Kingfisher,
+        Self::Mage,
+        Self::Botanist,
+        Self::Tinker,
+        Self::Ghost,
+        Self::Rabbit,
+        Self::Crafter,
+        Self::Bear,
+        Self::Owl,
+        Self::Dragon,
+        Self::Penguin,
+        Self::Jelly,
+        Self::Fox,
+        Self::Shroom,
+    ];
+}
+
+/// The two outfit variants of each Pixel Guild companion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum PixelGuildVariant {
+    A,
+    B,
+}
+
+impl PixelGuildVariant {
+    /// Both variants in catalogue order.
+    pub const ALL: [Self; 2] = [Self::A, Self::B];
 }
 
 /// The eight silhouette cats of Neha Cats Series A (`cat_ears`).

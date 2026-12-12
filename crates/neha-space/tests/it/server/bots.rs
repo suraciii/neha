@@ -298,3 +298,80 @@ async fn a_bot_can_create_and_switch_between_cat_engines() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_can_create_and_update_a_pixel_guild_picture() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Guild".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: Some(neha::surface::BotPicture::PixelGuild {
+                companion: neha::surface::PixelGuildCompanion::Dragon,
+                variant: neha::surface::PixelGuildVariant::A,
+            }),
+            instructions: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        created["bot"]["picture"],
+        serde_json::json!({ "engine": "pixel_guild", "companion": "dragon", "variant": "a" })
+    );
+    let bot_id: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            bot: bot_id,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            picture: Some(neha::surface::BotPicture::PixelGuild {
+                companion: neha::surface::PixelGuildCompanion::Fox,
+                variant: neha::surface::PixelGuildVariant::B,
+            }),
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+    let expected = serde_json::json!({
+        "engine": "pixel_guild",
+        "companion": "fox",
+        "variant": "b"
+    });
+    assert_eq!(updated["picture"], expected);
+
+    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    let guild = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == created["bot"]["id"])
+        .expect("Guild is listed");
+    assert_eq!(guild["picture"], expected);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

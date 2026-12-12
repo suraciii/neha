@@ -294,4 +294,54 @@ describe("Bot pictures", () => {
     );
     expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Calico");
   });
+
+  it("lets the owner switch an existing Bot to a Pixel Guild companion", async () => {
+    space.bot.picture = { engine: "dice", colour: "violet", value: 4 };
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+
+    const changeButton = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
+    ).find((known) => known.textContent?.trim() === "Change");
+    if (!changeButton) throw new Error("missing Change button");
+    flush(() => fireEvent.click(changeButton));
+
+    const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
+    await waitFor(() => expect(dialog()).toBeTruthy());
+
+    const pixelSeries = dialog()?.querySelector<HTMLButtonElement>(
+      '[data-avatar-series="pixel_guild"]',
+    );
+    if (!pixelSeries) throw new Error("missing pixel_guild series option");
+    flush(() => fireEvent.click(pixelSeries));
+
+    const owl = dialog()?.querySelector<HTMLButtonElement>('[data-pixel-companion-option="owl"]');
+    const variantB = dialog()?.querySelector<HTMLButtonElement>('[data-pixel-variant-option="b"]');
+    if (!owl || !variantB) throw new Error("missing pixel guild controls");
+    flush(() => fireEvent.click(owl));
+    flush(() => fireEvent.click(variantB));
+
+    const save = Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+      (known) => known.textContent?.trim() === "Save",
+    );
+    if (!save) throw new Error("missing Save button");
+    flush(() => fireEvent.click(save));
+
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
+        {
+          name: "bot_update",
+          args: { bot: "b1", picture: { engine: "pixel_guild", companion: "owl", variant: "b" } },
+        },
+      ]),
+    );
+    await waitFor(() => expect(dialog()).toBeNull());
+    await waitFor(() =>
+      expect(element(view, ".roster__row.is-active .bav").getAttribute("data-avatar-engine")).toBe(
+        "pixel_guild",
+      ),
+    );
+    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Snowy Owl");
+  });
 });

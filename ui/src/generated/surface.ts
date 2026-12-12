@@ -119,7 +119,15 @@ colour: BotPictureColour, } | { "engine": "cat_coats",
 /**
  * Which illustrated cat (B1 through B8).
  */
-cat: CatCoatsId, };
+cat: CatCoatsId, } | { "engine": "pixel_guild", 
+/**
+ * Which of the sixteen Guild companions (C1 through C16).
+ */
+companion: PixelGuildCompanion, 
+/**
+ * Which of the two outfits (`a` or `b`).
+ */
+variant: PixelGuildVariant, };
 
 /**
  * The colours a Bot's picture may use.
@@ -2107,6 +2115,16 @@ updated: string,
  * The cursor of the latest event that changed it.
  */
 seq: string, };
+
+/**
+ * The sixteen companions of the Neha Pixel Guild engine (`pixel_guild`).
+ */
+export type PixelGuildCompanion = "die" | "cat" | "kingfisher" | "mage" | "botanist" | "tinker" | "ghost" | "rabbit" | "crafter" | "bear" | "owl" | "dragon" | "penguin" | "jelly" | "fox" | "shroom";
+
+/**
+ * The two outfit variants of each Pixel Guild companion.
+ */
+export type PixelGuildVariant = "a" | "b";
 
 /**
  * The parameters of `provider_add`.

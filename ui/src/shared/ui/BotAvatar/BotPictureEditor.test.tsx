@@ -128,6 +128,7 @@ describe("BotPictureEditor", () => {
       "grokbot",
       "cat_ears",
       "cat_coats",
+      "pixel_guild",
     ]);
 
     const grokbotSeries = series[1];
@@ -209,6 +210,31 @@ describe("BotPictureEditor", () => {
     if (!calicoOption) throw new Error("missing calico option");
     flush(() => fireEvent.click(calicoOption));
     expect(picture()).toEqual({ engine: "cat_coats", cat: "calico" });
+
+    // Switch to Pixel Guild: 16 companions, 2 named variant toggles, shuffle, no coat swatches.
+    const pixelSeries = series[4];
+    if (!pixelSeries) throw new Error("missing pixel_guild series button");
+    flush(() => fireEvent.click(pixelSeries));
+    expect(picture().engine).toBe("pixel_guild");
+    expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
+    expect(view.container.querySelectorAll("[data-pixel-companion-option]")).toHaveLength(16);
+    const dragonOption = view.container.querySelector<HTMLButtonElement>(
+      '[data-pixel-companion-option="dragon"]',
+    );
+    const variantB = view.container.querySelector<HTMLButtonElement>(
+      '[data-pixel-variant-option="b"]',
+    );
+    if (!dragonOption || !variantB) throw new Error("missing pixel guild controls");
+    flush(() => fireEvent.click(dragonOption));
+    expect(variantB.textContent?.trim()).toBe("Frost Dragon");
+    flush(() => fireEvent.click(variantB));
+    expect(picture()).toEqual({ engine: "pixel_guild", companion: "dragon", variant: "b" });
+    expect(status.textContent).toBe("Frost Dragon");
+
+    const pixelShuffle = view.container.querySelector<HTMLButtonElement>(".bpe__shuffle-button");
+    if (!pixelShuffle) throw new Error("missing pixel shuffle button");
+    flush(() => fireEvent.click(pixelShuffle));
+    expect(picture()).not.toEqual({ engine: "pixel_guild", companion: "dragon", variant: "b" });
   });
 
   it("switches series cleanly, inherits colour, preserves drafts, and never persists before commit", () => {

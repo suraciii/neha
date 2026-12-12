@@ -187,6 +187,18 @@
     overflow: visible;
   }
 
+  /* The Neha Pixel Guild engine (32×32 crisp pixel-art companions). */
+
+  .bav__pixel {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .bav--xl .bav__pixel {
+    overflow: visible;
+  }
+
   /* Shared multi-engine picture editor (BotPictureEditor + BotPictureDialog). */
 
   .bpe {
@@ -217,7 +229,7 @@
 
   .bpe__series-list {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: var(--sp-2);
   }
 
@@ -326,7 +338,8 @@
     height: 100%;
   }
 
-  .bpe__shape-icon--cat {
+  .bpe__shape-icon--cat,
+  .bpe__shape-icon--pixel {
     width: 32px;
     height: 32px;
   }
@@ -369,6 +382,7 @@
 
   .bpe__gaze-list {
     display: inline-flex;
+    flex-wrap: wrap;
     gap: var(--sp-1);
   }
 
@@ -482,6 +496,14 @@
       content: "";
       position: absolute;
       inset: -6px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    /* On phones (<= 560px), five series wrap into a clean 3-column grid so
+     * every tile stays wide enough for its icon and label. */
+    .bpe__series-list {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
 }
