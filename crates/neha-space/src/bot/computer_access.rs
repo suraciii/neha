@@ -218,6 +218,23 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         .bots
         .get(&run.bot)
         .map(|bot| run.computer.unwrap_or(bot.computer));
+    // A Subagent continuation turn replays the private history of the earlier
+    // turns in its prompt. A prior turn that was not proven clean makes this
+    // turn's input external even when it calls no new tool. A missing prior
+    // answer fails closed; a clean one adds no card.
+    if let Some(subagent) = view.subagent
+        && state.runs.values().any(|prior| {
+            prior.id != view.id
+                && prior.subagent == Some(subagent)
+                && prior.chat == view.chat
+                && prior.bot == view.bot
+                && prior.acting == view.acting
+                && prior.seq < view.seq
+                && prior.tainted != Some(false)
+        })
+    {
+        return true;
+    }
     let action_tainted = view.actions.iter().any(|action| {
         if action.server.is_some() {
             return true;
@@ -297,6 +314,62 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         });
         delivered || read
     })
+}
+
+/// Returns whether a Run read outside its target, including a Subagent
+/// continuation's earlier turns whose evidence left Hot.
+///
+/// The synchronous scan proves the common case. A continuation's private
+/// history is authoritative in the record: a prior turn that is not proven
+/// clean makes the replayed history external. A query that cannot read every
+/// earlier turn fails closed rather than treating missing evidence as clean.
+pub(crate) async fn tainted_outside_computer_async(
+    reader: &crate::store::StoreReader,
+    state: &State,
+    run: &RunView,
+    target: Id,
+) -> bool {
+    if tainted_outside_computer(state, run, target) {
+        return true;
+    }
+    let Some(subagent) = run.subagent else {
+        return false;
+    };
+    let mut known = std::collections::HashMap::new();
+    for prior in state.runs.values().filter(|other| {
+        other.id != run.id
+            && other.subagent == Some(subagent)
+            && other.chat == run.chat
+            && other.bot == run.bot
+            && other.acting == run.acting
+            && other.seq < run.seq
+    }) {
+        known.insert(prior.id, prior.tainted);
+        if prior.tainted != Some(false) {
+            return true;
+        }
+    }
+    let query = crate::store::read::SubagentQuery {
+        chat: Some(run.chat),
+        bot: Some(run.bot),
+        acting: Some(run.acting),
+        subagent: Some(subagent),
+        thread: None,
+        limit: None,
+        active_only: false,
+    };
+    let Ok(batch) = reader.subagent_runs(query).await else {
+        return true;
+    };
+    let mut returned = std::collections::HashSet::new();
+    for prior in batch.runs.iter().filter(|prior| prior.seq < run.seq) {
+        returned.insert(prior.id);
+        let flag = known.get(&prior.id).copied().flatten().or(prior.tainted);
+        if flag != Some(false) {
+            return true;
+        }
+    }
+    known.keys().any(|id| !returned.contains(id))
 }
 
 /// Whether one tool name is an execution or write action.

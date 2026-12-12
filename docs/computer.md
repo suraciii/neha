@@ -71,15 +71,21 @@ also be a Local Computer for a Space elsewhere; the daemon dials the Space, so
 no inbound port or public SSH listener is required.
 
 Install the CLI and the sandbox once, as the account that will serve the
-Computer:
+Computer. Use the prebuilt Linux archive from the release, or build a checkout:
 
 ```bash
-# From a checkout of this repository; the release archive works the same way.
+# Prebuilt archive: extract it and install the binary it contains.
+sudo install -m 0755 neha /usr/local/bin/neha
+
+# Or from a checkout (installs the binary and the browser client):
 python3 scripts/install.py --prefix /usr/local
 
 # Debian/Ubuntu; use the distribution's bubblewrap package elsewhere.
 sudo apt-get install -y bubblewrap
 ```
+
+There is no separate `--service` switch: `neha computer run` is a foreground
+process, and the systemd unit below is the service wrapper.
 
 Pair once, as that same account and with the same `NEHA_COMPUTER_HOME` the
 service will use. Pairing needs the Space owner's approval or a startup ticket:
@@ -670,7 +676,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A Local Computer can be revoked but not deleted; re-pairing creates a new Computer and leaves the old record offline.
 - An SSH Computer can be deleted, and its sealed credential goes with it. The Space refuses Delete while a Bot, a Grant, or a Run still uses it, and a User may own at most 20.
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
-- Moving a Bot does not carry its files: the old Computer keeps its Workspace, and the new one gives the Bot a directory of its own. Saving and restoring a Workspace are not available.
+- Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. Saving and restoring a Workspace are not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
 - An SSH Computer has no Screen and no folder fence. A Bot there runs with the remote account's own rights, and a read-only one refuses every action that runs or writes.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes on its first Computer tool and stops from its idle setting; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.

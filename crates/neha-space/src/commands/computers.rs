@@ -940,10 +940,6 @@ async fn confirm_host_key(
 /// absolute path with no control characters, `..`, unsafe component, or
 /// unbounded length; the normalized spelling is what the record keeps.
 fn normalize_ssh_workspace(workspace: &str) -> Result<String, ApiError> {
-    let workspace = workspace.trim();
-    if workspace.is_empty() {
-        return Ok(String::new());
-    }
     if workspace.len() > 4096 {
         return Err(ApiError::invalid_argument(
             "the default remote directory must be at most 4096 bytes",
@@ -953,6 +949,10 @@ fn normalize_ssh_workspace(workspace: &str) -> Result<String, ApiError> {
         return Err(ApiError::invalid_argument(
             "the default remote directory cannot contain control characters",
         ));
+    }
+    let workspace = workspace.trim();
+    if workspace.is_empty() {
+        return Ok(String::new());
     }
     neha::folder::normalize_folder_for(workspace, neha::folder::PathStyle::Posix).map_err(|error| {
         ApiError::invalid_argument(format!("the default remote directory {}", error.reason()))
@@ -1156,11 +1156,10 @@ pub(crate) async fn computer_ssh_update(
         .ok_or_else(|| ApiError::internal("an SSH Computer records its connection settings"))?;
     // The default directory is checked before the new endpoint is confirmed,
     // so a bad path never makes the Space dial a host.
-    let workspace = normalize_ssh_workspace(
-        &arguments
-            .workspace
-            .unwrap_or_else(|| current.workspace.clone()),
-    )?;
+    let workspace = match arguments.workspace {
+        Some(workspace) => normalize_ssh_workspace(&workspace)?,
+        None => current.workspace.clone(),
+    };
     let name = match arguments.name {
         Some(name) => {
             let name = name.trim().to_owned();
@@ -1552,7 +1551,7 @@ pub(crate) async fn computer_reset(
         }
         if view.kind != "hosted" {
             return Err(ApiError::invalid_argument(
-                "only a Hosted Computer can be reset; a Local Computer belongs to its machine",
+                "only a Hosted Computer can be reset; a Local or SSH Computer belongs to its machine",
             ));
         }
     }
@@ -2576,7 +2575,9 @@ async fn computer_delete_with_space(
                         .any(|action| action.computer == Some(computer)))
         });
         let pending_approval = state.approvals.iter().any(|approval| {
-            approval.computer == computer
+            (approval.computer == computer || approval.transfer_from == Some(computer))
+                && approval.decided.is_none()
+                && !approval.expired
                 && state
                     .runs
                     .get(&approval.run)

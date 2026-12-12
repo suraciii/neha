@@ -258,7 +258,13 @@ export default function ComputerTab(props: ComputerTabProps) {
           <p class="bot-section__note">{t("bot.computer.hostedNote")}</p>
         </Show>
         <Show when={ssh()}>
-          <p class="bot-section__note">{t("bot.computer.sshNote")}</p>
+          <p class="bot-section__note">
+            {t(
+              props.computer()?.ssh?.read_only === true
+                ? "bot.computer.sshReadOnlyNote"
+                : "bot.computer.sshNote",
+            )}
+          </p>
         </Show>
 
         {/* Only the owner moves the Bot or resets its Computer. */}
@@ -349,6 +355,11 @@ export default function ComputerTab(props: ComputerTabProps) {
                       <span class="row__text">
                         <span class="row__name">{name()}</span>
                         <span class="row__meta">{`${kind()} · ${state()}`}</span>
+                        <Show when={sshEndpoint(granted.computer) !== null}>
+                          <span class="row__meta">
+                            {sshEndpoint(granted.computer)} · {sshReadOnly(granted.computer)}
+                          </span>
+                        </Show>
                       </span>
                       <button
                         class="row__remove"

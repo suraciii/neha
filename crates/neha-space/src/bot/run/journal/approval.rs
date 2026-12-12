@@ -72,12 +72,47 @@ pub(super) enum ApprovalPlan {
 }
 
 /// Decides one ordinary Computer, script, or screen action from the projection.
+#[cfg(test)]
 pub(super) fn plan_approval(
     state: &State,
     log: &RunLog<'_>,
     call: &LoopCall,
 ) -> Result<ApprovalPlan, LoopError> {
     plan_approval_bound(state, log, call, None)
+}
+
+/// Decides one action with the outside-taint evidence read from the record.
+///
+/// A Subagent continuation replays earlier turns that may have left Hot, so
+/// the synchronous projection alone cannot prove its private history clean.
+pub(super) async fn plan_approval_async(
+    state: &State,
+    log: &RunLog<'_>,
+    call: &LoopCall,
+) -> Result<ApprovalPlan, LoopError> {
+    let outside = {
+        let run = state
+            .runs
+            .get(&log.run)
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+        let bot = state
+            .bots
+            .get(&run.bot)
+            .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+        match crate::bot::computer_access::resolve_tool_target(state, run, bot, &call.arguments) {
+            Ok(target) => {
+                crate::bot::computer_access::tainted_outside_computer_async(
+                    &log.store().reader(),
+                    state,
+                    run,
+                    target,
+                )
+                .await
+            }
+            Err(_) => false,
+        }
+    };
+    plan_approval_bound_with_taint(state, log, call, None, Some(outside))
 }
 
 /// Decides one ordinary Computer, script, or screen action against a bound SSH
@@ -95,6 +130,18 @@ pub(super) fn plan_approval_bound(
     log: &RunLog<'_>,
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
+) -> Result<ApprovalPlan, LoopError> {
+    plan_approval_bound_with_taint(state, log, call, bound, None)
+}
+
+/// The one approval policy, with optional evidence that the Run read outside
+/// its target when the projection alone cannot prove it.
+fn plan_approval_bound_with_taint(
+    state: &State,
+    log: &RunLog<'_>,
+    call: &LoopCall,
+    bound: Option<(&SshComputerConfig, &str)>,
+    outside_taint: Option<bool>,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
     // outright, so a Model cannot turn one denial into a loop of cards.
@@ -424,7 +471,9 @@ pub(super) fn plan_approval_bound(
         granted,
         home_ssh,
         local || ssh,
-        crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
+        outside_taint.unwrap_or_else(|| {
+            crate::bot::computer_access::tainted_outside_computer(state, &run, computer)
+        }),
     );
     let (reason, rule, ambiguous) = if cross_boundary {
         // A Granted SSH Computer joins the cross-boundary guard: the Run read

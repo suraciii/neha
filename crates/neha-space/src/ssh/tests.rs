@@ -551,6 +551,7 @@ async fn a_timed_out_command_gets_term_then_kill() {
         generation,
         Duration::from_millis(100),
     );
+    let started = std::time::Instant::now();
     let result = runtime
         .execute(Action::Shell {
             command: "sleep 30".to_owned(),
@@ -569,9 +570,16 @@ async fn a_timed_out_command_gets_term_then_kill() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
+    let term = signals.iter().position(|signal| signal.contains("TERM"));
+    let kill = signals.iter().position(|signal| signal.contains("KILL"));
     assert!(
-        signals.iter().any(|signal| signal.contains("TERM")),
+        term.is_some() && kill.is_some() && term < kill,
         "{signals:?}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "KILL came before the two-second grace: {:?}",
+        started.elapsed()
     );
 }
 

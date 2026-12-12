@@ -75,7 +75,7 @@ export function computerLabel(known: Computer): string {
   const kind = computerKind(known);
   const endpoint = sshEndpoint(known);
   const named = known.workspace.trim();
-  const parts = [endpoint === null ? `${kind} ${known.id}` : `${kind} ${endpoint}`];
+  const parts = endpoint === null ? [`${kind} ${known.id}`] : [`${kind} ${known.name}`, endpoint];
   const access = sshReadOnly(known);
   if (access !== null) parts.push(access);
   if (named !== "") parts.push(named);

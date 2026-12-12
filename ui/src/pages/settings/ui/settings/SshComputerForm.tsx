@@ -316,7 +316,12 @@ export default function SshComputerForm(props: SshComputerFormProps) {
     if (!validate("signin") || !trusted()) return;
     // An edited Computer can test its stored credential while its endpoint is
     // unchanged; a new Computer or a changed endpoint still needs the secret.
-    const stored = sshEditing() !== null && !credentialProvided();
+    const stored =
+      sshEditing() !== null &&
+      !credentialProvided() &&
+      !hostChanged() &&
+      !portChanged() &&
+      recorded()?.username === sshUsername().trim();
     if (!stored && !credentialProvided()) return;
     const confirmed = fingerprint();
     if (confirmed === "") return;
@@ -334,7 +339,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
       if (result === null || disposed || generation !== probeGeneration) return;
       const reached = result.reachable && result.auth_ok && result.sftp_ok;
       setSshTested(reached);
-      setSshError(reached ? null : (result.error ?? null));
+      setSshError(reached ? null : (result.error ?? t("computer.state.sshUnreachable")));
       // Keep the host-key answer the User confirmed; a failed attempt must not
       // close the sign-in step they were working in.
       if (reached) {
@@ -455,7 +460,13 @@ export default function SshComputerForm(props: SshComputerFormProps) {
                 { value: "shared", label: t("computer.sharing.shared") },
                 { value: "exclusive", label: t("computer.sharing.exclusive") },
               ]}
-              disabled={props.busy || pending()}
+              disabled={
+                props.busy ||
+                pending() ||
+                (sshEditing() !== null &&
+                  !credentialProvided() &&
+                  (hostChanged() || portChanged() || recorded()?.username !== sshUsername().trim()))
+              }
               onChange={setSshSharing}
             />
           </div>

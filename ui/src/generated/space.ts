@@ -20,4 +20,11 @@ deployment_mode: DeploymentMode,
 /**
  * The Control Plane's authentication origin for this request.
  */
-root_origin: string, };
+root_origin: string, 
+/**
+ * Whether this Deployment permits endpoints on private networks.
+ *
+ * Absent from a Space built before the field existed; a Hosted form then
+ * keeps its neutral wording rather than guessing the policy.
+ */
+allow_private_endpoints?: boolean, };

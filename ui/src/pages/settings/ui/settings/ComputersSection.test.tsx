@@ -527,7 +527,7 @@ describe("ComputersSection confirmations", () => {
     const props = defaults({ onDelete });
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
     const trigger = rowMenu(view, "Work");
-    const focus = vi.spyOn(trigger, "focus");
+    const _focus = vi.spyOn(trigger, "focus");
 
     press(menuItem(view, "Delete Work"));
     press(view.getByRole("button", { name: "Delete Work?" }));
@@ -990,7 +990,7 @@ describe("ComputersSection Computer Grants", () => {
 // before any credential leaves the browser.
 describe("ComputersSection SSH Computers", () => {
   it("says a hosted Space reaches only public SSH hosts", () => {
-    const view = renderSection({ isLocalDeployment: false });
+    const view = renderSection({ publicHostsOnly: true });
     press(view.getByRole("button", { name: "Connect a machine over SSH" }));
     expect(
       view.getByText(

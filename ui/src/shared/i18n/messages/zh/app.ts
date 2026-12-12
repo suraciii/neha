@@ -141,6 +141,8 @@ const app: Record<AppKey, string> = {
   "bot.computer.sharing": "共享方式",
   "bot.computer.space": "默认计算机",
   "bot.computer.space.yes": "是",
+  "bot.computer.sshReadOnlyNote":
+    "这台 SSH 计算机是只读的：可以列出或打开文件，所有命令和写入都会被拒绝。",
   "bot.computer.sshNote":
     "这台 SSH 计算机上的权限来自远端账户本身；除非设为只读，每条命令和每次写入都会先征求你的同意。",
   "bot.computer.sshAddress": "SSH 地址",

@@ -2028,6 +2028,7 @@ async fn space_bootstrap(
         address_mode,
         deployment_mode,
         root_origin,
+        allow_private_endpoints: Some(server.plane.config.policy.security.allow_private_endpoints),
     }))
 }
 

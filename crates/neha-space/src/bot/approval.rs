@@ -827,7 +827,15 @@ pub(crate) fn rule_matches_at_for(
             return false;
         };
 
-        return command_prefix_matches(command, prefix);
+        // An Ask rule is a textual prefix: broadening its reach only asks
+        // more, and existing records may contain partial command words. Only
+        // an Allow rule can silently widen permission, so only it needs the
+        // command-word boundary.
+        return if rule.effect == RuleEffect::Ask {
+            command.trim_start().starts_with(prefix.as_str())
+        } else {
+            command_prefix_matches(command, prefix)
+        };
     }
     if let Some(prefix) = &rule.path_prefix {
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -1722,6 +1730,18 @@ mod tests {
         );
         assert!(!matches("ls", "lsof"));
         assert!(!matches("ls", "lsblk"));
+        // An Ask rule keeps the recorded textual-prefix meaning; broadening an
+        // ask is safe and older records may contain a partial command word.
+        let ask_rule = RuleView {
+            effect: RuleEffect::Ask,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some("git".to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        assert!(rule_matches(
+            &ask_rule,
+            &call(neha_loop::tools::SHELL, json!({"command": "github"})),
+        ));
         // A prefix that itself contains whitespace keeps its own meaning.
         assert!(matches("git status", "git status --short"));
         assert!(matches("ls ", "ls /var/log"));

@@ -615,8 +615,8 @@ describe("the New menu", () => {
     // unreachable SSH Computer stays disabled, and a Hosted Computer is never a
     // Home choice.
     expect(byLabel("Local Computer")).not.toBeUndefined();
-    expect(byLabel("SSH Computer ada@build.example.com:2222")?.disabled).toBe(false);
-    expect(byLabel("SSH Computer ada@old.example.com:2222")?.disabled).toBe(true);
+    expect(byLabel("SSH Computer Build Box · ada@build.example.com:2222")?.disabled).toBe(false);
+    expect(byLabel("SSH Computer Old Box · ada@old.example.com:2222")?.disabled).toBe(true);
     expect(byLabel("Hosted Computer")).toBeUndefined();
     expect(document.querySelector(".roster-create")?.textContent).toContain(
       "An offline or unreachable Computer cannot take a new Bot yet.",

@@ -129,6 +129,8 @@ export default function ComputersSection(
     computersCapability: DesktopCapability;
     /** A Local Deployment hides the priced Hosted Compute surfaces. */
     isLocalDeployment?: boolean;
+    /** The Space's effective policy reaches only public SSH endpoints. */
+    publicHostsOnly?: boolean;
     status: SettingsReadStatus;
     onRefresh: () => Promise<void>;
     busy: boolean;
@@ -1387,7 +1389,7 @@ export default function ComputersSection(
           computers={props.computers}
           busy={props.busy}
           onProbe={props.onProbeSsh}
-          publicHostsOnly={props.isLocalDeployment === false}
+          publicHostsOnly={props.publicHostsOnly === true}
           onCreate={props.onCreateSsh}
           onUpdate={props.onUpdateSsh}
           onNote={props.onNote}

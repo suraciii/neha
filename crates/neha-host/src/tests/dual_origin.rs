@@ -769,6 +769,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "root_origin": fixture.local_origin,
+            "allow_private_endpoints": true,
         })
     );
 
@@ -796,6 +797,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "root_origin": EXTERNAL,
+            "allow_private_endpoints": true,
         })
     );
     assert!(

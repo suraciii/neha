@@ -142,6 +142,8 @@ const app = {
   "bot.computer.sharing": "Sharing",
   "bot.computer.space": "Default Computer",
   "bot.computer.space.yes": "Yes",
+  "bot.computer.sshReadOnlyNote":
+    "This SSH Computer is read-only: a read may list or open files, while every command and write is refused.",
   "bot.computer.sshNote":
     "The remote account's own rights apply on this SSH Computer. A read-write Computer asks before every command or write; a read-only one refuses them and only reads files.",
   "bot.computer.sshAddress": "SSH address",

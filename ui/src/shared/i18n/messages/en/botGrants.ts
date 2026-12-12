@@ -5,7 +5,8 @@ const botGrants = {
   "botGrants.add.choose": "Choose a Computer",
   "botGrants.add.failed":
     "The Computer could not be granted. It may be offline, or set to one Bot only.",
-  "botGrants.add.none": "No other Computer is available to grant. Pair one in Settings first.",
+  "botGrants.add.none":
+    "No other Computer is available to grant. Pair a Local Computer or add an SSH Computer in Settings first.",
   "botGrants.local": "Local",
   "botGrants.noExtra": "No extra folders",
   "botGrants.note":

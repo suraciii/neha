@@ -44,7 +44,9 @@ pub(super) async fn run(
     let channel = match tokio::time::timeout_at(deadline, channel.exec(true, command)).await {
         Err(_) => {
             let _ = channel.close().await;
-            return timed_out(&stdout, &stderr, None, timeout);
+            // The exec request never got an answer: whether the command
+            // started is unknown, so do not report a clean timeout.
+            return unknown("the remote command did not start before the time limit");
         }
         Ok(Err(error)) => {
             let _ = channel.close().await;

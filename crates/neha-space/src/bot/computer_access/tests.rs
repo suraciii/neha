@@ -534,6 +534,30 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
     );
 }
 
+#[test]
+fn a_subagent_continuation_reads_the_taint_of_its_earlier_turn() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let laptop = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let mut continuation = run(&mut state, &bot, RunOrigin::User);
+    let subagent = Id::new();
+    continuation.subagent = Some(subagent);
+    let mut prior = continuation.clone();
+    prior.id = Id::new();
+    prior.seq = neha::seq::Seq::from_i64(continuation.seq.as_i64().saturating_sub(1)).unwrap();
+    prior.tainted = Some(true);
+    state.runs.insert(prior.id, prior);
+    state.runs.insert(continuation.id, continuation.clone());
+    state.computer_grants.insert((laptop, bot.id));
+
+    assert!(
+        tainted_outside_computer(&state, &continuation, laptop),
+        "a continuation whose earlier turn read outside is external history"
+    );
+}
+
 fn action(computer: Option<Id>, server: Option<Id>) -> crate::state::ActionView {
     crate::state::ActionView {
         id: Id::new(),
