@@ -435,9 +435,28 @@ impl<'a> RunLog<'a> {
 
     /// Returns the deadline this run's next unattended request carries.
     async fn expires_at(&self) -> Result<Option<neha::time::Timestamp>, LoopError> {
+        // Only a Subagent or a delivery Run reads the claim: every other
+        // origin is decided by its own branch, and resolving a claim costs a
+        // record read inside whatever asked for the card.
+        let reads_claim = {
+            let state = self
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            state.runs.get(&self.run).is_some_and(|run| {
+                matches!(
+                    run.origin,
+                    neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery
+                )
+            })
+        };
         // The claim is resolved from the record before the read lock is
         // taken, and the lock is not held across the read.
-        let chain = self.thread_claim().await?;
+        let chain = if reads_claim {
+            self.thread_claim().await?
+        } else {
+            None
+        };
         let state = self
             .state()
             .read()

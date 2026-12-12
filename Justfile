@@ -218,10 +218,13 @@ checks: checks-docs checks-rust ui-check desktop-check checks-android test-deplo
 
 # Run the workspace test suite. The integration binaries need the test-support
 # feature for the internals their fixtures reach.
+# RUST_MIN_STACK matches the 8 MiB the `neha` and `neha-worker` binaries give
+# their runtime threads: a debug-build async chain reaches deeper than the
+# 2 MiB a test thread gets by default, and the gate must not fail on that.
 [group('test')]
 test:
-    cargo nextest run --locked --workspace --all-features
-    cargo test --locked --workspace --all-features --doc
+    RUST_MIN_STACK=8388608 cargo nextest run --locked --workspace --all-features
+    RUST_MIN_STACK=8388608 cargo test --locked --workspace --all-features --doc
 
 # Run the real PostgreSQL multi-process failover and N/N-1 rollout suite.
 # This is deliberately outside the default gate: ten lease-expiry rounds take
@@ -268,7 +271,7 @@ test-pg:
     export NEHA_TEST_REQUIRE_POSTGRES=1
     # Run the whole library suite: a PostgreSQL-only case does not always have
     # "postgres" in its test name, and a name filter silently misses it.
-    cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
+    RUST_MIN_STACK=8388608 cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-space --all-features --test it -- --test-threads=8 postgres
     cargo test --locked -p neha-host --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-host --all-features --test it -- --test-threads=8 postgres
@@ -287,7 +290,7 @@ bench-replay:
 # Run the machine-side tests with the fence switched on; needs bubblewrap (docs/building.md).
 [group('test')]
 test-bwrap:
-    cargo test --locked -p neha-computer --all-features
+    RUST_MIN_STACK=8388608 cargo test --locked -p neha-computer --all-features
 
 # Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
 [group('test')]
