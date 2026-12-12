@@ -135,6 +135,14 @@ pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
             "/api/host/space-invitations/accept",
             post(accept_space_invitation),
         )
+        .route(
+            "/api/host/space-invitations/desktop-handoff",
+            post(create_desktop_handoff),
+        )
+        .route(
+            "/api/host/space-invitations/desktop-redeem",
+            post(redeem_desktop_handoff),
+        )
         .route("/api/host/admin/accounts", get(admin_accounts))
         .route("/api/host/admin/accounts/{id}", patch(set_account_disabled))
         .route("/api/host/admin/spaces", get(admin_spaces))
@@ -877,6 +885,36 @@ struct AcceptSpaceInvitationRequest {
     token: String,
     #[serde(default)]
     display_name: Option<String>,
+}
+
+/// The browser's body when it hands an invitation to a Desktop.
+#[derive(Deserialize)]
+struct CreateDesktopHandoffRequest {
+    token: String,
+}
+
+impl std::fmt::Debug for CreateDesktopHandoffRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateDesktopHandoffRequest")
+            // The invitation is a way in and never belongs in a log line.
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The Desktop's body when it redeems a handoff code.
+#[derive(Deserialize)]
+struct RedeemDesktopHandoffRequest {
+    code: String,
+}
+
+impl std::fmt::Debug for RedeemDesktopHandoffRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedeemDesktopHandoffRequest")
+            // The code is a one-time credential and never belongs in a log line.
+            .field("code", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -3047,4 +3085,49 @@ async fn accept_space_invitation(
         )
         .await?;
     Ok(Json(UrlResponse { url }))
+}
+
+/// Mints one one-time code that hands a Space invitation to a Desktop.
+async fn create_desktop_handoff(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<CreateDesktopHandoffRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let handoff = hosting
+        .create_desktop_handoff(&authed.account, &request.token)
+        .await?;
+    let mut response = Json(json!({
+        "code": handoff.code,
+        "expires_in": handoff.expires_in,
+    }))
+    .into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
+/// Redeems one Desktop handoff code into a Host Session and a Space URL.
+async fn redeem_desktop_handoff(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    Json(request): Json<RedeemDesktopHandoffRequest>,
+) -> Result<Response, HostApiError> {
+    // A Desktop's main process sends no `Origin`; a browser that found a code
+    // still has to come from this deployment's origin.
+    require_origin(&headers, &hosting)?;
+    let redeemed = hosting.redeem_desktop_handoff(&request.code).await?;
+    let mut response = Json(UrlResponse { url: redeemed.url }).into_response();
+    set_cookie(
+        &mut response,
+        hosting.session_cookie(&headers, &redeemed.session_token),
+    );
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }

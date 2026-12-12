@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::control_plane::handoff::HANDOFF_KIND;
+
 #[tokio::test]
 async fn operators_create_list_and_revoke_account_invitations() {
     let fixture = Fixture::start().await;
@@ -2293,4 +2295,271 @@ async fn a_consumed_invitation_still_names_its_space_to_the_account_that_used_it
     let other: Value = other.json().await.expect("the preview");
     assert_eq!(other["invitation"], json!(true));
     assert!(other.get("space").is_none(), "{other}");
+}
+
+/// Issues one Desktop handoff code through the browser's signed-in route.
+async fn handoff_code(fixture: &Fixture, cookie: &str, token: &str) -> String {
+    let created = fixture
+        .post(
+            "/api/host/space-invitations/desktop-handoff",
+            DOMAIN,
+            Some(cookie),
+            json!({"token": token}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = created
+        .json::<Value>()
+        .await
+        .expect("the Desktop handoff code");
+    assert_eq!(created["expires_in"], json!(600));
+    created["code"].as_str().expect("a handoff code").to_owned()
+}
+
+/// Redeems one Desktop handoff code the way a Desktop's main process does.
+async fn redeem_handoff(fixture: &Fixture, code: &str) -> reqwest::Response {
+    fixture
+        .post_without_origin(
+            "/api/host/space-invitations/desktop-redeem",
+            DOMAIN,
+            json!({"code": code}),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_signed_in_account_hands_a_space_invitation_to_a_desktop() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Work").await;
+    let space_id = space["id"].as_str().expect("a Space id").to_owned();
+    let address = space["address"]
+        .as_str()
+        .expect("a Space address")
+        .to_owned();
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, &space_id)
+        .await;
+    let token = space_invitation_token(&invitation);
+    let (member, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
+
+    // The signed-in browser mints the code; the invitation never rides back.
+    let created = fixture
+        .post(
+            "/api/host/space-invitations/desktop-handoff",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"token": token}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = created.json::<Value>().await.expect("the handoff code");
+    assert_eq!(created["expires_in"], json!(600));
+    let code = created["code"].as_str().expect("a handoff code").to_owned();
+    assert_eq!(code.len(), 43, "32 random bytes encode without padding");
+    assert!(
+        !created.to_string().contains(&token),
+        "the invitation never rides back: {created}"
+    );
+
+    // The Desktop redeems it without a browser `Origin` and receives its own
+    // Session plus the URL that opens the Space.
+    let redeemed = redeem_handoff(&fixture, &code).await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+    let desktop_cookie = session_cookie(&redeemed, "__Host-neha_host");
+    let redeemed = redeemed.json::<Value>().await.expect("the Space URL");
+    let handoff =
+        reqwest::Url::parse(redeemed["url"].as_str().expect("a Space URL")).expect("a Space URL");
+    assert_eq!(
+        handoff.as_str(),
+        format!("https://{address}.{DOMAIN}/"),
+        "the Desktop saves the Space's canonical address"
+    );
+
+    // The Desktop Session is the Account the browser bound.
+    let me = fixture
+        .get("/api/host/me", DOMAIN, Some(&desktop_cookie))
+        .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = me.json::<Value>().await.expect("the Desktop Account");
+    let me_id: Id = me["id"]
+        .as_str()
+        .expect("an Account id")
+        .parse()
+        .expect("an Account identifier");
+    assert_eq!(me_id, member.id);
+    let sessions = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .sessions_for(member.id)
+        .await
+        .expect("the Member's Sessions");
+    assert!(
+        sessions.iter().any(|session| session.kind == "desktop"),
+        "the Desktop Session is listed as a Desktop: {sessions:?}"
+    );
+
+    // Accepting the invitation made that Account a Member once and spent it.
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .space_membership(space_key, member.id)
+            .await
+            .expect("the Membership")
+            .as_deref(),
+        Some("member")
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .space_invitation_used_by(&token)
+            .await
+            .expect("the invitation consumer"),
+        Some(member.id)
+    );
+    assert_eq!(
+        fixture.lookup_space_invitation(&token).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_desktop_handoff_code_is_redeemed_once() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Work").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&invitation);
+    let (_member, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
+    let code = handoff_code(&fixture, &member_cookie, &token).await;
+
+    let first = redeem_handoff(&fixture, &code).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let second = redeem_handoff(&fixture, &code).await;
+    assert_eq!(second.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        second.json::<Value>().await.expect("the refusal")["code"],
+        json!("not_found")
+    );
+}
+
+#[tokio::test]
+async fn forged_and_expired_desktop_handoff_codes_are_refused() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Work").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&invitation);
+    let (_member, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
+    let code = handoff_code(&fixture, &member_cookie, &token).await;
+
+    // A forged code of the right shape never names the stored one.
+    let mut forged = code.clone().into_bytes();
+    forged[0] = if forged[0] == b'A' { b'B' } else { b'A' };
+    let forged = String::from_utf8(forged).expect("a forged code");
+    let refused = redeem_handoff(&fixture, &forged).await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+
+    // The forged attempt did not spend the real code; expire that one instead,
+    // and it stops working without ever being redeemed.
+    let state = fixture
+        ._running
+        .hosting
+        .cp
+        .auth_state
+        .entries(HANDOFF_KIND)
+        .await
+        .expect("the handoff state");
+    let [(key, stored)] = state.as_slice() else {
+        panic!("exactly one handoff code, found {}", state.len());
+    };
+    fixture
+        ._running
+        .hosting
+        .cp
+        .auth_state
+        .put(
+            HANDOFF_KIND,
+            key,
+            stored.value.clone(),
+            neha_space::auth_state::unix_micros_now() - 1,
+        )
+        .await
+        .expect("the expired handoff");
+    let expired = redeem_handoff(&fixture, &code).await;
+    assert_eq!(expired.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_desktop_handoff_signs_in_the_account_the_browser_bound() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Work").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&invitation);
+    let (member, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
+    let code = handoff_code(&fixture, &member_cookie, &token).await;
+
+    let redeemed = redeem_handoff(&fixture, &code).await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+    let desktop_cookie = session_cookie(&redeemed, "__Host-neha_host");
+    let me = fixture
+        .get("/api/host/me", DOMAIN, Some(&desktop_cookie))
+        .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = me.json::<Value>().await.expect("the Desktop Account");
+    let me_id: Id = me["id"]
+        .as_str()
+        .expect("an Account id")
+        .parse()
+        .expect("an Account identifier");
+    assert_eq!(me_id, member.id, "{me}");
+}
+
+#[tokio::test]
+async fn desktop_handoff_refuses_an_invalid_invitation() {
+    let fixture = Fixture::start().await;
+    let _root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("member@example.com", 0).await;
+    for token in ["not-a-token".to_owned(), "A".repeat(43)] {
+        let refused = fixture
+            .post(
+                "/api/host/space-invitations/desktop-handoff",
+                DOMAIN,
+                Some(&member_cookie),
+                json!({"token": token}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    }
+    // A refused invitation stores no code.
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .auth_state
+            .entries(HANDOFF_KIND)
+            .await
+            .expect("the handoff state")
+            .is_empty()
+    );
 }

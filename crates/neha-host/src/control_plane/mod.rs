@@ -24,6 +24,7 @@ pub(crate) mod connect;
 pub(crate) mod credits;
 pub(crate) mod directory;
 pub(crate) mod external;
+pub(crate) mod handoff;
 pub(crate) mod identity;
 pub(crate) mod key;
 pub(crate) mod mail;
