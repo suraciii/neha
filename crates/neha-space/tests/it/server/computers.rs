@@ -1959,10 +1959,14 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
     };
     assert_eq!(session, "process-1");
     assert_eq!(stdout_cursor, 19);
+    // The line ends with a newline. A bare letter can be the first byte of the
+    // run token's encoded form, and the window then holds it back until more
+    // output arrives; whether it does is a property of the random token, not
+    // of this test.
     reply_process(
         &mut local.device,
         id,
-        &process_reply("process-1", 19, 24, "ready", false),
+        &process_reply("process-1", 19, 25, "ready\n", false),
     )
     .await;
 
@@ -1984,7 +1988,7 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
     assert_eq!(started["stdout"]["next_cursor"], 19);
     let read: Value =
         serde_json::from_str(actions[1]["output"].as_str().expect("the read's output")).unwrap();
-    assert_eq!(read["stdout"]["text"], "ready");
+    assert_eq!(read["stdout"]["text"], "ready\n");
 
     // The Record's rows are exactly the text the Model received: the Space
     // stores the answer after its window translated the cursors, and the
@@ -2005,13 +2009,37 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
         "the start's output reached the Model"
     );
 
-    // The Run's end ends the session on the Computer.
-    let stopped = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        next_host_frame(&mut local.device),
-    )
-    .await
-    .expect("the Run's end told the Computer");
+    // The Run's end ends the session on the Computer. The calibration sweep
+    // ticks meanwhile and can ask about the still-counted session before the
+    // Run's end is observed; it is answered as a daemon would, and the notice
+    // is still the next thing awaited.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let stopped = loop {
+        let frame = tokio::time::timeout(
+            deadline.saturating_duration_since(tokio::time::Instant::now()),
+            next_host_frame(&mut local.device),
+        )
+        .await
+        .expect("the Run's end told the Computer");
+        match frame {
+            HostFrame::ProcessList { id, bot, run } => {
+                assert_eq!(bot, local.bot.to_string());
+                assert_eq!(run, run.to_string());
+                let listed = json!({
+                    "sessions": [{
+                        "session": "process-1",
+                        "command": "npm run dev",
+                        "pty": false,
+                        "exited": false,
+                        "stdout_cursor": 25,
+                        "stderr_cursor": 0
+                    }]
+                });
+                reply_process(&mut local.device, id, &listed).await;
+            }
+            other => break other,
+        }
+    };
     match stopped {
         HostFrame::ProcessStopRun { bot, run: stopped } => {
             assert_eq!(bot, local.bot.to_string());
