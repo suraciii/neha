@@ -716,10 +716,13 @@ async fn a_json_rpc_error_is_a_protocol_error_without_the_credential() {
 
 #[tokio::test]
 async fn an_unreachable_server_is_unreachable() {
-    // A port this test opened and closed has no listener for the client.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    // Keep a bound-but-unlistening socket alive so the ephemeral port stays
+    // reserved and refuses connections at once without a bind-and-drop race.
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let address = reserved.local_addr().unwrap();
     let mut client = McpClient::new(
         &format!("http://{address}"),
         None,
@@ -730,6 +733,7 @@ async fn an_unreachable_server_is_unreachable() {
     let error = client.open().await.unwrap_err();
 
     assert!(matches!(error, McpError::Unreachable(_)), "{error}");
+    drop(reserved);
 }
 
 #[test]

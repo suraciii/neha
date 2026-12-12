@@ -1594,9 +1594,11 @@ async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
     let admin = account(true);
     let context = space.context();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let address = reserved.local_addr().unwrap();
     let unreachable = space
         .connect_server(admin.id, "unreachable", &format!("http://{address}"))
         .await;
@@ -1613,6 +1615,7 @@ async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
         .unwrap();
     assert_eq!(row["connected"], json!(false));
     assert_eq!(row["reason"], json!("unreachable"));
+    drop(reserved);
 
     let (url, server_task) = mcp_status_server(axum::http::StatusCode::INTERNAL_SERVER_ERROR).await;
     let failed = space.connect_server(admin.id, "failed", &url).await;
@@ -3861,9 +3864,11 @@ async fn mcp_tools_reports_fixed_failures_and_never_caches_them() {
         server_task.abort();
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let url = format!("http://{}", reserved.local_addr().unwrap());
     let server = space.connect_server(admin.id, "unreachable", &url).await;
     let answer = super::super::mcp_tools(&context, &admin, server)
         .await
@@ -3872,6 +3877,7 @@ async fn mcp_tools_reports_fixed_failures_and_never_caches_them() {
         answer.result,
         json!({"server": server, "connected": false, "reason": "unreachable", "tools": []})
     );
+    drop(reserved);
 }
 
 #[tokio::test]

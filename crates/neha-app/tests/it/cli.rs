@@ -407,19 +407,11 @@ async fn a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls() {
     )
     .unwrap();
     let kek = "42".repeat(32);
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let public_url = format!("http://127.0.0.1:{port}");
-    let (server, _url, _invite) = serve_on_with_environment(
+    let (server, _url, _invite) = serve_with_environment(
         &home,
-        port,
-        None,
         &[
             ("NEHA_DEPLOYMENT_MODE", "standalone"),
-            ("NEHA_PUBLIC_URL", public_url.as_str()),
+            ("NEHA_PUBLIC_URL", "http://127.0.0.1"),
             ("NEHA_DATABASE_URL", runtime_url.as_str()),
             ("NEHA_PG_INIT_DATABASE_URL", owner_url.as_str()),
             ("NEHA_PG_RUNTIME_ROLE", role.as_str()),

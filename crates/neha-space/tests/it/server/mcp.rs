@@ -964,7 +964,7 @@ async fn mcp_tools_lists_caches_and_enforces_visibility_over_websocket() {
     assert_eq!(list_count(), before + 1);
 
     // A failed listing is a fixed, content-free answer rather than an error.
-    let unreachable_url = unreachable_mcp_url().await;
+    let (unreachable_url, _reserved) = unreachable_mcp_url();
     let unreachable = add_mcp_server(&mut admin, "down", &unreachable_url, None).await;
     let failed = command(
         &mut admin,
@@ -1386,7 +1386,7 @@ async fn a_rule_about_a_misspelt_server_tool_is_refused() {
     // The Bot may call a server, but the server does not answer: a tool name
     // no reachable server lists is a misspelling, and recording it would make
     // a rule that can never match.
-    let url = unreachable_mcp_url().await;
+    let (url, _reserved) = unreachable_mcp_url();
     let server = add_mcp_server(&mut socket, "docs", &url, None).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
@@ -1433,7 +1433,7 @@ async fn a_rule_about_a_named_unreachable_server_tool_is_refused() {
     // A rule that names its server matches only that server's tool: a server
     // that cannot be reached lists nothing, so a name it never offered is
     // refused as unknown rather than recorded as a rule that cannot match.
-    let url = unreachable_mcp_url().await;
+    let (url, _reserved) = unreachable_mcp_url();
     let server = add_mcp_server(&mut socket, "review", &url, None).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
@@ -1644,7 +1644,7 @@ async fn a_rule_about_a_server_the_bot_cannot_call_is_refused() {
     let mut socket = admin_socket(&running, &invite).await;
     // The Space holds an unreachable server, but this Bot was not given it:
     // the tool name is not one the Bot can ever call.
-    let url = unreachable_mcp_url().await;
+    let (url, _reserved) = unreachable_mcp_url();
     add_mcp_server(&mut socket, "docs", &url, None).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
@@ -1726,7 +1726,7 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
     let mut socket = admin_socket(&running, &invite).await;
     // A Local Computer's built-in rule is valid however unreachable the
     // Space's MCP servers are.
-    let url = unreachable_mcp_url().await;
+    let (url, _reserved) = unreachable_mcp_url();
     let server = add_mcp_server(&mut socket, "docs", &url, None).await;
     let (computer, _machine) =
         paired_computer_with_token(&mut socket, &running, &machine_token_n(72)).await;

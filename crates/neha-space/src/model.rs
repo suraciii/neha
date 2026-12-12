@@ -2548,9 +2548,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_keeps_its_real_cause_without_the_url() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .unwrap();
+        let address = reserved.local_addr().unwrap();
 
         let client = ModelClient::new(crate::config::SecurityPolicy {
             allow_private_endpoints: true,
@@ -2562,7 +2564,7 @@ mod tests {
             .get(format!("http://{address}/ssl/v1/chat"))
             .send()
             .await
-            .expect_err("the listener is closed");
+            .expect_err("no listener accepts connections on the reserved port");
         let ModelError::Transport { kind, detail } = transport_error(&error) else {
             panic!("expected a transport error");
         };
@@ -2574,6 +2576,7 @@ mod tests {
             "{detail}"
         );
         assert!(!detail.contains(&address.to_string()), "{detail}");
+        drop(reserved);
     }
 
     /// One SSE reply for a scripted Provider.
