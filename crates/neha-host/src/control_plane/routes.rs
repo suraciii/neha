@@ -1743,9 +1743,18 @@ async fn preview_device_login(
     let preview = hosting
         .preview_device_login(authed.account.id, &request.code)
         .await?;
-    Ok(Json(
-        json!({"client": preview.client, "expires_in": preview.expires_in}),
-    ))
+    let mut body = json!({"client": preview.client, "expires_in": preview.expires_in});
+    if let Some(kind) = preview.client_kind {
+        body["client_kind"] = json!(kind);
+    }
+    if let Some(space) = preview.space {
+        body["space"] = json!({
+            "space_name": space.space_name,
+            "inviter": space.inviter,
+            "role": space.role,
+        });
+    }
+    Ok(Json(body))
 }
 
 async fn approve_device_login(
@@ -1756,7 +1765,7 @@ async fn approve_device_login(
 ) -> Result<Json<DeviceApprovalResponse>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let approval = hosting
-        .approve_device_login(authed.account.id, &request.code)
+        .approve_device_login(&authed.account, &authed.session, &request.code)
         .await?;
     Ok(Json(DeviceApprovalResponse {
         account: approval.account,
@@ -1860,7 +1869,20 @@ async fn start_browser_connect(
         .as_deref()
         .map(str::trim)
         .filter(|pair| !pair.is_empty());
-    let started = hosting.start_browser_connect(source, &client, pair).await?;
+    let space_invite = request
+        .space_invite
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    let started = hosting
+        .start_browser_connect_with(
+            source,
+            &client,
+            pair,
+            space_invite,
+            request.client_kind.as_deref(),
+        )
+        .await?;
     let secure = hosting
         .request_origin(&headers)
         .is_some_and(|origin| origin.secure);

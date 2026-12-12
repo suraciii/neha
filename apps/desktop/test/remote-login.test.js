@@ -1,0 +1,178 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const createRemoteLogin = require("../src/remote-login");
+
+function answer(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  };
+}
+
+function shell(handler, bootstrap = null) {
+  const opened = [];
+  const saved = [];
+  const requests = [];
+  const electron = {
+    shell: {
+      openExternal: async (url) => {
+        opened.push(url);
+      },
+    },
+    session: {
+      defaultSession: {
+        fetch: async (url, init = {}) => {
+          requests.push({ url: String(url), init });
+          return handler(String(url), init);
+        },
+      },
+    },
+  };
+  const ctx = {
+    fetchSpaceBootstrap: async () => bootstrap,
+    addRemoteSpace: async (url) => {
+      saved.push(url);
+    },
+    log: () => {},
+  };
+  const remote = createRemoteLogin({
+    ctx,
+    electron,
+    lib: { URL },
+    pollFloorMs: 1,
+  });
+  return { remote, opened, saved, requests };
+}
+
+const signedIn = (url) => url.endsWith("/api/host/config");
+
+test("a signed-in deployment keeps the in-app path", async () => {
+  const { remote, opened, requests } = shell((url) => {
+    assert.ok(signedIn(url), url);
+    return answer({
+      initialized: true,
+      account: { id: "account" },
+      address_mode: "single_origin",
+    });
+  });
+  const began = await remote.beginRemoteConnect("https://space.example.com");
+  assert.equal(began.status, "ready");
+  assert.deepEqual(opened, []);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(await remote.waitRemoteLogin(), { status: "idle" });
+});
+
+test("an anonymous Space signs in through the browser and then opens", async () => {
+  let polls = 0;
+  const { remote, opened, saved, requests } = shell((url, init) => {
+    if (signedIn(url)) {
+      return answer({ initialized: true, account: null, address_mode: "single_origin" });
+    }
+    if (url.endsWith("/api/host/connect/start")) {
+      const body = JSON.parse(init.body);
+      assert.equal(body.client_kind, "desktop");
+      assert.equal(body.space_invite, undefined);
+      return answer({ device: "device-1", code: "ABCD1234", expires_in: 60, interval: 0.001 });
+    }
+    if (url.endsWith("/api/host/connect/device-1/poll")) {
+      polls += 1;
+      return answer({ status: polls === 1 ? "pending" : "approved" });
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+
+  const began = await remote.beginRemoteConnect("https://space.example.com");
+  assert.deepEqual(began, { status: "waiting", host: "space.example.com" });
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0], "https://space.example.com/device?code=ABCD1234");
+  assert.equal((await remote.waitRemoteLogin()).status, "approved");
+  assert.deepEqual(saved, ["https://space.example.com"]);
+  assert.equal(requests.length >= 4, true);
+});
+
+test("a refusal in the browser ends the wait without storing the Space", async () => {
+  const { remote, saved } = shell((url) => {
+    if (signedIn(url)) {
+      return answer({ initialized: true, account: null, address_mode: "single_origin" });
+    }
+    if (url.endsWith("/api/host/connect/start")) {
+      return answer({ device: "device-2", code: "WXYZ7890", expires_in: 60, interval: 0.001 });
+    }
+    if (url.endsWith("/api/host/connect/device-2/poll")) {
+      return answer({ status: "denied" });
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+  await remote.beginRemoteConnect("https://space.example.com");
+  assert.equal((await remote.waitRemoteLogin()).status, "denied");
+  assert.deepEqual(saved, []);
+});
+
+test("cancelling stops the wait and the request is not stored", async () => {
+  const { remote, saved } = shell((url) => {
+    if (signedIn(url)) {
+      return answer({ initialized: true, account: null, address_mode: "single_origin" });
+    }
+    if (url.endsWith("/api/host/connect/start")) {
+      return answer({ device: "device-3", code: "LMNO4567", expires_in: 60, interval: 5 });
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+  await remote.beginRemoteConnect("https://space.example.com");
+  const waiting = remote.waitRemoteLogin();
+  assert.equal(remote.cancelRemoteLogin().status, "cancelled");
+  assert.equal((await waiting).status, "cancelled");
+  assert.deepEqual(saved, []);
+});
+
+test("an invitation joins the Space its token names and opens it", async () => {
+  let joined = false;
+  const { remote, opened, saved, requests } = shell((url, init) => {
+    if (signedIn(url) && url.startsWith("https://acme.example/")) {
+      return answer({ initialized: true, account: null, address_mode: "subdomain" });
+    }
+    if (url.endsWith("/api/host/space-invitations/lookup")) {
+      assert.deepEqual(JSON.parse(init.body), { token: "secret" });
+      return answer({
+        space_name: "Product Design",
+        space_address: "design",
+        inviter: "Cheng Chen",
+        role: "member",
+      });
+    }
+    if (url.endsWith("/api/host/connect/start")) {
+      assert.equal(JSON.parse(init.body).space_invite, "secret");
+      return answer({ device: "device-4", code: "PQRS1234", expires_in: 60, interval: 0.001 });
+    }
+    if (url.endsWith("/api/host/connect/device-4/poll")) {
+      joined = true;
+      return answer({ status: "approved" });
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+
+  const began = await remote.beginRemoteConnect("https://acme.example/space-invite#secret");
+  assert.deepEqual(began, { status: "waiting", host: "acme.example" });
+  assert.equal(opened[0], "https://acme.example/device?code=PQRS1234");
+  assert.equal((await remote.waitRemoteLogin()).status, "approved");
+  assert.equal(joined, true);
+  assert.deepEqual(saved, ["https://design.acme.example/"]);
+  assert.equal(
+    requests.some(({ url }) => url.includes("secret")),
+    false,
+    "the token rides in a request body, never in a URL",
+  );
+});
+
+test("a deployment that cannot start the ceremony keeps the in-app path", async () => {
+  const { remote, opened } = shell((url) => {
+    if (signedIn(url)) {
+      return answer({ initialized: true, account: null, address_mode: "single_origin" });
+    }
+    return answer({ message: "unavailable" }, 400);
+  });
+  const began = await remote.beginRemoteConnect("https://space.example.com");
+  assert.equal(began.status, "ready");
+  assert.deepEqual(opened, []);
+});

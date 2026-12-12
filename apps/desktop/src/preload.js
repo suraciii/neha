@@ -17,6 +17,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 const CHANNELS = Object.freeze({
   chooseLocal: "desktop:choose-local",
   connectRemote: "desktop:connect-remote",
+  remoteLoginWait: "desktop:remote-login-wait",
+  remoteLoginCancel: "desktop:remote-login-cancel",
   remoteAccess: "desktop:remote-access",
   remoteAccessSet: "desktop:remote-access-set",
   remoteAccessTest: "desktop:remote-access-test",
@@ -68,6 +70,10 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     chooseLocal: (useLocalComputer = true) =>
       ipcRenderer.invoke(CHANNELS.chooseLocal, useLocalComputer !== false),
     connectRemote: (url) => ipcRenderer.invoke(CHANNELS.connectRemote, String(url)),
+    // A remote Space whose sign-in needs the browser resolves only after the
+    // person approves there; the launcher shows that wait and can cancel it.
+    waitRemoteLogin: () => ipcRenderer.invoke(CHANNELS.remoteLoginWait),
+    cancelRemoteLogin: () => ipcRenderer.invoke(CHANNELS.remoteLoginCancel),
     // Remote Access is a Local Space setting the trusted launcher owns. The
     // probe runs in the main process; a Space page never receives these.
     remoteAccess: () => ipcRenderer.invoke(CHANNELS.remoteAccess),

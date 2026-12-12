@@ -35,11 +35,15 @@ const acme: SpaceEntry = {
 function bridges(spaces: SpaceEntry[] = [], platform = "linux") {
   const chooseLocal = vi.fn().mockResolvedValue({ ok: true });
   const connectRemote = vi.fn().mockResolvedValue({ ok: true });
+  const waitRemoteLogin = vi.fn().mockResolvedValue({ status: "approved" });
+  const cancelRemoteLogin = vi.fn().mockResolvedValue({ status: "cancelled" });
   const list = vi.fn().mockResolvedValue({ spaces, last: null });
   const open = vi.fn().mockResolvedValue(undefined);
   (window as Window).nehaDesktop = {
     chooseLocal,
     connectRemote,
+    waitRemoteLogin,
+    cancelRemoteLogin,
     platform,
   };
   (window as Window).nehaSpaces = {
@@ -54,7 +58,7 @@ function bridges(spaces: SpaceEntry[] = [], platform = "linux") {
     close: vi.fn(),
     onChanged: vi.fn(() => () => {}),
   };
-  return { chooseLocal, connectRemote, list, open };
+  return { chooseLocal, connectRemote, waitRemoteLogin, cancelRemoteLogin, list, open };
 }
 
 // The same trusted page with the Remote Access bridge a newer shell adds.
@@ -248,6 +252,55 @@ describe("DesktopLauncher", () => {
     flush(() => fireEvent.click(connect()));
     expect(shell.connectRemote).toHaveBeenLastCalledWith(acme.key);
     await view.findByText(acme.label);
+  });
+
+  it("waits in place while the browser finishes a remote sign-in", async () => {
+    const shell = bridges();
+    let finish!: (outcome: { status: string }) => void;
+    shell.connectRemote.mockResolvedValueOnce({
+      ok: false,
+      waiting: true,
+      host: "acme.example",
+    });
+    shell.waitRemoteLogin.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const view = render(() => <DesktopLauncher />);
+    const remote = await view.findByRole("button", { name: t("desktop.remote.title") });
+    flush(() => fireEvent.click(remote));
+    flush(() => fireEvent.input(field(view), { target: { value: "https://acme.example" } }));
+    flush(() => fireEvent.click(button(view, t("spaces.add.connect"))));
+
+    await view.findByText(t("spaces.add.waiting"));
+    expect(view.getByText("acme.example")).toBeTruthy();
+    expect(view.container.querySelector("form")).toBeNull();
+
+    flush(() => finish({ status: "denied" }));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toBe(t("spaces.add.denied")));
+    expect(view.queryByText(t("spaces.add.waiting"))).toBeNull();
+  });
+
+  it("stops waiting for a browser sign-in on Escape", async () => {
+    const shell = bridges();
+    shell.connectRemote.mockResolvedValueOnce({
+      ok: false,
+      waiting: true,
+      host: "acme.example",
+    });
+    shell.waitRemoteLogin.mockImplementation(() => new Promise(() => {}));
+    const view = render(() => <DesktopLauncher />);
+    const remote = await view.findByRole("button", { name: t("desktop.remote.title") });
+    flush(() => fireEvent.click(remote));
+    flush(() => fireEvent.input(field(view), { target: { value: "https://acme.example" } }));
+    flush(() => fireEvent.click(button(view, t("spaces.add.connect"))));
+    await view.findByText(t("spaces.add.waiting"));
+
+    flush(() => fireEvent.keyDown(document.body, { key: "Escape" }));
+    await waitFor(() => expect(shell.cancelRemoteLogin).toHaveBeenCalled());
+    expect(view.queryByText(t("spaces.add.waiting"))).toBeNull();
   });
 
   it.each(["Back", "Escape"])("discards the address and returns focus on %s", async (action) => {

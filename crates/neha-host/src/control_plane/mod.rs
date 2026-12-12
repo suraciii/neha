@@ -35,9 +35,10 @@ pub(crate) mod security;
 
 pub(crate) use crate::auth::state::{self as auth_state, AuthStateBackend};
 pub(crate) use crate::store::{
-    self, DeviceApproval, DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount,
-    HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
-    HostSpaceInvitationSummary, HostStore, SCHEMA_VERSION as HOST_SCHEMA_VERSION,
+    self, DeviceApproval, DeviceLoginPreview, DeviceLoginStart, DeviceLoginState,
+    DevicePreviewSpace, HostAccount, HostError, HostInvitation, HostSession, HostSpace,
+    HostSpaceInvitation, HostSpaceInvitationSummary, HostStore,
+    SCHEMA_VERSION as HOST_SCHEMA_VERSION,
 };
 pub(crate) use crate::types::*;
 #[allow(unused_imports)]

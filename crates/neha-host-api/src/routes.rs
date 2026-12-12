@@ -428,6 +428,20 @@ pub struct BrowserConnectStart {
     /// The desktop nonce the scan carried, when it carried one.
     #[serde(default)]
     pub pair: Option<String>,
+    /// The Space invitation this client is joining with, when it carried one.
+    ///
+    /// It rides in this body rather than a URL: an invitation is a way in, and
+    /// it never belongs in a link a browser history, proxy, or log can keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_invite: Option<String>,
+    /// The client kind that started the request, when it named one.
+    ///
+    /// Only `desktop` is honoured; anything else is ignored so a request can
+    /// never relabel itself as another product on the approval page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_kind: Option<String>,
 }
 
 /// The answer that starts one browser connection.

@@ -84,6 +84,8 @@ test("a trusted page keeps the list bridge", () => {
   const { exposed } = load("trusted", "neha:");
   assert.equal(typeof exposed.nehaSpaces.list, "function");
   assert.equal(typeof exposed.nehaDesktop.chooseLocal, "function");
+  assert.equal(typeof exposed.nehaDesktop.waitRemoteLogin, "function");
+  assert.equal(typeof exposed.nehaDesktop.cancelRemoteLogin, "function");
   assert.equal(typeof exposed.nehaDesktop.remoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.setRemoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.testRemoteAccess, "function");

@@ -1,0 +1,276 @@
+// Signing in to a remote Space through the system browser.
+//
+// The shell's Space view keeps one origin, so a Space's own sign-in page
+// cannot finish an identity provider's cross-origin redirect there. The
+// browser is the right place to sign in: it already holds the person's
+// provider session. The shell starts the deployment's own connect ceremony,
+// the browser approves it, and the poll that follows delivers the Host
+// Session into the same Electron session the Space view uses.
+//
+// One request can carry a Space invitation, so a single approval both joins
+// the Space and signs this computer in.
+
+const POLL_FLOOR_MS = 500;
+const CONFIG_TIMEOUT_MS = 5_000;
+const CONNECT_TIMEOUT_MS = 8_000;
+
+module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = POLL_FLOOR_MS }) {
+  const { shell, session } = electron;
+  const { URL } = lib;
+
+  // The one browser sign-in this shell is waiting on, if any.
+  let pending = null;
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /** One JSON request through the shell's own session, so its cookies apply. */
+  async function jsonRequest(origin, path, init = {}, signal) {
+    const response = await session.defaultSession.fetch(`${origin}${path}`, {
+      ...init,
+      redirect: "error",
+      headers: { accept: "application/json", ...(init.headers ?? {}) },
+      signal,
+    });
+    if (!response.ok) return { ok: false, status: response.status };
+    return { ok: true, body: await response.json() };
+  }
+
+  /** The deployment's public facts, or null when the root cannot answer. */
+  async function readConfig(origin) {
+    try {
+      const answer = await jsonRequest(
+        origin,
+        "/api/host/config",
+        {},
+        AbortSignal.timeout(CONFIG_TIMEOUT_MS),
+      );
+      return answer.ok ? answer.body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The invitation token an address carries, when it carries one. */
+  function invitationToken(location) {
+    if (location.pathname !== "/space-invite") return null;
+    const token = location.hash.replace(/^#/, "").trim();
+    return token === "" ? null : token;
+  }
+
+  function hostLabel(origin) {
+    try {
+      return new URL(origin).host;
+    } catch {
+      return origin;
+    }
+  }
+
+  /**
+   * The Space URL an invitation opens once its Account has joined.
+   *
+   * The invitation names the Space, not a URL, so its public lookup answers
+   * with the Space's subdomain address. The lookup must happen before anyone
+   * approves: approving consumes the invitation.
+   */
+  async function invitationTarget(root, token, addressMode) {
+    try {
+      const answer = await jsonRequest(
+        root,
+        "/api/host/space-invitations/lookup",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token }),
+        },
+        AbortSignal.timeout(CONFIG_TIMEOUT_MS),
+      );
+      if (!answer.ok) return null;
+      const base = new URL(root);
+      const address = String(answer.body?.space_address ?? "");
+      if (addressMode === "subdomain" && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(address)) {
+        return `${base.protocol}//${address}.${base.host}/`;
+      }
+      return `${base.origin}/`;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * What connecting to `url` needs: the browser, or the page as before.
+   *
+   * A signed-in deployment root, an uninitialized one, an unreachable one, or
+   * an invitation that reveals no Space all keep the existing in-app path: the
+   * Space page already handles setup, and an invitation it can read is best
+   * finished where the person can see it.
+   */
+  async function prepare(url) {
+    let location;
+    try {
+      location = new URL(url);
+    } catch {
+      return { kind: "fallback" };
+    }
+    const token = invitationToken(location);
+    const bootstrap = await ctx
+      .fetchSpaceBootstrap(location.origin)
+      .catch(() => null);
+    const root =
+      bootstrap?.addressMode === "subdomain" && bootstrap.rootOrigin
+        ? bootstrap.rootOrigin
+        : location.origin;
+    const config = await readConfig(root);
+    if (config === null || config.initialized === false || config.account) {
+      return { kind: "fallback", bootstrap };
+    }
+    if (token === null) {
+      return { kind: "sign-in", root, target: url, invitation: false, bootstrap };
+    }
+    const target = await invitationTarget(root, token, config.address_mode);
+    if (target === null) return { kind: "fallback", bootstrap };
+    return { kind: "sign-in", root, target, token, invitation: true, bootstrap };
+  }
+
+  /** Opens one request on the deployment, carrying the invitation when it has one. */
+  async function startRequest(prepared) {
+    const body = { client_kind: "desktop" };
+    if (prepared.token) body.space_invite = prepared.token;
+    try {
+      const answer = await jsonRequest(
+        prepared.root,
+        "/api/host/connect/start",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+      );
+      return answer.ok ? answer.body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function settle(state, result) {
+    if (state.status !== "waiting") return;
+    state.status = result.status;
+    const waiters = state.waiters.splice(0);
+    for (const resolve of waiters) resolve(result);
+    if (pending === state) pending = null;
+  }
+
+  /** Saves and opens the Space once its browser approval has landed. */
+  async function finishApproved(state) {
+    try {
+      await ctx.addRemoteSpace(state.target, state.bootstrap);
+      settle(state, { status: "approved" });
+    } catch (error) {
+      settle(state, {
+        status: "failed",
+        message: error?.message || String(error),
+      });
+    }
+  }
+
+  /** Polls one request until a person decides, it expires, or it is cancelled. */
+  async function poll(state) {
+    const deadline = Date.now() + state.expiresIn * 1_000;
+    while (state.status === "waiting" && Date.now() < deadline) {
+      await sleep(Math.max(state.interval * 1_000, pollFloorMs));
+      if (state.status !== "waiting") return;
+      try {
+        const answer = await jsonRequest(
+          state.root,
+          `/api/host/connect/${encodeURIComponent(state.device)}/poll`,
+          { method: "POST" },
+          AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+        );
+        if (!answer.ok) {
+          // The request is gone; no later poll can find it.
+          if (answer.status === 404) {
+            settle(state, { status: "expired" });
+            return;
+          }
+          continue;
+        }
+        if (answer.body.status === "approved") {
+          await finishApproved(state);
+          return;
+        }
+        if (answer.body.status === "denied") {
+          settle(state, { status: "denied" });
+          return;
+        }
+      } catch (error) {
+        if (error?.name === "AbortError") return;
+        // A transient poll failure leaves the same request open.
+      }
+    }
+    settle(state, { status: "expired" });
+  }
+
+  /**
+   * Decides whether connecting to `url` needs the browser, and starts it.
+   *
+   * Answers `{status:"ready"}` when the existing in-app path applies, or
+   * `{status:"waiting", host}` once the browser is open.
+   */
+  async function beginRemoteConnect(url) {
+    if (pending) cancelRemoteLogin();
+    const prepared = await prepare(url);
+    if (prepared.kind !== "sign-in") {
+      return { status: "ready", bootstrap: prepared.bootstrap ?? null };
+    }
+    const started = await startRequest(prepared);
+    if (started === null) {
+      return { status: "ready", bootstrap: prepared.bootstrap ?? null };
+    }
+    const state = {
+      status: "waiting",
+      root: prepared.root,
+      target: prepared.target,
+      bootstrap: prepared.bootstrap ?? null,
+      device: String(started.device ?? ""),
+      expiresIn: Number(started.expires_in) || 900,
+      interval: Number(started.interval) || 2,
+      waiters: [],
+    };
+    if (state.device === "") {
+      ctx.log("the deployment answered a connect request without a device");
+      return { status: "ready", bootstrap: prepared.bootstrap ?? null };
+    }
+    pending = state;
+    const browser = `${prepared.root}/device?code=${encodeURIComponent(String(started.code ?? ""))}`;
+    try {
+      await shell.openExternal(browser);
+    } catch (error) {
+      ctx.log("the browser did not open:", error?.message || String(error));
+      settle(state, { status: "failed" });
+      return { status: "failed" };
+    }
+    void poll(state);
+    return { status: "waiting", host: hostLabel(prepared.root) };
+  }
+
+  /** Resolves when the browser sign-in that is open ends. */
+  function waitRemoteLogin() {
+    if (pending === null) return Promise.resolve({ status: "idle" });
+    if (pending.status !== "waiting") {
+      return Promise.resolve({ status: pending.status });
+    }
+    return new Promise((resolve) => pending.waiters.push(resolve));
+  }
+
+  /** Stops waiting for the browser; the request itself expires on its own. */
+  function cancelRemoteLogin() {
+    if (pending === null) return { status: "idle" };
+    const state = pending;
+    settle(state, { status: "cancelled" });
+    return { status: "cancelled" };
+  }
+
+  return { beginRemoteConnect, waitRemoteLogin, cancelRemoteLogin };
+};

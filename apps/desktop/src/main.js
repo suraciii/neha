@@ -180,6 +180,7 @@ ctx.QUIESCE_MAX_ROUNDS = 100;
 const createWindows = require("./windows");
 const createLocalSpace = require("./local-space");
 const createComputer = require("./computer");
+const createRemoteLogin = require("./remote-login");
 const createIpc = require("./ipc");
 
 const electron = {
@@ -207,6 +208,7 @@ const lib = {
 const windows = createWindows({ ctx, electron, lib });
 const localSpace = createLocalSpace({ ctx, electron, lib });
 const computer = createComputer({ ctx, electron, lib });
+const remoteLogin = createRemoteLogin({ ctx, electron, lib });
 const ipc = createIpc({ ctx, electron, lib });
 
 function log(...args) {
@@ -646,7 +648,7 @@ async function fetchSpaceBootstrap(origin) {
  * another Computer is another Space's and stays, so the removal is reported
  * as unfinished and can be tried again.
  */
-async function addRemoteSpace(input) {
+async function addRemoteSpace(input, probedBootstrap) {
   const normalized = selection.normalizeRemoteUrl(input);
   let location;
   try {
@@ -684,7 +686,11 @@ async function addRemoteSpace(input) {
   if (!(response.status >= 200 && response.status < 400)) {
     throw new Error(`the Space did not answer (${response.status})`);
   }
-  const bootstrap = await ctx.fetchSpaceBootstrap(key);
+  // A browser sign-in already probed this Space; asking again would double
+  // the one bootstrap read a connection makes. `null` is a probe that found
+  // nothing usable, which is different from no probe at all.
+  const bootstrap =
+    probedBootstrap === undefined ? await ctx.fetchSpaceBootstrap(key) : probedBootstrap;
   ctx.writeModel(selection.withRemote(ctx.model, normalized, bootstrap));
   await ctx.showSpace(key, null, false, { bootstrapProbed: true });
 }
@@ -1518,7 +1524,7 @@ async function quiesce() {
 
 // The domain modules are assembled here: the shell's surface is the union
 // of their exports and the functions this file still owns.
-Object.assign(ctx, windows, localSpace, computer, ipc);
+Object.assign(ctx, windows, localSpace, computer, remoteLogin, ipc);
 
 // The functions this file owns. A real CommonJS require keeps a top-level
 // function in this module's scope, so the shell binds the references directly.

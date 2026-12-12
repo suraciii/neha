@@ -8,6 +8,10 @@ const CHANNELS = Object.freeze({
   // The trusted launcher and the Spaces picker.
   chooseLocal: "desktop:choose-local",
   connectRemote: "desktop:connect-remote",
+  // A remote Space sign-in that the system browser finishes. The launcher
+  // waits for the outcome and can stop waiting; a Space page never sees these.
+  remoteLoginWait: "desktop:remote-login-wait",
+  remoteLoginCancel: "desktop:remote-login-cancel",
   // Remote Access is configured only from a trusted `neha:` page. The probe
   // runs in the main process; a Space page never sees any of the three.
   remoteAccess: "desktop:remote-access",

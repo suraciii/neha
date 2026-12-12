@@ -30,6 +30,16 @@ export interface SpaceListAnswer {
 export interface BridgeResult {
   ok: boolean;
   message?: string;
+  /** The Space answers on the web, so the browser is finishing the sign-in. */
+  waiting?: boolean;
+  /** The deployment root that browser page belongs to. */
+  host?: string;
+}
+
+/** How a browser sign-in a launcher is waiting on ended. */
+export interface RemoteLoginOutcome {
+  status: "idle" | "approved" | "denied" | "expired" | "failed" | "cancelled";
+  message?: string;
 }
 
 /** Remote Access as the launcher edits it: the external HTTPS origin the
@@ -106,6 +116,10 @@ export interface SpacesBridge {
 export interface LauncherBridge {
   chooseLocal(useLocalComputer?: boolean): Promise<BridgeResult>;
   connectRemote(url: string): Promise<BridgeResult>;
+  // A remote Space that needs a sign-in opens the browser. The launcher waits
+  // for that approval; an older shell omits both methods.
+  waitRemoteLogin?(): Promise<RemoteLoginOutcome>;
+  cancelRemoteLogin?(): Promise<RemoteLoginOutcome>;
   // Remote Access is the shell's own Local Space setting. A shell from before
   // it existed omits these methods, and the launcher hides the section.
   remoteAccess?(): Promise<RemoteAccessView>;

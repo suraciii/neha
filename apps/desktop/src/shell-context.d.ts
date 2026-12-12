@@ -6,7 +6,7 @@
 export interface ShellContext {
   activeComputerState?: () => any;
   activeView?: () => any;
-  addRemoteSpace?: (input: any) => Promise<any>;
+  addRemoteSpace?: (input: any, probedBootstrap?: any) => Promise<any>;
   aggregateComputerStatus?: () => any;
   aggregateDriverState?: () => any;
   allViews?: () => any;
@@ -16,8 +16,10 @@ export interface ShellContext {
   archiveLegacySpaceHome?: () => any;
   attach?: (view: any) => any;
   beginLocalComputerPairing?: (controller: any, origin: any, request: any) => Promise<any>;
+  beginRemoteConnect?: (url: any) => Promise<any>;
   binaryPath?: () => any;
   broadcastUpdaterState?: () => any;
+  cancelRemoteLogin?: () => any;
   checkForUpdateFromMenu?: () => Promise<any>;
   cleanup?: () => any;
   clearSpaceCookies?: (origin: any, onlyName?: any) => Promise<any>;
@@ -163,6 +165,7 @@ export interface ShellContext {
   watchForLocalLogin?: (origin: any) => any;
   watchTitle?: (entry: any) => any;
   workspaceConflict?: (controller: any, workspace: any) => any;
+  waitRemoteLogin?: () => Promise<any>;
   writeModel?: (next: any) => any;
   writeTicketFile?: (origin: string, ticket: string) => Promise<string>;
 

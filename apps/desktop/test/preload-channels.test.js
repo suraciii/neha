@@ -46,6 +46,8 @@ test("the trusted bridges map each method to its own channel", async () => {
   const page = load("trusted", "neha:");
   await page.exposed.nehaDesktop.chooseLocal();
   await page.exposed.nehaDesktop.connectRemote("https://acme.example.com");
+  await page.exposed.nehaDesktop.waitRemoteLogin();
+  await page.exposed.nehaDesktop.cancelRemoteLogin();
   await page.exposed.nehaDesktop.remoteAccess();
   await page.exposed.nehaDesktop.setRemoteAccess({
     enabled: true,
@@ -76,6 +78,8 @@ test("the trusted bridges map each method to its own channel", async () => {
     [
       CHANNELS.chooseLocal,
       CHANNELS.connectRemote,
+      CHANNELS.remoteLoginWait,
+      CHANNELS.remoteLoginCancel,
       CHANNELS.remoteAccess,
       CHANNELS.remoteAccessSet,
       CHANNELS.remoteAccessTest,
@@ -99,7 +103,7 @@ test("the trusted bridges map each method to its own channel", async () => {
   );
   // Local mode enables Local Computer by default, and the install flag travels as a strict boolean.
   assert.deepEqual(Array.from(page.calls[0]), [CHANNELS.chooseLocal, true]);
-  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[3])), [
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[5])), [
     CHANNELS.remoteAccessSet,
     {
       enabled: true,
@@ -110,11 +114,11 @@ test("the trusted bridges map each method to its own channel", async () => {
     },
   ]);
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[17])),
+    JSON.parse(JSON.stringify(page.calls[19])),
     [CHANNELS.updaterSetReceiveBeta, true],
   );
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[18])),
+    JSON.parse(JSON.stringify(page.calls[20])),
     [CHANNELS.updaterInstall, { confirmed: true }],
   );
   page.exposed.nehaSpaces.onChanged(() => {});

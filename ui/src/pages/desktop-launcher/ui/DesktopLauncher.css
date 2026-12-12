@@ -266,6 +266,35 @@
     margin-top: var(--sp-4);
   }
 
+  /* The browser finishes a remote sign-in; the launcher keeps the place the
+     person started it in and says what is happening. */
+  .desktop__waiting {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.4;
+    text-align: center;
+    text-wrap: balance;
+  }
+
+  .desktop__waiting-host {
+    margin: 6px 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  .desktop__waiting-hint {
+    margin: 10px 0 var(--sp-4);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    text-align: center;
+    text-wrap: balance;
+  }
+
   .desktop__add-actions {
     display: flex;
     justify-content: flex-end;

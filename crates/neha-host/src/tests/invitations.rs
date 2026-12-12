@@ -2087,3 +2087,110 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
         })
     );
 }
+#[tokio::test]
+async fn a_desktop_connect_carries_a_space_invitation_into_one_approval() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Work").await;
+    let space_id = space["id"].as_str().expect("a Space id").to_owned();
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, &space_id)
+        .await;
+    let token = space_invitation_token(&invitation);
+
+    // A malformed invitation never opens a connect ceremony; the Desktop's
+    // paste error surfaces before anyone is sent to a browser.
+    let refused = fixture
+        .post(
+            "/api/host/connect/start",
+            DOMAIN,
+            None,
+            json!({"space_invite": "not-a-token"}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    let started = fixture
+        .post(
+            "/api/host/connect/start",
+            DOMAIN,
+            None,
+            json!({"space_invite": token, "client_kind": "desktop"}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    assert!(
+        !format!("{started:?}").contains(&token),
+        "the binding answer never echoes the invitation"
+    );
+    let binding = session_cookie(&started, "__Secure-neha_connect");
+    let started: Value = started.json().await.expect("the started request");
+    let device = started["device"].as_str().expect("a device").to_owned();
+    let code = started["code"].as_str().expect("a code").to_owned();
+
+    let (_member, member_cookie) = fixture.account_cookie("invited@example.com", 0).await;
+
+    // The approval page names the Space and the person inviting before the
+    // person decides, and it names the Desktop client instead of a browser.
+    let preview = fixture
+        .post(
+            "/api/host/devices/preview",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview: Value = preview.json().await.expect("the preview");
+    assert_eq!(preview["client_kind"], json!("desktop"));
+    assert_eq!(
+        preview["space"],
+        json!({"space_name": "Shared Work", "inviter": "Owner", "role": "member"})
+    );
+    assert!(
+        !preview.to_string().contains(&token),
+        "the preview never reveals the invitation token"
+    );
+
+    // One approval joins the Account and signs the device in.
+    let approved = fixture
+        .post(
+            "/api/host/devices/approve",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+
+    let polled = fixture
+        .post(
+            &format!("/api/host/connect/{device}/poll"),
+            DOMAIN,
+            Some(&binding),
+            json!({}),
+        )
+        .await;
+    assert_eq!(polled.status(), StatusCode::OK);
+    let _host_cookie = session_cookie(&polled, "__Host-neha_host");
+
+    // The invitation was consumed by the same decision, and the Member can
+    // open the Space the Desktop is about to load.
+    assert_eq!(
+        fixture.lookup_space_invitation(&token).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let spaces = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&member_cookie))
+        .await;
+    assert_eq!(spaces.status(), StatusCode::OK);
+    let spaces: Value = spaces.json().await.expect("the Spaces");
+    assert!(
+        spaces["spaces"]
+            .as_array()
+            .expect("spaces")
+            .iter()
+            .any(|space| space["id"].as_str() == Some(space_id.as_str())),
+        "the approving Account is now a Member: {spaces}"
+    );
+}
