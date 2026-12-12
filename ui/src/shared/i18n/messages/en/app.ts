@@ -1658,7 +1658,7 @@ const app = {
   "settings.computers.ssh.fingerprint.hint":
     "Compare it with the host's own key before you trust it.",
   "settings.computers.ssh.hint":
-    "The Space signs in to the host itself and installs nothing there. Every command and every write asks the acting user first.",
+    "The Space signs in to the host itself and installs nothing there. Every command and every write asks the acting user first, unless a matching Allow rule answers it.",
   "settings.computers.ssh.host": "Host",
   "settings.computers.ssh.key": "Private key",
   "settings.computers.ssh.key.hint": "Paste the key once; the Space keeps only its sealed copy.",

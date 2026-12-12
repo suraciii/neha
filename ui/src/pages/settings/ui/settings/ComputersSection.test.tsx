@@ -1007,7 +1007,7 @@ describe("ComputersSection SSH Computers", () => {
     expect(meta(0)).toBe("SSH Computer · Exclusive · Ready");
     expect(meta(1)).toBe("SSH Computer · Exclusive · Connected");
     expect(meta(2)).toBe("SSH Computer · Exclusive · Unreachable · connection refused");
-    expect(meta(3)).toBe("SSH Computer · Exclusive · Offline");
+    expect(meta(3)).toBe("SSH Computer · Exclusive · State unknown");
     // An SSH Computer with no default directory shows a dash rather than a
     // blank line, and offers no Hosted Workspace reset.
     expect(rows[3]?.querySelector(".row__meta.mono")?.textContent).toBe("—");
@@ -1145,6 +1145,89 @@ describe("ComputersSection SSH Computers", () => {
       }),
     );
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.created"));
+  });
+
+  it("renames and shares an SSH Computer through the command the Space accepts", async () => {
+    // `computer_rename` and `computer_update` refuse an SSH Computer, so the row
+    // must route both actions through `computer_ssh_update`.
+    const onRename = vi.fn(async () => true);
+    const onUpdateSsh = vi.fn(async () => true);
+    const view = renderSection({
+      computers: [sshComputer({ id: "s1", name: "Build" })],
+      onRename,
+      onUpdateSsh,
+    });
+    press(view.getByRole("button", { name: "Rename Build" }));
+    const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
+    if (!input) throw new Error("no Rename field");
+    flush(() => fireEvent.input(input, { target: { value: "Builder" } }));
+    press(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onUpdateSsh).toHaveBeenCalledWith({ computer: "s1", name: "Builder" }),
+    );
+    expect(onRename).not.toHaveBeenCalled();
+
+    const shared = renderSection({
+      computers: [sshComputer({ id: "s1", name: "Build", sharing: "exclusive" })],
+      onUpdateSsh,
+    });
+    rowMenu(shared, "Build");
+    press(menuItem(shared, "Make shared Build"));
+    await waitFor(() =>
+      expect(onUpdateSsh).toHaveBeenCalledWith({ computer: "s1", sharing: "shared" }),
+    );
+  });
+
+  it("drops a probe answer whose form a Settings section switch unmounted", async () => {
+    // The draft outlives the form: Settings keeps the signals while the section
+    // swaps, so an answer that arrives after the switch must not describe the
+    // form the User is now looking at.
+    const state = createComputersSectionState();
+    let settle: ((result: SshProbeResult | null) => void) | null = null;
+    const onProbeSsh = vi.fn(
+      () =>
+        new Promise<SshProbeResult | null>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const computers = [sshComputer({ id: "s1", name: "Build" })];
+    const first = renderSection({ state, computers, onProbeSsh });
+    press(first.getByRole("button", { name: "Connect a machine over SSH" }));
+    const field = (view: ReturnType<typeof renderSection>, name: string) => {
+      const input = view.container.querySelector<HTMLInputElement>(`[name="${name}"]`);
+      if (!input) throw new Error(`no ${name} field`);
+      return input;
+    };
+    flush(() => fireEvent.input(field(first, "ssh_name"), { target: { value: "Build" } }));
+    flush(() =>
+      fireEvent.input(field(first, "ssh_host"), { target: { value: "old.example.com" } }),
+    );
+    flush(() => fireEvent.input(field(first, "ssh_username"), { target: { value: "deploy" } }));
+    press(first.getByRole("button", { name: "Check host" }));
+    await waitFor(() => expect(onProbeSsh).toHaveBeenCalledTimes(1));
+    // The endpoint is frozen while the check runs.
+    expect(field(first, "ssh_host").disabled).toBe(true);
+
+    first.unmount();
+    const again = renderSection({ state, computers, onProbeSsh });
+    expect(state.sshOpen()).toBe(true);
+    const answer = settle as unknown as ((result: SshProbeResult) => void) | null;
+    answer?.({
+      reachable: true,
+      host_key_fingerprint: "SHA256:old",
+      key_type: "ssh-ed25519",
+      methods: ["publickey"],
+      auth_ok: false,
+      sftp_ok: false,
+    });
+    // Let the disposed form's continuation run to completion before asserting:
+    // a dropped answer changes nothing, so no DOM signal would wait for it.
+    await new Promise((done) => setTimeout(done, 0));
+    flush(() => {});
+    // The disposed form wrote nothing into the draft the User now sees.
+    expect(state.sshProbe()).toBeNull();
+    expect(again.queryByText("SHA256:old")).toBeNull();
+    expect(again.queryByRole("checkbox", { name: "I compared this fingerprint" })).toBeNull();
   });
 
   it("renames and shares an SSH Computer through the command the Space accepts", async () => {

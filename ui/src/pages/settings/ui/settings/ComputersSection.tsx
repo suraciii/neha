@@ -11,6 +11,7 @@ import {
 } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { permissionSummary, t } from "@/shared/i18n";
+import { sshStatusText } from "@/shared/lib/sshStatus";
 import {
   computeAwakeSeconds,
   computeDrainingReason,
@@ -42,22 +43,16 @@ function sharingOf(computer: Computer): string {
 }
 
 // An SSH Computer is reached by the Space itself, so its state is what its last
-// connection attempt left: Ready before one, Connected while one is open, and
-// Unreachable with the server's reason after a failure.
-function sshStateOf(status: Computer["ssh_status"]): string {
-  if (status === null || status === undefined) return t("chat.offline");
-  if (status === "ready") return t("computer.state.sshReady");
-  if (status === "connected") return t("computer.state.sshConnected");
-  const reason = status.unreachable.trim();
-  return reason === ""
-    ? t("computer.state.sshUnreachable")
-    : t("computer.state.sshUnreachableWithReason", { reason });
+// connection attempt left. `sshStatusText` is the one formatter Settings and
+// Chat share, so the two cannot disagree about the same machine.
+function sshStateOf(computer: Computer): string {
+  return sshStatusText(computer.ssh_status);
 }
 
 // What a Computer is doing now: a Desktop has a worker phase, and a Computer
 // without a screen keeps the online/offline word.
 function stateOf(computer: Computer): string {
-  if (computer.kind === "ssh") return sshStateOf(computer.ssh_status);
+  if (computer.kind === "ssh") return sshStateOf(computer);
   if (computerOffersScreen(computer)) {
     if (computer.starting) return t("computer.state.starting");
     if (computer.asleep) return t("computer.state.asleep");

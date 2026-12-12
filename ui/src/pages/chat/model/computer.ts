@@ -5,7 +5,6 @@
 
 import { type Bot, type Computer, type ComputerSharing, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { escapeControls } from "@/shared/lib/format";
 import { sshStatusText } from "@/shared/lib/sshStatus";
 
 // Its kind: a Local Computer the User controls, a Hosted Computer the Space
@@ -30,7 +29,7 @@ function sshEndpoint(computer: Computer): string | null {
 // online word.
 export function sshState(computer: Computer | null | undefined): string | null {
   if (computer?.kind !== "ssh") return null;
-  return sshStatusText(computer.ssh_status, computer.online);
+  return sshStatusText(computer.ssh_status);
 }
 
 // The same state word with the Space's reason, so a failed attempt says why.

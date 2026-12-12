@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type {
   Computer,
   ComputerSshCreate,
@@ -182,6 +182,13 @@ export default function SshComputerForm(props: SshComputerFormProps) {
   // An answer that arrives for an older generation describes a form that no
   // longer exists, so it is dropped instead of marking the current one tested.
   let probeGeneration = 0;
+  // The draft outlives this component: switching Settings sections unmounts the
+  // form but keeps the signals, so a disposed form must not write its answer
+  // into the form the next mount shows.
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
   // A reset, an edit switch, or a typed endpoint belongs to a new form, so any
   // probe still in flight belongs to the old one.
   createEffect(
@@ -220,14 +227,14 @@ export default function SshComputerForm(props: SshComputerFormProps) {
     if (!portValid()) return t("settings.computers.ssh.error.port");
     if (usernameMissing()) return t("settings.computers.ssh.error.username");
     if (workspaceInvalid()) return t("settings.computers.ssh.error.workspace");
-    if (credentialMissing()) {
+    if (trusted() && credentialMissing()) {
       return t(
         sshAuthKind() === "private_key"
           ? "settings.computers.ssh.error.key"
           : "settings.computers.ssh.error.password",
       );
     }
-    if (credentialProvided() && !sshTested()) {
+    if (trusted() && credentialProvided() && !sshTested()) {
       return t("settings.computers.ssh.error.test");
     }
     return null;
@@ -285,7 +292,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         port: port(),
         username: sshUsername().trim(),
       });
-      if (result === null || generation !== probeGeneration) return;
+      if (result === null || disposed || generation !== probeGeneration) return;
       setSshProbe(result);
       setSshFingerprintConfirmed(false);
       setSshTested(false);
@@ -321,7 +328,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         auth: authInput(),
         host_key_fingerprint: confirmed,
       });
-      if (result === null || generation !== probeGeneration) return;
+      if (result === null || disposed || generation !== probeGeneration) return;
       const reached = result.reachable && result.auth_ok && result.sftp_ok;
       setSshTested(reached);
       setSshError(reached ? null : (result.error ?? null));
@@ -612,6 +619,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               <Textarea
                 id="ssh-private-key"
                 class="mono"
+                disabled={pending()}
                 name="ssh_private_key"
                 rows={6}
                 spellcheck={false}
@@ -691,6 +699,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             <input
               type="checkbox"
               checked={sshReadOnly()}
+              disabled={pending()}
               onChange={(event) => setSshReadOnly(event.currentTarget.checked)}
             />
             <span>{t("settings.computers.ssh.readOnly")}</span>
