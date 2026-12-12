@@ -2262,12 +2262,16 @@ async fn task_fail_and_release_cancel_the_subagent_in_the_same_transaction() {
 async fn a_released_run_cannot_spawn_another_subagent() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
+    // The parent's own turn holds at the spawn, and its next request holds at a
+    // tool call with fixed arguments, so the test can name the Subagent in the
+    // follow-up call without racing a reply the parent is already reading.
     let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
         hold_tool(
             neha_loop::tools::SUBAGENT_SPAWN,
             json!({"title": "Research", "prompt": "Find X"}),
         ),
-        text("pending"),
+        hold_tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
+        text(neha_loop::silent::NO_REPLY),
         text(neha_loop::silent::NO_REPLY),
     ])
     .await;
@@ -2275,18 +2279,6 @@ async fn a_released_run_cannot_spawn_another_subagent() {
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
     let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
     wait_status(&mut socket, run, "running").await;
-    {
-        let mut script = script.lock().unwrap();
-        script[1] = ScriptedReply::Tool {
-            name: neha_loop::tools::TASK_RELEASE.to_owned(),
-            arguments: json!({"task": task}),
-        };
-        script[2] = ScriptedReply::Tool {
-            name: neha_loop::tools::SUBAGENT_SPAWN.to_owned(),
-            arguments: json!({"title": "Again", "prompt": "Find Y"}),
-        };
-        script.push(text(neha_loop::silent::NO_REPLY));
-    }
     let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
     reach_start_pause(&reached).await;
@@ -2295,13 +2287,24 @@ async fn a_released_run_cannot_spawn_another_subagent() {
     let child = wait_for_subagents(&running, group, 1).await[0];
     let subagent = subagent_of(&running, child).await;
     {
+        // The parent sits on the list call, so these steps are still unread.
         let mut script = script.lock().unwrap();
+        script[2] = ScriptedReply::Tool {
+            name: neha_loop::tools::TASK_RELEASE.to_owned(),
+            arguments: json!({"task": task}),
+        };
         script[3] = ScriptedReply::Tool {
+            name: neha_loop::tools::SUBAGENT_SPAWN.to_owned(),
+            arguments: json!({"title": "Again", "prompt": "Find Y"}),
+        };
+        script.push(ScriptedReply::Tool {
             name: neha_loop::tools::SUBAGENT_SEND.to_owned(),
             arguments: json!({"subagent": subagent, "message": "keep going"}),
-        };
+        });
+        script.push(text(neha_loop::silent::NO_REPLY));
         script.push(text(neha_loop::silent::NO_REPLY));
     }
+    gates[1].open();
     wait_task_state(&mut socket, task, "ready").await;
     child_release.notify_one();
     // The parent asks for another Subagent after the release.
@@ -3247,44 +3250,59 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
     assert_ne!(claim_run, ordinary, "the Task claims a fresh Run");
 
     // The claim's own child is queued behind the ordinary child (one Subagent
-    // lane) and ends after it. Releasing the ordinary child first must not
-    // touch the Task or its binding.
+    // lane) and ends after it. Releasing the ordinary child first wakes an
+    // ordinary delivery: it names no predecessor, so it cannot continue the
+    // Task's claim, and the Task keeps its binding.
     gates[1].open();
     wait_status(&mut socket, ordinary_child, "succeeded").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let ordinary_delivery = wait_for_delivery(&running, group, None).await;
+    assert_ne!(
+        ordinary_delivery, claim_run,
+        "the ordinary result wakes an ordinary delivery, not the Task"
+    );
     let still = task_show(&mut socket, task).await;
     assert_eq!(still["state"], "claimed");
     assert_eq!(still["active_run"], json!(claim_run));
-    assert!(
-        !running
-            .test_fields()
-            .store
-            .reader()
-            .run_by_id(ordinary_child)
-            .await
-            .unwrap()
-            .is_some_and(|child| child.delivered),
-        "the ordinary child's result does not belong to the Task"
-    );
-    let deliveries = live_record(&running)
-        .await
-        .iter()
-        .filter(|event| {
-            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent_delivery")
-        })
-        .count();
-    assert_eq!(deliveries, 0, "the ordinary result wakes no Task delivery");
 
-    // The claim's child then finishes and delivers its own Task.
+    // The claim's child then finishes, and a delivery whose predecessor is the
+    // binding continues it and settles the Task.
     let claimed_child = wait_for_subagents(&running, group, 2).await[1];
     wait_status(&mut socket, claimed_child, "running").await;
     gates[2].open();
+    let claim_delivery = wait_for_delivery(&running, group, Some(claim_run)).await;
     let completed = wait_task_state(&mut socket, task, "completed").await;
     assert_eq!(completed["active_run"], json!(null));
+    assert_ne!(
+        claim_delivery, ordinary_delivery,
+        "the claim's result has its own delivery"
+    );
 
     provider_task.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;
+}
+
+/// Waits for one delivery Run whose recorded predecessor is `parent`.
+async fn wait_for_delivery(running: &Running, group: Id, parent: Option<Id>) -> Id {
+    for _ in 0..500 {
+        let found = live_record(running).await.iter().find_map(|event| {
+            let matches = event.kind == EventKind::RunQueued
+                && event.data["origin"] == json!("subagent_delivery")
+                && event.data["chat"] == json!(group)
+                && match parent {
+                    Some(parent) => event.data["subagent_parent"] == json!(parent),
+                    None => event.data["subagent_parent"].is_null(),
+                };
+            matches
+                .then(|| serde_json::from_value(event.data["run"].clone()).ok())
+                .flatten()
+        });
+        if let Some(found) = found {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no delivery for {parent:?} appeared");
 }
 
 /// The delivery Runs the record holds, in queue order.

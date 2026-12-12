@@ -432,10 +432,10 @@ pub(crate) fn may_derive(
         };
         return matches!(chain.relation(run), Relation::Member) && chain.is_claim(run.id);
     }
-    !matches!(
-        run.origin,
-        RunOrigin::BoardTask | RunOrigin::SubagentDelivery
-    )
+    // An ended Task keeps the Runs of its old claim out, and every other Run of
+    // the Thread follows the ordinary rule. An ordinary delivery Run has no
+    // predecessor, so it is not a claim Run and may start its own lanes.
+    !is_claim_run(run)
 }
 
 #[cfg(test)]

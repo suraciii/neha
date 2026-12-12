@@ -1802,10 +1802,16 @@ pub(crate) async fn delivery_decision_locked(
     let in_scope = child.chat == task.group
         && child.thread_id.unwrap_or(child.message) == task.thread
         && chain.acting().is_none_or(|acting| child.acting == acting);
-    // While the Task is bound the claim owns the Thread: an ordinary child's
-    // result waits for the Task to settle rather than waking beside it.
-    if !in_claim || !in_scope {
+    if !in_scope {
         return Ok(DeliveryDecision::Wait);
+    }
+    if !in_claim {
+        // An ordinary child is ordinary Group work even while a Task lives
+        // beside it: its own delivery wakes it, and the Task's binding is not
+        // touched.
+        return Ok(delivery_for_orphan(
+            child_parent_origin(plane, child).await?,
+        ));
     }
     // R-b: a delivery is queued only when the binding Run is terminal. A
     // working or waiting binding reads its own results at its next step.

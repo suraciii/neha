@@ -1778,36 +1778,37 @@ impl Recorder for RunRecorder<'_> {
         // Which results this Run may read is a claim question. A bound Task
         // hands them to its claim only; an ended Task leaves the Thread
         // ordinary, but its old claim's results stay unread.
-        let allowed = match &chain {
-            None => None,
-            Some(chain) => {
+        // Which result a Run may read is one question per child, answered from
+        // the claim this caller resolved: the claim reads what its own claim
+        // spawned, and every other Run reads only ordinary work. A parent the
+        // record cannot name may belong to a canceled claim, so it proves the
+        // child is ordinary work no more than it proves it is the claim's.
+        let allowed = match (&task, &chain) {
+            (Some(_), Some(chain)) => {
                 let mut allowed = std::collections::HashSet::new();
                 for child in &candidates {
-                    if let Some(parent) = child.subagent_parent {
-                        let readable = if chain.is_claim(parent) {
-                            true
-                        } else {
-                            // An ended Task leaves the Thread ordinary for its
-                            // ordinary children only; a parent the record
-                            // cannot name may belong to a canceled claim.
-                            !crate::state::task_chain::is_bound(chain.task.state)
-                                && matches!(
-                                    child_parent_origin(self.log.store(), self.log.state(), parent)
-                                        .await
-                                        .map_err(|error| LoopError::Record(error.to_string()))?,
-                                    Some(
-                                        neha::record::RunOrigin::User
-                                            | neha::record::RunOrigin::StandingWork
-                                    )
-                                )
-                        };
-                        if readable {
-                            allowed.insert(child.id);
-                        }
+                    let readable = match child.subagent_parent {
+                        Some(parent) if chain.is_claim(parent) => chain.is_claim(self.log.run),
+                        Some(parent) => matches!(
+                            child_parent_origin(self.log.store(), self.log.state(), parent)
+                                .await
+                                .map_err(|error| LoopError::Record(error.to_string()))?,
+                            Some(
+                                neha::record::RunOrigin::User
+                                    | neha::record::RunOrigin::StandingWork
+                            )
+                        ),
+                        None => false,
+                    };
+                    if readable {
+                        allowed.insert(child.id);
                     }
                 }
                 Some(allowed)
             }
+            (None, _) => None,
+            // A claim the record cannot walk proves no right to read.
+            (Some(_), None) => Some(std::collections::HashSet::new()),
         };
         let (deliveries, tainted): (Vec<neha_loop::Delivery>, bool) = {
             let state = self
@@ -1815,26 +1816,12 @@ impl Recorder for RunRecorder<'_> {
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let permitted = match (&task, &chain) {
-                (Some(task), Some(chain)) => {
-                    let run = state
-                        .runs
-                        .get(&self.log.run)
-                        .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
-                    crate::state::may_consume_with_chain(run, task, chain)
-                }
-                // A Chat or Group Thread lets any main Run of the scope read.
-                (None, _) => true,
-                // A claim the record cannot walk proves no right to read.
-                (Some(_), None) => false,
-            };
             let children = deliveries_in_thread(
                 &state,
                 self.log.run,
                 candidates,
                 chain.as_ref(),
                 allowed.as_ref(),
-                permitted,
             );
             // A Subagent's answer is text this Run did not write. Only a child
             // whose durable flag is `Some(false)` is known clean: a missing
@@ -3091,12 +3078,11 @@ pub(crate) fn deliveries_in_thread(
     candidates: Vec<RunView>,
     chain: Option<&crate::state::TaskChain>,
     allowed: Option<&std::collections::HashSet<Id>>,
-    permitted: bool,
 ) -> Vec<RunView> {
     let Some(parent) = state.runs.get(&parent) else {
         return Vec::new();
     };
-    if parent.subagent.is_some() || !permitted {
+    if parent.subagent.is_some() {
         // A Board Task Thread's answers belong to its binding Run or to the
         // delivery Run that settles it; any other Run leaves them alone.
         return Vec::new();
