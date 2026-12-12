@@ -4594,7 +4594,7 @@ async fn a_hosted_terminal_session_reads_its_input_and_opens_dev_tty() {
         run: "run-1",
     };
     let started = manager
-        .start(
+        .start_now(
             &runtime,
             ProcessStartRequest {
                 bot: owner.bot,

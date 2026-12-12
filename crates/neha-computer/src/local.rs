@@ -980,7 +980,7 @@ impl LocalRuntime {
                     .unwrap_or_default();
                 process_reply(
                     manager
-                        .start(
+                        .start_now(
                             self,
                             ProcessStartRequest {
                                 bot: owner.bot,
