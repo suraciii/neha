@@ -78,7 +78,7 @@ impl BotSession {
             .ok()
             .map(|host| host.trim().to_owned())
             .filter(|host| !host.is_empty());
-        let client = reqwest::Client::builder()
+        let client = super::config::resolve_localhost_subdomain(reqwest::Client::builder(), &url)
             .no_proxy()
             .build()
             .context("cannot create the Bot's Space client")?;

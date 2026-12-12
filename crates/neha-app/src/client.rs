@@ -343,13 +343,20 @@ pub(crate) fn restrict(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
 }
 
+/// Returns an HTTP client targeting `url`, pinning `*.localhost` to loopback.
+fn space_http_client(url: &str) -> Result<reqwest::Client> {
+    neha_computer::daemon::resolve_localhost_subdomain(reqwest::Client::builder(), url)
+        .build()
+        .context("cannot build the Space HTTP client")
+}
+
 /// Returns the account the Space currently signs this credential in as.
 ///
 /// A role can change while the CLI keeps its credential, so whoami asks the
 /// Space instead of trusting the account saved at sign-in.
 pub async fn me(credential: &Credential) -> Result<SignedIn> {
     let url = credential.url.trim_end_matches('/');
-    let response = reqwest::Client::new()
+    let response = space_http_client(url)?
         .get(format!("{url}/api/me"))
         .bearer_auth(&credential.token)
         .send()
@@ -403,17 +410,19 @@ struct ChannelPatchBody<'a> {
 }
 
 /// Returns a request client whose deadline bounds one channel API exchange.
-fn channel_client(timeout: Duration) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .context("cannot build the channel HTTP client")
+fn channel_client(url: &str, timeout: Duration) -> Result<reqwest::Client> {
+    neha_computer::daemon::resolve_localhost_subdomain(
+        reqwest::Client::builder().timeout(timeout),
+        url,
+    )
+    .build()
+    .context("cannot build the channel HTTP client")
 }
 
 /// Lists the signed-in User's channel connections.
 pub async fn channels(credential: &Credential) -> Result<ChannelsResponse> {
     let url = credential.url.trim_end_matches('/');
-    let response = channel_client(CHANNEL_REQUEST_TIMEOUT)?
+    let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
         .get(format!("{url}/api/channels"))
         .bearer_auth(&credential.token)
         .send()
@@ -432,7 +441,7 @@ pub async fn channel_auth_start(
     target_bot: Option<Id>,
 ) -> Result<ChannelAuthStarted> {
     let url = credential.url.trim_end_matches('/');
-    let response = channel_client(CHANNEL_REQUEST_TIMEOUT)?
+    let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
         .post(format!("{url}/api/channels/{CHANNEL_WEIXIN}/auth/start"))
         .bearer_auth(&credential.token)
         .json(&ChannelAuthStartBody {
@@ -454,7 +463,7 @@ pub async fn channel_auth_start(
 /// deadline than the other channel requests.
 pub async fn channel_auth_poll(credential: &Credential, auth: Id) -> Result<ChannelAuthPoll> {
     let url = credential.url.trim_end_matches('/');
-    let response = channel_client(CHANNEL_POLL_TIMEOUT)?
+    let response = channel_client(url, CHANNEL_POLL_TIMEOUT)?
         .get(format!("{url}/api/channels/{CHANNEL_WEIXIN}/auth/{auth}"))
         .bearer_auth(&credential.token)
         .send()
@@ -474,7 +483,7 @@ pub async fn channel_patch(
     sync_mode: Option<&str>,
 ) -> Result<ChannelSummary> {
     let url = credential.url.trim_end_matches('/');
-    let response = channel_client(CHANNEL_REQUEST_TIMEOUT)?
+    let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
         .patch(format!("{url}/api/channels/{CHANNEL_WEIXIN}"))
         .bearer_auth(&credential.token)
         .json(&ChannelPatchBody {
@@ -494,7 +503,7 @@ pub async fn channel_patch(
 /// Disconnects the signed-in User's channel and forgets its credentials.
 pub async fn channel_disconnect(credential: &Credential) -> Result<()> {
     let url = credential.url.trim_end_matches('/');
-    let response = channel_client(CHANNEL_REQUEST_TIMEOUT)?
+    let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
         .delete(format!("{url}/api/channels/{CHANNEL_WEIXIN}"))
         .bearer_auth(&credential.token)
         .send()
@@ -539,13 +548,17 @@ pub struct PairedComputer {
 /// Both exchanges carry secrets: the one-use ticket, and the machine's new
 /// credential. A redirect would hand them to whatever origin the answer names,
 /// so any redirect is a refusal. This milestone pairs only with a Space on this
-/// machine, so a system proxy must not see the exchange either.
-fn local_pairing_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
-        .context("cannot build the pairing HTTP client")
+/// machine, so a system proxy must not see the exchange either, and `*.localhost`
+/// origins pin directly to loopback without relying on OS DNS.
+fn local_pairing_client(space_url: &str) -> Result<reqwest::Client> {
+    neha_computer::daemon::resolve_localhost_subdomain(
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy(),
+        space_url,
+    )
+    .build()
+    .context("cannot build the pairing HTTP client")
 }
 
 /// The build facts a diagnostics report carries.
@@ -659,7 +672,7 @@ pub struct DiagnosticsReport {
 
 /// Fetches the Admin's local diagnostics report.
 pub async fn diagnostics(credential: &Credential) -> Result<DiagnosticsReport> {
-    let response = reqwest::Client::new()
+    let response = space_http_client(&credential.url)?
         .get(format!("{}/api/diagnostics", credential.url))
         .bearer_auth(&credential.token)
         .send()
@@ -678,7 +691,7 @@ pub async fn diagnostics(credential: &Credential) -> Result<DiagnosticsReport> {
 /// Space that started without an Admin: once a User has signed in, the CLI can
 /// ask the Space for the ticket itself.
 pub async fn request_ticket(space_url: &str, token: &str) -> Result<String> {
-    let response = local_pairing_client()?
+    let response = local_pairing_client(space_url)?
         .post(ticket_url(space_url))
         .bearer_auth(token)
         .send()
@@ -706,7 +719,7 @@ pub(crate) fn random_secret() -> String {
 /// Exchanges one local ticket for this machine's Computer and credential.
 pub async fn pair_with_ticket(space_url: &str, ticket: &str) -> Result<PairedComputer> {
     let body: Value = accepted_pairing(
-        local_pairing_client()?
+        local_pairing_client(space_url)?
             .post(pair_url(space_url))
             .json(&pair_body(ticket))
             .send()
@@ -805,10 +818,12 @@ impl BotSession {
             .map(|host| host.trim().to_owned())
             .filter(|host| !host.is_empty());
 
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .context("cannot create the Bot's Space client")?;
+        let client = neha_computer::daemon::resolve_localhost_subdomain(
+            reqwest::Client::builder().no_proxy(),
+            &url,
+        )
+        .build()
+        .context("cannot create the Bot's Space client")?;
         Ok(Some(Self {
             url,
             token,
@@ -994,7 +1009,7 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         .with_context(|| format!("{} has no usable file name", path.display()))?;
-    let response = reqwest::Client::new()
+    let response = space_http_client(&credential.url)?
         .post(format!("{}/api/chats/{chat}/files", credential.url))
         .query(&[
             ("name", name),
@@ -1022,7 +1037,7 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
 /// whether it needs one, and an explicit path ignores it.
 pub async fn download_file(credential: &Credential, file: Id) -> Result<(Option<String>, Vec<u8>)> {
     let response = accepted_session(
-        reqwest::Client::new()
+        space_http_client(&credential.url)?
             .get(format!("{}/api/files/{file}", credential.url))
             .bearer_auth(&credential.token)
             .send()
@@ -1418,7 +1433,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
             .parse()
             .context("the token is not usable")?,
     );
-    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+    let (mut socket, _) = neha_computer::daemon::connect_websocket(request, None, false)
         .await
         .map_err(|error| {
             let error = anyhow::Error::new(error);
