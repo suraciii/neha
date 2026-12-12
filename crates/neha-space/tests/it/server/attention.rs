@@ -64,7 +64,7 @@ async fn attention(socket: &mut Socket) -> Vec<Value> {
 async fn next_question_request(socket: &mut Socket, question: Id) -> neha::record::Event {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            match next_frame(socket).await {
+            match next_frame(socket, None).await {
                 ServerFrame::Event { event }
                     if event.kind == EventKind::QuestionRequested
                         && event.data["question"] == json!(question) =>

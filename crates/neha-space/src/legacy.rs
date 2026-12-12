@@ -53,6 +53,37 @@ struct LegacySubscription {
     session: Option<Id>,
 }
 
+/// The Provider id encoded by a `provider-<id>.key` file name.
+fn provider_key(name: &str) -> Option<Id> {
+    name.strip_prefix("provider-")
+        .and_then(|name| name.strip_suffix(".key"))
+        .and_then(|name| name.parse::<Id>().ok())
+}
+
+/// The MCP server id encoded by an `mcp-<id>` directory name.
+fn mcp_server(name: &str) -> Option<Id> {
+    name.strip_prefix("mcp-")
+        .and_then(|name| name.parse::<Id>().ok())
+}
+
+/// The Worker Computer id encoded by an `<id>.token` file name.
+fn worker_token(name: &str) -> Option<Id> {
+    name.strip_suffix(".token")
+        .and_then(|name| name.parse::<Id>().ok())
+}
+
+/// The credential scope of an MCP credential file name: `Some(None)` for the
+/// Space-wide key, `Some(Some(user))` for a user key, and `None` if unrecognized.
+fn mcp_credential(name: &str) -> Option<Option<Id>> {
+    if name == "space.key" {
+        return Some(None);
+    }
+    name.strip_prefix("user-")
+        .and_then(|name| name.strip_suffix(".key"))
+        .and_then(|name| name.parse::<Id>().ok())
+        .map(Some)
+}
+
 /// Imports recognized legacy files once, then removes them. A committed marker
 /// turns later runs into cleanup-only passes. `secrets/master.key` is never
 /// part of the import.
@@ -114,11 +145,7 @@ pub(crate) async fn import(
             continue;
         }
         if file_type.is_file() {
-            let Some(provider) = name
-                .strip_prefix("provider-")
-                .and_then(|name| name.strip_suffix(".key"))
-                .and_then(|name| name.parse::<Id>().ok())
-            else {
+            let Some(provider) = provider_key(&name) else {
                 continue;
             };
             let sealed = read_entry(&entry)?;
@@ -128,42 +155,27 @@ pub(crate) async fn import(
             let name = format!("provider:{provider}");
             stored_secrets.push(sealed_row(secrets, &name, &plain, now)?);
             files.push(entry.path());
-        } else if name
-            .strip_prefix("provider-")
-            .and_then(|name| name.strip_suffix(".key"))
-            .and_then(|name| name.parse::<Id>().ok())
-            .is_some()
-        {
+        } else if provider_key(&name).is_some() {
             return Err(StoreError::Corrupt(
                 "a legacy Provider key is not a regular file".to_owned(),
             ));
         } else if file_type.is_dir() {
-            let Some(server) = name
-                .strip_prefix("mcp-")
-                .and_then(|name| name.parse::<Id>().ok())
-            else {
+            let Some(server) = mcp_server(&name) else {
                 continue;
             };
             for credential in entries(&entry.path())? {
                 let credential_type = credential.file_type().map_err(io_error)?;
                 let file = credential.file_name().to_string_lossy().into_owned();
+                let credential_scope = mcp_credential(&file);
                 if !credential_type.is_file() {
-                    if recognized_mcp_file(&file) {
+                    if credential_scope.is_some() {
                         return Err(StoreError::Corrupt(
                             "a legacy MCP credential is not a regular file".to_owned(),
                         ));
                     }
                     continue;
                 }
-                let scope = if file == "space.key" {
-                    None
-                } else if let Some(user) = file
-                    .strip_prefix("user-")
-                    .and_then(|name| name.strip_suffix(".key"))
-                    .and_then(|name| name.parse::<Id>().ok())
-                {
-                    Some(user)
-                } else {
+                let Some(scope) = credential_scope else {
                     continue;
                 };
                 let sealed = read_entry(&credential)?;
@@ -183,21 +195,14 @@ pub(crate) async fn import(
         let entry_type = entry.file_type().map_err(io_error)?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if !entry_type.is_file() {
-            if name
-                .strip_suffix(".token")
-                .and_then(|name| name.parse::<Id>().ok())
-                .is_some()
-            {
+            if worker_token(&name).is_some() {
                 return Err(StoreError::Corrupt(
                     "a legacy Worker token is not a regular file".to_owned(),
                 ));
             }
             continue;
         }
-        let Some(computer) = name
-            .strip_suffix(".token")
-            .and_then(|name| name.parse::<Id>().ok())
-        else {
+        let Some(computer) = worker_token(&name) else {
             continue;
         };
         let token = fs::read_to_string(entry.path()).map_err(io_error)?;
@@ -248,35 +253,21 @@ fn collect_legacy_files(home: &Home) -> Result<Vec<PathBuf>, StoreError> {
     for entry in entries(&secrets)? {
         let name = entry.file_name().to_string_lossy().into_owned();
         let file_type = entry.file_type().map_err(io_error)?;
-        if file_type.is_file()
-            && name
-                .strip_prefix("provider-")
-                .and_then(|name| name.strip_suffix(".key"))
-                .and_then(|name| name.parse::<Id>().ok())
-                .is_some()
-        {
+        let provider = provider_key(&name);
+        if file_type.is_file() && provider.is_some() {
             files.push(entry.path());
-        } else if name
-            .strip_prefix("provider-")
-            .and_then(|name| name.strip_suffix(".key"))
-            .and_then(|name| name.parse::<Id>().ok())
-            .is_some()
-        {
+        } else if provider.is_some() {
             return Err(StoreError::Corrupt(
                 "a legacy Provider key is not a regular file".to_owned(),
             ));
-        } else if file_type.is_dir()
-            && name
-                .strip_prefix("mcp-")
-                .and_then(|name| name.parse::<Id>().ok())
-                .is_some()
-        {
+        } else if file_type.is_dir() && mcp_server(&name).is_some() {
             for credential in entries(&entry.path())? {
                 let credential_type = credential.file_type().map_err(io_error)?;
                 let file = credential.file_name().to_string_lossy().into_owned();
-                if credential_type.is_file() && recognized_mcp_file(&file) {
+                let credential_scope = mcp_credential(&file);
+                if credential_type.is_file() && credential_scope.is_some() {
                     files.push(credential.path());
-                } else if recognized_mcp_file(&file) {
+                } else if credential_scope.is_some() {
                     return Err(StoreError::Corrupt(
                         "a legacy MCP credential is not a regular file".to_owned(),
                     ));
@@ -287,12 +278,7 @@ fn collect_legacy_files(home: &Home) -> Result<Vec<PathBuf>, StoreError> {
     let workers = home.root().join("state").join("workers");
     for entry in entries(&workers)? {
         let entry_type = entry.file_type().map_err(io_error)?;
-        let recognized = entry
-            .file_name()
-            .to_string_lossy()
-            .strip_suffix(".token")
-            .and_then(|name| name.parse::<Id>().ok())
-            .is_some();
+        let recognized = worker_token(&entry.file_name().to_string_lossy()).is_some();
         if entry_type.is_file() && recognized {
             files.push(entry.path());
         } else if recognized {
@@ -302,15 +288,6 @@ fn collect_legacy_files(home: &Home) -> Result<Vec<PathBuf>, StoreError> {
         }
     }
     Ok(files)
-}
-
-fn recognized_mcp_file(name: &str) -> bool {
-    name == "space.key"
-        || name
-            .strip_prefix("user-")
-            .and_then(|name| name.strip_suffix(".key"))
-            .and_then(|name| name.parse::<Id>().ok())
-            .is_some()
 }
 
 #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
@@ -411,12 +388,7 @@ pub(crate) fn discard_legacy_worker_tokens(home: &Home) -> Result<(), StoreError
     ensure_real_directory(&workers)?;
     for entry in entries(&workers)? {
         if entry.file_type().map_err(io_error)?.is_file()
-            && entry
-                .file_name()
-                .to_string_lossy()
-                .strip_suffix(".token")
-                .and_then(|name| name.parse::<Id>().ok())
-                .is_some()
+            && worker_token(&entry.file_name().to_string_lossy()).is_some()
         {
             fs::remove_file(entry.path()).map_err(io_error)?;
         }

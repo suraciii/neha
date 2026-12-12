@@ -138,6 +138,12 @@ impl ProjectionTable {
         }
     }
 
+    /// Returns the projection table named `name`, if the catalog has one.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|table| table.name() == name)
+    }
+
     const fn child_first(self) -> bool {
         matches!(self, Self::Actions | Self::PageVersions)
     }

@@ -48,7 +48,7 @@ async fn a_provider_models_update_reaches_every_account() {
     let update = loop {
         let frame = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            next_frame(&mut grace_socket),
+            next_frame(&mut grace_socket, None),
         )
         .await
         .expect("the subscription follows the record");

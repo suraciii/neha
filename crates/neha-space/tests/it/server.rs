@@ -74,6 +74,8 @@ use neha_space::{
     start_with_worker_config,
 };
 
+use crate::next_frame;
+
 pub(crate) async fn running() -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
@@ -797,18 +799,8 @@ async fn open_socket_with(running: &Running, token: &str, capabilities: &[&str])
         ))
         .await
         .unwrap();
-    let _hello = next_frame(&mut socket).await;
+    let _hello = next_frame(&mut socket, None).await;
     socket
-}
-
-async fn next_frame(socket: &mut Socket) -> ServerFrame {
-    loop {
-        let message = socket.next().await.unwrap().unwrap();
-        let Message::Text(text) = message else {
-            continue;
-        };
-        return serde_json::from_str(text.as_str()).unwrap();
-    }
 }
 
 async fn try_command(
@@ -827,7 +819,7 @@ async fn try_command(
         .unwrap();
     let mut committed = None;
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Accepted { .. } => {}
             ServerFrame::Committed { seq, .. } => committed = Some(seq),
             ServerFrame::Confirmed { result, .. } => {
@@ -869,7 +861,7 @@ async fn command_wire(socket: &mut Socket, id: Id, command: CommandCall) -> Valu
         .await
         .unwrap();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Accepted { .. }
             | ServerFrame::Committed { .. }
             | ServerFrame::Heartbeat { .. }
@@ -900,7 +892,7 @@ async fn command_with_events(
         .unwrap();
     let mut events = Vec::new();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Accepted { .. } => {}
             ServerFrame::Committed { .. } => {}
             ServerFrame::Confirmed { result, .. } => {
@@ -2353,9 +2345,10 @@ async fn next_live_event(
     kind: neha::record::EventKind,
 ) -> neha::record::Event {
     loop {
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), next_frame(socket))
-            .await
-            .expect("the subscription keeps sending");
+        let frame =
+            tokio::time::timeout(std::time::Duration::from_secs(5), next_frame(socket, None))
+                .await
+                .expect("the subscription keeps sending");
         match frame {
             ServerFrame::Event { event } if event.kind == kind => return event,
             ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
@@ -2394,7 +2387,7 @@ async fn subscribe_events(socket: &mut Socket, cursor: Seq) -> Vec<neha::record:
         .unwrap();
     let mut events = Vec::new();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Snapshot { events: page, .. } => {
                 events.extend(page);
                 return events;
@@ -2603,7 +2596,7 @@ async fn send_command(socket: &mut Socket, id: Id, command: CommandCall) {
 /// Waits until the server accepts a command it was sent.
 async fn expect_accepted(socket: &mut Socket, id: Id) {
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Accepted { id: answered } => {
                 assert_eq!(answered, id);
                 return;
@@ -2619,7 +2612,7 @@ async fn expect_accepted(socket: &mut Socket, id: Id) {
 /// Waits for a sent command's answer.
 async fn expect_answer(socket: &mut Socket, id: Id) -> Result<Value, (ErrorCode, String)> {
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Committed { .. } => {}
             ServerFrame::Confirmed {
                 id: answered,
@@ -3880,7 +3873,7 @@ struct BaselineVaultSaved {
 /// in a catch-up snapshot or as a live event.
 async fn next_vault_saved(socket: &mut Socket, entry: Id) -> (bool, neha::record::Event) {
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Snapshot { events, .. } => {
                 if let Some(event) = events.into_iter().find(|event| {
                     event.kind == EventKind::VaultSaved && event.data["entry"] == json!(entry)
@@ -4411,7 +4404,7 @@ async fn seed_script_rule(running: &Running, bot: Id, skill: Id, script: &str) {
 async fn event_kinds_until_run_finished(socket: &mut Socket) -> Vec<neha::record::EventKind> {
     let mut kinds = Vec::new();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Event { event } => {
                 kinds.push(event.kind);
                 if event.kind == neha::record::EventKind::RunFinished {
@@ -4432,7 +4425,7 @@ async fn live_event_kinds_until(
 ) -> Vec<(neha::record::EventKind, Seq)> {
     let mut events = Vec::new();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Event { event } => {
                 let kind = event.kind;
                 events.push((kind, event.seq));
@@ -4461,7 +4454,7 @@ async fn snapshot_events(socket: &mut Socket) -> (Seq, Vec<neha::record::Event>)
         .await
         .unwrap();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Snapshot { cursor, events } => return (cursor, events),
             ServerFrame::Heartbeat { .. } | ServerFrame::Event { .. } => {}
             other => panic!("expected a snapshot, got {other:?}"),
@@ -4595,8 +4588,11 @@ fn add_script_rule(
 /// quiet for a moment. A heartbeat is not an event.
 async fn live_events(socket: &mut Socket) -> Vec<neha::record::Event> {
     let mut events = Vec::new();
-    while let Ok(frame) =
-        tokio::time::timeout(std::time::Duration::from_millis(300), next_frame(socket)).await
+    while let Ok(frame) = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        next_frame(socket, None),
+    )
+    .await
     {
         match frame {
             ServerFrame::Event { event } => events.push(event),
@@ -4619,7 +4615,7 @@ async fn wait_for_event(
 ) -> neha::record::Event {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            match next_frame(socket).await {
+            match next_frame(socket, None).await {
                 ServerFrame::Event { event } if wanted(&event) => return event,
                 ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
                 other => panic!("expected a stream frame, got {other:?}"),
@@ -4699,7 +4695,7 @@ fn request_text(request: &Value) -> String {
 /// answered in.
 async fn settled(socket: &mut Socket, wanted: Id) -> Result<Value, (ErrorCode, String)> {
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Confirmed { id, result } if id == wanted => return Ok(result),
             ServerFrame::Error {
                 id: Some(id),

@@ -13,8 +13,14 @@ mod workers;
 
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt as _;
+use neha::surface::ServerFrame;
 use neha_space::home::Home;
 use neha_space::{Running, ServerError};
+use tokio_tungstenite::tungstenite::Message;
+
+pub(crate) type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Starts a Space on a home, waiting while the previous Space still holds it.
 ///
@@ -34,5 +40,26 @@ pub(crate) async fn start(home: Home, port: u16) -> Result<Running, ServerError>
             }
             result => return result,
         }
+    }
+}
+
+/// Reads the next decoded server frame.
+///
+/// With a timeout the test fails when no frame arrives in time; without one
+/// it waits for the connection to answer, as the protocol suites expect.
+pub(crate) async fn next_frame(socket: &mut Socket, timeout: Option<Duration>) -> ServerFrame {
+    loop {
+        let message = match timeout {
+            Some(timeout) => tokio::time::timeout(timeout, socket.next())
+                .await
+                .unwrap_or_else(|_| panic!("no frame within {timeout:?}"))
+                .unwrap()
+                .unwrap(),
+            None => socket.next().await.unwrap().unwrap(),
+        };
+        let Message::Text(text) = message else {
+            continue;
+        };
+        return serde_json::from_str(text.as_str()).unwrap();
     }
 }

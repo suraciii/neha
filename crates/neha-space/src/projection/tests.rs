@@ -42,6 +42,18 @@ const PROJECTION_TABLES: [&str; 15] = [
     "proj_group_bot_activity",
 ];
 
+#[test]
+fn the_test_table_list_matches_the_projection_authority() {
+    let mut listed = PROJECTION_TABLES.to_vec();
+    let mut authority: Vec<&str> = ProjectionTable::ALL
+        .iter()
+        .map(|table| table.name())
+        .collect();
+    listed.sort_unstable();
+    authority.sort_unstable();
+    assert_eq!(listed, authority);
+}
+
 type SubagentRunFields = (
     Option<String>,
     Option<String>,
@@ -4755,10 +4767,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     assert_eq!(fts_table, None, "PostgreSQL must not have an FTS table");
     let gin_indexes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'proj_messages' AND indexdef ILIKE '%USING gin%'")
         .fetch_one(&admin).await.unwrap();
-    assert_eq!(
-        gin_indexes, 0,
-        "PR-2c2.2 must not create a PostgreSQL GIN index"
-    );
+    assert_eq!(gin_indexes, 0, "must not create a PostgreSQL GIN index");
 
     sqlx::query("CREATE COLLATION neha_projection_en_us (provider = icu, locale = 'en-US')")
         .execute(&admin)

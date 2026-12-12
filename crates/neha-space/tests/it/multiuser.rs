@@ -4,7 +4,7 @@
 //! real start-up repair, with the helpers kept local so the milestone's tests
 //! read as one story.
 
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::SinkExt as _;
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::GroupMemberRef;
@@ -25,6 +25,8 @@ mod sharing;
 
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use crate::next_frame;
 
 mod push;
 
@@ -84,22 +86,8 @@ async fn open_socket_with_capabilities(
         ))
         .await
         .unwrap();
-    let _hello = next_frame(&mut socket).await;
+    let _hello = next_frame(&mut socket, Some(std::time::Duration::from_secs(10))).await;
     socket
-}
-
-async fn next_frame(socket: &mut Socket) -> ServerFrame {
-    loop {
-        let message = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
-            .await
-            .expect("a frame within ten seconds")
-            .unwrap()
-            .unwrap();
-        let Message::Text(text) = message else {
-            continue;
-        };
-        return serde_json::from_str(text.as_str()).unwrap();
-    }
 }
 
 async fn try_command(
@@ -124,7 +112,7 @@ async fn try_command_with_id(
         .await
         .unwrap();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, Some(std::time::Duration::from_secs(10))).await {
             ServerFrame::Accepted { .. } | ServerFrame::Committed { .. } => {}
             ServerFrame::Confirmed { result, .. } => {
                 return Ok(if is_send {
@@ -250,7 +238,7 @@ async fn subscribe_from(
         .await
         .unwrap();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, Some(std::time::Duration::from_secs(10))).await {
             ServerFrame::Snapshot { events, .. } => return events,
             ServerFrame::Error { .. } => panic!("the subscription was refused"),
             _ => {}
@@ -261,7 +249,7 @@ async fn subscribe_from(
 /// Waits for one recorded event of a kind on a socket that follows the record.
 async fn wait_event(socket: &mut Socket, kind: EventKind) -> Value {
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, Some(std::time::Duration::from_secs(10))).await {
             ServerFrame::Event { event } if event.kind == kind => return event.data,
             ServerFrame::Event { .. }
             | ServerFrame::Heartbeat { .. }

@@ -439,6 +439,17 @@ impl State {
         self.fetch_and_install_snapshot().await
     }
 
+    /// Refreshes the directory and answers the snapshot that follows.
+    ///
+    /// A failed refresh is the caller's `503`; a refreshed but expired snapshot
+    /// keeps whatever status `snapshot` answers.
+    async fn refreshed_snapshot(&self) -> Result<Arc<ClusterSnapshot>, StatusCode> {
+        self.refresh()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        self.snapshot()
+    }
+
     /// Reads the directory after a `421` without letting an unrelated Space,
     /// Pod, or older background refresh suppress it.
     ///
@@ -943,10 +954,7 @@ impl State {
                 RouteKind::InternalActivation | RouteKind::InternalControl
             )
         {
-            if self.refresh().await.is_err() {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-            snapshot = match self.snapshot() {
+            snapshot = match self.refreshed_snapshot().await {
                 Ok(snapshot) => snapshot,
                 Err(status) => return status.into_response(),
             };
@@ -956,10 +964,7 @@ impl State {
             // The root origin is the deployment itself, not an unknown
             // subdomain. A missing default Space means setup or placement is
             // pending; it must not become a cacheable 404.
-            if self.refresh().await.is_err() {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-            snapshot = match self.snapshot() {
+            snapshot = match self.refreshed_snapshot().await {
                 Ok(snapshot) => snapshot,
                 Err(status) => return status.into_response(),
             };
@@ -987,10 +992,7 @@ impl State {
             {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            if self.refresh().await.is_err() {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-            snapshot = match self.snapshot() {
+            snapshot = match self.refreshed_snapshot().await {
                 Ok(snapshot) => snapshot,
                 Err(status) => return status.into_response(),
             };
@@ -1009,10 +1011,7 @@ impl State {
         };
         let mut owner = self.owner(&placement, &snapshot);
         if owner.is_none() && route == RouteKind::InternalControl {
-            if self.refresh().await.is_err() {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-            snapshot = match self.snapshot() {
+            snapshot = match self.refreshed_snapshot().await {
                 Ok(snapshot) => snapshot,
                 Err(status) => return status.into_response(),
             };

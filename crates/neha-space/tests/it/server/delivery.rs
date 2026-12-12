@@ -66,6 +66,239 @@ async fn seed_push_projection(
     pool.close().await;
 }
 
+/// The two-device push fixture both delivery tests start from.
+///
+/// The first device keeps its response until `release` fires, so the test
+/// controls the window in which a second device would be dialled and can
+/// check that nothing reaches it. `second_login` signs Ada in from a second
+/// client for the second subscription; the mute test reuses the first
+/// session instead. `record_id` names the appended finish, which differs
+/// per scenario.
+struct PushPair {
+    running: Running,
+    account: Id,
+    second_session: Id,
+    release: tokio::sync::oneshot::Sender<()>,
+    first_device: tokio::task::JoinHandle<String>,
+    second_endpoint: tokio::net::TcpListener,
+    _directory: tempfile::TempDir,
+}
+
+async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
+    const P256DH: &str =
+        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+    const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
+
+    let (directory, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let account: Id = session["account"]["id"].as_str().unwrap().parse().unwrap();
+    let signed_in = signed_in_session(&running, token).await;
+    let second_session = if second_login {
+        let second = login_client(&running, "Ada", "cli", "phone").await;
+        signed_in_session(&running, second["token"].as_str().unwrap()).await
+    } else {
+        signed_in
+    };
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    let reply = Id::new();
+    let computer = Id::new();
+
+    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first_address = first.local_addr().unwrap();
+    let (accepted, wait_accepted) = tokio::sync::oneshot::channel();
+    let (release, wait_release) = tokio::sync::oneshot::channel();
+    let first_device = tokio::spawn(async move {
+        let (mut socket, _) = first.accept().await.unwrap();
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 4096];
+            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                .await
+                .unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let _ = accepted.send(());
+        let _ = wait_release.await;
+        tokio::io::AsyncWriteExt::write_all(
+            &mut socket,
+            b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        String::from_utf8_lossy(&request).to_lowercase()
+    });
+    let second_endpoint = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second_address = second_endpoint.local_addr().unwrap();
+
+    neha_space::test_support::server::subscribe_push(
+        &running,
+        account,
+        signed_in,
+        format!("http://{first_address}/push"),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+    )
+    .await
+    .unwrap();
+    neha_space::test_support::server::subscribe_push(
+        &running,
+        account,
+        second_session,
+        format!("http://{second_address}/push"),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+    )
+    .await
+    .unwrap();
+    {
+        let mut state = running.test_fields().state.write().unwrap();
+        state.bots.insert(
+            bot,
+            neha_space::state::BotView {
+                id: bot,
+                owner: account,
+                access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
+                name: "Scout".to_owned(),
+                computer,
+                chat,
+                created: neha::time::Timestamp::UNIX_EPOCH,
+                full_access: false,
+                grants: Vec::new(),
+                read_grants: Vec::new(),
+                thinking: None,
+                model: None,
+                model_name: None,
+                skills: Vec::new(),
+                mcps: Vec::new(),
+                picture: None,
+                response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
+
+                instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
+            },
+        );
+        state.chats.insert(
+            chat,
+            neha_space::state::ChatView {
+                id: chat,
+                owner: account,
+                bot,
+                status: neha_space::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+                background: None,
+            },
+        );
+        state.runs.insert(
+            run,
+            neha_space::state::RunView {
+                result: None,
+                delivered: false,
+                tainted: None,
+                subagent: None,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
+                id: run,
+                chat,
+                bot,
+                acting: account,
+                command: Id::new(),
+                settles_command: true,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
+                message,
+                thread_id: None,
+                seq: neha::seq::Seq::ZERO,
+                started: None,
+                started_at: None,
+                finished_at: None,
+                status: neha::record::RunStatus::Succeeded,
+                reply: Some(reply),
+                usage: None,
+                usage_seq: neha::seq::Seq::ZERO,
+                error: None,
+                approval: None,
+                vault_request: None,
+                question: None,
+                cwd: None,
+                cwd_writable: false,
+                once_grant: None,
+                once_read_grant: None,
+                computer: None,
+                access: None,
+                steps: Vec::new(),
+                actions: Vec::new(),
+                plan: Vec::new(),
+                waiting: None,
+                allow_silent: false,
+            },
+        );
+    }
+    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            record_id,
+            vec![
+                neha::record::EventDraft::new(
+                    neha::record::EventKind::RunFinished,
+                    neha::record::Author::Bot(bot),
+                    serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+                )
+                .acting(account),
+            ],
+        ))
+        .await
+        .unwrap();
+    let event = appended.events.first().unwrap().clone();
+    for _ in 0..100 {
+        if running.test_fields().events.send(event.clone()).is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    wait_accepted
+        .await
+        .expect("the first device received the first request");
+
+    PushPair {
+        running,
+        account,
+        second_session,
+        release,
+        first_device,
+        second_endpoint,
+        _directory: directory,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn push_subscriptions_are_stored_and_the_legacy_mute_routes_are_gone() {
     const P256DH: &str =
@@ -358,202 +591,15 @@ async fn a_finished_run_reaches_its_subscribed_device() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mute_stops_the_next_device_in_the_same_event() {
-    const P256DH: &str =
-        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
-    const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
-
-    let (_dir, running, invite) = running().await;
-    let session = join(&running, &invite, "Ada", "correct horse battery").await;
-    let token = session["token"].as_str().unwrap();
-    let account: Id = session["account"]["id"].as_str().unwrap().parse().unwrap();
-    let signed_in = signed_in_session(&running, token).await;
-    let bot = Id::new();
-    let chat = Id::new();
-    let run = Id::new();
-    let message = Id::new();
-    let reply = Id::new();
-    let computer = Id::new();
-
-    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let first_address = first.local_addr().unwrap();
-    let (accepted, wait_accepted) = tokio::sync::oneshot::channel();
-    let (release, wait_release) = tokio::sync::oneshot::channel();
-    let first_device = tokio::spawn(async move {
-        let (mut socket, _) = first.accept().await.unwrap();
-        let mut request = Vec::new();
-        loop {
-            let mut chunk = [0_u8; 4096];
-            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
-                .await
-                .unwrap();
-            if read == 0 {
-                break;
-            }
-            request.extend_from_slice(&chunk[..read]);
-            if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                break;
-            }
-        }
-        let _ = accepted.send(());
-        let _ = wait_release.await;
-        tokio::io::AsyncWriteExt::write_all(
-            &mut socket,
-            b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
-        )
-        .await
-        .unwrap();
-        String::from_utf8_lossy(&request).to_lowercase()
-    });
-    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let second_address = second.local_addr().unwrap();
-
-    neha_space::test_support::server::subscribe_push(
-        &running,
+    let PushPair {
+        _directory,
+        running,
         account,
-        signed_in,
-        format!("http://{first_address}/push"),
-        P256DH.to_owned(),
-        AUTH.to_owned(),
-    )
-    .await
-    .unwrap();
-    neha_space::test_support::server::subscribe_push(
-        &running,
-        account,
-        signed_in,
-        format!("http://{second_address}/push"),
-        P256DH.to_owned(),
-        AUTH.to_owned(),
-    )
-    .await
-    .unwrap();
-    {
-        let mut state = running.test_fields().state.write().unwrap();
-        state.bots.insert(
-            bot,
-            neha_space::state::BotView {
-                id: bot,
-                owner: account,
-                access: neha::record::BotAccess::OwnerOnly,
-                manage_bots: false,
-                name: "Scout".to_owned(),
-                computer,
-                chat,
-                created: neha::time::Timestamp::UNIX_EPOCH,
-                full_access: false,
-                grants: Vec::new(),
-                read_grants: Vec::new(),
-                thinking: None,
-                model: None,
-                model_name: None,
-                skills: Vec::new(),
-                mcps: Vec::new(),
-                picture: None,
-                response_mode: neha::surface::BotResponseMode::Mentions,
-                usage: Default::default(),
-
-                instructions: None,
-                computer_access: Default::default(),
-                granted_computers: Vec::new(),
-            },
-        );
-        state.chats.insert(
-            chat,
-            neha_space::state::ChatView {
-                id: chat,
-                owner: account,
-                bot,
-                status: neha_space::state::ChatStatus::Idle,
-                active_run: None,
-                plan: None,
-                waiting: None,
-                background: None,
-            },
-        );
-        state.runs.insert(
-            run,
-            neha_space::state::RunView {
-                result: None,
-                delivered: false,
-                tainted: None,
-                subagent: None,
-                subagent_title: None,
-                subagent_parent: None,
-                input: None,
-                id: run,
-                chat,
-                bot,
-                acting: account,
-                command: Id::new(),
-                settles_command: true,
-                origin: neha::record::RunOrigin::User,
-                standing_work: None,
-                quiet: false,
-                standing_command: None,
-                standing_interval: None,
-                standing_generation: None,
-                standing_scheduled_at: None,
-                standing_manual: false,
-                standing_instruction: None,
-                session_time_zone: None,
-                budget_deadline: None,
-                message,
-                thread_id: None,
-                seq: neha::seq::Seq::ZERO,
-                started: None,
-                started_at: None,
-                finished_at: None,
-                status: neha::record::RunStatus::Succeeded,
-                reply: Some(reply),
-                usage: None,
-                usage_seq: neha::seq::Seq::ZERO,
-                error: None,
-                approval: None,
-                vault_request: None,
-                question: None,
-                cwd: None,
-                cwd_writable: false,
-                once_grant: None,
-                once_read_grant: None,
-                computer: None,
-                access: None,
-                steps: Vec::new(),
-                actions: Vec::new(),
-                plan: Vec::new(),
-                waiting: None,
-                allow_silent: false,
-            },
-        );
-    }
-    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let appended = running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "mute-test",
-            vec![
-                neha::record::EventDraft::new(
-                    neha::record::EventKind::RunFinished,
-                    neha::record::Author::Bot(bot),
-                    serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
-                )
-                .acting(account),
-            ],
-        ))
-        .await
-        .unwrap();
-    let event = appended.events.first().unwrap().clone();
-    for _ in 0..100 {
-        if running.test_fields().events.send(event.clone()).is_ok() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    wait_accepted
-        .await
-        .expect("the first device received the first request");
+        release,
+        first_device,
+        second_endpoint,
+        ..
+    } = push_pair(false, "mute-test").await;
     running
         .test_fields()
         .state
@@ -570,7 +616,11 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
     // The second accept now covers the window after the first response, so
     // a send that ignored the mute would be seen here.
     let second_device = tokio::spawn(async move {
-        tokio::time::timeout(std::time::Duration::from_millis(700), second.accept()).await
+        tokio::time::timeout(
+            std::time::Duration::from_millis(700),
+            second_endpoint.accept(),
+        )
+        .await
     });
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(2), second_device)
@@ -584,205 +634,15 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
-    const P256DH: &str =
-        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
-    const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
-
-    let (_dir, running, invite) = running().await;
-    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
-    let token = joined["token"].as_str().unwrap();
-    let account: Id = joined["account"]["id"].as_str().unwrap().parse().unwrap();
-    let signed_in = signed_in_session(&running, token).await;
-    let second = login_client(&running, "Ada", "cli", "phone").await;
-    let second_token = second["token"].as_str().unwrap();
-    let second_session = signed_in_session(&running, second_token).await;
-    let bot = Id::new();
-    let chat = Id::new();
-    let run = Id::new();
-    let message = Id::new();
-    let reply = Id::new();
-    let computer = Id::new();
-
-    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let first_address = first.local_addr().unwrap();
-    let (accepted, wait_accepted) = tokio::sync::oneshot::channel();
-    let (release, wait_release) = tokio::sync::oneshot::channel();
-    let first_device = tokio::spawn(async move {
-        let (mut socket, _) = first.accept().await.unwrap();
-        let mut request = Vec::new();
-        loop {
-            let mut chunk = [0_u8; 4096];
-            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
-                .await
-                .unwrap();
-            if read == 0 {
-                break;
-            }
-            request.extend_from_slice(&chunk[..read]);
-            if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                break;
-            }
-        }
-        let _ = accepted.send(());
-        let _ = wait_release.await;
-        tokio::io::AsyncWriteExt::write_all(
-            &mut socket,
-            b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
-        )
-        .await
-        .unwrap();
-        String::from_utf8_lossy(&request).to_lowercase()
-    });
-    let second_endpoint = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let second_address = second_endpoint.local_addr().unwrap();
-
-    neha_space::test_support::server::subscribe_push(
-        &running,
-        account,
-        signed_in,
-        format!("http://{first_address}/push"),
-        P256DH.to_owned(),
-        AUTH.to_owned(),
-    )
-    .await
-    .unwrap();
-    neha_space::test_support::server::subscribe_push(
-        &running,
-        account,
+    let PushPair {
+        _directory,
+        running,
         second_session,
-        format!("http://{second_address}/push"),
-        P256DH.to_owned(),
-        AUTH.to_owned(),
-    )
-    .await
-    .unwrap();
-    {
-        let mut state = running.test_fields().state.write().unwrap();
-        state.bots.insert(
-            bot,
-            neha_space::state::BotView {
-                id: bot,
-                owner: account,
-                access: neha::record::BotAccess::OwnerOnly,
-                manage_bots: false,
-                name: "Scout".to_owned(),
-                computer,
-                chat,
-                created: neha::time::Timestamp::UNIX_EPOCH,
-                full_access: false,
-                grants: Vec::new(),
-                read_grants: Vec::new(),
-                thinking: None,
-                model: None,
-                model_name: None,
-                skills: Vec::new(),
-                mcps: Vec::new(),
-                picture: None,
-                response_mode: neha::surface::BotResponseMode::Mentions,
-                usage: Default::default(),
-
-                instructions: None,
-                computer_access: Default::default(),
-                granted_computers: Vec::new(),
-            },
-        );
-        state.chats.insert(
-            chat,
-            neha_space::state::ChatView {
-                id: chat,
-                owner: account,
-                bot,
-                status: neha_space::state::ChatStatus::Idle,
-                active_run: None,
-                plan: None,
-                waiting: None,
-                background: None,
-            },
-        );
-        state.runs.insert(
-            run,
-            neha_space::state::RunView {
-                result: None,
-                delivered: false,
-                tainted: None,
-                subagent: None,
-                subagent_title: None,
-                subagent_parent: None,
-                input: None,
-                id: run,
-                chat,
-                bot,
-                acting: account,
-                command: Id::new(),
-                settles_command: true,
-                origin: neha::record::RunOrigin::User,
-                standing_work: None,
-                quiet: false,
-                standing_command: None,
-                standing_interval: None,
-                standing_generation: None,
-                standing_scheduled_at: None,
-                standing_manual: false,
-                standing_instruction: None,
-                session_time_zone: None,
-                budget_deadline: None,
-                message,
-                thread_id: None,
-                seq: neha::seq::Seq::ZERO,
-                started: None,
-                started_at: None,
-                finished_at: None,
-                status: neha::record::RunStatus::Succeeded,
-                reply: Some(reply),
-                usage: None,
-                usage_seq: neha::seq::Seq::ZERO,
-                error: None,
-                approval: None,
-                vault_request: None,
-                question: None,
-                cwd: None,
-                cwd_writable: false,
-                once_grant: None,
-                once_read_grant: None,
-                computer: None,
-                access: None,
-                steps: Vec::new(),
-                actions: Vec::new(),
-                plan: Vec::new(),
-                waiting: None,
-                allow_silent: false,
-            },
-        );
-    }
-    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let appended = running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "revoke-dispatch",
-            vec![
-                neha::record::EventDraft::new(
-                    neha::record::EventKind::RunFinished,
-                    neha::record::Author::Bot(bot),
-                    serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
-                )
-                .acting(account),
-            ],
-        ))
-        .await
-        .unwrap();
-    let event = appended.events.first().unwrap().clone();
-    for _ in 0..100 {
-        if running.test_fields().events.send(event.clone()).is_ok() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    wait_accepted
-        .await
-        .expect("the first device received the first request");
+        release,
+        first_device,
+        second_endpoint,
+        account: _,
+    } = push_pair(true, "revoke-dispatch").await;
     // The second device sits behind the first endpoint. Ending its session
     // now must stop its queued send, not only the next notice.
     neha_space::test_support::server::revoke_session(&running, second_session, false).await;

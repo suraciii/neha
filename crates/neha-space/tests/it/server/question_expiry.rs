@@ -280,7 +280,7 @@ async fn send_group_wire(
 async fn next_event(socket: &mut Socket, kind: EventKind, run: Option<Id>) -> Event {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            match next_frame(socket).await {
+            match next_frame(socket, None).await {
                 ServerFrame::Event { event }
                     if event.kind == kind
                         && run.is_none_or(|run| event.data["run"] == json!(run)) =>
@@ -308,7 +308,7 @@ async fn next_event(socket: &mut Socket, kind: EventKind, run: Option<Id>) -> Ev
 async fn wait_for_subscription(socket: &mut Socket) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match next_frame(socket).await {
+            match next_frame(socket, None).await {
                 ServerFrame::Snapshot { .. } => return,
                 ServerFrame::Heartbeat { .. } | ServerFrame::Event { .. } => {}
                 other => panic!("unexpected frame before the subscription snapshot: {other:?}"),

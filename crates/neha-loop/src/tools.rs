@@ -1,17 +1,15 @@
 //! The built-in tools and their schemas.
 //!
-//! A Bot's tools are its Computer tools — `shell`, `read_file`, `write_file`,
-//! A Bot's tools are its Computer tools — `shell`, `read_file`, `write_file`,
-//! and `list_files`, and the screen tools of a Bot that may work its screen —
-//! the tools the Space serves itself — `skill` and `run_skill_script` — its
-//! record tools — `remember`, `forget`, `list_memories`, and `plan` — and its
-//! Vault tools — `request_credential`, `list_credentials`, and
-//! `delete_credential`. A
-//! Computer tool becomes an Action the loop asks the Space about; a Space tool
-//! is a call the Space answers under the approvals the action names; a record
-//! tool is an operation the loop runs directly against the record; a Vault tool
-//! is a call the Space answers from its Vault, waiting for the User when a
-//! credential is new.
+//! A Bot's tools are its Computer tools (`shell`, `read_file`, `write_file`,
+//! and `list_files`), the screen tools of a Bot that may work its screen, the
+//! tools the Space serves itself (`skill` and `run_skill_script`), its record
+//! tools (`remember`, `forget`, `list_memories`, and `plan`), and its Vault
+//! tools (`request_credential`, `list_credentials`, and `delete_credential`).
+//! A Computer tool becomes an Action the loop asks the Space about; a Space
+//! tool is a call the Space answers under the approvals the action names; a
+//! record tool is an operation the loop runs directly against the record; a
+//! Vault tool is a call the Space answers from its Vault, waiting for the User
+//! when a credential is new.
 
 use std::collections::BTreeMap;
 

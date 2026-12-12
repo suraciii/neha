@@ -24,6 +24,8 @@ use neha_space::home::Home;
 use neha_space::start_with_worker_config;
 use neha_space::workers::{DrainCode, WorkerConfig};
 
+use crate::next_frame;
+
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -66,18 +68,8 @@ async fn open_socket_with(url: &str, token: &str, capabilities: &[&str]) -> Sock
         ))
         .await
         .unwrap();
-    let _ = next_frame(&mut socket).await;
+    let _ = next_frame(&mut socket, None).await;
     socket
-}
-
-async fn next_frame(socket: &mut Socket) -> ServerFrame {
-    loop {
-        let message = socket.next().await.unwrap().unwrap();
-        let Message::Text(text) = message else {
-            continue;
-        };
-        return serde_json::from_str(text.as_str()).unwrap();
-    }
 }
 
 async fn command(socket: &mut Socket, command: CommandCall) -> Value {
@@ -94,7 +86,7 @@ async fn command_with_id(socket: &mut Socket, id: Id, command: CommandCall) -> V
         .await
         .unwrap();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Confirmed { result, .. } => return result,
             ServerFrame::Error { message, .. } => panic!("{message}"),
             ServerFrame::Heartbeat { .. }
@@ -125,7 +117,7 @@ async fn try_command_with_id(
         .await
         .unwrap();
     loop {
-        match next_frame(socket).await {
+        match next_frame(socket, None).await {
             ServerFrame::Confirmed { result, .. } => return Ok(result),
             ServerFrame::Error { code, .. } => return Err(code),
             ServerFrame::Heartbeat { .. }
