@@ -50,7 +50,7 @@ pub struct ChannelAuthStarted {
     pub auth_id: Id,
     /// The QR content to render.
     pub qrcode_content: String,
-    /// How long the QR stays valid.
+    /// How long the QR stays valid, in seconds.
     pub expires_in: i64,
 }
 

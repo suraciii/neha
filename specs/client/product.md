@@ -1286,16 +1286,27 @@ The section shows one of four connection states:
 
 | State | What the section shows |
 | --- | --- |
-| Not connected (未连接) | The WeChat version and ClawBot requirement, and **连接微信** |
-| Scanning (扫码中) | The QR code, the scan state, and a cancel action |
+| Not connected (未连接) | The WeChat version, the ClawBot path, and **连接微信** |
+| Scanning (扫码中) | The QR code, the scan state, a save-image action, a cancel action, and a refresh that keeps the dialog open |
 | Connected (已连接) | The connection's state, target Bot, sync mode, proactive window, last error, and a disconnect action |
-| Unavailable (不可用) | The channel is unavailable: the Operator turned it off, and no connect action appears |
+| Unavailable (不可用) | The channel is unavailable: the Operator turned it off, and no connect action appears. Settings keeps the entry in the navigation |
 
 A connection posts to the User's Primary Bot until the User chooses another Bot the User MAY use. The section saves that choice without a new scan, and later Messages use the new target.
 
 The sync mode offers **智能同步**, the default, and **仅微信对话**. 智能同步 follows the delivery matrix in [Chat channel](../channel/product.md#delivery-and-the-proactive-window); 仅微信对话 delivers only work WeChat started.
 
-When the 24-hour proactive window is closed, the section shows the asleep notice that [Chat channel](../channel/product.md#delivery-and-the-proactive-window) states. Any WeChat message reopens the window.
+The chosen mode's own sentence follows the control:
+
+- 智能同步 always answers what the User asks in WeChat; after the User leaves the desk, scheduled work, Runs over two minutes, and waiting requests also reach WeChat.
+- 仅微信对话 answers only what the User asks in WeChat, and pushes no desktop Run or scheduled work.
+
+The connection's health is the state pill's business:
+
+- A healthy connection shows green **已连接** even while the 24-hour window is closed.
+- Before the first WeChat message, the section asks the User to send `你好` in WeChat ClawBot; after a day without one, it adds a quiet asleep line.
+- A connection that needs a new scan leads with **重新扫码** and hides the window line; a paused connection shows **暂时中断** without it.
+
+The connect dialog states the full path before the code: WeChat 8.0.70 or later, then **我 → 设置 → 插件 → 微信ClawBot**, then the scan. **保存二维码图片** writes the code as a PNG, so a phone that cannot scan its own screen opens it from WeChat's **扫一扫 → 相册**.
 
 The disconnect action follows the inline confirmation pattern and states that the connection and its credentials are removed. A confirmed disconnect returns the section to Not connected.
 

@@ -57,7 +57,7 @@ Schema 42 adds `channel_connections`, `channel_inbound_messages`, `channel_appro
 
 The bot token is a `space_secrets` row named from the connection id. Its associated data binds `space_scope` and the secret name, as [Space](../space/design.md#secrets) states.
 
-Deleting a connection deletes its row, origin rows, and routed-message receipts in one transaction, then removes the sealed token. An orphan token is safer than an active row without one.
+Deleting a connection deletes its row, origin rows, routed-message receipts, Approval tags, and sealed token in one transaction. An orphan token is safer than an active row without one.
 
 A Run origin row survives a process restart, so a long task that WeChat started still answers to WeChat. The origin row holds no Message text and no token.
 
@@ -68,7 +68,7 @@ The browser Session cookie or a CLI bearer token authenticates every `/api/chann
 | Route | Request | Response |
 | --- | --- | --- |
 | `GET /api/channels` | None | `ChannelsResponse { enabled, channels }` |
-| `POST /api/channels/weixin/auth/start` | `{ target_bot_id? }` | `ChannelAuthStarted { auth_id, qrcode_content, expires_in }` |
+| `POST /api/channels/weixin/auth/start` | `{ target_bot_id? }` | `ChannelAuthStarted { auth_id, qrcode_content, expires_in }`, with `expires_in` in seconds |
 | `GET /api/channels/weixin/auth/{auth}` | None | `ChannelAuthPoll { status, connection? }` |
 | `PATCH /api/channels/{kind}` | `{ target_bot_id?, sync_mode? }` | `ChannelSummary` |
 | `DELETE /api/channels/{kind}` | None | `204` |
@@ -77,9 +77,9 @@ The browser Session cookie or a CLI bearer token authenticates every `/api/chann
 
 `GET /api/channels/weixin/auth/{auth}` answers `wait`, `scanned`, `confirmed`, or `expired`. A `confirmed` answer writes the sealed token and upserts the connection in one transaction, then increments `token_generation`.
 
-A QR login lives in process memory for five minutes. A missing or expired `auth_id` answers `expired`.
+A QR login lives in process memory for five minutes, and `expires_in` reports that lifetime in seconds. A missing or expired `auth_id` answers `expired`.
 
-A `PATCH` that names no field is refused. `enabled` is false when the Operator turns the channel off; the routes then report the channel as unavailable.
+A `PATCH` that names no field is refused, and one that names both fields applies them in one update. `enabled` is false when the Operator turns the channel off; the routes then report the channel as unavailable.
 
 ## Inbound transport
 
@@ -97,7 +97,7 @@ A lease lasts 20 seconds and renews every 6 seconds. PostgreSQL decides expiry w
 
 A Cluster deployment elects one Pod per connection with HRW over the active Pods. The elected Pod writes `poller_pod_id` and `poller_lease_until`, and only that Pod polls the connection.
 
-A connection whose lease lapsed is claimed by the next elected Pod, which resumes from `sync_cursor`. A Local or Standalone process polls every active connection without a lease.
+A connection whose lease lapsed is claimed by the next elected Pod, which resumes from `sync_cursor`. A Local SQLite process polls every active connection without a lease; a PostgreSQL Standalone uses the same lease as a Cluster.
 
 ## Session Guard
 
@@ -140,4 +140,4 @@ A reader that does not know the channel sees the same Record and the same projec
 | `NEHA_CHANNEL_WEIXIN_ENABLED` | Whether the Deployment offers WeChat | `true`; `0`, `false`, `off`, or `no` turns it off |
 | `NEHA_CHANNEL_WEIXIN_PROXY` | The egress proxy for channel requests | Direct egress; a configured proxy resolves the destination itself |
 
-A Hosted Operator turns the channel off for the whole Deployment. The API then reports the channel as unavailable and the client hides its entry.
+A Hosted Operator turns the channel off for the whole Deployment. The API then reports the channel as unavailable, and the client keeps the Settings entry and states that the channel is unavailable with no connect action.

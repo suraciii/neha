@@ -75,6 +75,34 @@ async fn delete_channel_connection_aux_rows(
     Ok(())
 }
 
+/// Removes every other connection of the same `(Space, User, kind)` key.
+///
+/// The unique key permits one connection per `(space_id, user_id,
+/// channel_kind)`; a re-scan reuses the row's identifier, but a row written by
+/// an older build (or left by a lifecycle end before it deleted rows) may
+/// carry a stale one. The auxiliary rows and the sealed token go with it, so
+/// the upsert that follows can never collide with a half-removed connection.
+async fn clear_other_connections_for_key(
+    exec: &mut DbExec<'_>,
+    row: &StoredChannelConnection,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT id FROM channel_connections WHERE ")
+        .where_space()
+        .push("user_id = ")
+        .bind(row.user_id)
+        .push(" AND channel_kind = ")
+        .bind(row.channel_kind.as_str())
+        .push(" AND id <> ")
+        .bind(row.id);
+    let rows = exec.fetch_all(q).await?;
+    for other in rows {
+        let id = required_id(other.get_str("id")?)?;
+        delete_channel_connection_with_secret(exec, id, &crate::channel::secret_name(id)).await?;
+    }
+    Ok(())
+}
+
 /// Returns every external channel connection of this Space.
 pub(crate) async fn channel_connections(
     exec: &mut DbExec<'_>,
@@ -110,6 +138,10 @@ pub(crate) async fn save_channel_connection(
     exec: &mut DbExec<'_>,
     row: &StoredChannelConnection,
 ) -> Result<(), StoreError> {
+    // A reconnect must always succeed. The unique key allows one row per
+    // `(Space, User, kind)`, so any other row holding that key is retired
+    // before its replacement is written.
+    clear_other_connections_for_key(exec, row).await?;
     let mut q = exec.sql();
     q.insert("channel_connections")
         .col("id", row.id)
@@ -180,6 +212,7 @@ pub(crate) async fn delete_channel_connection(
 pub(crate) async fn claim_channel_connection(
     exec: &mut DbExec<'_>,
     id: Id,
+    generation: i64,
     pod_id: &str,
     lease_us: i64,
 ) -> Result<bool, StoreError> {
@@ -197,6 +230,8 @@ pub(crate) async fn claim_channel_connection(
             .where_space()
             .push("id = ")
             .bind(id)
+            .push(" AND token_generation = ")
+            .bind(generation)
             .push(" AND status = 'active' AND (poller_pod_id IS NULL OR poller_pod_id = ")
             .bind(pod_id)
             .push(" OR poller_lease_until IS NULL OR poller_lease_until < ")
@@ -214,6 +249,8 @@ pub(crate) async fn claim_channel_connection(
             .where_space()
             .push("id = ")
             .bind(id)
+            .push(" AND token_generation = ")
+            .bind(generation)
             .push(" AND status = 'active'");
     }
     Ok(exec.execute(q).await? > 0)
@@ -241,6 +278,34 @@ pub(crate) async fn update_channel_cursor(
         .bind(generation)
         .push(" AND poller_pod_id = ")
         .bind(pod_id);
+    Ok(exec.execute(q).await? > 0)
+}
+
+/// Releases one connection's poller lease while this Pod and token generation
+/// still own it.
+///
+/// A draining Pod calls this so the next elected Pod claims the connection at
+/// once instead of waiting for the lease to lapse.
+pub(crate) async fn release_channel_poll(
+    exec: &mut DbExec<'_>,
+    id: Id,
+    pod_id: &str,
+    generation: i64,
+) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "UPDATE channel_connections SET poller_pod_id = NULL, \
+         poller_lease_until = NULL, updated_at = ",
+    )
+    .now_micros()
+    .push(" WHERE ")
+    .where_space()
+    .push("id = ")
+    .bind(id)
+    .push(" AND poller_pod_id = ")
+    .bind(pod_id)
+    .push(" AND token_generation = ")
+    .bind(generation);
     Ok(exec.execute(q).await? > 0)
 }
 
@@ -296,42 +361,29 @@ pub(crate) async fn update_channel_status(
     Ok(exec.execute(q).await? > 0)
 }
 
-/// Changes one connection's target without touching poll state.
-pub(crate) async fn update_channel_target(
+/// Changes one connection's target and/or sync mode without touching poll
+/// state.
+pub(crate) async fn update_channel_settings(
     exec: &mut DbExec<'_>,
     id: Id,
-    target: Option<Id>,
-) -> Result<(), StoreError> {
+    target: Option<Option<Id>>,
+    sync_mode: Option<&str>,
+) -> Result<bool, StoreError> {
     let mut q = exec.sql();
-    q.push("UPDATE channel_connections SET target_bot_id = ")
-        .bind(target)
-        .push(", updated_at = ")
+    q.push("UPDATE channel_connections SET ");
+    if let Some(target) = target {
+        q.push("target_bot_id = ").bind(target).push(", ");
+    }
+    if let Some(mode) = sync_mode {
+        q.push("sync_mode = ").bind(mode).push(", ");
+    }
+    q.push("updated_at = ")
         .now_micros()
         .push(" WHERE ")
         .where_space()
         .push("id = ")
         .bind(id);
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Changes one connection's sync mode without touching poll state.
-pub(crate) async fn update_channel_sync_mode(
-    exec: &mut DbExec<'_>,
-    id: Id,
-    mode: &str,
-) -> Result<(), StoreError> {
-    let mut q = exec.sql();
-    q.push("UPDATE channel_connections SET sync_mode = ")
-        .bind(mode)
-        .push(", updated_at = ")
-        .now_micros()
-        .push(" WHERE ")
-        .where_space()
-        .push("id = ")
-        .bind(id);
-    exec.execute(q).await?;
-    Ok(())
+    Ok(exec.execute(q).await? > 0)
 }
 
 /// Records one inbound message's reply context without touching the cursor.
@@ -341,7 +393,7 @@ pub(crate) async fn record_channel_inbound(
     context_token: &str,
     last_inbound_at: i64,
     updated_at: i64,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let mut q = exec.sql();
     q.push("UPDATE channel_connections SET last_context_token = ")
         .bind(context_token)
@@ -353,8 +405,7 @@ pub(crate) async fn record_channel_inbound(
         .where_space()
         .push("id = ")
         .bind(id);
-    exec.execute(q).await?;
-    Ok(())
+    Ok(exec.execute(q).await? > 0)
 }
 
 /// Reports whether one external message was already routed.
@@ -484,36 +535,6 @@ pub(crate) async fn delete_channel_connection_with_secret(
     Ok(())
 }
 
-/// Disables one connection and removes its token and associated rows together
-/// inside the caller's open transaction.
-pub(crate) async fn disable_channel_connection_with_secret(
-    exec: &mut DbExec<'_>,
-    id: Id,
-    secret_name: &str,
-) -> Result<bool, StoreError> {
-    let mut q = exec.sql();
-    q.push("DELETE FROM space_secrets WHERE ")
-        .where_space()
-        .push("name = ")
-        .bind(secret_name);
-    exec.execute(q).await?;
-
-    let mut q = exec.sql();
-    q.push(
-        "UPDATE channel_connections SET status = 'disabled', last_error = NULL, \
-         paused_until = NULL, updated_at = ",
-    )
-    .now_micros()
-    .push(" WHERE ")
-    .where_space()
-    .push("id = ")
-    .bind(id);
-    let updated = exec.execute(q).await?;
-
-    delete_channel_connection_aux_rows(exec, id).await?;
-    Ok(updated > 0)
-}
-
 /// Returns the persisted short tag of one Approval.
 pub(crate) async fn channel_approval_tag(
     exec: &mut DbExec<'_>,
@@ -612,21 +633,37 @@ pub(crate) async fn delete_channel_run_origins(
     exec.execute(q).await.map_err(StoreError::from)
 }
 
-/// Disables every connection of one User and returns their identifiers.
-pub(crate) async fn disable_channel_connections_for_user(
+/// Removes the Run origin of one terminal Run.
+pub(crate) async fn delete_channel_run_origin(
+    exec: &mut DbExec<'_>,
+    run: Id,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM channel_run_origins WHERE ")
+        .where_space()
+        .push("run_id = ")
+        .bind(run);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Removes every connection of one User with its token and auxiliary rows,
+/// returning the identifiers it removed.
+pub(crate) async fn delete_channel_connections_for_user(
     exec: &mut DbExec<'_>,
     user: Id,
 ) -> Result<Vec<Id>, StoreError> {
     let mut q = exec.sql();
-    q.push("UPDATE channel_connections SET status = 'disabled', updated_at = ")
-        .now_micros()
-        .push(" WHERE ")
+    q.push("SELECT id FROM channel_connections WHERE ")
         .where_space()
         .push("user_id = ")
-        .bind(user)
-        .push(" AND status <> 'disabled' RETURNING id");
+        .bind(user);
     let rows = exec.fetch_all(q).await?;
-    rows.iter()
-        .map(|row| required_id(row.get_str("id")?))
-        .collect()
+    let mut removed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = required_id(row.get_str("id")?)?;
+        delete_channel_connection_with_secret(exec, id, &crate::channel::secret_name(id)).await?;
+        removed.push(id);
+    }
+    Ok(removed)
 }

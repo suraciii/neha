@@ -14,8 +14,9 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{
-    ApprovalRequested, Event, EventKind, NotificationScope, QuestionRequested, RunFinished,
-    RunStatus, RunWaitReason, RunWaiting, VaultRequested,
+    ApprovalReason, ApprovalRequested, ApprovalScope, Caution, Event, EventKind, NotificationScope,
+    QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason, RunWaiting,
+    VaultRequested,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -35,6 +36,8 @@ use crate::state::FileView;
 const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 /// The longest failure excerpt a channel message carries.
 const ERROR_TEXT_LIMIT: usize = 500;
+/// The longest approval summary a channel card carries.
+const SUMMARY_TEXT_LIMIT: usize = 500;
 
 /// Begins following the Record after `cursor` and delivering channel notices.
 ///
@@ -235,8 +238,14 @@ pub(crate) async fn send_text(
 /// The kind of outbound notice one Record event asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeliveryKind {
-    /// A finished Run's result; only a long one reaches the phone.
-    Result { long_run: bool },
+    /// A finished Run's result; a long desktop Run or any Automation result
+    /// reaches the phone.
+    Result {
+        /// The Run took longer than two minutes.
+        long_run: bool,
+        /// Standing Work or Automation started the Run.
+        automation: bool,
+    },
     /// A card that waits for the User's answer.
     Waiting,
 }
@@ -278,8 +287,10 @@ pub(crate) struct DeliveryInput {
 ///
 /// A Run this channel started always answers. A desktop or Automation notice
 /// needs the smart mode, polling, an open 24-hour window, no presence lease,
-/// no mute, and — for a result — a Run longer than two minutes. A waiting card
-/// needs no duration: the User must answer it.
+/// and no mute. A desktop result also needs a Run longer than two minutes; an
+/// Automation or Standing Work result is pushed however short it ran, because
+/// the User was not at the desk when it started. A waiting card needs no
+/// duration: the User must answer it.
 pub(crate) fn delivery_decision(input: DeliveryInput) -> Delivery {
     if input.origin {
         return Delivery::Origin;
@@ -292,8 +303,12 @@ pub(crate) fn delivery_decision(input: DeliveryInput) -> Delivery {
     }
     match input.kind {
         DeliveryKind::Waiting => Delivery::Proactive,
-        DeliveryKind::Result { long_run: true } => Delivery::Proactive,
-        DeliveryKind::Result { long_run: false } => Delivery::Skip,
+        DeliveryKind::Result { long_run: true, .. } => Delivery::Proactive,
+        DeliveryKind::Result {
+            long_run: false,
+            automation: true,
+        } => Delivery::Proactive,
+        DeliveryKind::Result { .. } => Delivery::Skip,
     }
 }
 
@@ -309,11 +324,37 @@ pub(crate) fn typing_due(status: RunStatus, origin: Option<Id>) -> Option<Id> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WaitingCard {
     /// An action waits for allow or deny.
-    Approval { tool: String, tag: String },
-    /// A Question with its optional numbered choices.
-    Question { text: String, options: Vec<String> },
+    Approval {
+        /// The Bot's display name.
+        bot_name: String,
+        /// The card's short number, such as `#A2`.
+        tag: String,
+        /// The tool that asks.
+        tool: String,
+        /// The short text the User reads.
+        summary: String,
+        /// The directory the Run works in, when it named one.
+        cwd: Option<String>,
+        /// The risks the User reads before allowing the action.
+        cautions: Vec<Caution>,
+        /// What a lasting allow would cover, worded for the User, when the
+        /// current approval supports one.
+        lasting_scope: Option<String>,
+        /// How many Approvals this Chat waits on at delivery time.
+        pending: usize,
+        /// Exactly one item of any kind waits in this Chat.
+        single: bool,
+        /// The reply comes from a connection whose target Bot changed.
+        cross_bot: bool,
+    },
+    /// A Question with its optional numbered choices and supporting detail.
+    Question {
+        text: String,
+        options: Vec<String>,
+        detail: Option<String>,
+    },
     /// A credential request; the User answers in the Neha client.
-    Credential,
+    Credential { label: String, purpose: String },
     /// The Bot asks the User to take the screen.
     Takeover { text: String },
 }
@@ -321,18 +362,96 @@ pub(crate) enum WaitingCard {
 /// Renders one waiting card as the plain text WeChat shows.
 pub(crate) fn waiting_text(card: &WaitingCard) -> String {
     match card {
-        WaitingCard::Approval { tool, tag } => format!(
-            "审批请求 {tag}：{tool}\n回复 1 {tag} 允许一次、2 {tag} 总是允许、0 {tag} 拒绝。"
-        ),
-        WaitingCard::Question { text, options } => {
+        WaitingCard::Approval {
+            bot_name,
+            tag,
+            tool,
+            summary,
+            cwd,
+            cautions,
+            lasting_scope,
+            pending,
+            single,
+            cross_bot,
+        } => {
+            let mut out = format!("[{bot_name}] 审批请求 ({tag})");
+            if !tool.trim().is_empty() {
+                out.push_str(&format!("\n工具：{}", tool.trim()));
+            }
+            if !summary.trim().is_empty() {
+                out.push_str(&format!("\n内容：{}", summary.trim()));
+            }
+            if let Some(cwd) = cwd.as_deref().map(str::trim).filter(|cwd| !cwd.is_empty()) {
+                out.push_str(&format!("\n运行于 {cwd}"));
+            }
+            if !cautions.is_empty() {
+                let labels = cautions
+                    .iter()
+                    .map(|caution| caution_text(*caution))
+                    .collect::<Vec<_>>()
+                    .join("；");
+                out.push_str(&format!("\n注意：{labels}"));
+            }
+            if *cross_bot || !*single {
+                // A bare number or 全部允许 would be read against the current
+                // target Bot, not this card's Bot; the tag is the only safe
+                // address. A mixed waiting set is the same: do not let a bare
+                // number answer a Question while this Approval waits.
+                let lasting = lasting_scope
+                    .as_deref()
+                    .map(|scope| format!("、2 {tag} 总是允许（涵盖：{scope}）"))
+                    .unwrap_or_default();
+                if *cross_bot {
+                    out.push_str(&format!(
+                        "\n这张卡来自另一个 Bot，请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝。不要使用 全部允许。"
+                    ));
+                } else if *pending > 1 {
+                    out.push_str(&format!(
+                        "\n本 Chat 有 {pending} 条待批操作。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；或回复 全部允许 一次性允许全部。"
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "\n本 Chat 还有其它待处理事项。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；用 /status 查看全部待处理。"
+                    ));
+                }
+            } else if let Some(scope) = lasting_scope {
+                out.push_str(&format!(
+                    "\n回复 1 允许一次、2 总是允许（涵盖：{scope}）、0 拒绝。"
+                ));
+            } else {
+                // The approval cannot become a lasting rule, so option 2 is
+                // never offered.
+                out.push_str("\n回复 1 允许一次、0 拒绝。");
+            }
+            out
+        }
+        WaitingCard::Question {
+            text,
+            options,
+            detail,
+        } => {
             let mut out = String::new();
             if options.is_empty() {
                 out.push_str("提问\n");
                 out.push_str(text.trim());
+                if let Some(detail) = detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                {
+                    out.push_str(&format!("\n说明：{detail}"));
+                }
                 out.push_str("\n回复文字；/skip 跳过。");
             } else {
                 out.push_str(&format!("提问（{} 个选项）\n", options.len()));
                 out.push_str(text.trim());
+                if let Some(detail) = detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                {
+                    out.push_str(&format!("\n说明：{detail}"));
+                }
                 out.push('\n');
                 for (index, option) in options.iter().enumerate() {
                     out.push_str(&format!("{}. {option}\n", index + 1));
@@ -341,7 +460,20 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
             }
             out
         }
-        WaitingCard::Credential => "凭据请求：请打开 Neha 客户端输入；回复 0 拒绝。".to_owned(),
+        WaitingCard::Credential { label, purpose } => {
+            let label = label.trim();
+            let purpose = purpose.trim();
+            let mut out = if label.is_empty() {
+                "凭据请求".to_owned()
+            } else {
+                format!("凭据请求：{label}")
+            };
+            if !purpose.is_empty() {
+                out.push_str(&format!("（{purpose}）"));
+            }
+            out.push_str("\n请打开 Neha 客户端安全填写；回复 0 拒绝。");
+            out
+        }
         WaitingCard::Takeover { text } => {
             let text = text.trim();
             if text.is_empty() {
@@ -351,6 +483,63 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
             }
         }
     }
+}
+
+/// Words one approval caution as the User reads it, mirroring the client.
+fn caution_text(caution: Caution) -> &'static str {
+    match caution {
+        Caution::NotUndoable => "此操作无法撤销",
+        Caution::ChangesSecurity => "这会更改登录或安全设置",
+        Caution::SharesData => "这会把数据发到这个聊天之外",
+    }
+}
+
+/// Words the reach of an "always allow" as the User reads it, mirroring the
+/// client's `approval.scope.*` copy.
+pub(crate) fn scope_text(scope: &ApprovalScope) -> String {
+    match scope {
+        ApprovalScope::Shell { prefix } => format!("以“{prefix}”开头的 shell 命令"),
+        ApprovalScope::Files { path } => format!("“{path}”下的文件"),
+        ApprovalScope::Root {} => "Workspace 根目录下的文件".to_owned(),
+        ApprovalScope::Tool { tool } => format!("{tool} 这个工具的所有动作"),
+        ApprovalScope::Script { skill, script } => {
+            format!("技能“{skill}”的脚本“{script}”")
+        }
+        ApprovalScope::Server { server } => {
+            format!("MCP 服务器 {server} 的这个工具（适用于你所有启用它的 Bot）")
+        }
+        ApprovalScope::Screen {} => "这个 Bot 屏幕上的所有动作".to_owned(),
+        ApprovalScope::LocalComputer { .. } => "你在这台本地计算机上的所有 Bot".to_owned(),
+        ApprovalScope::AppControl { .. } => "这台本地计算机的应用控制".to_owned(),
+        ApprovalScope::Grant { folder } => format!("写入 {folder}"),
+        ApprovalScope::ReadGrant { folder } => format!("读取 {folder} 下的文件"),
+        ApprovalScope::Legacy(said) => said.clone(),
+    }
+}
+
+/// Returns the lasting reach one Approval offers, when it may offer one.
+///
+/// An approval supports a lasting answer only when it recorded a legal scope
+/// and the reader-safe copy of it; a card written before either existed, and a
+/// Space management action whose current policy allows itself once, offer
+/// none, so the card never shows option 2 for them.
+pub(crate) fn lasting_scope_text(data: &ApprovalRequested) -> Option<String> {
+    // Both the recorded scope and its reader-safe copy must exist: an answer
+    // that lasted would be refused without either.
+    data.lasting_scope.as_ref()?;
+    let display = data.lasting_scope_display.as_ref()?;
+    data.path_style?;
+    if data.reason == ApprovalReason::SpaceManagement
+        && neha_loop::tools::space_management_lasting_scope(&data.tool, &data.arguments).is_none()
+    {
+        return None;
+    }
+    Some(scope_text(display))
+}
+
+/// Truncates one approval summary to the length a channel card carries.
+pub(crate) fn truncate_summary(summary: &str) -> String {
+    summary.chars().take(SUMMARY_TEXT_LIMIT).collect()
 }
 
 /// Truncates one failure text to the length a channel message carries.
@@ -367,21 +556,48 @@ struct FinishedRun {
     bot: Id,
     acting: Id,
     started_at: Option<Timestamp>,
+    /// Standing Work or Automation started the Run.
+    automation: bool,
     reply_text: Option<String>,
     reply_file: Option<FileView>,
 }
 
+/// Chooses the connection that answers one notice.
+///
+/// A Run the channel started answers through the connection that started it,
+/// even after the target Bot changed. A Run the channel did not start may use
+/// the acting User's connection only while that connection targets the Run's
+/// Bot; a proactive message must never carry an unrelated Bot's work into a
+/// WeChat conversation.
+fn reply_connection_id(
+    origin: Option<Id>,
+    acting_connection: Option<(Id, Option<Id>)>,
+    bot: Id,
+) -> Option<Id> {
+    match origin {
+        Some(origin) => Some(origin),
+        None => acting_connection
+            .filter(|(_, target)| *target == Some(bot))
+            .map(|(connection, _)| connection),
+    }
+}
+
+/// The prefix that marks a reply whose Run used another Bot than the target.
+pub(crate) fn cross_bot_prefix(name: Option<&str>) -> String {
+    format!("[{}] ", name.unwrap_or("Bot"))
+}
+
+/// Returns the display name of one Bot, when it still exists.
+fn bot_display_name(server: &SpaceServer, bot: Id) -> Option<String> {
+    server
+        .state
+        .read()
+        .ok()
+        .and_then(|state| state.bots.get(&bot).map(|view| view.name.clone()))
+}
+
 async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Event) {
     let Ok(data) = serde_json::from_value::<RunFinished>(event.data.clone()) else {
-        return;
-    };
-    if !matches!(data.status, RunStatus::Succeeded | RunStatus::Failed) {
-        return;
-    }
-    let Some(run) = finished_run(server, &data).await else {
-        return;
-    };
-    let Some(connection) = server.channels.connection_for(run.acting) else {
         return;
     };
     let origin = server
@@ -390,6 +606,67 @@ async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Event) {
         .await
         .ok()
         .flatten();
+    // Every terminal status ends the Run, but only a succeeded or failed one
+    // sends a result. The origin row ends in all of them; a cancelled Run
+    // otherwise leaks it forever.
+    if matches!(data.status, RunStatus::Succeeded | RunStatus::Failed) {
+        deliver_finished_result(server, event, &data, origin).await;
+    }
+    if origin.is_some()
+        && let Err(error) = server.store.delete_channel_run_origin(data.run).await
+    {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.origin_cleanup_failed",
+            error = %error,
+            "a finished Run's channel origin could not be removed"
+        );
+    }
+}
+
+/// Delivers one finished Run's result, when the delivery matrix admits it.
+async fn deliver_finished_result(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    data: &RunFinished,
+    origin: Option<Id>,
+) {
+    let Some(run) = finished_run(server, data).await else {
+        return;
+    };
+    let Some(connection_id) = reply_connection_id(
+        origin,
+        server
+            .channels
+            .connection_for(run.acting)
+            .map(|connection| (connection.id, connection.target_bot_id)),
+        run.bot,
+    ) else {
+        tracing::debug!(
+            target: "neha::channel",
+            event = "channel.delivery_skipped",
+            notice = "result",
+            reason = "target_bot",
+            "a finished Run has no channel connection bound to its Bot"
+        );
+        return;
+    };
+    if server
+        .channels
+        .refresh_connection(connection_id)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let Some(connection) = server.channels.connection(connection_id) else {
+        return;
+    };
+    // The refresh may have observed a target change made while the earlier
+    // lookup was in flight. Re-check the refreshed row, not the stale one.
+    if origin.is_none() && connection.target_bot_id != Some(run.bot) {
+        return;
+    }
     let suppressed = server
         .presence
         .suppresses(run.acting, NoticeKind::Result, run.chat);
@@ -400,8 +677,9 @@ async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Event) {
             Some(run.bot),
         )
     });
-    // A User's Run and an Automation Run follow the same long-run rule; only a
-    // Run this channel started skips it.
+    // A desktop User Run follows the long-run rule; an Automation Run is
+    // pushed however short it ran, and a Run this channel started skips the
+    // matrix entirely.
     let long_run = run.started_at.is_some_and(|started| {
         event
             .at
@@ -411,11 +689,14 @@ async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Event) {
     });
     let decision = delivery_decision(DeliveryInput {
         origin: origin.is_some(),
-        kind: DeliveryKind::Result { long_run },
+        kind: DeliveryKind::Result {
+            long_run,
+            automation: run.automation,
+        },
         suppressed,
         muted,
         mode: connection.sync_mode,
-        window_open: proactive_window_open(&connection),
+        window_open: connection.proactive_window_open(now_micros()),
         active: connection.status == ChannelStatus::Active,
     });
     if decision == Delivery::Skip {
@@ -452,6 +733,16 @@ async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Event) {
             Some(text) => text.to_owned(),
             None => "任务已完成。".to_owned(),
         }
+    };
+    // A Run whose Bot is not the connection's target still answers, marked so
+    // the User knows which Bot replied after a target switch.
+    let text = if connection.target_bot_id != Some(run.bot) {
+        format!(
+            "{}{text}",
+            cross_bot_prefix(bot_display_name(server, run.bot).as_deref())
+        )
+    } else {
+        text
     };
     if let Err(error) = send_text(server, &connection, &text).await {
         tracing::warn!(
@@ -508,6 +799,7 @@ async fn finished_run(server: &SpaceServer, data: &RunFinished) -> Option<Finish
         bot: run.bot,
         acting: run.acting,
         started_at: run.started_at,
+        automation: run.origin == RunOrigin::StandingWork || run.standing_work.is_some(),
         reply_text: message.map(|message| message.text),
         reply_file,
     })
@@ -659,13 +951,6 @@ fn media_kind(media_type: &str) -> MediaKind {
     }
 }
 
-/// Returns whether a proactive message may use this connection now.
-fn proactive_window_open(connection: &ChannelConnection) -> bool {
-    connection.status == ChannelStatus::Active
-        && !connection.last_context_token.trim().is_empty()
-        && connection.proactive_window_open(now_micros())
-}
-
 /// A short reason for one skipped delivery, for the log only.
 fn skip_reason(muted: bool, connection: &ChannelConnection, suppressed: bool) -> &'static str {
     if muted {
@@ -676,15 +961,86 @@ fn skip_reason(muted: bool, connection: &ChannelConnection, suppressed: bool) ->
         "wechat_only"
     } else if connection.status != ChannelStatus::Active {
         "inactive"
-    } else if !proactive_window_open(connection) {
+    } else if !connection.proactive_window_open(now_micros()) {
         "window_closed"
     } else {
         "short_run"
     }
 }
 
+/// Refuses an origin a phone must not open.
+///
+/// Only an HTTPS origin reaches WeChat, and a loopback `.localhost` name never
+/// does: it would name the phone itself, not the Space.
+pub(crate) fn phone_origin(origin: &str) -> Option<String> {
+    let rest = origin.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host);
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") {
+        return None;
+    }
+    Some(origin.to_owned())
+}
+
+/// Returns the HTTPS origin a waiting card links to, when it has one.
+fn deep_link_origin(server: &SpaceServer) -> Option<String> {
+    server
+        .external_origin
+        .as_deref()
+        .and_then(phone_origin)
+        .or_else(|| phone_origin(&server.browser_origin()))
+}
+
+/// One waiting card before the connection that carries it (and so its short
+/// tag) is known.
+enum PendingCard {
+    Approval {
+        approval: Id,
+        bot_name: String,
+        tool: String,
+        summary: String,
+        cwd: Option<String>,
+        cautions: Vec<Caution>,
+        lasting_scope: Option<String>,
+    },
+    Question {
+        text: String,
+        options: Vec<String>,
+        detail: Option<String>,
+    },
+    Credential {
+        label: String,
+        purpose: String,
+    },
+    Takeover {
+        text: String,
+    },
+}
+
+/// One waiting event's fields, with the card still unaddressed.
+struct WaitingPayload {
+    run: Id,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    card: PendingCard,
+}
+
 async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
-    let Some((run, chat, bot, acting, card)) = waiting_payload(server, event).await else {
+    let Some(WaitingPayload {
+        run,
+        chat,
+        bot,
+        acting,
+        card,
+    }) = waiting_payload(server, event).await
+    else {
         return;
     };
     // A Group is never pushed to a 1:1 channel.
@@ -696,13 +1052,41 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
             return;
         }
     }
-    let Some(connection) = server.channels.connection_for(acting) else {
+    let origin = server.store.channel_run_origin(run).await.ok().flatten();
+    let Some(connection_id) = reply_connection_id(
+        origin,
+        server
+            .channels
+            .connection_for(acting)
+            .map(|connection| (connection.id, connection.target_bot_id)),
+        bot,
+    ) else {
+        tracing::debug!(
+            target: "neha::channel",
+            event = "channel.delivery_skipped",
+            notice = "waiting",
+            reason = "target_bot",
+            "a waiting card has no channel connection bound to its Bot"
+        );
         return;
     };
+    if server
+        .channels
+        .refresh_connection(connection_id)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let Some(connection) = server.channels.connection(connection_id) else {
+        return;
+    };
+    if origin.is_none() && connection.target_bot_id != Some(bot) {
+        return;
+    }
     let muted = server.state.read().ok().is_some_and(|state| {
         state.notification_muted(acting, NotificationScope::Bot { bot }, Some(bot))
     });
-    let origin = server.store.channel_run_origin(run).await.ok().flatten();
     let suppressed = server
         .presence
         .suppresses(acting, NoticeKind::Waiting, chat);
@@ -712,7 +1096,7 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
         suppressed,
         muted,
         mode: connection.sync_mode,
-        window_open: proactive_window_open(&connection),
+        window_open: connection.proactive_window_open(now_micros()),
         active: connection.status == ChannelStatus::Active,
     });
     if decision == Delivery::Skip {
@@ -745,9 +1129,29 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
         );
         return;
     }
-    let mut text = waiting_text(&card);
-    let origin = server.browser_origin();
-    if origin.starts_with("https://") {
+    let cross_bot = connection.target_bot_id != Some(bot);
+    let single = waiting_total(server, chat) == 1;
+    let Some(card) = addressed_card(server, &connection, chat, card, single, cross_bot).await
+    else {
+        return;
+    };
+    let mut text = if cross_bot && !matches!(card, WaitingCard::Approval { .. }) {
+        // A Question, Credential, or takeover card cannot be answered safely
+        // against another Bot's target; send the User to the client instead of
+        // inviting a reply the channel would route elsewhere.
+        "有一条待处理请求，请在 Neha 客户端查看并回答。".to_owned()
+    } else {
+        waiting_text(&card)
+    };
+    // An Approval names its Bot in the title; the other cards do not, so a
+    // reply that switched its target Bot still says which Bot is waiting.
+    if !matches!(card, WaitingCard::Approval { .. }) && connection.target_bot_id != Some(bot) {
+        text = format!(
+            "{}{text}",
+            cross_bot_prefix(bot_display_name(server, bot).as_deref())
+        );
+    }
+    if let Some(origin) = deep_link_origin(server) {
         text.push('\n');
         text.push_str(&origin);
     }
@@ -768,15 +1172,112 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
     }
 }
 
+/// Fills in the fields a card needs from the connection and the live state.
+async fn addressed_card(
+    server: &SpaceServer,
+    connection: &ChannelConnection,
+    chat: Id,
+    card: PendingCard,
+    single: bool,
+    cross_bot: bool,
+) -> Option<WaitingCard> {
+    Some(match card {
+        PendingCard::Approval {
+            approval,
+            bot_name,
+            tool,
+            summary,
+            cwd,
+            cautions,
+            lasting_scope,
+        } => WaitingCard::Approval {
+            bot_name,
+            tag: server
+                .channels
+                .tag_for_approval(connection.id, approval)
+                .await?,
+            tool,
+            summary: truncate_summary(&summary),
+            cwd,
+            cautions,
+            lasting_scope,
+            pending: pending_approvals_in_chat(server, chat),
+            single,
+            cross_bot,
+        },
+        PendingCard::Question {
+            text,
+            options,
+            detail,
+        } => WaitingCard::Question {
+            text,
+            options,
+            detail,
+        },
+        PendingCard::Credential { label, purpose } => WaitingCard::Credential { label, purpose },
+        PendingCard::Takeover { text } => WaitingCard::Takeover { text },
+    })
+}
+
+/// Counts every item this Chat still waits on, not only Approvals.
+///
+/// A bare number answers the oldest Approval only when it is the Chat's only
+/// waiting item; a Question or Credential request makes the number ambiguous.
+fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
+    server.state.read().map_or(0, |state| {
+        let approvals = state
+            .approvals
+            .iter()
+            .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+            .count();
+        let questions = state
+            .questions
+            .values()
+            .filter(|view| {
+                view.chat == chat
+                    && view.decision.is_none()
+                    && view.answer.is_none()
+                    && !view.closed
+                    && !view.expired
+            })
+            .count();
+        let vault = state
+            .vault_requests
+            .values()
+            .filter(|view| view.chat == chat && view.pending())
+            .count();
+        let takeover = state
+            .runs
+            .values()
+            .filter(|view| {
+                view.chat == chat
+                    && view
+                        .waiting
+                        .as_ref()
+                        .is_some_and(|waiting| waiting.reason == RunWaitReason::Takeover)
+            })
+            .count();
+        approvals + questions + vault + takeover
+    })
+}
+
+/// Counts the Approvals this Chat still waits on.
+fn pending_approvals_in_chat(server: &SpaceServer, chat: Id) -> usize {
+    server.state.read().map_or(0, |state| {
+        state
+            .approvals
+            .iter()
+            .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+            .count()
+    })
+}
+
 /// Parses one waiting event into the fields every card needs.
 ///
 /// A waiting card reads Hot state, where a pending Approval, Question, or
 /// Credential request still lives. The id the event names must still be
 /// pending, or an answer recorded before delivery makes the card stale.
-async fn waiting_payload(
-    server: &SpaceServer,
-    event: &Event,
-) -> Option<(Id, Id, Id, Id, WaitingCard)> {
+async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingPayload> {
     match event.kind {
         EventKind::ApprovalRequested => {
             let data = serde_json::from_value::<ApprovalRequested>(event.data.clone()).ok()?;
@@ -786,21 +1287,23 @@ async fn waiting_payload(
             if !approval_pending(server, data.approval) {
                 return None;
             }
-            let connection = server.channels.connection_for(data.acting)?;
-            let tag = server
-                .channels
-                .tag_for_approval(connection.id, data.approval)
-                .await?;
-            Some((
-                data.run,
-                data.chat,
-                data.bot,
-                data.acting,
-                WaitingCard::Approval {
+            let lasting_scope = lasting_scope_text(&data);
+            Some(WaitingPayload {
+                run: data.run,
+                chat: data.chat,
+                bot: data.bot,
+                acting: data.acting,
+                card: PendingCard::Approval {
+                    approval: data.approval,
+                    bot_name: bot_display_name(server, data.bot)
+                        .unwrap_or_else(|| "Bot".to_owned()),
                     tool: data.tool,
-                    tag,
+                    summary: data.summary,
+                    cwd: data.cwd,
+                    cautions: data.cautions,
+                    lasting_scope,
                 },
-            ))
+            })
         }
         EventKind::QuestionRequested => {
             let data = serde_json::from_value::<QuestionRequested>(event.data.clone()).ok()?;
@@ -810,16 +1313,17 @@ async fn waiting_payload(
             if !question_pending(server, data.question) {
                 return None;
             }
-            Some((
-                data.run,
-                data.chat,
-                data.bot,
-                data.acting,
-                WaitingCard::Question {
+            Some(WaitingPayload {
+                run: data.run,
+                chat: data.chat,
+                bot: data.bot,
+                acting: data.acting,
+                card: PendingCard::Question {
                     text: data.input.text,
                     options: data.input.options.unwrap_or_default(),
+                    detail: data.input.detail,
                 },
-            ))
+            })
         }
         EventKind::VaultRequested => {
             let data = serde_json::from_value::<VaultRequested>(event.data.clone()).ok()?;
@@ -829,13 +1333,16 @@ async fn waiting_payload(
             if !vault_request_pending(server, data.request) {
                 return None;
             }
-            Some((
-                data.run,
-                data.chat,
-                data.bot,
-                data.acting,
-                WaitingCard::Credential,
-            ))
+            Some(WaitingPayload {
+                run: data.run,
+                chat: data.chat,
+                bot: data.bot,
+                acting: data.acting,
+                card: PendingCard::Credential {
+                    label: data.label,
+                    purpose: data.purpose,
+                },
+            })
         }
         EventKind::RunWaiting => {
             let data = serde_json::from_value::<RunWaiting>(event.data.clone()).ok()?;
@@ -859,15 +1366,15 @@ async fn waiting_payload(
             if !pending {
                 return None;
             }
-            Some((
-                data.run,
-                run.chat,
-                run.bot,
-                run.acting,
-                WaitingCard::Takeover {
+            Some(WaitingPayload {
+                run: data.run,
+                chat: run.chat,
+                bot: run.bot,
+                acting: run.acting,
+                card: PendingCard::Takeover {
                     text: data.text.unwrap_or_default(),
                 },
-            ))
+            })
         }
         _ => None,
     }
@@ -907,13 +1414,46 @@ fn vault_request_pending(server: &SpaceServer, request: Id) -> bool {
 /// The typing state one channel task keeps across heartbeats.
 #[derive(Default)]
 struct TypingState {
-    /// The typing ticket of each connection, fetched once and reused.
-    tickets: HashMap<Id, String>,
     /// Each Run's channel origin, cached for as long as the Run appears in the
     /// live state. `None` says the Run was not started by a channel.
     origins: HashMap<Id, Option<Id>>,
     /// The connections whose indicator is currently on.
     typed: HashSet<Id>,
+}
+
+/// Returns whether one connection may report a typing indicator now.
+pub(crate) fn typing_ready(connection: &ChannelConnection) -> bool {
+    connection.status == ChannelStatus::Active
+        && !connection.last_context_token.trim().is_empty()
+        && connection
+            .token
+            .as_deref()
+            .is_some_and(|token| !token.is_empty())
+}
+
+/// Reports the typing indicator once, in the background, after an inbound
+/// message started work.
+///
+/// The User just wrote, so the indicator must appear within a second rather
+/// than on the next ten-second heartbeat. Every failure is silent and the
+/// inbound path never waits for it.
+pub(crate) fn trigger_typing(server: &Arc<SpaceServer>, connection: &ChannelConnection) {
+    if !typing_ready(connection) {
+        return;
+    }
+    let server = Arc::clone(server);
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        let Some(ticket) = server.channels.typing_ticket(&connection).await else {
+            return;
+        };
+        let Ok(client) = server.channels.client(&connection) else {
+            return;
+        };
+        let _ = client
+            .set_typing(&connection.external_user_id, &ticket, true)
+            .await;
+    });
 }
 
 /// Reports the typing indicator for the active Runs this channel started.
@@ -961,7 +1501,7 @@ async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingState) {
         .filter(|connection| !active_connections.contains(connection))
         .collect();
     for connection in stopped {
-        stop_typing(server, state, connection).await;
+        stop_typing(server, connection).await;
         state.typed.remove(&connection);
     }
     let mut reported = HashSet::new();
@@ -972,16 +1512,10 @@ async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingState) {
         let Some(connection) = server.channels.connection(*connection_id) else {
             continue;
         };
-        if connection.status != ChannelStatus::Active
-            || connection.last_context_token.trim().is_empty()
-            || connection
-                .token
-                .as_deref()
-                .is_none_or(|token| token.is_empty())
-        {
+        if !typing_ready(&connection) {
             continue;
         }
-        let Some(ticket) = connection_ticket(server, state, &connection).await else {
+        let Some(ticket) = server.channels.typing_ticket(&connection).await else {
             continue;
         };
         let Ok(client) = server.channels.client(&connection) else {
@@ -997,41 +1531,15 @@ async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingState) {
     }
 }
 
-/// Fetches one connection's typing ticket, reusing the in-memory copy.
-async fn connection_ticket(
-    server: &Arc<SpaceServer>,
-    state: &mut TypingState,
-    connection: &ChannelConnection,
-) -> Option<String> {
-    if let Some(ticket) = state.tickets.get(&connection.id) {
-        return Some(ticket.clone());
-    }
-    let client = server.channels.client(connection).ok()?;
-    let ticket = client
-        .typing_ticket(
-            &connection.external_user_id,
-            Some(connection.last_context_token.as_str()),
-        )
-        .await
-        .ok()?;
-    state.tickets.insert(connection.id, ticket.clone());
-    Some(ticket)
-}
-
 /// Best-effort cancels the indicator of one connection whose Runs ended.
-async fn stop_typing(server: &Arc<SpaceServer>, state: &mut TypingState, connection: Id) {
+async fn stop_typing(server: &Arc<SpaceServer>, connection: Id) {
     let Some(connection) = server.channels.connection(connection) else {
         return;
     };
-    if connection.last_context_token.trim().is_empty()
-        || connection
-            .token
-            .as_deref()
-            .is_none_or(|token| token.is_empty())
-    {
+    if !typing_ready(&connection) {
         return;
     }
-    let Some(ticket) = connection_ticket(server, state, &connection).await else {
+    let Some(ticket) = server.channels.typing_ticket(&connection).await else {
         return;
     };
     let Ok(client) = server.channels.client(&connection) else {
@@ -1049,12 +1557,25 @@ mod tests {
     fn smart() -> DeliveryInput {
         DeliveryInput {
             origin: false,
-            kind: DeliveryKind::Result { long_run: true },
+            kind: DeliveryKind::Result {
+                long_run: true,
+                automation: false,
+            },
             suppressed: false,
             muted: false,
             mode: SyncMode::Smart,
             window_open: true,
             active: true,
+        }
+    }
+
+    fn short_result(automation: bool) -> DeliveryInput {
+        DeliveryInput {
+            kind: DeliveryKind::Result {
+                long_run: false,
+                automation,
+            },
+            ..smart()
         }
     }
 
@@ -1082,13 +1603,7 @@ mod tests {
             Delivery::Origin
         );
         // A short desktop result never reaches the phone.
-        assert_eq!(
-            delivery_decision(DeliveryInput {
-                kind: DeliveryKind::Result { long_run: false },
-                ..smart()
-            }),
-            Delivery::Skip
-        );
+        assert_eq!(delivery_decision(short_result(false)), Delivery::Skip);
         // A long one does, while every precondition holds.
         assert_eq!(delivery_decision(smart()), Delivery::Proactive);
         // Each precondition alone skips it.
@@ -1146,6 +1661,73 @@ mod tests {
     }
 
     #[test]
+    fn a_short_automation_result_reaches_the_phone() {
+        // Standing Work may finish in seconds; the User was not at the desk,
+        // so it is pushed without the two-minute rule.
+        assert_eq!(delivery_decision(short_result(true)), Delivery::Proactive);
+        // The other smart rules still decide it.
+        for input in [
+            DeliveryInput {
+                suppressed: true,
+                ..short_result(true)
+            },
+            DeliveryInput {
+                muted: true,
+                ..short_result(true)
+            },
+            DeliveryInput {
+                window_open: false,
+                ..short_result(true)
+            },
+            DeliveryInput {
+                active: false,
+                ..short_result(true)
+            },
+            DeliveryInput {
+                mode: SyncMode::WechatOnly,
+                ..short_result(true)
+            },
+        ] {
+            assert_eq!(delivery_decision(input), Delivery::Skip);
+        }
+    }
+
+    #[test]
+    fn a_proactive_notice_only_uses_a_connection_bound_to_its_bot() {
+        let acting = Id::new();
+        let origin = Id::new();
+        let bot = Id::new();
+        let other = Id::new();
+        // A Run this channel started answers through its origin connection,
+        // even after the target Bot changed.
+        assert_eq!(
+            reply_connection_id(Some(origin), Some((acting, Some(bot))), bot),
+            Some(origin)
+        );
+        assert_eq!(
+            reply_connection_id(Some(origin), Some((acting, Some(other))), bot),
+            Some(origin)
+        );
+        // A Run it did not start needs a connection that targets its Bot.
+        assert_eq!(
+            reply_connection_id(None, Some((acting, Some(bot))), bot),
+            Some(acting)
+        );
+        assert_eq!(
+            reply_connection_id(None, Some((acting, Some(other))), bot),
+            None
+        );
+        assert_eq!(reply_connection_id(None, Some((acting, None)), bot), None);
+        assert_eq!(reply_connection_id(None, None, bot), None);
+    }
+
+    #[test]
+    fn a_cross_bot_reply_is_prefixed_with_the_bots_name() {
+        assert_eq!(cross_bot_prefix(Some("Ada")), "[Ada] ");
+        assert_eq!(cross_bot_prefix(None), "[Bot] ");
+    }
+
+    #[test]
     fn typing_follows_a_running_run_that_came_from_the_channel() {
         let connection = Id::new();
         assert_eq!(
@@ -1159,23 +1741,142 @@ mod tests {
         assert_eq!(typing_due(RunStatus::Failed, Some(connection)), None);
     }
 
-    #[test]
-    fn waiting_cards_name_the_tag_and_number_every_option() {
-        let approval = waiting_text(&WaitingCard::Approval {
-            tool: "shell".to_owned(),
+    fn approval_card(lasting_scope: Option<&str>, pending: usize) -> WaitingCard {
+        WaitingCard::Approval {
+            bot_name: "Ada".to_owned(),
             tag: "#A2".to_owned(),
-        });
-        assert!(approval.contains("审批请求 #A2：shell"));
-        assert!(approval.contains("回复 1 #A2 允许一次"));
-        assert!(approval.contains("2 #A2 总是允许"));
-        assert!(approval.contains("0 #A2 拒绝"));
+            tool: "shell".to_owned(),
+            summary: "run git status".to_owned(),
+            cwd: Some("/work/neha".to_owned()),
+            cautions: vec![Caution::NotUndoable],
+            lasting_scope: lasting_scope.map(str::to_owned),
+            pending,
+            single: pending == 1,
+            cross_bot: false,
+        }
+    }
 
+    #[test]
+    fn a_cross_bot_or_mixed_approval_never_invites_a_bare_number() {
+        let mut cross = approval_card(Some("以“git”开头的 shell 命令"), 1);
+        if let WaitingCard::Approval {
+            single, cross_bot, ..
+        } = &mut cross
+        {
+            *single = false;
+            *cross_bot = true;
+        }
+        let text = waiting_text(&cross);
+        assert!(text.contains("另一个 Bot"));
+        assert!(text.contains("1 #A2"));
+        assert!(!text.contains("一次性允许全部"));
+        assert!(!text.contains("\n回复 1 允许一次、2"));
+
+        let mut mixed = approval_card(Some("以“git”开头的 shell 命令"), 1);
+        if let WaitingCard::Approval { single, .. } = &mut mixed {
+            *single = false;
+        }
+        let text = waiting_text(&mixed);
+        assert!(text.contains("其它待处理事项"));
+        assert!(text.contains("1 #A2"));
+        assert!(!text.contains("\n回复 1 允许一次、2"));
+    }
+
+    #[test]
+    fn an_approval_card_shows_its_fields_and_the_right_answers() {
+        let text = waiting_text(&approval_card(Some("以“git”开头的 shell 命令"), 1));
+        assert!(text.contains("[Ada] 审批请求 (#A2)"));
+        assert!(text.contains("工具：shell"));
+        assert!(text.contains("内容：run git status"));
+        assert!(text.contains("运行于 /work/neha"));
+        assert!(text.contains("注意：此操作无法撤销"));
+        assert!(
+            text.contains(
+                "回复 1 允许一次、2 总是允许（涵盖：以“git”开头的 shell 命令）、0 拒绝。"
+            )
+        );
+
+        // An Approval that cannot become a lasting rule never offers option 2.
+        let text = waiting_text(&approval_card(None, 1));
+        assert!(text.contains("回复 1 允许一次、0 拒绝。"));
+        assert!(!text.contains("2 总是允许"));
+        assert!(!text.contains("总是允许"));
+
+        // Several cards wait, so the reply names the tag or allows all.
+        let text = waiting_text(&approval_card(Some("以“git”开头的 shell 命令"), 2));
+        assert!(text.contains("本 Chat 有 2 条待批操作。"));
+        assert!(text.contains("1 #A2 允许一次"));
+        assert!(text.contains("2 #A2 总是允许（涵盖：以“git”开头的 shell 命令）"));
+        assert!(text.contains("0 #A2 拒绝"));
+        assert!(text.contains("全部允许"));
+    }
+
+    #[test]
+    fn a_summary_stops_at_the_card_limit() {
+        let long = "审".repeat(600);
+        let truncated = truncate_summary(&long);
+        assert_eq!(truncated.chars().count(), SUMMARY_TEXT_LIMIT);
+        assert!(long.starts_with(&truncated));
+        assert_eq!(truncate_summary("run git status"), "run git status");
+    }
+
+    #[test]
+    fn a_lasting_scope_is_worded_for_the_user() {
+        assert_eq!(
+            scope_text(&ApprovalScope::Shell {
+                prefix: "git".to_owned()
+            }),
+            "以“git”开头的 shell 命令"
+        );
+        assert_eq!(
+            scope_text(&ApprovalScope::Files {
+                path: "logs".to_owned()
+            }),
+            "“logs”下的文件"
+        );
+        assert_eq!(
+            scope_text(&ApprovalScope::Root {}),
+            "Workspace 根目录下的文件"
+        );
+        assert_eq!(
+            scope_text(&ApprovalScope::Script {
+                skill: "ops".to_owned(),
+                script: "deploy.sh".to_owned()
+            }),
+            "技能“ops”的脚本“deploy.sh”"
+        );
+        assert_eq!(
+            scope_text(&ApprovalScope::Grant {
+                folder: "/work".to_owned()
+            }),
+            "写入 /work"
+        );
+        assert_eq!(
+            scope_text(&ApprovalScope::Legacy("anything old".to_owned())),
+            "anything old"
+        );
+        // Cautions mirror the client's Chinese copy.
+        assert_eq!(caution_text(Caution::NotUndoable), "此操作无法撤销");
+        assert_eq!(
+            caution_text(Caution::ChangesSecurity),
+            "这会更改登录或安全设置"
+        );
+        assert_eq!(
+            caution_text(Caution::SharesData),
+            "这会把数据发到这个聊天之外"
+        );
+    }
+
+    #[test]
+    fn waiting_cards_number_every_question_option_and_detail() {
         let question = waiting_text(&WaitingCard::Question {
             text: "Which one?".to_owned(),
             options: vec!["First".to_owned(), "Second".to_owned()],
+            detail: Some("The deploy target".to_owned()),
         });
         assert!(question.contains("提问（2 个选项）"));
         assert!(question.contains("Which one?"));
+        assert!(question.contains("说明：The deploy target"));
         assert!(question.contains("1. First"));
         assert!(question.contains("2. Second"));
         assert!(question.contains("回复编号或文字；/skip 跳过。"));
@@ -1183,13 +1884,26 @@ mod tests {
         let open = waiting_text(&WaitingCard::Question {
             text: "Say something".to_owned(),
             options: Vec::new(),
+            detail: None,
         });
         assert!(open.contains("提问\nSay something"));
         assert!(open.contains("回复文字；/skip 跳过。"));
 
+        // A Credential card names what is asked for and why.
         assert_eq!(
-            waiting_text(&WaitingCard::Credential),
-            "凭据请求：请打开 Neha 客户端输入；回复 0 拒绝。"
+            waiting_text(&WaitingCard::Credential {
+                label: "GitHub token".to_owned(),
+                purpose: "push the release branch".to_owned(),
+            }),
+            "凭据请求：GitHub token（push the release branch）\n\
+             请打开 Neha 客户端安全填写；回复 0 拒绝。"
+        );
+        assert_eq!(
+            waiting_text(&WaitingCard::Credential {
+                label: String::new(),
+                purpose: String::new(),
+            }),
+            "凭据请求\n请打开 Neha 客户端安全填写；回复 0 拒绝。"
         );
         assert_eq!(
             waiting_text(&WaitingCard::Takeover {
@@ -1202,6 +1916,23 @@ mod tests {
                 text: String::new()
             }),
             "请求接管运行：回复 0 暂不。"
+        );
+    }
+
+    #[test]
+    fn only_an_https_public_origin_reaches_the_phone() {
+        assert_eq!(
+            phone_origin("https://neha.example.com"),
+            Some("https://neha.example.com".to_owned())
+        );
+        assert_eq!(phone_origin("http://neha.example.com"), None);
+        assert_eq!(phone_origin("https://localhost"), None);
+        assert_eq!(phone_origin("https://localhost:8443"), None);
+        assert_eq!(phone_origin("https://space.localhost"), None);
+        assert_eq!(phone_origin("https://user@neha.example.com"), None);
+        assert_eq!(
+            phone_origin("https://neha.example.com/path"),
+            Some("https://neha.example.com/path".to_owned())
         );
     }
 

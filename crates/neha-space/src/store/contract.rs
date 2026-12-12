@@ -1364,18 +1364,222 @@ async fn channel_connections_round_trip_and_unique_user<F: ContractFixture>() {
         .unwrap();
     assert_eq!(
         fixture.store.channel_connection(first.id).await.unwrap(),
-        Some(first)
+        Some(first.clone())
     );
 
-    // One User owns one connection per kind, so another identifier conflicts.
+    // One User owns one connection per kind: a row written with another
+    // identifier replaces the old one instead of colliding on the unique key.
+    let replacement = channel_connection(alice, "weixin");
+    fixture
+        .store
+        .save_channel_connection(replacement.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_connection(first.id).await.unwrap(),
+        None
+    );
+    assert_eq!(fixture.store.channel_connections().await.unwrap().len(), 2);
     assert!(
         fixture
             .store
-            .save_channel_connection(channel_connection(alice, "weixin"))
+            .channel_connections()
             .await
-            .is_err()
+            .unwrap()
+            .contains(&replacement)
     );
+}
+
+async fn channel_reconnect_retires_the_previous_row_and_its_auxiliary_rows<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let user = Id::new();
+    let first = channel_connection(user, "weixin");
+    let secret = crate::channel::secret_name(first.id);
+    fixture
+        .store
+        .save_channel_connection_with_secret(first.clone(), secret.clone(), b"tok-1".to_vec())
+        .await
+        .unwrap();
+    let run = Id::new();
+    let approval = Id::new();
+    fixture
+        .store
+        .record_channel_run_origin(run, first.id)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .mark_channel_inbound(first.id, "ext-1".to_owned(), "routed".to_owned(), 1)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_approval_tag(first.id, approval, "#A1".to_owned(), 1)
+        .await
+        .unwrap();
+
+    // A reconnect with a fresh identifier retires the row that holds the
+    // unique key, with its sealed token and every auxiliary row, so the write
+    // can never collide with the key.
+    let second = channel_connection(user, "weixin");
+    let new_secret = crate::channel::secret_name(second.id);
+    fixture
+        .store
+        .save_channel_connection_with_secret(second.clone(), new_secret.clone(), b"tok-2".to_vec())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.store.channel_connection(first.id).await.unwrap(),
+        None
+    );
+    assert_eq!(fixture.store.secret(&secret).await.unwrap(), None);
+    assert_eq!(fixture.store.channel_run_origin(run).await.unwrap(), None);
+    assert!(
+        !fixture
+            .store
+            .channel_inbound_seen(first.id, "ext-1".to_owned())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_tag(first.id, approval)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        fixture.store.channel_connection(second.id).await.unwrap(),
+        Some(second.clone())
+    );
+    assert_eq!(
+        fixture.store.secret(&new_secret).await.unwrap().as_deref(),
+        Some(&b"tok-2"[..])
+    );
+
+    // Another channel kind keeps its own row for the same User.
+    let other_kind = channel_connection(user, "telegram");
+    fixture
+        .store
+        .save_channel_connection(other_kind)
+        .await
+        .unwrap();
     assert_eq!(fixture.store.channel_connections().await.unwrap().len(), 2);
+}
+
+async fn channel_settings_update_target_and_mode_together<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let target = Id::new();
+
+    assert!(
+        fixture
+            .store
+            .update_channel_settings(
+                connection.id,
+                Some(Some(target)),
+                Some("wechat_only".to_owned()),
+            )
+            .await
+            .unwrap()
+    );
+    let stored = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.target_bot_id, Some(target));
+    assert_eq!(stored.sync_mode, "wechat_only");
+
+    // A mode-only update keeps the target.
+    assert!(
+        fixture
+            .store
+            .update_channel_settings(connection.id, None, Some("smart".to_owned()))
+            .await
+            .unwrap()
+    );
+    let stored = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.target_bot_id, Some(target));
+    assert_eq!(stored.sync_mode, "smart");
+
+    // A cleared target is written as NULL.
+    assert!(
+        fixture
+            .store
+            .update_channel_settings(connection.id, Some(None), None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_connection(connection.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .target_bot_id,
+        None
+    );
+
+    // A missing row reports that it wrote nothing.
+    assert!(
+        !fixture
+            .store
+            .update_channel_settings(Id::new(), Some(Some(target)), None)
+            .await
+            .unwrap()
+    );
+}
+
+async fn channel_terminal_run_origin_can_be_removed<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let finished = Id::new();
+    let running = Id::new();
+    fixture
+        .store
+        .record_channel_run_origin(finished, connection.id)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_run_origin(running, connection.id)
+        .await
+        .unwrap();
+
+    fixture
+        .store
+        .delete_channel_run_origin(finished)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_run_origin(finished).await.unwrap(),
+        None
+    );
+    // Only that Run's row goes; another live Run keeps its origin.
+    assert_eq!(
+        fixture.store.channel_run_origin(running).await.unwrap(),
+        Some(connection.id)
+    );
 }
 
 async fn channel_connection_upsert_replaces_every_field<F: ContractFixture>() {
@@ -1486,6 +1690,7 @@ async fn channel_connection_claim_respects_lease<F: ContractFixture>() {
         .await
         .unwrap();
     let lease_us = 60_000_000;
+    let generation = connection.token_generation;
     #[cfg(feature = "postgres")]
     let postgres = fixture.store.space_lease().is_some();
     #[cfg(not(feature = "postgres"))]
@@ -1494,7 +1699,7 @@ async fn channel_connection_claim_respects_lease<F: ContractFixture>() {
     assert!(
         fixture
             .store
-            .claim_channel_connection(connection.id, "pod-a", lease_us)
+            .claim_channel_connection(connection.id, generation, "pod-a", lease_us)
             .await
             .unwrap()
     );
@@ -1507,10 +1712,19 @@ async fn channel_connection_claim_respects_lease<F: ContractFixture>() {
     assert_eq!(claimed.poller_pod_id.as_deref(), Some("pod-a"));
     assert!(claimed.poller_lease_until.is_some());
 
+    // A poller that loaded an older token generation never renews the lease.
+    assert!(
+        !fixture
+            .store
+            .claim_channel_connection(connection.id, generation + 1, "pod-a", lease_us)
+            .await
+            .unwrap()
+    );
+
     // PostgreSQL fences a live lease; a single-process SQLite Space owns it.
     let contested = fixture
         .store
-        .claim_channel_connection(connection.id, "pod-b", lease_us)
+        .claim_channel_connection(connection.id, generation, "pod-b", lease_us)
         .await
         .unwrap();
     assert_eq!(contested, !postgres);
@@ -1536,7 +1750,7 @@ async fn channel_connection_claim_respects_lease<F: ContractFixture>() {
     assert!(
         fixture
             .store
-            .claim_channel_connection(connection.id, "pod-b", lease_us)
+            .claim_channel_connection(connection.id, generation, "pod-b", lease_us)
             .await
             .unwrap()
     );
@@ -1568,7 +1782,65 @@ async fn channel_connection_claim_respects_lease<F: ContractFixture>() {
     assert!(
         !fixture
             .store
-            .claim_channel_connection(connection.id, "pod-c", lease_us)
+            .claim_channel_connection(connection.id, generation, "pod-c", lease_us)
+            .await
+            .unwrap()
+    );
+}
+
+async fn channel_poll_release_requires_the_owner_and_generation<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let generation = connection.token_generation;
+    assert!(
+        fixture
+            .store
+            .claim_channel_connection(connection.id, generation, "pod-a", 60_000_000)
+            .await
+            .unwrap()
+    );
+
+    // Another Pod or an older token generation may not release this lease.
+    assert!(
+        !fixture
+            .store
+            .release_channel_poll(connection.id, "pod-b", generation)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .release_channel_poll(connection.id, "pod-a", generation + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .release_channel_poll(connection.id, "pod-a", generation)
+            .await
+            .unwrap()
+    );
+    let stored = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.poller_pod_id, None);
+    assert_eq!(stored.poller_lease_until, None);
+
+    // A released connection is claimable at once by another Pod.
+    assert!(
+        fixture
+            .store
+            .claim_channel_connection(connection.id, generation, "pod-b", 60_000_000)
             .await
             .unwrap()
     );
@@ -1587,7 +1859,12 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
     assert!(
         fixture
             .store
-            .claim_channel_connection(connection.id, "pod-a", 60_000_000)
+            .claim_channel_connection(
+                connection.id,
+                connection.token_generation,
+                "pod-a",
+                60_000_000
+            )
             .await
             .unwrap()
     );
@@ -1830,7 +2107,7 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
     );
 }
 
-async fn disable_channel_connections_for_user_returns_ids<F: ContractFixture>() {
+async fn delete_channel_connections_for_user_removes_rows<F: ContractFixture>() {
     let fixture = F::open().await;
     let user = Id::new();
     let other = Id::new();
@@ -1844,44 +2121,48 @@ async fn disable_channel_connections_for_user_returns_ids<F: ContractFixture>() 
             .await
             .unwrap();
     }
-
-    let mut disabled = fixture
+    // A connection removed by a lifecycle end takes its sealed token and its
+    // auxiliary rows with it; no `disabled` row keeps the unique key.
+    let secret = crate::channel::secret_name(first.id);
+    fixture
         .store
-        .disable_channel_connections_for_user(user)
+        .save_channel_connection_with_secret(first.clone(), secret.clone(), b"tok".to_vec())
         .await
         .unwrap();
-    disabled.sort();
+    let run = Id::new();
+    fixture
+        .store
+        .record_channel_run_origin(run, first.id)
+        .await
+        .unwrap();
+
+    let mut removed = fixture
+        .store
+        .delete_channel_connections_for_user(user)
+        .await
+        .unwrap();
+    removed.sort();
     let mut expected = vec![first.id, second.id];
     expected.sort();
-    assert_eq!(disabled, expected);
+    assert_eq!(removed, expected);
     assert!(
         fixture
             .store
-            .disable_channel_connections_for_user(user)
+            .delete_channel_connections_for_user(user)
             .await
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        fixture
-            .store
-            .channel_connection(first.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        "disabled"
+        fixture.store.channel_connection(first.id).await.unwrap(),
+        None
     );
     assert_eq!(
-        fixture
-            .store
-            .channel_connection(second.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        "disabled"
+        fixture.store.channel_connection(second.id).await.unwrap(),
+        None
     );
+    assert_eq!(fixture.store.secret(&secret).await.unwrap(), None);
+    assert_eq!(fixture.store.channel_run_origin(run).await.unwrap(), None);
     assert_eq!(
         fixture
             .store
@@ -5661,22 +5942,14 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
         fixture.store.secret("chan:tok:1").await.unwrap().as_deref(),
         Some(&b"tok-1"[..])
     );
-    assert!(
-        fixture
-            .store
-            .disable_channel_connection_with_secret(conn1.id, "chan:tok:1".to_owned())
-            .await
-            .unwrap()
-    );
+    fixture
+        .store
+        .delete_channel_connection_with_secret(conn1.id, "chan:tok:1".to_owned())
+        .await
+        .unwrap();
     assert_eq!(
-        fixture
-            .store
-            .channel_connection(conn1.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        "disabled"
+        fixture.store.channel_connection(conn1.id).await.unwrap(),
+        None
     );
     assert_eq!(fixture.store.secret("chan:tok:1").await.unwrap(), None);
     assert_eq!(
@@ -5986,6 +6259,34 @@ macro_rules! contract_tests {
             }
 
             #[tokio::test]
+            async fn channel_reconnect_retires_the_previous_row_and_its_auxiliary_rows() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::channel_reconnect_retires_the_previous_row_and_its_auxiliary_rows::<$fixture>()
+                    .await;
+            }
+
+            #[tokio::test]
+            async fn channel_settings_update_target_and_mode_together() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::channel_settings_update_target_and_mode_together::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn channel_terminal_run_origin_can_be_removed() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::channel_terminal_run_origin_can_be_removed::<$fixture>().await;
+            }
+
+            #[tokio::test]
             async fn channel_run_origin_is_idempotent_and_deleted_with_connection() {
                 if let Some(reason) = skip_reason() {
                     eprintln!("skipping PostgreSQL contract: {reason}");
@@ -6005,6 +6306,15 @@ macro_rules! contract_tests {
             }
 
             #[tokio::test]
+            async fn channel_poll_release_requires_the_owner_and_generation() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::channel_poll_release_requires_the_owner_and_generation::<$fixture>().await;
+            }
+
+            #[tokio::test]
             async fn channel_narrow_updates_respect_generation_and_track_inbound() {
                 if let Some(reason) = skip_reason() {
                     eprintln!("skipping PostgreSQL contract: {reason}");
@@ -6015,12 +6325,12 @@ macro_rules! contract_tests {
             }
 
             #[tokio::test]
-            async fn disable_channel_connections_for_user_returns_ids() {
+            async fn delete_channel_connections_for_user_removes_rows() {
                 if let Some(reason) = skip_reason() {
                     eprintln!("skipping PostgreSQL contract: {reason}");
                     return;
                 }
-                super::disable_channel_connections_for_user_returns_ids::<$fixture>().await;
+                super::delete_channel_connections_for_user_removes_rows::<$fixture>().await;
             }
 
             #[tokio::test]

@@ -869,8 +869,16 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn claim_channel_connection<'a>(
         &'a self,
         id: Id,
+        generation: i64,
         pod_id: &'a str,
         lease_us: i64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>>;
+    /// Releases one connection's poller lease while this Pod still owns it.
+    fn release_channel_poll<'a>(
+        &'a self,
+        id: Id,
+        pod_id: &'a str,
+        generation: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>>;
     /// Writes one connection's poll cursor only while its token generation is current.
     fn update_channel_cursor(
@@ -896,18 +904,14 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         last_error: Option<String>,
         paused_until: Option<i64>,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
-    /// Changes one connection's target without touching poll state.
-    fn update_channel_target(
+    /// Changes one connection's target and/or sync mode without touching poll
+    /// state.
+    fn update_channel_settings(
         &self,
         id: Id,
-        target: Option<Id>,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Changes one connection's sync mode without touching poll state.
-    fn update_channel_sync_mode(
-        &self,
-        id: Id,
-        mode: String,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
+        target: Option<Option<Id>>,
+        sync_mode: Option<String>,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Records one inbound message's reply context without touching the cursor.
     fn record_channel_inbound(
         &self,
@@ -915,7 +919,7 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         context_token: String,
         last_inbound_at: i64,
         updated_at: i64,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
 
     /// Reports whether one external message was already routed.
     fn channel_inbound_seen(
@@ -936,13 +940,6 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         id: Id,
         secret_name: String,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Disables one connection and removes its token and associated rows together.
-    fn disable_channel_connection_with_secret(
-        &self,
-        id: Id,
-        secret_name: String,
-    ) -> BoxFuture<'_, Result<bool, StoreError>>;
-
     /// Returns the persisted short tag of one Approval.
     fn channel_approval_tag(
         &self,
@@ -998,8 +995,10 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Removes every Run origin of one connection.
     fn delete_channel_run_origins(&self, connection: Id) -> BoxFuture<'_, Result<u64, StoreError>>;
-    /// Disables every connection of one User and returns their identifiers.
-    fn disable_channel_connections_for_user(
+    /// Removes the Run origin of one terminal Run.
+    fn delete_channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes every connection of one User and returns their identifiers.
+    fn delete_channel_connections_for_user(
         &self,
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>>;
@@ -2037,11 +2036,24 @@ impl Store {
     pub(crate) async fn claim_channel_connection(
         &self,
         id: Id,
+        generation: i64,
         pod_id: &str,
         lease_us: i64,
     ) -> Result<bool, StoreError> {
         self.backend
-            .claim_channel_connection(id, pod_id, lease_us)
+            .claim_channel_connection(id, generation, pod_id, lease_us)
+            .await
+    }
+
+    /// Releases one connection's poller lease while this Pod still owns it.
+    pub(crate) async fn release_channel_poll(
+        &self,
+        id: Id,
+        pod_id: &str,
+        generation: i64,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .release_channel_poll(id, pod_id, generation)
             .await
     }
 
@@ -2084,22 +2096,17 @@ impl Store {
             .await
     }
 
-    /// Changes one connection's target without touching poll state.
-    pub(crate) async fn update_channel_target(
+    /// Changes one connection's target and/or sync mode without touching poll
+    /// state.
+    pub(crate) async fn update_channel_settings(
         &self,
         id: Id,
-        target: Option<Id>,
-    ) -> Result<(), StoreError> {
-        self.backend.update_channel_target(id, target).await
-    }
-
-    /// Changes one connection's sync mode without touching poll state.
-    pub(crate) async fn update_channel_sync_mode(
-        &self,
-        id: Id,
-        mode: String,
-    ) -> Result<(), StoreError> {
-        self.backend.update_channel_sync_mode(id, mode).await
+        target: Option<Option<Id>>,
+        sync_mode: Option<String>,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .update_channel_settings(id, target, sync_mode)
+            .await
     }
 
     /// Records one inbound message's reply context without touching the cursor.
@@ -2109,7 +2116,7 @@ impl Store {
         context_token: String,
         last_inbound_at: i64,
         updated_at: i64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         self.backend
             .record_channel_inbound(id, context_token, last_inbound_at, updated_at)
             .await
@@ -2146,17 +2153,6 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.backend
             .delete_channel_connection_with_secret(id, secret_name)
-            .await
-    }
-
-    /// Disables one connection and removes its token and associated rows together.
-    pub(crate) async fn disable_channel_connection_with_secret(
-        &self,
-        id: Id,
-        secret_name: String,
-    ) -> Result<bool, StoreError> {
-        self.backend
-            .disable_channel_connection_with_secret(id, secret_name)
             .await
     }
 
@@ -2258,14 +2254,17 @@ impl Store {
         self.backend.delete_channel_run_origins(connection).await
     }
 
-    /// Disables every connection of one User and returns their identifiers.
-    pub(crate) async fn disable_channel_connections_for_user(
+    /// Removes the Run origin of one terminal Run.
+    pub(crate) async fn delete_channel_run_origin(&self, run: Id) -> Result<(), StoreError> {
+        self.backend.delete_channel_run_origin(run).await
+    }
+
+    /// Removes every connection of one User and returns their identifiers.
+    pub(crate) async fn delete_channel_connections_for_user(
         &self,
         user: Id,
     ) -> Result<Vec<Id>, StoreError> {
-        self.backend
-            .disable_channel_connections_for_user(user)
-            .await
+        self.backend.delete_channel_connections_for_user(user).await
     }
 
     /// Returns every stored Web Push subscription.

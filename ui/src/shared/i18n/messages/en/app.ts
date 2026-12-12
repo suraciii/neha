@@ -1479,7 +1479,9 @@ const app = {
   "settings.channels.load.error": "The WeChat channel could not be read.",
   "settings.channels.loading": "Reading channel status…",
   "settings.channels.proactive.dormant":
-    "Proactive push is asleep: send any message in WeChat to restore delivery for the next 24 hours.",
+    "Proactive push is asleep for now. Send any message in WeChat to restore delivery for the next 24 hours.",
+  "settings.channels.proactive.firstStep":
+    "Connected. Send “Hello” in WeChat ClawBot to start the conversation and turn on proactive push for the next 24 hours.",
   "settings.channels.rescan": "Scan again",
   "settings.channels.retry": "Try again",
   "settings.channels.scan.close": "Close",
@@ -1490,20 +1492,24 @@ const app = {
   "settings.channels.scan.qr": "WeChat connection QR code",
   "settings.channels.scan.refresh": "Refresh QR code",
   "settings.channels.scan.requirement":
-    "Requires WeChat 8.0.70 or later with WeChat ClawBot enabled.",
+    "First, on your phone, open WeChat 8.0.70 or later and enable WeChat ClawBot under Me → Settings → Plugins. Then scan to confirm.",
+  "settings.channels.scan.save": "Save QR code image",
   "settings.channels.scan.scanned": "Scanned. Confirm on your phone…",
   "settings.channels.scan.title": "Connect WeChat",
   "settings.channels.scan.waiting": "Waiting for scan…",
   "settings.channels.state.connected": "Connected",
   "settings.channels.state.disabled": "Disabled",
-  "settings.channels.state.dormant": "Proactive push asleep",
   "settings.channels.state.paused": "Temporarily interrupted",
   "settings.channels.state.reauth": "Scan required",
   "settings.channels.sync.label": "Sync mode",
   "settings.channels.sync.note":
     "Choose what the channel sends besides the work started in WeChat.",
   "settings.channels.sync.smart": "Smart sync",
+  "settings.channels.sync.smart.note":
+    "Messages you send in WeChat always get an answer. When you step away, scheduled tasks, approvals, and desktop runs longer than two minutes are pushed to WeChat too; ordinary desktop chats do not flood it.",
   "settings.channels.sync.wechat": "WeChat only",
+  "settings.channels.sync.wechat.note":
+    "Replies only to messages you send in WeChat. Desktop runs and scheduled tasks are not pushed.",
   "settings.channels.target.label": "Target Bot",
   "settings.channels.target.note": "Messages from WeChat go to this Bot.",
   "settings.channels.target.none": "No Bot selected",

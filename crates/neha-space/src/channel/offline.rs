@@ -28,12 +28,15 @@ pub enum OfflineBackend {
     Sqlite {
         /// The Space home that owns the database.
         home: Home,
+        /// The Space the manager believes this home holds.
+        ///
+        /// A SQLite home is one Space's database, so opening it for another
+        /// Space's identity must fail instead of reading the wrong record.
+        space: Id,
     },
     /// A PostgreSQL Space shared by the deployment.
     #[cfg(feature = "postgres")]
     Postgres {
-        /// The Space home; a Standalone deployment may hold its master key here.
-        home: Home,
         /// The business pool that holds the Space Record.
         pool: sqlx::PgPool,
         /// The Space whose auxiliary rows this opens.
@@ -44,13 +47,20 @@ pub enum OfflineBackend {
 /// One Space's channel state opened without a Space runtime or writer lease.
 pub struct OfflineSpace {
     inner: Inner,
-    home: Home,
+    /// The SQLite Space's home; a PostgreSQL Space needs no local directory,
+    /// so nothing in its path creates one.
+    home: Option<Home>,
     deployment: DeploymentMode,
     kek: Option<Arc<dyn KekProvider>>,
 }
 
 enum Inner {
     Sqlite(Arc<Store>),
+    /// The home holds no database, so this Space has no channel state.
+    ///
+    /// Opening must never create one: a cold Space cleanup reads "no
+    /// connections" and stops there.
+    Missing,
     #[cfg(feature = "postgres")]
     Postgres {
         pool: sqlx::PgPool,
@@ -95,21 +105,36 @@ impl OfflineSpace {
         kek: Option<Arc<dyn KekProvider>>,
     ) -> Result<Self, String> {
         match backend {
-            OfflineBackend::Sqlite { home } => {
-                let store = Store::open(&home)
+            OfflineBackend::Sqlite { home, space } => {
+                if !home.db_path().exists() {
+                    return Ok(Self {
+                        inner: Inner::Missing,
+                        home: Some(home),
+                        deployment,
+                        kek,
+                    });
+                }
+                let scope = space.to_string();
+                let store = Store::open_with_space(&home, Some(&scope))
                     .await
                     .map_err(|error| error.to_string())?;
+                if store.space_scope() != scope {
+                    return Err(format!(
+                        "the Space database at {} records another Space; refusing to open it as {scope}",
+                        home.db_path().display()
+                    ));
+                }
                 Ok(Self {
                     inner: Inner::Sqlite(Arc::new(store)),
-                    home,
+                    home: Some(home),
                     deployment,
                     kek,
                 })
             }
             #[cfg(feature = "postgres")]
-            OfflineBackend::Postgres { home, pool, space } => Ok(Self {
+            OfflineBackend::Postgres { pool, space } => Ok(Self {
                 inner: Inner::Postgres { pool, space },
-                home,
+                home: None,
                 deployment,
                 kek,
             }),
@@ -135,6 +160,7 @@ impl OfflineSpace {
     /// Returns every connection row of this Space.
     pub async fn connections(&self) -> Result<Vec<StoredChannelConnection>, String> {
         match &self.inner {
+            Inner::Missing => Ok(Vec::new()),
             Inner::Sqlite(store) => store
                 .channel_connections()
                 .await
@@ -153,11 +179,54 @@ impl OfflineSpace {
         }
     }
 
-    /// Claims the poller lease for one connection.
-    pub async fn claim(&self, id: Id, pod_id: &str, lease_us: i64) -> Result<bool, String> {
+    /// Returns one connection row of this Space.
+    pub async fn connection(&self, id: Id) -> Result<Option<StoredChannelConnection>, String> {
         match &self.inner {
+            Inner::Missing => Ok(None),
             Inner::Sqlite(store) => store
-                .claim_channel_connection(id, pod_id, lease_us)
+                .channel_connection(id)
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "postgres")]
+            Inner::Postgres { pool, space } => {
+                let mut tx = ScopedPgTx::begin_read(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let row = crate::store::channel::channel_connection(&mut tx.exec(), id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(row)
+            }
+        }
+    }
+
+    /// Claims the poller lease for one connection.
+    ///
+    /// The generation that the caller polls with is read from the row first;
+    /// [`Self::claim_generation`] is the exact form for a poller that already
+    /// knows the generation it loaded.
+    pub async fn claim(&self, id: Id, pod_id: &str, lease_us: i64) -> Result<bool, String> {
+        let Some(row) = self.connection(id).await? else {
+            return Ok(false);
+        };
+        self.claim_generation(id, row.token_generation, pod_id, lease_us)
+            .await
+    }
+
+    /// Claims the poller lease only while the connection still holds
+    /// `generation`.
+    pub async fn claim_generation(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: &str,
+        lease_us: i64,
+    ) -> Result<bool, String> {
+        match &self.inner {
+            Inner::Missing => Ok(false),
+            Inner::Sqlite(store) => store
+                .claim_channel_connection(id, generation, pod_id, lease_us)
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
@@ -168,6 +237,7 @@ impl OfflineSpace {
                 let claimed = crate::store::channel::claim_channel_connection(
                     &mut tx.exec(),
                     id,
+                    generation,
                     pod_id,
                     lease_us,
                 )
@@ -175,6 +245,43 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string())?;
                 tx.commit().await.map_err(|error| error.to_string())?;
                 Ok(claimed)
+            }
+        }
+    }
+
+    /// Releases one connection's poller lease while this Pod and token
+    /// generation still own it.
+    ///
+    /// A draining Pod calls this so another Pod claims the connection at once
+    /// instead of waiting for the lease to lapse. `false` means the lease was
+    /// already gone or now belongs to a newer generation.
+    pub async fn release_poll(
+        &self,
+        id: Id,
+        pod_id: &str,
+        generation: i64,
+    ) -> Result<bool, String> {
+        match &self.inner {
+            Inner::Missing => Ok(false),
+            Inner::Sqlite(store) => store
+                .release_channel_poll(id, pod_id, generation)
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "postgres")]
+            Inner::Postgres { pool, space } => {
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let released = crate::store::channel::release_channel_poll(
+                    &mut tx.exec(),
+                    id,
+                    pod_id,
+                    generation,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(released)
             }
         }
     }
@@ -188,6 +295,7 @@ impl OfflineSpace {
         cursor: &str,
     ) -> Result<bool, String> {
         match &self.inner {
+            Inner::Missing => Ok(false),
             Inner::Sqlite(store) => store
                 .update_channel_cursor(id, generation, pod_id.to_owned(), cursor.to_owned())
                 .await
@@ -215,6 +323,7 @@ impl OfflineSpace {
     /// Resumes one connection only when its pause has expired.
     pub async fn resume_inbound(&self, id: Id, generation: i64, now: i64) -> Result<bool, String> {
         match &self.inner {
+            Inner::Missing => Ok(false),
             Inner::Sqlite(store) => store
                 .resume_channel_inbound(id, generation, now)
                 .await
@@ -248,6 +357,7 @@ impl OfflineSpace {
         paused_until: Option<i64>,
     ) -> Result<bool, String> {
         match &self.inner {
+            Inner::Missing => Ok(false),
             Inner::Sqlite(store) => store
                 .update_channel_status(
                     id,
@@ -279,11 +389,13 @@ impl OfflineSpace {
         }
     }
 
-    /// Removes every connection of one Space-local User and returns their ids.
+    /// Removes every connection of one Space-local User with its token and
+    /// auxiliary rows, returning the identifiers it removed.
     pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, String> {
         match &self.inner {
+            Inner::Missing => Ok(Vec::new()),
             Inner::Sqlite(store) => store
-                .disable_channel_connections_for_user(user)
+                .delete_channel_connections_for_user(user)
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
@@ -291,7 +403,7 @@ impl OfflineSpace {
                 let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
                     .await
                     .map_err(|error| error.to_string())?;
-                let ids = crate::store::channel::disable_channel_connections_for_user(
+                let ids = crate::store::channel::delete_channel_connections_for_user(
                     &mut tx.exec(),
                     user,
                 )
@@ -306,6 +418,7 @@ impl OfflineSpace {
     /// Reports whether one external message was already routed.
     pub async fn inbound_seen(&self, connection: Id, message_id: &str) -> Result<bool, String> {
         match &self.inner {
+            Inner::Missing => Ok(false),
             Inner::Sqlite(store) => store
                 .channel_inbound_seen(connection, message_id.to_owned())
                 .await
@@ -331,6 +444,7 @@ impl OfflineSpace {
     /// Claims one external message for delivery; false means it was claimed.
     pub async fn begin_inbound(&self, connection: Id, message_id: &str) -> Result<bool, String> {
         match &self.inner {
+            Inner::Missing => Ok(false),
             Inner::Sqlite(store) => store
                 .begin_channel_inbound(
                     connection,
@@ -366,6 +480,7 @@ impl OfflineSpace {
         action: &str,
     ) -> Result<(), String> {
         match &self.inner {
+            Inner::Missing => Ok(()),
             Inner::Sqlite(store) => store
                 .mark_channel_inbound(
                     connection,
@@ -398,6 +513,7 @@ impl OfflineSpace {
     /// Forgets one routed-message receipt so a failed delivery retries.
     pub async fn unmark_inbound(&self, connection: Id, message_id: &str) -> Result<(), String> {
         match &self.inner {
+            Inner::Missing => Ok(()),
             Inner::Sqlite(store) => store
                 .unmark_channel_inbound(connection, message_id.to_owned())
                 .await
@@ -423,6 +539,7 @@ impl OfflineSpace {
     /// Removes the routed-message records of one connection.
     pub async fn delete_inbound(&self, connection: Id) -> Result<(), String> {
         match &self.inner {
+            Inner::Missing => Ok(()),
             Inner::Sqlite(store) => store
                 .delete_channel_inbound(connection)
                 .await
@@ -444,6 +561,7 @@ impl OfflineSpace {
     /// Removes every Run origin of one connection.
     pub async fn delete_origins(&self, connection: Id) -> Result<u64, String> {
         match &self.inner {
+            Inner::Missing => Ok(0),
             Inner::Sqlite(store) => store
                 .delete_channel_run_origins(connection)
                 .await
@@ -463,34 +581,22 @@ impl OfflineSpace {
         }
     }
 
-    /// Disables one connection, removes its token and associated rows together.
+    /// Ends one connection: removes its row, token, and auxiliary rows
+    /// together.
+    ///
+    /// A lifecycle end never leaves a `disabled` row behind: the row would
+    /// hold the unique `(space_id, user_id, channel_kind)` key and make the
+    /// next scan collide. The name is the one the hosting manager already
+    /// calls; the answer reports that the revocation ran.
     pub async fn disable_connection_with_secret(&self, id: Id) -> Result<bool, String> {
-        match &self.inner {
-            Inner::Sqlite(store) => store
-                .disable_channel_connection_with_secret(id, secret_name(id))
-                .await
-                .map_err(|error| error.to_string()),
-            #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let disabled = crate::store::channel::disable_channel_connection_with_secret(
-                    &mut tx.exec(),
-                    id,
-                    &secret_name(id),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-                tx.commit().await.map_err(|error| error.to_string())?;
-                Ok(disabled)
-            }
-        }
+        self.delete_connection_with_secret(id).await?;
+        Ok(true)
     }
 
     /// Removes one connection, its origins, markers, and sealed token together.
     pub async fn delete_connection_with_secret(&self, id: Id) -> Result<(), String> {
         match &self.inner {
+            Inner::Missing => Ok(()),
             Inner::Sqlite(store) => store
                 .delete_channel_connection_with_secret(id, secret_name(id))
                 .await
@@ -516,9 +622,15 @@ impl OfflineSpace {
     /// Opens one sealed channel token, when this Pod can reach the key.
     pub async fn secret(&self, name: &str) -> Result<Option<String>, SecretsError> {
         match &self.inner {
+            Inner::Missing => Ok(None),
             Inner::Sqlite(store) => {
+                let Some(home) = self.home.as_ref() else {
+                    return Err(SecretsError::Store(
+                        "a SQLite channel Space has no home".to_owned(),
+                    ));
+                };
                 secrets::open_secret_read_only_with_kek(
-                    &self.home,
+                    home,
                     Arc::clone(store),
                     name,
                     self.deployment,
@@ -548,11 +660,19 @@ impl OfflineSpace {
                         self.kek.as_deref(),
                     )? {
                         Some(key) => key,
-                        None => secrets::existing_master_key(&self.home)?
-                            .ok_or(SecretsError::MissingMasterKey)?,
+                        None => match self.home.as_ref() {
+                            Some(home) => secrets::existing_master_key(home)?
+                                .ok_or(SecretsError::MissingMasterKey)?,
+                            // A PostgreSQL Space opens without a home, so its
+                            // master key comes from the deployment KEK only.
+                            None => return Err(SecretsError::MissingMasterKey),
+                        },
                     },
-                    None => secrets::existing_master_key(&self.home)?
-                        .ok_or(SecretsError::MissingMasterKey)?,
+                    None => match self.home.as_ref() {
+                        Some(home) => secrets::existing_master_key(home)?
+                            .ok_or(SecretsError::MissingMasterKey)?,
+                        None => return Err(SecretsError::MissingMasterKey),
+                    },
                 };
                 let Some(sealed) = sealed_secret else {
                     return Ok(None);
@@ -565,6 +685,7 @@ impl OfflineSpace {
     /// Removes one sealed channel token.
     pub async fn delete_secret(&self, name: &str) -> Result<(), SecretsError> {
         match &self.inner {
+            Inner::Missing => (),
             Inner::Sqlite(store) => store.delete_secret(name.to_owned()).await?,
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
@@ -601,6 +722,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = Arc::new(Store::open(&home).await.unwrap());
+        let space: Id = store.space_scope().parse().unwrap();
         let scope = store.space_scope().to_owned();
         let kek: Arc<dyn KekProvider> = Arc::new(EnvKek::from_bytes([0x5a_u8; 32]));
         let secrets = Secrets::load_with_kek(
@@ -623,7 +745,7 @@ mod tests {
             .unwrap();
 
         let offline = OfflineSpace::open_with_kek(
-            OfflineBackend::Sqlite { home },
+            OfflineBackend::Sqlite { home, space },
             DeploymentMode::Standalone,
             Some(kek),
         )
@@ -633,5 +755,95 @@ mod tests {
             offline.secret(&name).await.unwrap().as_deref(),
             Some("channel-bot-token")
         );
+    }
+
+    #[tokio::test]
+    async fn a_home_without_a_database_reads_as_no_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::resolve(dir.path()).unwrap();
+        let space = Id::new();
+        assert!(!home.db_path().exists());
+
+        let offline = OfflineSpace::open_with_kek(
+            OfflineBackend::Sqlite {
+                home: home.clone(),
+                space,
+            },
+            DeploymentMode::Local,
+            None,
+        )
+        .await
+        .unwrap();
+
+        // A cold Space cleanup reads an empty connection set, and every write
+        // path answers "nothing to do" instead of opening a database.
+        assert!(offline.connections().await.unwrap().is_empty());
+        assert!(offline.connection(Id::new()).await.unwrap().is_none());
+        assert!(
+            !offline
+                .claim_generation(Id::new(), 1, "pod-a", 60_000_000)
+                .await
+                .unwrap()
+        );
+        assert!(!offline.release_poll(Id::new(), "pod-a", 1).await.unwrap());
+        assert!(!offline.begin_inbound(Id::new(), "message-1").await.unwrap());
+        assert!(!offline.inbound_seen(Id::new(), "message-1").await.unwrap());
+        assert!(
+            !offline
+                .set_cursor(Id::new(), 1, "pod-a", "cursor")
+                .await
+                .unwrap()
+        );
+        assert!(!offline.resume_inbound(Id::new(), 1, 1_000).await.unwrap());
+        assert!(
+            !offline
+                .set_status(Id::new(), 1, "paused", Some("rate limited"), Some(2_000))
+                .await
+                .unwrap()
+        );
+        offline
+            .mark_inbound(Id::new(), "message-1", "routed")
+            .await
+            .unwrap();
+        offline
+            .unmark_inbound(Id::new(), "message-1")
+            .await
+            .unwrap();
+        offline.delete_inbound(Id::new()).await.unwrap();
+        assert_eq!(offline.delete_origins(Id::new()).await.unwrap(), 0);
+        assert!(offline.secret("channel:missing").await.unwrap().is_none());
+        offline.delete_secret("channel:missing").await.unwrap();
+        offline
+            .delete_connection_with_secret(Id::new())
+            .await
+            .unwrap();
+        assert!(offline.disable_user(Id::new()).await.unwrap().is_empty());
+
+        // Nothing above created the database (or even its directory).
+        assert!(!home.db_path().exists());
+        assert!(!home.root().join("db").exists());
+    }
+
+    #[tokio::test]
+    async fn a_database_that_belongs_to_another_space_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Store::open(&home).await.unwrap();
+        store.close().await.unwrap();
+
+        // The database records its own Space identity; opening it as another
+        // Space must fail rather than read the wrong record.
+        let error = OfflineSpace::open_with_kek(
+            OfflineBackend::Sqlite {
+                home,
+                space: Id::new(),
+            },
+            DeploymentMode::Local,
+            None,
+        )
+        .await
+        .err()
+        .expect("another Space's database is refused");
+        assert!(error.contains("different Space"), "{error}");
     }
 }

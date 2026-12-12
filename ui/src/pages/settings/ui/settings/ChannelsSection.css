@@ -27,11 +27,19 @@
     overflow-wrap: anywhere;
   }
 
-  /* The proactive-window warning stays a hairline row like the rest of the
-     section; only the bell carries the attention mark. */
+  /* The 24-hour window line stays a quiet hairline row like the rest of the
+     section: the state pill alone speaks for the connection's health. */
 
   .channels-section__notice {
-    color: var(--attention);
+    color: var(--ink-3);
+  }
+
+  /* The sync-mode explanation wraps under the segmented control and takes the
+     row's whole width, so the choice and its plain-words meaning read together. */
+
+  .channels-section__sync-hint {
+    flex-basis: 100%;
+    margin: 0;
   }
 
   .channels-scan {
@@ -55,7 +63,8 @@
     text-align: center;
   }
 
-  .channels-scan__expired {
+  .channels-scan__expired,
+  .channels-scan__loading {
     display: grid;
     place-items: center;
     width: 100%;
@@ -66,6 +75,10 @@
     background: var(--sunken);
     color: var(--ink-3);
     text-align: center;
+  }
+
+  .channels-scan__loading {
+    color: var(--ink-2);
   }
 
   @media (max-width: 560px) {
