@@ -1052,6 +1052,12 @@ pub(super) async fn serve_channel(
     if panic {
         return Err(ChannelPanic.into());
     }
+    // The writer's own failure is the channel's failure even when the stop it
+    // triggered was observed first: the reader may have reported a stop before
+    // the writer task finished, so the flag is read once more here.
+    if writer_failed.load(Ordering::SeqCst) {
+        return Err(anyhow::anyhow!("the channel writer failed"));
+    }
     if let Some(result) = reader_result {
         return result;
     }

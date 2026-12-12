@@ -339,6 +339,12 @@ struct Session {
     /// ends and a shutdown can wait for it.
     #[cfg(unix)]
     kill_asked: Mutex<Option<tokio::time::Instant>>,
+    /// Whether the owner gave up naming the leader and killed it directly.
+    ///
+    /// The wait then stops asking for the identity: the leader was signalled
+    /// while it was still this session's, and `wait` is what ends it.
+    #[cfg(unix)]
+    forced: AtomicBool,
     /// Whether the group sweep was skipped because the exit was not confirmed.
     sweep_skipped: AtomicBool,
     /// Whether a kill is waiting for an identity the platform could not read.
@@ -671,12 +677,19 @@ impl Session {
                 match self.leader() {
                     // The leader is not reaped while its owner runs this, so the
                     // group is this session's on every Unix.
-                    Identity::Live(()) => {
+                    Identity::Live(()) if tokio::time::Instant::now() < request.deadline => {
                         // The caller hears the kernel's answer, not just that the
                         // request reached the owner.
                         let outcome = super::process::signal_group(self.pid, request.signal)
                             .map_err(|error| error.to_string());
                         let _ = request.answer.send(outcome);
+                    }
+                    Identity::Live(()) => {
+                        // The identity query itself crossed the deadline: the
+                        // caller has stopped waiting, so nothing is delivered.
+                        let _ = request
+                            .answer
+                            .send(Err("the interrupt was not delivered in time".to_owned()));
                     }
                     // The platform could not name the leader just now: the request
                     // goes back with its answer, so the caller hears the truth.
@@ -714,6 +727,7 @@ impl Session {
                 self.sweep_skipped.store(true, Ordering::SeqCst);
                 super::process::kill_descendants(Some(self.pid));
                 super::process::kill_group(Some(self.pid));
+                self.forced.store(true, Ordering::SeqCst);
                 self.settle_kill();
                 self.kill_asked
                     .lock()
@@ -1039,6 +1053,12 @@ async fn end_group_before_reap(
     let mut since_sample = Duration::ZERO;
     let mut retry_at: Option<tokio::time::Instant> = None;
     while !super::darwin_process::exited_unreaped(pid) {
+        // A leader whose identity the platform would not name was already
+        // signalled while it was still this session's; the plain wait below
+        // is what ends it, so an unreadable identity cannot hold this forever.
+        if session.forced.load(Ordering::SeqCst) {
+            break;
+        }
         let retry = async {
             match retry_at {
                 Some(at) => tokio::time::sleep_until(at).await,
@@ -1567,6 +1587,8 @@ impl ProcessManager {
             signal_pending: Mutex::new(None),
             #[cfg(unix)]
             kill_asked: Mutex::new(None),
+            #[cfg(unix)]
+            forced: AtomicBool::new(false),
             sweep_skipped: AtomicBool::new(false),
             ended: self.ended.clone(),
             state: Mutex::new(SessionState::default()),
