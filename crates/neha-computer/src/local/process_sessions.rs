@@ -319,6 +319,8 @@ struct Session {
     pty: bool,
     /// The bridged credentials this session's output must not carry.
     redactor: super::cli_bridge::Redactor,
+    /// The staged login files a later read re-scans for a refreshed token.
+    redaction_sources: Vec<std::path::PathBuf>,
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]
     pid: u32,
@@ -378,6 +380,8 @@ struct Session {
     input: tokio::sync::Mutex<Option<SessionInput>>,
     /// The cursors the last answer left the caller at, for eviction.
     last_read: Mutex<Cursors>,
+    /// The cursor the last request asked from, so a lost answer can be retried.
+    last_request: Mutex<Cursors>,
     /// The private files and fences this session's command needs while it
     /// runs. Their `Drop` removes them when the session ends.
     _guards: Mutex<Option<super::shell::SessionGuards>>,
@@ -464,16 +468,50 @@ impl Session {
         last.stdout >= state.stdout.total && last.stderr >= state.stderr.total
     }
 
+    /// Accepts only a cursor this session can answer without skipping bytes.
+    ///
+    /// The daemon decides where a credential starts in the retained stream. A
+    /// cursor inside one would begin after the match, so the rest of the token
+    /// would be answered as if it were plain output. The safe cursors are the
+    /// boundary this session left the caller at, and a retry of the boundary
+    /// the previous request asked from when its answer was lost.
+    fn claim_read(&self, cursors: Cursors) -> Result<(), String> {
+        let last_read = *self
+            .last_read
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let last_request = *self
+            .last_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cursors != last_read && cursors != last_request {
+            return Err(format!(
+                "the read cursor is not a byte this session answered; read stdout from {} and stderr from {}",
+                last_read.stdout, last_read.stderr
+            ));
+        }
+        let mut request = self
+            .last_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *request = cursors;
+        Ok(())
+    }
+
     /// Builds one answer from the retained output and the process state.
     fn reply(&self, cursors: Cursors) -> Result<ProcessReply, String> {
+        self.claim_read(cursors)?;
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        // A coding agent may refresh its token while the session runs, so the
+        // set is rebuilt from the staged files before every read.
+        let redactor = super::cli_bridge::refresh_redactor(&self.redactor, &self.redaction_sources);
         let mut budget = MAX_READ_BYTES;
         let stdout = chunk(
             &state.stdout,
             cursors.stdout,
             budget,
             state.stdout_closed,
-            &self.redactor,
+            &redactor,
         )?;
         budget = budget.saturating_sub(stdout.text.len());
         let stderr = chunk(
@@ -481,7 +519,7 @@ impl Session {
             cursors.stderr,
             budget,
             state.stderr_closed,
-            &self.redactor,
+            &redactor,
         )?;
         Ok(ProcessReply {
             session: self.id.clone(),
@@ -1653,6 +1691,7 @@ impl ProcessManager {
             command: request.command.to_owned(),
             pty,
             redactor: spawned.redactor,
+            redaction_sources: spawned.redaction_sources,
             #[cfg(unix)]
             pid: spawned.pid,
             #[cfg(target_os = "linux")]
@@ -1678,6 +1717,7 @@ impl ProcessManager {
             notify: Notify::new(),
             input: tokio::sync::Mutex::new(None),
             last_read: Mutex::new(Cursors::default()),
+            last_request: Mutex::new(Cursors::default()),
             _guards: Mutex::new(Some(spawned.guards)),
             #[cfg(windows)]
             job: Mutex::new(spawned.job),
@@ -3183,6 +3223,200 @@ mod tests {
             .await;
     }
 
+    /// A cursor inside a credential would answer the token's remainder after
+    /// the match, so the daemon refuses every cursor it did not hand out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_cursor_inside_a_redacted_token_is_refused() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        let contents = r#"{"tokens":{"access_token":"access-token-0123456789"}}"#;
+        std::fs::write(&login, contents).unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "cat \"$CODEX_HOME/auth.json\"; sleep 1",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        assert!(
+            !reply.stdout.text.contains("access-token-0123456789"),
+            "the token reached the Model: {:?}",
+            reply.stdout.text
+        );
+        // The token begins at this raw byte. Starting one byte later would
+        // answer the rest of it without a whole match to replace.
+        let token_start = contents.find("access-token-0123456789").unwrap();
+        assert!(token_start > 0);
+        let inside = Cursors {
+            stdout: token_start as u64 + 1,
+            stderr: 0,
+        };
+        let refused = manager
+            .read(owner, &reply.session, inside, Duration::ZERO)
+            .await;
+        let error = refused.expect_err("a cursor inside the token is refused");
+        assert!(error.contains("cursor"), "{error}");
+        assert!(!error.contains("ccess-token"), "{error}");
+        // The boundary the answer left is still readable, and a lost answer
+        // can be retried from the cursor its request named.
+        let again = manager
+            .read(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: reply.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::from_secs(2),
+            )
+            .await
+            .expect("the answered boundary is readable");
+        assert!(
+            !again.stdout.text.contains("ccess-token"),
+            "{:?}",
+            again.stdout.text
+        );
+        let _ = manager
+            .stop(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: again.stdout.next_cursor,
+                    stderr: 0,
+                },
+            )
+            .await;
+    }
+
+    /// A coding agent may refresh its token during a session; the staged file
+    /// is re-read before each answer so the new value is scrubbed too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_rescans_its_staged_login_before_each_read() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf '%s\n' \"$CODEX_HOME\"; cat \"$CODEX_HOME/auth.json\"; sleep 1; cat \"$CODEX_HOME/auth.json\"",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let staged = reply
+            .stdout
+            .text
+            .lines()
+            .next()
+            .expect("the staged directory is named")
+            .to_owned();
+        assert!(
+            !reply.stdout.text.contains("old-token-0123456789"),
+            "the old token reached the Model: {:?}",
+            reply.stdout.text
+        );
+        // The test plays the CLI replacing its read-only copy with a refreshed
+        // login before the session prints it again.
+        let staged_login = std::path::Path::new(&staged).join("auth.json");
+        std::fs::set_permissions(
+            &staged_login,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+        std::fs::write(
+            &staged_login,
+            r#"{"tokens":{"access_token":"new-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let read = manager
+            .read(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: reply.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::from_secs(3),
+            )
+            .await
+            .expect("the refreshed login is read");
+        assert!(
+            !read.stdout.text.contains("new-token-0123456789"),
+            "the refreshed token reached the Model: {:?}",
+            read.stdout.text
+        );
+        assert!(
+            read.stdout
+                .text
+                .contains(super::super::cli_bridge::REDACTED),
+            "the refreshed token is named as redacted: {:?}",
+            read.stdout.text
+        );
+        let _ = manager
+            .stop(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: read.stdout.next_cursor,
+                    stderr: 0,
+                },
+            )
+            .await;
+    }
+
     /// An interrupt sent after the leader was reaped must not signal a reused
     /// process id. It answers that the session ended, and a live probe process
     /// proves no stray signal path ran.
@@ -4068,7 +4302,7 @@ mod tests {
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|error| error.contains("beyond")),
+                .is_err_and(|error| error.contains("cursor")),
             "a cursor past the end is refused: {refused:?}"
         );
     }

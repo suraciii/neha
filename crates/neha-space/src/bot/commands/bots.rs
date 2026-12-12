@@ -2145,6 +2145,10 @@ fn plan_update(
     // A login bridge is an owner decision on a Local Computer only: the daemon
     // reads the machine user's own login file, so a Hosted Computer has no
     // host login to stage and an SSH Computer has no daemon to stage it.
+    // Adding a preset needs a daemon that speaks the bridge channel, but
+    // clearing or reducing the set never does: an authorization must stay
+    // revocable even while the daemon is older or this Space process has not
+    // heard its greeting yet.
     let cli_bridges: Option<std::collections::BTreeSet<neha::surface::CliBridge>> = if let Some(
         bridges,
     ) =
@@ -2155,12 +2159,17 @@ fn plan_update(
                 "CLI login bridges apply only to a Local Computer; a Hosted Computer has no host login and an SSH Computer has no daemon to stage one",
             ));
         }
-        if !access.cli_bridges {
+        let wanted: std::collections::BTreeSet<neha::surface::CliBridge> =
+            bridges.iter().copied().collect();
+        let adds = wanted
+            .iter()
+            .any(|bridge| !scoped.cli_bridges.contains(bridge));
+        if adds && !access.cli_bridges {
             return Err(ApiError::invalid_argument(
                 "this Local Computer's daemon cannot receive CLI login bridges; update Neha on that machine",
             ));
         }
-        Some(bridges.iter().copied().collect())
+        Some(wanted)
     } else {
         None
     };
@@ -3311,7 +3320,45 @@ mod tests {
             json!(["codex", "pi"])
         );
 
-        // An empty list removes every bridge.
+        // The daemon loses its bridge capability, as after a downgrade or a
+        // Space restart that has not greeted yet. Removing a stored preset
+        // must still work: an authorization has to stay revocable, and only
+        // adding one needs the newer daemon.
+        space.plane.links.connect(
+            computer,
+            {
+                let (frames, _receiver) = tokio::sync::mpsc::channel(8);
+                frames
+            },
+            AccessCapabilities::UNSUPPORTED,
+        );
+        let reduced = bot_update(
+            &space.context(),
+            &account,
+            Id::new(),
+            "bridge:reduce".to_owned(),
+            bridge_update(bot, Some(vec![CliBridge::Pi])),
+        )
+        .await
+        .expect("removing a preset never needs the daemon's bridge support");
+        assert_eq!(
+            reduced.result["computer_access"][computer.to_string()]["cli_bridges"],
+            json!(["pi"])
+        );
+        let added_back = bot_update(
+            &space.context(),
+            &account,
+            Id::new(),
+            "bridge:readd".to_owned(),
+            bridge_update(bot, Some(vec![CliBridge::Pi, CliBridge::ClaudeCode])),
+        )
+        .await;
+        assert!(
+            added_back.is_err_and(|error| error
+                .to_string()
+                .contains("cannot receive CLI login bridges")),
+            "adding a preset still needs the newer daemon"
+        );
         let cleared = bot_update(
             &space.context(),
             &account,
@@ -3320,7 +3367,7 @@ mod tests {
             bridge_update(bot, Some(Vec::new())),
         )
         .await
-        .expect("the owner clears the bridges");
+        .expect("the owner clears the bridges without the daemon's support");
         // An empty set is the field's absent form, so the answer carries no
         // bridge at all.
         assert!(

@@ -116,6 +116,11 @@ pub(crate) struct StagedBridges {
     pub(crate) env: Vec<(String, String)>,
     /// The credentials the copies carried, for this command's output.
     pub(crate) redactions: Vec<String>,
+    /// The staged files a later read re-scans for a refreshed token.
+    ///
+    /// A bubblewrap copy is sealed in memory, so it has no host path to
+    /// refresh; every other shell's guard owns a real file.
+    pub(crate) redaction_sources: Vec<std::path::PathBuf>,
     /// The private host directory the copies were written into.
     #[cfg(unix)]
     _directory: Option<tempfile::TempDir>,
@@ -158,6 +163,7 @@ pub(crate) fn stage_host(
     Ok(StagedBridges {
         env: environment(directory.path(), &loaded),
         redactions: redactions(&loaded),
+        redaction_sources: staged_paths(directory.path(), &loaded),
         _directory: Some(directory),
         ..StagedBridges::default()
     })
@@ -182,6 +188,7 @@ pub(crate) fn stage_in_directory(
     Ok(StagedBridges {
         env: environment(&staged_directory, &loaded),
         redactions: redactions(&loaded),
+        redaction_sources: staged_paths(&staged_directory, &loaded),
         ..StagedBridges::default()
     })
 }
@@ -280,22 +287,7 @@ fn load(home: Option<&Path>, bridges: &BTreeSet<CliBridge>) -> Result<Vec<Loaded
     let mut loaded = Vec::with_capacity(bridges.len());
     for bridge in bridges {
         let file = file_for(*bridge);
-        let path = home.join(file.source);
-        let metadata = std::fs::metadata(&path).map_err(|error| missing(file, &path, error))?;
-        if metadata.len() > MAX_AUTH_BYTES {
-            return Err(format!(
-                "cannot bridge {}: {} is larger than {MAX_AUTH_BYTES} bytes",
-                file.cli,
-                path.display()
-            ));
-        }
-        let contents = std::fs::read_to_string(&path).map_err(|error| {
-            format!(
-                "cannot read the {} login at {}: {error}",
-                file.cli,
-                path.display()
-            )
-        })?;
+        let contents = read_auth(&home.join(file.source), file)?;
         loaded.push(Loaded {
             file,
             redactions: credential_values(&contents),
@@ -305,16 +297,66 @@ fn load(home: Option<&Path>, bridges: &BTreeSet<CliBridge>) -> Result<Vec<Loaded
     Ok(loaded)
 }
 
+/// Reads one minimal auth file without following an unbounded or special file.
+///
+/// The refusal names the preset and the reason only: the machine user's home
+/// path is the machine's own business, and an action result travels to the
+/// Space and may enter the Record and the Model context.
+#[cfg(unix)]
+fn read_auth(path: &Path, file: &'static BridgeFile) -> Result<String, String> {
+    use std::io::Read as _;
+
+    let metadata = std::fs::metadata(path).map_err(|error| unreadable(file, &error))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!(
+            "cannot bridge {}: its login is not a regular file",
+            file.cli
+        ));
+    }
+    let file_handle = std::fs::File::open(path).map_err(|error| unreadable(file, &error))?;
+    // Check the opened object, not the path: a swap between the two calls must
+    // not turn a FIFO or a device into a read the daemon blocks on.
+    let opened = file_handle
+        .metadata()
+        .map_err(|error| unreadable(file, &error))?;
+    if !opened.file_type().is_file() {
+        return Err(format!(
+            "cannot bridge {}: its login is not a regular file",
+            file.cli
+        ));
+    }
+    let mut bytes = Vec::new();
+    file_handle
+        .take(MAX_AUTH_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(file, &error))?;
+    if bytes.len() as u64 > MAX_AUTH_BYTES {
+        return Err(format!(
+            "cannot bridge {}: its login is larger than {MAX_AUTH_BYTES} bytes",
+            file.cli
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| format!("cannot bridge {}: its login is not UTF-8 text", file.cli))
+}
+
+/// The refusal an unreadable login file reports, without a host path.
+#[cfg(unix)]
+fn unreadable(file: &'static BridgeFile, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return missing(file);
+    }
+    let reason = if error.kind() == std::io::ErrorKind::PermissionDenied {
+        "its login file is not readable"
+    } else {
+        "its login file could not be read"
+    };
+    format!("cannot bridge {}: {reason}", file.cli)
+}
+
 /// The refusal a missing login file reports, with the platform's own guidance.
 #[cfg(unix)]
-fn missing(file: &'static BridgeFile, path: &Path, error: std::io::Error) -> String {
-    if error.kind() != std::io::ErrorKind::NotFound {
-        return format!(
-            "cannot read the {} login at {}: {error}",
-            file.cli,
-            path.display()
-        );
-    }
+fn missing(file: &'static BridgeFile) -> String {
     #[cfg(target_os = "macos")]
     let keychain = match file.bridge {
         CliBridge::Codex => {
@@ -328,10 +370,8 @@ fn missing(file: &'static BridgeFile, path: &Path, error: std::io::Error) -> Str
     #[cfg(not(target_os = "macos"))]
     let keychain = "";
     format!(
-        "cannot bridge {}: {} does not exist. Sign in to {} on this machine once{keychain}",
-        file.cli,
-        path.display(),
-        file.cli
+        "cannot bridge {}: its login file (~/{}) is missing. Sign in to {} on this machine once{keychain}",
+        file.cli, file.source, file.cli
     )
 }
 
@@ -351,7 +391,7 @@ fn private_directory() -> Result<tempfile::TempDir, String> {
 #[cfg(unix)]
 fn write_loaded(directory: &Path, loaded: &[Loaded]) -> Result<(), String> {
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
     for item in loaded {
         let path = directory.join(item.file.staged);
@@ -371,8 +411,21 @@ fn write_loaded(directory: &Path, loaded: &[Loaded]) -> Result<(), String> {
             .map_err(|error| format!("cannot create a CLI bridge file: {error}"))?;
         file.write_all(item.contents.as_bytes())
             .map_err(|error| format!("cannot write a CLI bridge file: {error}"))?;
+        // A CLI never needs to change the copy, and a writable copy is one
+        // more place a token could be replaced without the daemon knowing.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400))
+            .map_err(|error| format!("cannot make a CLI bridge file read-only: {error}"))?;
     }
     Ok(())
+}
+
+/// The staged paths a later read re-scans for a refreshed credential.
+#[cfg(unix)]
+fn staged_paths(directory: &Path, loaded: &[Loaded]) -> Vec<std::path::PathBuf> {
+    loaded
+        .iter()
+        .map(|item| directory.join(item.file.staged))
+        .collect()
 }
 
 /// The environment entries that point each CLI at its staged directory.
@@ -490,6 +543,11 @@ impl Redactor {
         self.values.is_empty()
     }
 
+    /// The values this set matches.
+    pub(crate) fn values(&self) -> &[String] {
+        &self.values
+    }
+
     /// Returns `text` with every credential replaced by [`REDACTED`].
     pub(crate) fn scrub(&self, text: &str) -> String {
         self.scrub_prefix(text, true).0
@@ -546,6 +604,25 @@ impl Redactor {
         (text, cursor)
     }
 
+    /// Returns how many leading raw bytes could still complete a credential.
+    ///
+    /// A tail window may begin in the middle of a token whose start was in the
+    /// omitted middle. Such a prefix is not a whole match, so it is withheld
+    /// until the window boundary cannot hide part of a credential.
+    pub(crate) fn leading_partial_len(&self, raw: &str) -> usize {
+        let mut longest = 0;
+        for value in &self.values {
+            let most = value.len().saturating_sub(1).min(raw.len());
+            for length in (1..=most).rev() {
+                if raw.is_char_boundary(length) && value.ends_with(&raw[..length]) {
+                    longest = longest.max(length);
+                    break;
+                }
+            }
+        }
+        longest
+    }
+
     /// Returns how many trailing raw bytes could still become a credential.
     fn partial_suffix_len(&self, raw: &str) -> usize {
         let mut longest = 0;
@@ -561,6 +638,48 @@ impl Redactor {
         }
         longest
     }
+}
+
+/// Rebuilds one session's redaction set from its staged files.
+///
+/// A platform with no host staging has no file to re-read.
+///
+/// A coding agent may refresh its token while a managed session runs. The copy
+/// is read-only, but a replaced file would carry a new token the initial set
+/// never saw; every read re-scans the sources so the new value is scrubbed too.
+#[cfg(not(unix))]
+pub(crate) fn refresh_redactor(redactor: &Redactor, _sources: &[std::path::PathBuf]) -> Redactor {
+    redactor.clone()
+}
+
+#[cfg(unix)]
+pub(crate) fn refresh_redactor(redactor: &Redactor, sources: &[std::path::PathBuf]) -> Redactor {
+    if sources.is_empty() {
+        return redactor.clone();
+    }
+    let mut values = redactor.values().to_vec();
+    for path in sources {
+        if let Ok(text) = read_refresh_source(path) {
+            values.extend(credential_values(&text));
+        }
+    }
+    Redactor::new(values)
+}
+
+/// Reads one staged file again, bounded like the first read.
+#[cfg(unix)]
+fn read_refresh_source(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_AUTH_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_AUTH_BYTES {
+        return Err("the staged login grew too large".to_owned());
+    }
+    String::from_utf8(bytes).map_err(|_| "the staged login is not UTF-8 text".to_owned())
 }
 
 /// Replaces every bridged credential in one action's result.
@@ -664,12 +783,68 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_login_is_refused_with_guidance() {
+    fn a_missing_login_is_refused_with_guidance_and_no_host_path() {
         let home = tempfile::tempdir().unwrap();
         let error = stage_host(Some(home.path()), &bridge(CliBridge::Codex)).unwrap_err();
-        assert!(error.contains(".codex/auth.json"), "{error}");
+        // The guidance names the preset and the generic location, never the
+        // machine user's real path: a result travels to the Space and Record.
+        assert!(error.contains("~/.codex/auth.json"), "{error}");
         assert!(error.contains("Codex"), "{error}");
         assert!(error.contains("Sign in"), "{error}");
+        assert!(
+            !error.contains(home.path().to_str().unwrap()),
+            "a host path leaked into the refusal: {error}"
+        );
+    }
+
+    #[test]
+    fn an_oversized_login_is_refused_without_reading_it_or_naming_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(&login, vec![b'a'; MAX_AUTH_BYTES as usize + 1]).unwrap();
+        let error = stage_host(Some(home.path()), &bridge(CliBridge::Codex)).unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+        assert!(error.contains("Codex"), "{error}");
+        assert!(
+            !error.contains(home.path().to_str().unwrap()),
+            "a host path leaked into the refusal: {error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_login_that_is_not_a_regular_file_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::create_dir(&login).unwrap();
+        let error = stage_host(Some(home.path()), &bridge(CliBridge::Codex)).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+
+    #[test]
+    fn a_refreshed_staged_login_adds_its_new_credential() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let home = home_with(&[(
+            ".codex/auth.json",
+            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
+        )]);
+        let staged = stage_host(Some(home.path()), &bridge(CliBridge::Codex)).unwrap();
+        let redactor = staged.redactor();
+        assert!(redactor.scrub("old-token-0123456789") == "[redacted]");
+        // A CLI may replace the read-only copy rather than write it. The next
+        // read re-scans the source, so the new token is scrubbed too.
+        let source = &staged.redaction_sources[0];
+        std::fs::set_permissions(source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(
+            source,
+            r#"{"tokens":{"access_token":"new-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let refreshed = refresh_redactor(&redactor, &staged.redaction_sources);
+        assert_eq!(refreshed.scrub("new-token-0123456789"), "[redacted]");
     }
 
     #[test]
@@ -690,9 +865,10 @@ mod tests {
             0o700
         );
         let file = directory.join("auth.json");
+        // The copy is read-only: the CLI reads it and never rewrites it.
         assert_eq!(
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600
+            0o400
         );
         drop(staged);
         assert!(!root.exists(), "the private root goes with the guard");

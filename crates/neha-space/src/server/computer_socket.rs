@@ -469,8 +469,11 @@ pub(super) fn hello_access(
         full_access: supports_full_access.unwrap_or(sandbox),
         // The bridge arrived with channel version 15; a daemon that greets as
         // an older version ignores the field, so the Space offers no control
-        // it would silently drop.
-        cli_bridges: version >= neha_computer::channel::CLI_BRIDGES_VERSION,
+        // it would silently drop. A Windows Computer speaks the version but
+        // its restricted-token fence cannot stage a login config directory, so
+        // it declares no bridge capability either.
+        cli_bridges: version >= neha_computer::channel::CLI_BRIDGES_VERSION
+            && path_style != Some(neha::folder::PathStyle::Windows),
         supports_cwd: supports_cwd.unwrap_or_else(|| supports_grants.unwrap_or(sandbox)),
         path_style: path_style.unwrap_or_default(),
         sandboxed: sandbox,
@@ -869,9 +872,6 @@ async fn handle_computer_socket(
                         // field and run without the credential, so drop it and
                         // say so instead of pretending it arrived.
                         strip_unsupported_secret_files(&mut frame, version);
-                        // The same rule for a bridge: the older daemon would
-                        // ignore it and run the CLI without its login.
-                        strip_unsupported_cli_bridges(&mut frame, version);
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;
@@ -889,6 +889,12 @@ async fn handle_computer_socket(
                         if !stamp_current_grants(&writer_server, computer, &mut frame) {
                             break;
                         }
+                        // The bridge gate runs after the stamp: the stamp
+                        // restores the owner's current presets, and a version
+                        // that cannot stage them must never receive the field.
+                        // The strip is the last mutation before the frame is
+                        // serialized, so no later step can put it back.
+                        strip_unsupported_cli_bridges(&mut frame, version);
                         let Ok(text) = serde_json::to_string(&frame) else { break; };
                         let deadline =
                             tokio::time::Instant::now() + computer_link::FRAME_TIMEOUT;

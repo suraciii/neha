@@ -19,7 +19,7 @@ Do not start the coding agent before the Spec and the Checklist exist.
 
 ## 2. Isolate the work
 
-1. Create one `git worktree` and one branch for this Board Task, for example `git worktree add ../work/<task-slug> -b task/<task-slug>`. Never let two parallel Tasks or Subagents share a worktree: they overwrite each other's files and their tests lie about which branch ran.
+1. Create one `git worktree` and one branch for this Board Task. Keep the worktree inside the repository so it stays inside the Bot's writable folder: `mkdir -p worktrees && git worktree add worktrees/<task-slug> -b task/<task-slug>` and add `worktrees/` to `.git/info/exclude`. Never let two parallel Tasks or Subagents share a worktree: they overwrite each other's files and their tests lie about which branch ran.
 2. Keep the Bot's Workspace for notes and Outputs, and let the coding agent change files only inside the worktree.
 3. A second independent Task gets its own worktree. When a Task delegates a long research or build step to a Subagent, the Subagent gets its own worktree too.
 

@@ -148,6 +148,30 @@ fn a_greeting_written_before_access_fields_derives_them_from_sandbox() {
 }
 
 #[test]
+fn a_windows_greeting_declares_no_cli_login_bridge() {
+    // The daemon speaks the version, but its restricted-token fence cannot
+    // stage a login directory, so the Space must not offer the control.
+    let windows = super::hello_access(
+        neha_computer::channel::CLI_BRIDGES_VERSION,
+        true,
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(neha::folder::PathStyle::Windows),
+    );
+    assert!(!windows.cli_bridges, "{windows:?}");
+    let posix = super::hello_access(
+        neha_computer::channel::CLI_BRIDGES_VERSION,
+        true,
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(neha::folder::PathStyle::Posix),
+    );
+    assert!(posix.cli_bridges, "{posix:?}");
+}
+
+#[test]
 fn a_v10_greeting_keeps_windows_paths_and_cwd_independent() {
     let access = super::hello_access(
         10,

@@ -286,4 +286,32 @@ describe("ComputerTab CLI login bridges", () => {
     expect(view.container.textContent).toContain(t("bot.bridges.unsupported"));
     expect(view.queryByLabelText("Codex")).toBeNull();
   });
+
+  it("keeps a stored login removable when the daemon cannot add one", async () => {
+    // The owner's authorization must stay revocable while the daemon is older
+    // or has not greeted this Space process: only adding needs the update.
+    const stored: Bot = {
+      ...bot,
+      computer_access: {
+        p1: {
+          full_access: false,
+          grants: [],
+          read_grants: [],
+          cli_bridges: ["codex", "pi"],
+        },
+      },
+    };
+    const old: Computer = { ...home, supports_cli_bridges: false };
+    const { view, command } = renderTab(stored, [old]);
+    expect(view.container.textContent).toContain(t("bot.bridges.revokeHint"));
+    fireEvent.click(
+      view.getByLabelText(t("bot.bridges.remove", { bridge: t("bot.bridges.codex") })),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("bot_update", {
+        bot: "b1",
+        cli_bridges: ["pi"],
+      }),
+    );
+  });
 });

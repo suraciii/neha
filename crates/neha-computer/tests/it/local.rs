@@ -4863,6 +4863,7 @@ mod cli_bridges {
                           cat \"$CODEX_HOME/auth.json\"; \
                           printf '\\n'; ls -A \"$CODEX_HOME\"; \
                           cat \"$CODEX_HOME/sessions/s1.jsonl\" 2>&1; \
+                          stat -c '%a' \"$CODEX_HOME/auth.json\"; \
                           cat \"$PI_CODING_AGENT_DIR/auth.json\"; true"
                     .to_owned(),
             })
@@ -4876,8 +4877,13 @@ mod cli_bridges {
             );
         }
         assert!(output.contains("[redacted]"), "{output}");
-        // The staged directory holds the one auth file, not the sessions.
+        // The staged directory holds the one auth file, not the sessions, and
+        // the copy is read-only for the CLI.
         assert!(output.contains("auth.json"), "{output}");
+        assert!(
+            output.contains("\n400\n") || output.starts_with("400\n"),
+            "the copy is read-only: {output}"
+        );
         assert!(!output.contains("private-session"), "{output}");
         assert!(!output.contains("private-config"), "{output}");
         // The source logins are copied, never moved or changed.
@@ -4896,6 +4902,43 @@ mod cli_bridges {
                 "the staged directory lives with the command: {staged}"
             );
         }
+    }
+
+    /// A token that crosses the 8 KiB truncation boundary must be scrubbed
+    /// before the head is chosen: scrubbing the cut fragments would see no
+    /// whole match and answer a token prefix.
+    #[tokio::test]
+    async fn a_staged_token_crossing_the_truncation_boundary_is_scrubbed() {
+        let fixture = Fixture::new();
+        let runtime = fixture.staged_runtime();
+        // The token value begins 12 bytes before the 8 KiB head ends.
+        let padding = 8180 - 26;
+        let result = runtime
+            .execute(Action::Shell {
+                command: format!(
+                    "head -c {padding} /dev/zero | tr '\\0' 'A'; \
+                     cat \"$CODEX_HOME/auth.json\"; \
+                     head -c 30000 /dev/zero | tr '\\0' 'B'"
+                ),
+            })
+            .await;
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        let output = &result.output.text;
+        assert!(
+            !output.contains("access-token"),
+            "a token prefix survived the truncation boundary: {output}"
+        );
+        assert!(output.contains("[redacted]"), "{output}");
+        let shell = result
+            .output
+            .shell
+            .as_ref()
+            .expect("the shell result carries its full stdout");
+        assert!(
+            !shell.stdout.contains("access-token-0123456789"),
+            "the token survived in the structured stdout: {}",
+            shell.stdout
+        );
     }
 
     #[tokio::test]

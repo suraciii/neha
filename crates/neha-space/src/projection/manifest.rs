@@ -50,16 +50,17 @@ use crate::schema;
 /// for is still the one it would reach. An upgraded Space holding version 17
 /// or earlier rebuilds once so the new fields exist.
 ///
-/// Version 19 adds standalone Board Grants and archive state, and stores the
-/// Board's Canvas documents in a separate entity. A Space at version 18 or
-/// earlier rebuilds from seq0 once to populate the new projection.
+/// Version 20 adds the CLI login bridge presets a Bot keeps per Computer, on
+/// top of version 19's standalone Board Grants and Canvas entity, so an
+/// entities-only cold open keeps the owner's bridges instead of silently
+/// dropping them. A Space holding an earlier manifest rebuilds once.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
 /// version 19 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
 /// startup. An N-1 writer that meets version 19 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "19";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "20";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

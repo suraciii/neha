@@ -896,11 +896,13 @@ impl LocalRuntime {
         #[cfg(windows)]
         let _ = io.pty;
         let redactor = bridges.redactor();
+        let redaction_sources = bridges.redaction_sources.clone();
         Ok(PreparedShell {
             command: process,
             _secret_files: secrets,
             _bridges: bridges,
             redactor,
+            redaction_sources,
             #[cfg(target_os = "linux")]
             _grant_handles: grant_handles,
             #[cfg(target_os = "macos")]
@@ -1197,12 +1199,17 @@ impl LocalRuntime {
     /// and the parent's copy should not outlive that start.
     async fn run_shell(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
         let redactor = shell.redactor.clone();
-        let result = self.run_shell_inner(shell, release).await;
+        let result = self.run_shell_inner(shell, release, &redactor).await;
         cli_bridge::scrub_result(result, &redactor)
     }
 
     /// Runs one built shell and returns its raw result.
-    async fn run_shell_inner(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
+    async fn run_shell_inner(
+        &self,
+        shell: PreparedShell,
+        release: impl FnOnce(),
+        redactor: &Redactor,
+    ) -> ActionResult {
         let _shell_guard = self.shell_lock.lock().await;
         #[cfg(windows)]
         let sandboxed = shell.sandboxed;
@@ -1239,7 +1246,7 @@ impl LocalRuntime {
                 }
             }
             release();
-            return self.run_windows_sandbox_shell(process).await;
+            return self.run_windows_sandbox_shell(process, redactor).await;
         }
         #[cfg(windows)]
         process.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
@@ -1302,12 +1309,12 @@ impl LocalRuntime {
                     "cannot start a shell: Windows could not resume its process job child"
                 });
             }
-            super::process::run(child, in_flight, self.timeout).await
+            super::process::run(child, in_flight, self.timeout, redactor).await
         }
         #[cfg(not(windows))]
         {
             let in_flight = InFlight::start(&self.in_flight, child.id());
-            super::process::run(child, in_flight, self.timeout).await
+            super::process::run(child, in_flight, self.timeout, redactor).await
         }
     }
 
@@ -1350,6 +1357,7 @@ impl LocalRuntime {
             },
         )?;
         let redactor = shell.redactor.clone();
+        let redaction_sources = shell.redaction_sources.clone();
         let PreparedShell {
             command: mut process,
             _secret_files,
@@ -1362,9 +1370,10 @@ impl LocalRuntime {
             _temporary_files,
             #[cfg(windows)]
             sandboxed,
-            // The credentials stay with this session for its whole life; the
-            // copy is taken above.
+            // The credentials and their sources stay with this session for
+            // its whole life; the copies are taken above.
             redactor: _,
+            redaction_sources: _,
         } = shell;
         let guards = SessionGuards {
             _secret_files,
@@ -1391,7 +1400,7 @@ impl LocalRuntime {
         #[cfg(windows)]
         if sandboxed {
             return self
-                .spawn_windows_sandbox_session(process, guards, redactor)
+                .spawn_windows_sandbox_session(process, guards, redactor, redaction_sources)
                 .await;
         }
         #[cfg(windows)]
@@ -1468,6 +1477,7 @@ impl LocalRuntime {
             stderr,
             guards,
             redactor,
+            redaction_sources,
             #[cfg(target_os = "macos")]
             tree: Some(crate::local::darwin_process::Tree::new(pid)),
         })
@@ -1475,7 +1485,11 @@ impl LocalRuntime {
 
     /// Starts one Managed Windows command under the restricted-token fence.
     #[cfg(windows)]
-    async fn run_windows_sandbox_shell(&self, process: Command) -> ActionResult {
+    async fn run_windows_sandbox_shell(
+        &self,
+        process: Command,
+        redactor: &Redactor,
+    ) -> ActionResult {
         let mut process = process;
         let fence = match self.windows_fence(&mut process, "shell").await {
             Ok(fence) => fence,
@@ -1501,7 +1515,7 @@ impl LocalRuntime {
             });
         }
         let running = prepared.into_running();
-        super::process::run_running(running, in_flight, self.timeout).await
+        super::process::run_running(running, in_flight, self.timeout, redactor).await
     }
 
     /// Starts one Managed Windows pipe session under the restricted-token
@@ -1516,6 +1530,7 @@ impl LocalRuntime {
         mut process: Command,
         mut guards: SessionGuards,
         redactor: Redactor,
+        redaction_sources: Vec<std::path::PathBuf>,
     ) -> Result<SessionChild, ActionResult> {
         for file in guards._secret_files.files() {
             if let Err(error) = super::windows_sandbox::grant_read_file(&self.root, file.path()) {
@@ -1551,6 +1566,7 @@ impl LocalRuntime {
             job: Some(running.job),
             guards,
             redactor,
+            redaction_sources,
             #[cfg(target_os = "macos")]
             tree: None,
         })
@@ -1735,6 +1751,8 @@ pub(super) struct SessionChild {
     pub(super) guards: SessionGuards,
     /// The credentials this session's command may print, for its output.
     pub(super) redactor: Redactor,
+    /// The staged files a read re-scans for a refreshed credential.
+    pub(super) redaction_sources: Vec<std::path::PathBuf>,
     /// The processes observed below the session's leader while it runs.
     ///
     /// Darwin has no subreaper: a descendant that leaves the process group is
@@ -1824,6 +1842,8 @@ struct PreparedShell {
     _bridges: StagedBridges,
     /// The credentials those copies carried, for this command's output.
     redactor: Redactor,
+    /// The staged files a later session read re-scans for a refreshed token.
+    redaction_sources: Vec<std::path::PathBuf>,
 }
 
 /// The private files one action's `secret_files` are delivered in.

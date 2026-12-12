@@ -940,11 +940,12 @@ async fn reset_stale_manifest_markers(
         stale.push("'17'");
         stale.push("'18'");
         stale.push("'19'");
+        stale.push("'20'");
     }
     if !message_cursors_present {
         for version in [
             "'4'", "'5'", "'6'", "'7'", "'8'", "'9'", "'10'", "'11'", "'12'", "'13'", "'14'",
-            "'15'", "'16'", "'17'", "'18'", "'19'",
+            "'15'", "'16'", "'17'", "'18'", "'19'", "'20'",
         ] {
             if !stale.contains(&version) {
                 stale.push(version);

@@ -725,11 +725,46 @@ export default function ComputerTab(props: ComputerTabProps) {
             <Show
               when={bridgesOpen()}
               fallback={
-                <p class="bot-section__note">
-                  {props.computer()?.online === true
-                    ? t("bot.bridges.unsupported")
-                    : t("bot.bridges.offline")}
-                </p>
+                <>
+                  <p class="bot-section__note">
+                    {props.computer()?.online === true
+                      ? t("bot.bridges.unsupported")
+                      : t("bot.bridges.offline")}
+                  </p>
+                  {/* A stored bridge stays revocable while the daemon's bridge
+                      support is unknown: adding one waits for the update, but
+                      turning one off never does. */}
+                  <Show when={bridgesShown().length > 0}>
+                    <p class="bot-section__note">{t("bot.bridges.revokeHint")}</p>
+                    <div class="rows">
+                      <For
+                        each={CLI_BRIDGES.filter((bridge) => bridgesShown().includes(bridge.id))}
+                      >
+                        {(bridge) => (
+                          <div class="row">
+                            <span class="row__text">
+                              <span class="row__name">{t(bridge.label)}</span>
+                            </span>
+                            <button
+                              class="row__remove"
+                              type="button"
+                              aria-label={t("bot.bridges.remove", {
+                                bridge: t(bridge.label),
+                              })}
+                              title={t("bot.bridges.remove", {
+                                bridge: t(bridge.label),
+                              })}
+                              disabled={props.busy() || bridgePending()}
+                              onClick={() => void setBridge(bridge.id, false)}
+                            >
+                              <Icon name="x" size="sm" />
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </>
               }
             >
               <p class="bot-section__note">{t("bot.bridges.note")}</p>
@@ -753,11 +788,11 @@ export default function ComputerTab(props: ComputerTabProps) {
                   )}
                 </For>
               </div>
-              <Show when={bridgeError() !== null}>
-                <p class="field__error" role="alert">
-                  {bridgeError()}
-                </p>
-              </Show>
+            </Show>
+            <Show when={bridgeError() !== null}>
+              <p class="field__error" role="alert">
+                {bridgeError()}
+              </p>
             </Show>
           </Show>
         </section>

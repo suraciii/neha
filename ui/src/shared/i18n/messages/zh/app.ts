@@ -180,6 +180,8 @@ const app: Record<AppKey, string> = {
   "bot.bridges.on": "开启",
   "bot.bridges.pi": "Pi",
   "bot.bridges.pi.hint": "Pi 编码代理，使用这台机器用户已保存的登录。",
+  "bot.bridges.remove": "关闭 {bridge} 登录",
+  "bot.bridges.revokeHint": "这台计算机上的 Neha 更新前不能添加登录，你仍然可以关闭已有的登录。",
   "bot.bridges.section": "CLI 登录",
   "bot.bridges.unsupported": "更新这台计算机上的 Neha 后，Bot 才能使用本机已安装 CLI 的登录。",
   "bot.info.channel": "消息通道",

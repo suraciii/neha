@@ -21,8 +21,10 @@ use tokio::io::AsyncRead;
 use tokio::process::Child;
 
 use crate::action::{ActionResult, ActionStatus};
+#[cfg(test)]
+use crate::output::render_shell;
 use crate::output::{
-    ShellExit, ShellOutcome, ShellStream, read_shell_stream, render_shell, shell_result,
+    ShellExit, ShellOutcome, ShellStream, read_shell_stream, render_shell_redacted, shell_result,
 };
 #[cfg(windows)]
 use crate::win32::JobObject;
@@ -84,6 +86,7 @@ pub(super) async fn run(
     mut child: Child,
     in_flight: InFlight<'_>,
     timeout: Duration,
+    redactor: &super::cli_bridge::Redactor,
 ) -> ActionResult {
     let pid = child.id();
     let stdout = child.stdout.take();
@@ -104,6 +107,7 @@ pub(super) async fn run(
         },
         in_flight,
         timeout,
+        redactor,
     )
     .await
 }
@@ -125,6 +129,7 @@ pub(super) async fn run_running(
     shell: RunningShell,
     mut in_flight: InFlight<'_>,
     timeout: Duration,
+    redactor: &super::cli_bridge::Redactor,
 ) -> ActionResult {
     let RunningShell {
         pid,
@@ -179,7 +184,7 @@ pub(super) async fn run_running(
         stdout_lost,
         drain_lost: stdout_lost || stderr_lost,
     };
-    let output = render_shell(&stdout, &stderr, &outcome, timeout);
+    let output = render_shell_redacted(&stdout, &stderr, &outcome, timeout, redactor);
     if !timed_out && canceled {
         return ActionResult {
             status: ActionStatus::Failed,

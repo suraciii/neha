@@ -31,7 +31,7 @@ use thiserror::Error;
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 use crate::picture::Picture;
 
-mod cli_bridge;
+pub(crate) mod cli_bridge;
 #[cfg(target_os = "macos")]
 pub(crate) mod darwin_process;
 mod fs;

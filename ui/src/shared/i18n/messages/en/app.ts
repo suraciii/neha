@@ -183,6 +183,9 @@ const app = {
   "bot.bridges.on": "On",
   "bot.bridges.pi": "Pi",
   "bot.bridges.pi.hint": "Pi coding agent, using the login saved for this machine's user.",
+  "bot.bridges.remove": "Turn off the {bridge} login",
+  "bot.bridges.revokeHint":
+    "This Computer cannot add a login until its Neha app is updated, but you can still turn off a login it already has.",
   "bot.bridges.section": "CLI logins",
   "bot.bridges.unsupported":
     "Update Neha on this Computer to let the Bot use its installed CLI logins.",

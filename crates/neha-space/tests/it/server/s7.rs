@@ -4,9 +4,12 @@
 //!
 //! The Model is a scripted Provider and the coding agent is the paired Local
 //! Computer's socket answered with a fake daemon, so the test needs no real
-//! `codex` or `pi` binary. Everything else is the real entry point: the Space
-//! server, the command surface, the Record, the Run pump, the official
-//! Skill-only package, and the Computer channel's process frames.
+//! `codex` or `pi` binary. The daemon double still executes the Skill's
+//! worktree command and verification commands for real in a temporary git
+//! repository, with a fake `codex` and `npm` on its PATH. Everything else is
+//! the real entry point: the Space server, the command surface, the Record,
+//! the Run pump, the official Skill-only package, and the Computer channel's
+//! process frames.
 //!
 //! The Bot's Canvas and Board Output tools belong to the Board milestone, so
 //! this branch creates the Board through the command surface and asserts the
@@ -116,7 +119,7 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
             tool(
                 "process_start",
                 json!({
-                    "command": "git worktree add ../tiny-app -b task/tiny-app && codex exec 'build the tiny app'",
+                    "command": "git worktree add worktrees/tiny-app -b task/tiny-app && cd worktrees/tiny-app && codex exec 'build the tiny app'",
                     "wait_ms": 0,
                 }),
             ),
@@ -139,6 +142,59 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
         },
     )
     .await;
+
+    // The daemon double really runs the Skill's commands. The repository is
+    // temporary, and a fake `codex` and `npm` stand in for the installed CLIs.
+    let repo = tempfile::tempdir().expect("a temporary repository");
+    let repo_path = repo.path().to_path_buf();
+    let git = |arguments: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(arguments)
+            .current_dir(&repo_path)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {arguments:?} failed");
+    };
+    let configured = |key: &str| {
+        let output = std::process::Command::new("git")
+            .args(["config", key])
+            .current_dir(&repo_path)
+            .output()
+            .expect("git config runs");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    // The repository's commit-identity guard rejects an environment override,
+    // so the temporary repository uses the configured identity.
+    git(&["config", "user.name", &configured("user.name")]);
+    git(&["config", "user.email", &configured("user.email")]);
+    std::fs::write(repo_path.join("README.md"), "tiny app\n").unwrap();
+    git(&["add", "README.md"]);
+    git(&["commit", "-qm", "initial"]);
+    let bin = tempfile::tempdir().expect("a temporary bin directory");
+    for (name, script) in [
+        (
+            "codex",
+            "#!/bin/sh\ntouch .codex-ran\nprintf 'worktree ready\\n'\nprintf 'changes written, build passed\\n'\n",
+        ),
+        (
+            "npm",
+            "#!/bin/sh\ncase \"$1\" in\ntest) printf '2 tests passed\\n';;\nrun) mkdir -p dist; printf 'build output written to dist/\\n';;\nesac\n",
+        ),
+    ] {
+        let path = bin.path().join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(
+            &path,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let path_env = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
 
     let run = run_of(
         &submit(
@@ -165,17 +221,54 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
     assert_eq!(bot, local.bot.to_string());
     assert_eq!(named_run, run.to_string());
     assert!(
-        start_command.contains("git worktree add"),
-        "the Skill's worktree isolation reached the Computer: {start_command}"
+        start_command.contains("git worktree add worktrees/tiny-app"),
+        "the Skill's worktree isolation stays inside the writable folder: {start_command}"
     );
     assert!(
         start_command.contains("codex exec"),
         "the coding agent runs in its non-interactive mode: {start_command}"
     );
+    // The daemon double runs the command the Skill records, so a worktree path
+    // outside the Bot's writable folder would fail here instead of in a mock.
+    let started = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&start_command)
+        .current_dir(&repo_path)
+        .env("PATH", &path_env)
+        .output()
+        .expect("the worktree command runs");
+    assert!(
+        started.status.success(),
+        "the Skill's worktree command failed: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let worktree = repo_path.join("worktrees/tiny-app");
+    assert!(worktree.is_dir(), "the worktree exists at {worktree:?}");
+    assert!(
+        worktree.join(".codex-ran").is_file(),
+        "the coding agent ran inside the worktree"
+    );
+    let branches = std::process::Command::new("git")
+        .args(["branch", "--list", "task/tiny-app"])
+        .current_dir(&repo_path)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&branches.stdout).contains("task/tiny-app"),
+        "the Task branch exists"
+    );
+    let stdout = String::from_utf8_lossy(&started.stdout).into_owned();
+    let stdout_len = stdout.len() as u64;
+    assert!(
+        stdout_len >= 15,
+        "the coding agent's first output must fill the start's cursor: {stdout:?}"
+    );
+    let (head, tail) = stdout.split_at(15);
+    let tail = tail.to_owned();
     reply_process(
         &mut local.device,
         id,
-        &process_reply("process-1", 0, 15, "worktree ready\n", false),
+        &process_reply("process-1", 0, 15, head, false),
     )
     .await;
 
@@ -220,7 +313,7 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
     reply_process(
         &mut local.device,
         id,
-        &process_reply("process-1", 15, 30, "changes written, build passed\n", true),
+        &process_reply("process-1", 15, stdout_len, &tail, true),
     )
     .await;
 
@@ -236,11 +329,25 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
         panic!("the verification step must be a shell");
     };
     assert_eq!(verify_command, "npm test && npm run build");
+    let verified = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&verify_command)
+        .current_dir(&worktree)
+        .env("PATH", &path_env)
+        .output()
+        .expect("the verification commands run");
+    assert!(
+        verified.status.success(),
+        "the verification commands failed: {}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    let verified_stdout = String::from_utf8_lossy(&verified.stdout).into_owned();
+    assert!(worktree.join("dist").is_dir(), "the build wrote dist/");
     reply_action(
         &mut local.device,
         id,
         ActionStatus::Succeeded,
-        "2 tests passed\nbuild output written to dist/",
+        &verified_stdout,
     )
     .await;
 
@@ -251,7 +358,7 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
         let requests = recorded.lock().unwrap();
         assert!(
             requests.iter().any(|request| {
-                request.to_string().contains("git worktree")
+                request.to_string().contains("git worktree add worktrees/")
                     && request.to_string().contains("process_start")
             }),
             "the Skill's instructions entered the Model's context"
