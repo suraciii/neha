@@ -143,6 +143,7 @@ pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
             get(admin_get_admission).patch(admin_update_admission),
         )
         .route("/api/host/admin/mail/test", post(admin_test_mail))
+        .route("/api/host/admin/system", get(admin_system))
         .route("/api/host/admin/invitations", get(list_invitations))
         .route("/api/host/admin/catalog", get(admin_billing_catalog))
         .route(
@@ -164,7 +165,7 @@ pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
         )
         .route(
             "/api/host/admin/billing/config",
-            patch(admin_update_billing_config),
+            get(admin_get_billing_config).patch(admin_update_billing_config),
         )
         .route("/api/host/admin/credits", get(admin_list_space_credits))
         .route(
@@ -942,10 +943,10 @@ pub use neha_host_api::routes::{
     AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
     AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
-    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
-    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
-    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
-    EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
+    AdminSystemView, AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled,
+    BrowserConnectStart, BrowserConnectStarted, ConnectPairResponse, ConnectPairState,
+    CreatedInvitation, CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig,
+    DeviceApprovalResponse, EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
     HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
     LinkedIdentityView, MailTestResponse, SessionView, SpaceInvitationComplete,
     SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
@@ -2560,6 +2561,117 @@ async fn admin_update_deployment_model(
         .admin_update_deployment_model(&authed.account, id, patch)
         .await?;
     Ok(Json(AdminModelUpdatedResponse { model }))
+}
+
+async fn admin_system(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<AdminSystemView>, HostApiError> {
+    hosting
+        .require_fresh_operator(
+            &authed.account,
+            "only an Operator views Deployment system details",
+        )
+        .await?;
+    let request_origin = hosting
+        .request_origin(&headers)
+        .map(|origin| origin.origin)
+        .unwrap_or_else(|| hosting.public_origin());
+    let domain = reqwest::Url::parse(&request_origin)
+        .ok()
+        .and_then(|origin| origin.host_str().map(str::to_owned))
+        .unwrap_or_else(|| hosting.domain().to_owned());
+    let (mail_configured, mail_transport, mail_from) = match hosting.mailer() {
+        Some(mailer) => (
+            true,
+            Some(
+                match &mailer.transport {
+                    crate::types::MailTransport::Http { .. } => "http",
+                    crate::types::MailTransport::Smtp(_) => "smtp",
+                }
+                .to_owned(),
+            ),
+            Some(mailer.from.clone()),
+        ),
+        None => (false, None, None),
+    };
+    let storage_backend = match &hosting.storage {
+        neha_space::config::Storage::Local => "local",
+        neha_space::config::Storage::S3(_) => "s3",
+    };
+    let workers_enabled = hosting.config.worker_config.is_some();
+    let workers_always_on = hosting
+        .config
+        .worker_config
+        .as_ref()
+        .is_some_and(neha_space::workers::WorkerConfig::always_on);
+    let deployment_mode = match hosting.proxy.deployment() {
+        neha_space::config::DeploymentMode::Local => neha::deployment::DeploymentMode::Local,
+        neha_space::config::DeploymentMode::Standalone => {
+            neha::deployment::DeploymentMode::Standalone
+        }
+        neha_space::config::DeploymentMode::Cluster => neha::deployment::DeploymentMode::Cluster,
+    };
+    let address_mode = match &hosting.policy.address_mode {
+        neha_space::config::AddressMode::SingleOrigin { .. } => {
+            neha::deployment::AddressMode::SingleOrigin
+        }
+        neha_space::config::AddressMode::Subdomain { .. } => {
+            neha::deployment::AddressMode::Subdomain
+        }
+    };
+    let ux_mode = match hosting.policy.ux_mode {
+        neha_space::config::UxMode::Single => neha::deployment::UxMode::Single,
+        neha_space::config::UxMode::Multi => neha::deployment::UxMode::Multi,
+    };
+    let passkey_enabled = passkey_enabled(&request_origin);
+    Ok(Json(AdminSystemView {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        schema_version: hosting.host_schema_version,
+        deployment_mode,
+        address_mode,
+        ux_mode,
+        domain,
+        origin: request_origin,
+        database_backend: hosting.store.backend_name().to_owned(),
+        storage_backend: storage_backend.to_owned(),
+        require_email: hosting.policy.security.require_email,
+        password_login: hosting.password_login(),
+        passkey_enabled,
+        external_providers: hosting
+            .external_providers()
+            .iter()
+            .map(|provider| ExternalProviderView {
+                id: provider.id.clone(),
+                kind: match provider.kind {
+                    neha_space::config::ExternalProviderKind::Google => "google",
+                    neha_space::config::ExternalProviderKind::GitHub => "github",
+                    neha_space::config::ExternalProviderKind::Microsoft => "microsoft",
+                    neha_space::config::ExternalProviderKind::Oidc => "oidc",
+                }
+                .to_owned(),
+                display_name: provider.brand_display_name().to_owned(),
+            })
+            .collect(),
+        mail_configured,
+        mail_transport,
+        mail_from,
+        workers_enabled,
+        workers_always_on,
+        allow_private_endpoints: hosting.policy.security.allow_private_endpoints,
+        allow_stdio_mcp: hosting.policy.security.allow_stdio_mcp,
+        outbound_proxy_configured: hosting.policy.security.outbound_proxy.is_some(),
+        max_spaces: hosting.policy.max_spaces,
+    }))
+}
+
+async fn admin_get_billing_config(
+    State(hosting): State<Arc<ControlPlane>>,
+    authed: HostAuthed,
+) -> Result<Json<BillingConfigResponse>, HostApiError> {
+    let config = hosting.admin_billing_config(&authed.account).await?;
+    Ok(Json(BillingConfigResponse { config }))
 }
 
 async fn admin_update_billing_config(

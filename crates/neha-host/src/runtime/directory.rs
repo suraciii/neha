@@ -604,6 +604,66 @@ impl SpaceDirectory for HostingDirectory {
             result
         })
     }
+
+    fn rename_space<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<String, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            if space.owner_account_id != caller.id {
+                return Err(SpaceDirectoryError::forbidden(
+                    "only the Space Owner renames a Space",
+                ));
+            }
+            Hosting::rename_space(&self.0, &caller, space.id, name)
+                .await
+                .map_err(directory_error)?;
+            Ok(name.trim().to_owned())
+        })
+    }
+
+    fn caller_is_operator<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+    ) -> BoxFuture<'a, Result<Option<bool>, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let space_id = parse_space(space_id)?;
+            let account_id = match self
+                .cp
+                .store
+                .host_session_account(space_id, caller_session)
+                .await
+                .map_err(directory_error)?
+            {
+                Some(id) => id,
+                None => match self
+                    .cp
+                    .store
+                    .space_session_account(space_id, caller_session)
+                    .await
+                    .map_err(directory_error)?
+                {
+                    Some(id) => id,
+                    None => return Ok(None),
+                },
+            };
+            let Some(account) = self
+                .cp
+                .store
+                .account(account_id)
+                .await
+                .map_err(directory_error)?
+                .filter(|account| account.status == "active")
+            else {
+                return Ok(None);
+            };
+            Ok(Some(account.is_operator))
+        })
+    }
 }
 
 struct HostingTransferGuard {

@@ -14,7 +14,7 @@ import type { CatalogRefresh, CatalogStatus } from "@/generated/catalog";
 import type { ErrorCode } from "@/generated/error";
 import type { PathStyle } from "@/generated/folder";
 import type { DeploymentConfig } from "@/generated/host";
-import type { Account, Role } from "@/generated/identity";
+import type { Account as GeneratedAccount, Role } from "@/generated/identity";
 import type {
   ActionStatus,
   AppContextEntry,
@@ -188,7 +188,6 @@ import type {
 export { PROTOCOL_VERSION } from "@/generated/surface";
 
 export type {
-  Account,
   ActionDetail,
   ActionStatus,
   AppContextEntry,
@@ -414,6 +413,11 @@ export function computerComputeSupported(
   return capability?.compute_supported === true || capability?.desktops === true;
 }
 
+export type Account = GeneratedAccount & {
+  /** Whether the signed-in Account holds Deployment Operator authority. */
+  is_operator?: boolean;
+};
+
 // Whether the Deployment runs in Local Mode (desktop or `neha serve --local`).
 export function isLocalDeployment(deployment: DeploymentConfig | null | undefined): boolean {
   return deployment?.deployment_mode === "local";
@@ -429,6 +433,17 @@ export function isLocalLoopbackOnly(deployment: DeploymentConfig | null | undefi
     deployment.connect_enabled !== true &&
     !deployment.external_origin
   );
+}
+
+// The Admin Console URL for an Operator on a Hosted (Standalone or Cluster)
+// Deployment. Local Deployments and non-Operators have no Admin Console link.
+export function adminConsoleUrl(
+  deployment: DeploymentConfig | null | undefined,
+  isOperator: boolean,
+): string | null {
+  if (!deployment || isLocalDeployment(deployment) || !isOperator) return null;
+  const root = deployment.root_origin.replace(/\/$/, "");
+  return root === "" ? null : `${root}/admin`;
 }
 
 // A Group Approval is complete only for its Acting User. Every other member

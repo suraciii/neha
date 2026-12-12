@@ -146,7 +146,6 @@ export function createInvitationsSectionState() {
 
 export function createMembersSectionState() {
   const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
-  const [armedAuthenticatorReset, setArmedAuthenticatorReset] = createSignal<string | null>(null);
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   const [removeImpact, setRemoveImpact] = createSignal<DepartureImpact | null>(null);
   const [armedLeave, setArmedLeave] = createSignal(false);
@@ -155,8 +154,6 @@ export function createMembersSectionState() {
   return {
     armedTransfer,
     setArmedTransfer,
-    armedAuthenticatorReset,
-    setArmedAuthenticatorReset,
     armedRemove,
     setArmedRemove,
     removeImpact,
@@ -200,7 +197,6 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.spaceComputers.setArmedAdminStop(null);
   state.invitations.setArmedRevoke(null);
   state.members.setArmedTransfer(null);
-  state.members.setArmedAuthenticatorReset(null);
   state.members.setArmedRemove(null);
   state.members.setRemoveImpact(null);
   state.members.setArmedLeave(false);

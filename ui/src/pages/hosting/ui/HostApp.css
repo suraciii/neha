@@ -919,6 +919,41 @@
     min-width: 0;
   }
 
+  .host__space-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .host__system-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: var(--sp-3) var(--sp-4);
+    margin: 0;
+  }
+
+  .host__system-item {
+    display: grid;
+    gap: 4px;
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line);
+    min-width: 0;
+  }
+
+  .host__system-item dt {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .host__system-item dd {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    overflow-wrap: anywhere;
+  }
+
   .host__billing-split {
     display: grid;
     gap: 2px;

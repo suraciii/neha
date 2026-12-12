@@ -89,6 +89,15 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     }
   }
 
+  async function loadBillingConfig() {
+    try {
+      const answer = await call<BillingConfigResponse>("GET", "/api/host/admin/billing/config");
+      setDeploymentConfig(answer.config);
+    } catch (reason) {
+      deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+    }
+  }
+
   async function loadAdminCredits() {
     setLoadingCredits(true);
     try {
@@ -208,7 +217,11 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       setArmedComputePause(true);
       return;
     }
-    const paused = !(creditsOverview()?.config.hosted_compute_paused ?? false);
+    const paused = !(
+      deploymentConfig()?.hosted_compute_paused ??
+      creditsOverview()?.config.hosted_compute_paused ??
+      false
+    );
     await deps.withBusy(async () => {
       const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
         hosted_compute_paused: paused,
@@ -369,6 +382,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setArmedRemoveProvider,
     armedSuspendCredit,
     setArmedSuspendCredit,
+    loadBillingConfig,
     loadAdminModels,
     loadAdminCredits,
     loadAdminUsage,

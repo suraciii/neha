@@ -1,46 +1,65 @@
 //! The administrator view: invitations, accounts, and Spaces.
 
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { RegistrationMode } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
-import type { AdminAccount, AdminSpace, AdminTab } from "../model/hostTypes";
+import type { AdminAccount, AdminSpace, AdminSystemView, AdminTab } from "../model/hostTypes";
 import AdminCreditsTab from "./AdminCreditsTab";
 import AdminModelsTab from "./AdminModelsTab";
+import AdminSystemTab from "./AdminSystemTab";
 
-const adminTabs: AdminTab[] = ["invitations", "accounts", "spaces", "models", "credits"];
+const MULTI_ADMIN_TABS: AdminTab[] = [
+  "invitations",
+  "accounts",
+  "spaces",
+  "models",
+  "credits",
+  "system",
+];
+const SINGLE_ADMIN_TABS: AdminTab[] = ["accounts", "access", "system"];
 
 const adminTabKeys = {
   invitations: "host.admin.tabs.invitations",
+  access: "host.admin.tabs.access",
   accounts: "host.admin.tabs.accounts",
   spaces: "host.admin.tabs.spaces",
   models: "host.admin.tabs.models",
   credits: "host.admin.tabs.credits",
+  system: "host.admin.tabs.system",
 } as const;
 
 export interface AdminViewProps {
+  singleSpace?: boolean;
   adminTab: AdminTab;
   onTab: (tab: AdminTab) => void;
   adminAccounts: AdminAccount[];
   adminSpaces: AdminSpace[];
+  adminSystem: AdminSystemView | null;
+  loadingSystem?: boolean;
+  operatorEmail?: string | null;
   busy: boolean;
   domain: string | undefined;
   accountId: string | undefined;
   armedAccount: string | null;
   armedResetAuthenticator: string | null;
   armedSpace: string | null;
+  armedReleaseAddress: string | null;
   onCancelAccount: () => void;
   onCancelResetAuthenticator: () => void;
   onCancelSpace: () => void;
+  onCancelReleaseAddress: () => void;
   protectedAccount: (value: AdminAccount) => boolean;
   toggleAccount: (value: AdminAccount) => Promise<void>;
   resetAccountAuthenticator: (value: AdminAccount) => Promise<void>;
   toggleSpace: (value: AdminSpace) => Promise<void>;
   restoreSpace: (value: AdminSpace) => Promise<void>;
+  releaseSpaceAddress: (value: AdminSpace) => Promise<void>;
+  onTestMail: (to: string) => Promise<boolean>;
   invitationControls: () => JSX.Element;
   billing: AdminBillingController;
   registrationMode: RegistrationMode;
@@ -52,8 +71,10 @@ export interface AdminViewProps {
 
 export default function AdminView(props: AdminViewProps) {
   let adminTabsElement: HTMLDivElement | undefined;
-  const [draftMode, setDraftMode] = createSignal<RegistrationMode>(props.registrationMode);
-  const [draftQuota, setDraftQuota] = createSignal(String(props.defaultSpaceQuota));
+  const [draftMode, setDraftMode] = createSignal<RegistrationMode>(
+    untrack(() => props.registrationMode),
+  );
+  const [draftQuota, setDraftQuota] = createSignal(String(untrack(() => props.defaultSpaceQuota)));
 
   createEffect(
     () => [props.registrationMode, props.defaultSpaceQuota] as const,
@@ -63,6 +84,12 @@ export default function AdminView(props: AdminViewProps) {
     },
   );
 
+  const tabs = () => (props.singleSpace ? SINGLE_ADMIN_TABS : MULTI_ADMIN_TABS);
+  const activeTab = () => {
+    const list = tabs();
+    return list.includes(props.adminTab) ? props.adminTab : (list[0] ?? props.adminTab);
+  };
+
   function submitAdmission(event: SubmitEvent) {
     event.preventDefault();
     const parsed = Number.parseInt(draftQuota(), 10);
@@ -71,29 +98,71 @@ export default function AdminView(props: AdminViewProps) {
   }
 
   function keydown(event: KeyboardEvent) {
-    const current = adminTabs.indexOf(props.adminTab);
+    const list = tabs();
+    const current = list.indexOf(activeTab());
     let next: number | undefined;
-    if (event.key === "ArrowRight") next = (current + 1) % adminTabs.length;
-    else if (event.key === "ArrowLeft") next = (current - 1 + adminTabs.length) % adminTabs.length;
+    if (event.key === "ArrowRight") next = (current + 1) % list.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + list.length) % list.length;
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = adminTabs.length - 1;
+    else if (event.key === "End") next = list.length - 1;
     if (next === undefined) return;
     event.preventDefault();
-    const nextTab = adminTabs[next];
+    const nextTab = list[next];
     if (nextTab === undefined) return;
     props.onTab(nextTab);
     adminTabsElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
+
+  const admissionCard = () => (
+    <section class="host__card" aria-labelledby="host-admin-admission-title">
+      <h2 id="host-admin-admission-title">{t("host.admin.admission.title")}</h2>
+      <p class="host__muted">{t("host.admin.admission.hint")}</p>
+      <form class="host__admission-form" onSubmit={submitAdmission}>
+        <div class="field host__admission-field">
+          <span class="field__label">{t("host.admin.admission.mode")}</span>
+          <SegmentedControl<RegistrationMode>
+            label={t("host.admin.admission.mode")}
+            value={draftMode()}
+            disabled={props.busy}
+            items={[
+              { value: "invite_only", label: t("host.admin.admission.inviteOnly") },
+              { value: "open", label: t("host.admin.admission.open") },
+            ]}
+            onChange={setDraftMode}
+          />
+        </div>
+        <Show when={!props.singleSpace && draftMode() === "open"}>
+          <label class="field host__admission-quota">
+            <span class="field__label">{t("host.admin.admission.quota")}</span>
+            <input
+              class="input"
+              type="number"
+              min={0}
+              max={100}
+              value={draftQuota()}
+              disabled={props.busy}
+              onInput={(event) => setDraftQuota(event.currentTarget.value)}
+            />
+          </label>
+        </Show>
+        <button class="btn btn--primary" type="submit" disabled={props.busy}>
+          {t("host.admin.admission.save")}
+        </button>
+      </form>
+    </section>
+  );
 
   return (
     <section class="host__admin" aria-busy={props.busy ? "true" : "false"}>
       <div class="host__admin-head">
         <div>
           <h1>{t("host.admin.title")}</h1>
-          <p class="host__muted">{t("host.admin.hint")}</p>
+          <p class="host__muted">
+            {t(props.singleSpace ? "host.admin.hint.single" : "host.admin.hint")}
+          </p>
         </div>
         <a class="btn btn--quiet" href="/">
-          {t("host.admin.back")}
+          {t(props.singleSpace ? "host.admin.backToSpace" : "host.admin.back")}
         </a>
       </div>
 
@@ -103,9 +172,11 @@ export default function AdminView(props: AdminViewProps) {
             <strong>{t("host.admin.verify.title")}</strong>
             <p class="host__muted">{t("host.admin.verify.hint")}</p>
           </div>
-          <a class="btn btn--quiet" href="/account">
-            {t("host.admin.verify.action")}
-          </a>
+          <Show when={!props.singleSpace}>
+            <a class="btn btn--quiet" href="/account">
+              {t("host.admin.verify.action")}
+            </a>
+          </Show>
         </div>
       </Show>
 
@@ -118,16 +189,16 @@ export default function AdminView(props: AdminViewProps) {
         aria-label={t("host.admin.tabs_label")}
         onKeyDown={keydown}
       >
-        <For each={adminTabs}>
+        <For each={tabs()}>
           {(tab) => (
             <button
               class="tab-pill"
               type="button"
               role="tab"
               id={`host-admin-tab-${tab}`}
-              aria-selected={props.adminTab === tab ? "true" : "false"}
+              aria-selected={activeTab() === tab ? "true" : "false"}
               aria-controls={`host-admin-panel-${tab}`}
-              tabindex={props.adminTab === tab ? 0 : -1}
+              tabindex={activeTab() === tab ? 0 : -1}
               onClick={() => props.onTab(tab)}
             >
               {t(adminTabKeys[tab])}
@@ -136,7 +207,7 @@ export default function AdminView(props: AdminViewProps) {
         </For>
       </div>
 
-      <Show when={props.adminTab === "invitations"}>
+      <Show when={!props.singleSpace && activeTab() === "invitations"}>
         <div
           id="host-admin-panel-invitations"
           class="host__admin-stack"
@@ -144,42 +215,7 @@ export default function AdminView(props: AdminViewProps) {
           aria-labelledby="host-admin-tab-invitations"
           tabindex={0}
         >
-          <section class="host__card" aria-labelledby="host-admin-admission-title">
-            <h2 id="host-admin-admission-title">{t("host.admin.admission.title")}</h2>
-            <p class="host__muted">{t("host.admin.admission.hint")}</p>
-            <form class="host__admission-form" onSubmit={submitAdmission}>
-              <div class="field host__admission-field">
-                <span class="field__label">{t("host.admin.admission.mode")}</span>
-                <SegmentedControl<RegistrationMode>
-                  label={t("host.admin.admission.mode")}
-                  value={draftMode()}
-                  disabled={props.busy}
-                  items={[
-                    { value: "invite_only", label: t("host.admin.admission.inviteOnly") },
-                    { value: "open", label: t("host.admin.admission.open") },
-                  ]}
-                  onChange={setDraftMode}
-                />
-              </div>
-              <Show when={draftMode() === "open"}>
-                <label class="field host__admission-quota">
-                  <span class="field__label">{t("host.admin.admission.quota")}</span>
-                  <input
-                    class="input"
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={draftQuota()}
-                    disabled={props.busy}
-                    onInput={(event) => setDraftQuota(event.currentTarget.value)}
-                  />
-                </label>
-              </Show>
-              <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                {t("host.admin.admission.save")}
-              </button>
-            </form>
-          </section>
+          {admissionCard()}
           <section class="host__section host__operator">
             <h2>{t("host.admin.invitations.title")}</h2>
             <p class="host__muted">{t("host.admin.invitations.hint")}</p>
@@ -188,7 +224,19 @@ export default function AdminView(props: AdminViewProps) {
         </div>
       </Show>
 
-      <Show when={props.adminTab === "accounts"}>
+      <Show when={props.singleSpace && activeTab() === "access"}>
+        <div
+          id="host-admin-panel-access"
+          class="host__admin-stack"
+          role="tabpanel"
+          aria-labelledby="host-admin-tab-access"
+          tabindex={0}
+        >
+          {admissionCard()}
+        </div>
+      </Show>
+
+      <Show when={activeTab() === "accounts"}>
         <div
           id="host-admin-panel-accounts"
           role="tabpanel"
@@ -211,7 +259,9 @@ export default function AdminView(props: AdminViewProps) {
                       <th scope="col">{t("host.admin.accounts.name")}</th>
                       <th scope="col">{t("host.admin.accounts.role")}</th>
                       <th scope="col">{t("host.admin.accounts.status")}</th>
-                      <th scope="col">{t("host.admin.accounts.quota")}</th>
+                      <Show when={!props.singleSpace}>
+                        <th scope="col">{t("host.admin.accounts.quota")}</th>
+                      </Show>
                       <th scope="col">{t("host.admin.accounts.action")}</th>
                     </tr>
                   </thead>
@@ -248,7 +298,11 @@ export default function AdminView(props: AdminViewProps) {
                                 </Show>
                               </div>
                             </td>
-                            <td data-label={t("host.admin.accounts.quota")}>{entry.space_quota}</td>
+                            <Show when={!props.singleSpace}>
+                              <td data-label={t("host.admin.accounts.quota")}>
+                                {entry.space_quota}
+                              </td>
+                            </Show>
                             <td data-label={t("host.admin.accounts.action")}>
                               <div class="host__account-actions">
                                 <Show
@@ -287,7 +341,7 @@ export default function AdminView(props: AdminViewProps) {
                                         disabled={props.busy}
                                         fallback={() =>
                                           document.querySelector<HTMLElement>(
-                                            `#host-admin-panel-${props.adminTab}`,
+                                            `#host-admin-panel-${activeTab()}`,
                                           )
                                         }
                                         onArm={() => void props.toggleAccount(entry)}
@@ -326,7 +380,7 @@ export default function AdminView(props: AdminViewProps) {
                                     disabled={props.busy}
                                     fallback={() =>
                                       document.querySelector<HTMLElement>(
-                                        `#host-admin-panel-${props.adminTab}`,
+                                        `#host-admin-panel-${activeTab()}`,
                                       )
                                     }
                                     onArm={() => void props.resetAccountAuthenticator(entry)}
@@ -348,7 +402,7 @@ export default function AdminView(props: AdminViewProps) {
         </div>
       </Show>
 
-      <Show when={props.adminTab === "spaces"}>
+      <Show when={activeTab() === "spaces"}>
         <div
           id="host-admin-panel-spaces"
           role="tabpanel"
@@ -441,7 +495,7 @@ export default function AdminView(props: AdminViewProps) {
                                       disabled={props.busy}
                                       fallback={() =>
                                         document.querySelector<HTMLElement>(
-                                          `#host-admin-panel-${props.adminTab}`,
+                                          `#host-admin-panel-${activeTab()}`,
                                         )
                                       }
                                       onArm={() => void props.toggleSpace(entry)}
@@ -451,25 +505,48 @@ export default function AdminView(props: AdminViewProps) {
                                   </Show>
                                 }
                               >
-                                <InlineConfirm
-                                  armed={props.armedSpace === entry.id}
-                                  label={t("host.admin.spaces.restore")}
-                                  ariaLabel={t("host.admin.spaces.restore_aria", {
-                                    name: entry.name,
-                                  })}
-                                  confirmLabel={t("host.admin.spaces.restore_armed")}
-                                  hint={t("host.admin.spaces.restore_hint")}
-                                  tone="neutral"
-                                  disabled={props.busy}
-                                  fallback={() =>
-                                    document.querySelector<HTMLElement>(
-                                      `#host-admin-panel-${props.adminTab}`,
-                                    )
-                                  }
-                                  onArm={() => void props.restoreSpace(entry)}
-                                  onCancel={props.onCancelSpace}
-                                  onConfirm={() => props.restoreSpace(entry)}
-                                />
+                                <div class="host__space-actions">
+                                  <InlineConfirm
+                                    armed={props.armedSpace === entry.id}
+                                    label={t("host.admin.spaces.restore")}
+                                    ariaLabel={t("host.admin.spaces.restore_aria", {
+                                      name: entry.name,
+                                    })}
+                                    confirmLabel={t("host.admin.spaces.restore_armed")}
+                                    hint={t("host.admin.spaces.restore_hint")}
+                                    tone="neutral"
+                                    disabled={props.busy}
+                                    fallback={() =>
+                                      document.querySelector<HTMLElement>(
+                                        `#host-admin-panel-${activeTab()}`,
+                                      )
+                                    }
+                                    onArm={() => void props.restoreSpace(entry)}
+                                    onCancel={props.onCancelSpace}
+                                    onConfirm={() => props.restoreSpace(entry)}
+                                  />
+                                  <InlineConfirm
+                                    armed={props.armedReleaseAddress === entry.id}
+                                    label={t("host.admin.spaces.release")}
+                                    ariaLabel={t("host.admin.spaces.release_aria", {
+                                      address: entry.address,
+                                    })}
+                                    confirmLabel={t("host.admin.spaces.release_armed")}
+                                    hint={t("host.admin.spaces.release_hint", {
+                                      address: entry.address,
+                                    })}
+                                    tone="danger"
+                                    disabled={props.busy}
+                                    fallback={() =>
+                                      document.querySelector<HTMLElement>(
+                                        `#host-admin-panel-${activeTab()}`,
+                                      )
+                                    }
+                                    onArm={() => void props.releaseSpaceAddress(entry)}
+                                    onCancel={props.onCancelReleaseAddress}
+                                    onConfirm={() => props.releaseSpaceAddress(entry)}
+                                  />
+                                </div>
                               </Show>
                             </td>
                           </tr>
@@ -483,12 +560,24 @@ export default function AdminView(props: AdminViewProps) {
           </section>
         </div>
       </Show>
-      <Show when={props.adminTab === "models"}>
+      <Show when={!props.singleSpace && activeTab() === "models"}>
         <AdminModelsTab billing={props.billing} busy={props.busy} />
       </Show>
 
-      <Show when={props.adminTab === "credits"}>
+      <Show when={!props.singleSpace && activeTab() === "credits"}>
         <AdminCreditsTab billing={props.billing} busy={props.busy} domain={props.domain} />
+      </Show>
+
+      <Show when={activeTab() === "system"}>
+        <AdminSystemTab
+          system={props.adminSystem}
+          loading={props.loadingSystem === true}
+          singleSpace={props.singleSpace === true}
+          busy={props.busy}
+          operatorEmail={props.operatorEmail}
+          billing={props.billing}
+          onTestMail={props.onTestMail}
+        />
       </Show>
     </section>
   );

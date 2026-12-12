@@ -38,7 +38,6 @@ export default function MembersSection(
     onRefresh: () => Promise<void>;
     onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
     onTransfer: (user: string) => Promise<boolean>;
-    onAuthenticatorReset: (user: string) => Promise<boolean>;
     onRemoveImpact: (user: string) => Promise<DepartureImpact | null>;
     onRemove: (user: string) => Promise<"removed" | "cleanup_pending" | false>;
     onLeaveImpact: () => Promise<DepartureImpact | null>;
@@ -56,8 +55,6 @@ export default function MembersSection(
   const {
     armedTransfer,
     setArmedTransfer,
-    armedAuthenticatorReset,
-    setArmedAuthenticatorReset,
     armedRemove,
     setArmedRemove,
     removeImpact,
@@ -81,8 +78,6 @@ export default function MembersSection(
       eligible.find((member) => member.local_user_id === transferChoice()) ?? eligible[0] ?? null
     );
   };
-  const self = () => props.members.find((member) => member.local_user_id === props.account.id);
-  const viewerOperator = () => self()?.is_operator === true;
   const canRemove = (member: SpaceMember) =>
     props.canManage &&
     member.role !== "owner" &&
@@ -105,19 +100,9 @@ export default function MembersSection(
     }
   }
 
-  async function resetAuthenticator(member: SpaceMember) {
-    if (props.busy || !viewerOperator() || member.local_user_id === props.account.id) return;
-    props.onNote(null);
-    if (await props.onAuthenticatorReset(member.local_user_id)) {
-      setArmedAuthenticatorReset(null);
-      props.onNote("settings.members.authenticator.reset.done");
-    }
-  }
-
   async function armRemove(member: SpaceMember) {
     if (props.busy || !canRemove(member)) return;
     props.onNote(null);
-    setArmedAuthenticatorReset(null);
     setArmedTransfer(null);
     const impact = await props.onRemoveImpact(member.local_user_id);
     if (impact === null) return;
@@ -251,30 +236,6 @@ export default function MembersSection(
                         setRemoveImpact(null);
                       }}
                       onConfirm={() => remove(member)}
-                    />
-                  </Show>
-                  <Show
-                    when={
-                      viewerOperator() &&
-                      member.has_authenticator &&
-                      member.local_user_id !== props.account.id
-                    }
-                  >
-                    <InlineConfirm
-                      armed={armedAuthenticatorReset() === member.local_user_id}
-                      label={t("settings.members.authenticator.reset")}
-                      confirmLabel={t("settings.members.authenticator.reset.armed")}
-                      hint={t("settings.members.authenticator.reset.hint", {
-                        name: member.display_name,
-                      })}
-                      disabled={props.busy}
-                      onArm={() => {
-                        setArmedRemove(null);
-                        setArmedTransfer(null);
-                        setArmedAuthenticatorReset(member.local_user_id);
-                      }}
-                      onCancel={() => setArmedAuthenticatorReset(null)}
-                      onConfirm={() => resetAuthenticator(member)}
                     />
                   </Show>
                 </div>

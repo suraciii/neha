@@ -812,4 +812,41 @@ describe("App startup", () => {
       history.replaceState({}, "", "/");
     }
   });
+
+  it("keeps Standalone /admin on the Host console while redirecting Local /admin to /", async () => {
+    history.replaceState({}, "", "/admin");
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      ...config,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "local",
+      root_origin: window.location.origin,
+    });
+    const localView = render(() => <App />);
+    await waitFor(() => expect(window.location.pathname).toBe("/"));
+    localView.unmount();
+
+    history.replaceState({}, "", "/admin");
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      ...config,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "standalone",
+      root_origin: window.location.origin,
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ accounts: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const standaloneView = render(() => <App />);
+    try {
+      await waitFor(() => expect(standaloneView.container.querySelector(".host")).toBeTruthy());
+      expect(window.location.pathname).toBe("/admin");
+    } finally {
+      fetchSpy.mockRestore();
+      history.replaceState({}, "", "/");
+    }
+  });
 });

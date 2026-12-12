@@ -1353,6 +1353,7 @@ impl SpaceServer {
             use super::directory;
             router = router
                 .route("/api/space/bootstrap", get(space_bootstrap))
+                .route("/api/space/name", patch(directory::rename_space))
                 .route("/api/space/members", get(directory::members))
                 .route(
                     "/api/space/members/{local_user_id}/remove-impact",

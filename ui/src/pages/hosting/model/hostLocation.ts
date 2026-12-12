@@ -9,7 +9,8 @@ export function isSpaceInviteLocation(): boolean {
 }
 
 export function isAdminLocation(): boolean {
-  return window.location.pathname.replace(/\/+$/, "") === "/admin";
+  const path = window.location.pathname.replace(/\/+$/, "");
+  return path === "/admin" || path.startsWith("/admin/");
 }
 
 export function isResetLocation(): boolean {

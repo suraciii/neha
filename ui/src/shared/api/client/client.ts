@@ -1,5 +1,4 @@
 import type {
-  AdmissionSettings,
   BrowserConnectPolled,
   BrowserConnectStarted,
   ConnectPairResponse,
@@ -12,7 +11,6 @@ import type {
   HostMe,
   IdentitiesResponse,
   LinkedIdentityResponse,
-  RegistrationMode,
   SessionView,
   SpaceDirectoryInvitation,
   SpaceDirectoryInvitationCreated,
@@ -412,15 +410,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  adminAdmission: () => apiRequest<AdmissionSettings>("/api/host/admin/admission"),
-  updateAdminAdmission: (patch: {
-    registration_mode?: RegistrationMode;
-    default_space_quota?: number;
-  }) =>
-    apiRequest<AdmissionSettings>("/api/host/admin/admission", {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    }),
   passkeys: () => apiRequest<PasskeyView[]>("/api/host/passkeys"),
   removePasskey: (id: string) =>
     apiRequestVoid(`/api/host/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -528,6 +517,11 @@ export const api = {
       body: JSON.stringify({ token, ...(displayName ? { display_name: displayName } : {}) }),
     }),
   spaceMembers: () => apiRequest<SpaceMember[]>("/api/space/members"),
+  renameSpace: (name: string) =>
+    apiRequest<{ name: string }>("/api/space/name", {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
   memberRemoveImpact: (localUserId: string) =>
     apiRequest<DepartureImpact>(
       `/api/space/members/${encodeURIComponent(localUserId)}/remove-impact`,
@@ -539,10 +533,6 @@ export const api = {
     }),
   leaveImpact: () => apiRequest<DepartureImpact>("/api/space/leave-impact", { method: "POST" }),
   leaveSpace: () => apiRequestVoid("/api/space/leave", { method: "POST" }),
-  resetMemberAuthenticator: (localUserId: string) =>
-    apiRequestVoid(`/api/space/members/${encodeURIComponent(localUserId)}/reset-authenticator`, {
-      method: "POST",
-    }),
   spaceInvitations: () => apiRequest<SpaceInvitation[]>("/api/space/invitations"),
   createSpaceInvitation: (label: string, requestId: string, maxUses?: number) =>
     apiRequest<CreatedSpaceInvitation>("/api/space/invitations", {

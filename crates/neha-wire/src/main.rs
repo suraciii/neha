@@ -410,6 +410,7 @@ fn main() {
         neha_host_api::AdminSpaceCreditRow,
         neha_host_api::AdminSpaceView,
         neha_host_api::AdminSpacesResponse,
+        neha_host_api::AdminSystemView,
         neha_host_api::AdminDailyUsage,
         neha_host_api::AdminComputerUsageRow,
         neha_host_api::AdminModelUsageRow,

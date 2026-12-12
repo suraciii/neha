@@ -801,6 +801,16 @@ pub struct HostStore {
 }
 
 impl HostStore {
+    /// Returns the name of the active database backend (`sqlite` or `postgres`).
+    #[must_use]
+    pub(crate) fn backend_name(&self) -> &'static str {
+        match &self.pool {
+            StorePool::Sqlite(_) => "sqlite",
+            #[cfg(feature = "postgres")]
+            StorePool::Postgres { .. } => "postgres",
+        }
+    }
+
     /// Binds the Deployment HMAC key so every Membership write stores `subject`.
     pub(crate) fn set_subject_key(&self, key: [u8; 32]) {
         *self

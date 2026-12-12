@@ -1,15 +1,8 @@
-import { createEffect, createSignal, Show } from "solid-js";
-import {
-  type Account,
-  api,
-  type DeploymentConfig,
-  isLocalDeployment,
-  type RegistrationMode,
-} from "@/shared/api";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { type Account, type DeploymentConfig, isLocalDeployment } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import CheckRow from "@/shared/ui/CheckRow";
 import DetailRow from "@/shared/ui/DetailRow";
-import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SettingsReadStatus } from "../../model/store";
 import type { createMembersSectionState } from "./sectionState";
 
@@ -17,8 +10,8 @@ export default function GeneralSection(props: {
   state: ReturnType<typeof createMembersSectionState>;
   shown: boolean;
   account?: Account;
-  isOperator?: boolean;
   deployment?: DeploymentConfig | null;
+  spaceName?: string | null;
   multiMember?: boolean;
   welcomeBot: boolean;
   standingWorkPaused: boolean;
@@ -28,6 +21,7 @@ export default function GeneralSection(props: {
   canManage: boolean;
   busy: boolean;
   onRefresh: () => Promise<void>;
+  onRenameSpace?: (name: string) => Promise<boolean>;
   onWelcomeBot: (value: boolean) => Promise<boolean>;
   onStandingWorkPaused: (value: boolean) => Promise<boolean>;
   onAllowPersonalProviders?: (value: boolean) => Promise<boolean>;
@@ -36,46 +30,33 @@ export default function GeneralSection(props: {
   const { welcomeWanted, setWelcomeWanted } = props.state;
   const welcomeOn = () => welcomeWanted() ?? props.welcomeBot;
   const personalAllowed = () => props.allowPersonalProviders ?? true;
-  const [admissionMode, setAdmissionMode] = createSignal<RegistrationMode>("invite_only");
-  const [admissionLoaded, setAdmissionLoaded] = createSignal(false);
-  const [admissionBusy, setAdmissionBusy] = createSignal(false);
-  const [admissionError, setAdmissionError] = createSignal<string | null>(null);
   const localDeployment = () => isLocalDeployment(props.deployment);
   const showMultiMemberPolicies = () => !localDeployment() || props.multiMember === true;
-  const canManageAdmission = () =>
-    props.deployment?.address_mode === "single_origin" &&
-    !localDeployment() &&
-    (props.isOperator ?? props.account?.role === "owner");
+  const currentSpaceName = () => props.spaceName ?? props.deployment?.space_name ?? null;
+  const canRenameSpace = () =>
+    props.account?.role === "owner" &&
+    props.onRenameSpace !== undefined &&
+    currentSpaceName() !== null;
+  const [nameDraft, setNameDraft] = createSignal(untrack(() => currentSpaceName() ?? ""));
 
   createEffect(
-    () => props.shown && canManageAdmission(),
-    (active) => {
-      if (!active) return;
-      void api
-        .adminAdmission()
-        .then((settings) => {
-          setAdmissionMode(settings.registration_mode);
-          setAdmissionLoaded(true);
-        })
-        .catch(() => {
-          setAdmissionLoaded(false);
-        });
+    () => currentSpaceName(),
+    (name) => {
+      if (name !== null) setNameDraft(name);
     },
   );
 
-  async function saveAdmission(next: RegistrationMode) {
-    if (admissionBusy()) return;
-    setAdmissionBusy(true);
-    setAdmissionError(null);
+  const nameChanged = () => {
+    const trimmed = nameDraft().trim();
+    return trimmed !== "" && trimmed !== (currentSpaceName() ?? "").trim();
+  };
+
+  async function saveSpaceName(event: SubmitEvent) {
+    event.preventDefault();
+    if (props.busy || !canRenameSpace() || !nameChanged()) return;
     props.onNote?.(null);
-    try {
-      const updated = await api.updateAdminAdmission({ registration_mode: next });
-      setAdmissionMode(updated.registration_mode);
-      props.onNote?.("host.admin.admission.saved");
-    } catch {
-      setAdmissionError(t("error.generic"));
-    } finally {
-      setAdmissionBusy(false);
+    if (await props.onRenameSpace?.(nameDraft().trim())) {
+      props.onNote?.("settings.general.spaceName.saved");
     }
   }
 
@@ -101,6 +82,42 @@ export default function GeneralSection(props: {
               {t("common.retry")}
             </button>
           </div>
+        </Show>
+
+        <Show when={canRenameSpace()}>
+          <form class="panel__form settings-general__name" onSubmit={(e) => void saveSpaceName(e)}>
+            <label class="field">
+              <span class="field__label">{t("settings.general.spaceName")}</span>
+              <div class="settings-general__name-row">
+                <input
+                  class="input"
+                  type="text"
+                  name="space_name"
+                  maxlength={64}
+                  value={nameDraft()}
+                  disabled={props.busy}
+                  onInput={(event) => setNameDraft(event.currentTarget.value)}
+                />
+                <button
+                  class="btn btn--quiet"
+                  type="submit"
+                  disabled={props.busy || !nameChanged()}
+                >
+                  {props.busy ? t("common.working") : t("common.save")}
+                </button>
+              </div>
+            </label>
+          </form>
+        </Show>
+
+        <Show when={!canRenameSpace() && currentSpaceName()}>
+          {(name) => (
+            <div class="rows">
+              <DetailRow label={t("settings.general.spaceName")} class="detail-row--inline">
+                <span>{name()}</span>
+              </DetailRow>
+            </div>
+          )}
         </Show>
 
         <div class="rows">
@@ -175,31 +192,6 @@ export default function GeneralSection(props: {
                   : undefined
               }
             />
-          </Show>
-          <Show when={canManageAdmission() && admissionLoaded()}>
-            <DetailRow
-              label={t("host.admin.admission.title")}
-              note={t("host.admin.admission.hint")}
-              class="detail-row--inline"
-            >
-              <SegmentedControl<RegistrationMode>
-                label={t("host.admin.admission.mode")}
-                value={admissionMode()}
-                disabled={admissionBusy()}
-                items={[
-                  { value: "invite_only", label: t("host.admin.admission.inviteOnly") },
-                  { value: "open", label: t("host.admin.admission.open") },
-                ]}
-                onChange={(value) => void saveAdmission(value)}
-              />
-              <Show when={admissionError()}>
-                {(message) => (
-                  <p class="form__error" role="alert">
-                    {message()}
-                  </p>
-                )}
-              </Show>
-            </DetailRow>
           </Show>
         </div>
       </section>

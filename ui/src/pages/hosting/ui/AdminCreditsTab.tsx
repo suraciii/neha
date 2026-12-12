@@ -5,7 +5,6 @@ import type { UsagePeriod } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   formatComputeDuration,
-  formatHourlyRate,
   formatMicroUsd,
   formatSignedMicroUsd,
   microUsdToInput,
@@ -18,6 +17,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
+import HostedComputeCard from "./HostedComputeCard";
 
 interface AdminCreditsTabProps {
   billing: AdminBillingController;
@@ -51,8 +51,6 @@ function creditGrantKindLabel(kind: string): string {
 export default function AdminCreditsTab(props: AdminCreditsTabProps) {
   const [initialInput, setInitialInput] = createSignal("");
   const [initialError, setInitialError] = createSignal<string | null>(null);
-  const [computeInput, setComputeInput] = createSignal("");
-  const [computeError, setComputeError] = createSignal<string | null>(null);
   const [amounts, setAmounts] = createSignal<Record<string, string>>({});
   const [notes, setNotes] = createSignal<Record<string, string>>({});
   const [rowError, setRowError] = createSignal<Record<string, string | null>>({});
@@ -61,13 +59,6 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
     () => props.billing.creditsOverview()?.config.default_initial_credit_micro_usd,
     (value) => {
       if (value !== undefined) setInitialInput(microUsdToInput(value));
-    },
-  );
-
-  createEffect(
-    () => props.billing.creditsOverview()?.config.hosted_compute_rate_micro_usd_per_hour,
-    (value) => {
-      if (value !== undefined) setComputeInput(microUsdToInput(value));
     },
   );
 
@@ -80,17 +71,6 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
       return;
     }
     await props.billing.saveInitialCredit(parsed);
-  }
-
-  async function saveComputeRate(event: SubmitEvent) {
-    event.preventDefault();
-    setComputeError(null);
-    const parsed = parseUsdInputToMicroUsd(computeInput());
-    if (parsed === null || parsed > 1_000_000_000) {
-      setComputeError(t("host.admin.compute.invalidRate"));
-      return;
-    }
-    await props.billing.saveHostedComputeRate(parsed);
   }
 
   async function submitAdjustment(spaceId: string, kind: "grant" | "revoke") {
@@ -118,8 +98,6 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
     computeSupported() ||
     (overview()?.total_compute_spent_micro_usd ?? 0) > 0 ||
     (overview()?.total_compute_seconds ?? 0) > 0;
-  const currentRateLabel = () =>
-    computeRate() > 0 ? formatHourlyRate(computeRate()) : t("host.admin.compute.free");
   const usage = () => props.billing.adminUsage();
   const usageShowsModels = () => props.billing.usageKind() !== "compute";
   const usageShowsComputers = () => props.billing.usageKind() !== "model";
@@ -214,79 +192,16 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                   </Show>
                 </form>
 
-                {/* Hosted Compute pricing needs the multi-Space Control Plane
-                    policy; a single-Space deployment runs host-wide config. */}
                 <Show when={data().compute_supported}>
-                  <form
-                    class="host__card host__compute"
-                    onSubmit={(event) => void saveComputeRate(event)}
-                  >
-                    <h3 class="host__compute-title">{t("host.admin.compute.title")}</h3>
-                    <div class="host__compute-row">
-                      <label class="field">
-                        <span class="field__label">{t("host.admin.compute.rate")}</span>
-                        <input
-                          class="input mono"
-                          type="text"
-                          name="hosted_compute_rate_usd"
-                          inputmode="decimal"
-                          value={computeInput()}
-                          disabled={props.busy}
-                          onInput={(event) => setComputeInput(event.currentTarget.value)}
-                        />
-                      </label>
-                      <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                        {t("common.save")}
-                      </button>
-                    </div>
-                    <p class="host__muted">{t("host.admin.compute.hint")}</p>
-                    <Show when={computeError()}>
-                      {(message) => (
-                        <p class="field__error" role="alert">
-                          {message()}
-                        </p>
-                      )}
-                    </Show>
-                    <p class="host__muted">
-                      {t("host.admin.compute.current", { rate: currentRateLabel() })}
-                    </p>
-                    <div class="host__billing-status">
-                      <span
-                        class={`host__status ${
-                          computePaused() ? "host__status--disabled" : "host__status--active"
-                        }`}
-                      >
-                        {t(
-                          computePaused()
-                            ? "host.admin.compute.paused"
-                            : "host.admin.compute.active",
-                        )}
-                      </span>
-                      <InlineConfirm
-                        armed={props.billing.armedComputePause()}
-                        label={t(
-                          computePaused()
-                            ? "host.admin.compute.resume"
-                            : "host.admin.compute.pause",
-                        )}
-                        confirmLabel={t(
-                          computePaused()
-                            ? "host.admin.compute.resume_armed"
-                            : "host.admin.compute.pause_armed",
-                        )}
-                        hint={t(
-                          computePaused()
-                            ? "host.admin.compute.resume_hint"
-                            : "host.admin.compute.pause_hint",
-                        )}
-                        tone={computePaused() ? "neutral" : "danger"}
-                        disabled={props.busy}
-                        onArm={() => void props.billing.toggleHostedComputePaused()}
-                        onCancel={() => props.billing.setArmedComputePause(false)}
-                        onConfirm={() => props.billing.toggleHostedComputePaused()}
-                      />
-                    </div>
-                  </form>
+                  <HostedComputeCard
+                    rateMicroUsdPerHour={computeRate()}
+                    paused={computePaused()}
+                    busy={props.busy}
+                    armedPause={props.billing.armedComputePause()}
+                    onSaveRate={props.billing.saveHostedComputeRate}
+                    onTogglePause={props.billing.toggleHostedComputePaused}
+                    onCancelPause={() => props.billing.setArmedComputePause(false)}
+                  />
                 </Show>
               </div>
 

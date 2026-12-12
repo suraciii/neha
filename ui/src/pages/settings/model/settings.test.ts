@@ -286,18 +286,17 @@ describe("Space Settings requests", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
-  it("resets another Member's Authenticator through the Operator-only Space route", async () => {
-    const reset = vi.spyOn(api, "resetMemberAuthenticator").mockResolvedValue(undefined);
-    const read = vi
-      .spyOn(api, "spaceMembers")
-      .mockResolvedValue([owner, { ...member, has_authenticator: false }]);
-    const { settings, state } = harness();
+  it("renames the Space through /api/space/name and updates the live deployment name", async () => {
+    const rename = vi.spyOn(api, "renameSpace").mockResolvedValue({ name: "Design Team" });
+    const { settings, state, setState } = harness();
+    setState((draft) => {
+      draft.deployment = { ...config, space_name: "Old Name" };
+    });
 
-    expect(await settings.resetAuthenticator("u2")).toBe(true);
+    expect(await settings.renameSpace("  Design Team  ")).toBe(true);
 
-    expect(reset).toHaveBeenCalledWith("u2");
-    expect(read).toHaveBeenCalledOnce();
-    expect(state.members[1]?.has_authenticator).toBe(false);
+    expect(rename).toHaveBeenCalledWith("Design Team");
+    expect(state.deployment?.space_name).toBe("Design Team");
   });
 
   it("reads Subdomain Space topology from /api/space/bootstrap without calling /api/host/config", async () => {

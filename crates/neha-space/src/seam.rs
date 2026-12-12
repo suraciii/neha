@@ -641,6 +641,26 @@ pub trait SpaceDirectory: Send + Sync {
     ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
         self.sync_record_directory(space_id)
     }
+
+    /// Renames this Space under Space Owner authority and returns the saved name.
+    fn rename_space<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _name: &'a str,
+    ) -> BoxFuture<'a, Result<String, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    /// Best-effort read of whether the signed-in session belongs to a Deployment
+    /// Operator. Returns `Ok(None)` outside Hosting.
+    fn caller_is_operator<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> BoxFuture<'a, Result<Option<bool>, SpaceDirectoryError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// The directory refusal used by a directly opened runtime outside Hosting.

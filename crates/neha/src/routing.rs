@@ -147,7 +147,7 @@ pub fn classify_single_origin_path<'a>(default_address: &'a str, path: &str) -> 
     if path == "/metrics" {
         return RequestTarget::SingleOriginMetrics;
     }
-    if is_host_api_path(path) {
+    if is_host_api_path(path) || path == "/admin" || path.starts_with("/admin/") {
         return RequestTarget::HostPlane;
     }
     RequestTarget::SingleOriginSpace {
@@ -286,6 +286,14 @@ mod tests {
         );
         assert_eq!(
             classify_single_origin_path("default", "/api/host/setup"),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/admin"),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/admin/"),
             RequestTarget::HostPlane
         );
         assert_eq!(

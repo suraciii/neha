@@ -88,7 +88,7 @@ One resolved `DeploymentPolicy` supplies each Deployment's `UxMode`, `AddressMod
 
 | Policy field | Contract |
 | --- | --- |
-| `ux_mode` | `single` hides Your Spaces and Operator controls; `multi` shows them |
+| `ux_mode` | `single` hides Your Spaces and multi-Space Operator controls (Hosted `single` still exposes single-Space `/admin`; Local hides `/admin`); `multi` shows all |
 | `address_mode` | `AddressMode::SingleOrigin { default_address }` or `AddressMode::Subdomain { domain }` |
 | `security.require_email` | True for every Hosted Deployment and false for Local |
 | `security.allow_stdio_mcp` | Controls whether a Space starts a `stdio` MCP server |
