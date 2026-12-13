@@ -330,6 +330,32 @@ fn an_smtp_transport_starts_the_deployment() {
 }
 
 #[test]
+fn a_standalone_deployment_requires_postgres_before_the_home_opens() {
+    let directory = tempfile::tempdir().unwrap();
+    let stderr = refused_serve_at(directory.path(), &[("NEHA_DEPLOYMENT_MODE", "standalone")]);
+    assert!(
+        stderr.contains("a Standalone deployment requires NEHA_DATABASE_URL to name PostgreSQL"),
+        "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !directory.path().join("host").exists(),
+        "a refused Standalone start must not initialize a SQLite home"
+    );
+
+    let stderr = refused_serve_at(
+        directory.path(),
+        &[
+            ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_DATABASE_URL", "sqlite:///tmp/space.db"),
+        ],
+    );
+    assert!(
+        stderr.contains("a Standalone deployment requires PostgreSQL, not SQLite"),
+        "unexpected refusal: {stderr}"
+    );
+}
+
+#[test]
 fn a_cluster_requires_a_valid_kek_before_the_home_opens() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(

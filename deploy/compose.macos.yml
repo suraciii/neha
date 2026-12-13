@@ -3,11 +3,12 @@
 #   docker compose -f compose.yml -f compose.macos.yml up -d
 #
 # On macOS the Docker engine runs in a Linux VM. Host bind mounts go through
-# VirtioFS, where SQLite's WAL byte-range locking is unreliable and the host
-# UID mapping differs from the containers' UID 10001. This file moves every
-# mutable tree onto a named volume in the VM's native filesystem instead:
+# VirtioFS, where host UID mapping differs from the containers' UID 10001 and
+# file locking/performance degrade on large Workspace trees. This file moves
+# the mutable Space and Workspace trees onto named volumes in the VM's native
+# filesystem (PostgreSQL already uses the `postgres_data` named volume):
 #
-#   neha-space-data  /data        SQLite, Vault, blobs, logs, and the HomeLock
+#   neha-space-data  /data        blobs, logs, local Space config, and keys
 #   neha-workspaces  /workspaces  single-Space Computer Workspaces
 #   neha-spaces      /spaces      every hosted Space's Workspaces
 #

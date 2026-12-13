@@ -22,7 +22,7 @@ Three topologies compose with two address modes (`SingleOrigin` for single-Space
 | Topology | Control Plane DB | Space DB and File store | Keys | Single-writer ownership | Worker runtime |
 | --- | --- | --- | --- | --- | --- |
 | Local | SQLite (`$NEHA_HOME/host/`) | SQLite per Space; local dir or S3 | One master key per Space | Space file lock | `bubblewrap` or local Docker Supervisor |
-| Standalone | SQLite or PostgreSQL | Per-Space DB; local dir or S3 | One master key per Space (optional KEK) | File lock or PostgreSQL lease | `bubblewrap` or Docker Supervisor ([Container deployment](container-deployment.md)) |
+| Standalone | PostgreSQL | PostgreSQL; local dir or S3 | One master key per Space (optional KEK) | PostgreSQL leases with fencing | `bubblewrap` or Docker Supervisor ([Container deployment](container-deployment.md)) |
 | Cluster | PostgreSQL | PostgreSQL and S3 | One master key per Space (KEK-sealed) | PostgreSQL leases with fencing | Kubernetes Supervisor (`kube-rs`) |
 
 ```text

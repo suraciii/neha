@@ -294,6 +294,11 @@ impl RemoteConnector {
             self.record(outcome, started.elapsed().as_millis() as u64);
             return Err(message);
         }
+        // Subscribe before reading start-failure generation and acquiring
+        // demand so a failure observed on this demand is never missed, while
+        // any failure recorded before this wake attempt is ignored.
+        let mut start_failure = worker.start_failure_changes();
+        let start_failure_generation = worker.start_failure_generation(self.computer);
         let guard = worker.acquire_run_demand(self.computer, self.run, self.acting);
         let mut links = self.links.changes();
         let mut pull = worker.pull_changes();
@@ -334,6 +339,22 @@ impl RemoteConnector {
                 drop(guard);
                 return Err(message);
             }
+            if let Some((detail, generation)) = worker.start_failure(self.computer)
+                && Some(generation) != start_failure_generation
+            {
+                tracing::warn!(
+                    target: "neha::worker",
+                    event = "worker.demand.wake_failed",
+                    computer_id = %self.computer,
+                    run_id = %self.run,
+                    reason = self.reason,
+                    error_message = detail.as_str(),
+                    "a lazy Computer bind ended because the Worker could not start"
+                );
+                self.record("start_failed", started.elapsed().as_millis() as u64);
+                drop(guard);
+                return Err("the Computer could not be started".to_owned());
+            }
             tokio::select! {
                 _ = stop.changed() => {
                     if *stop.borrow() {
@@ -352,6 +373,7 @@ impl RemoteConnector {
                 _ = links.recv() => {}
                 _ = drain.changed() => {}
                 _ = pull.changed() => {}
+                _ = start_failure.changed() => {}
                 _ = status_tick.tick() => {}
                 _ = tokio::time::sleep_until(deadline) => {
                     // A pull transition in the same select turn may have
@@ -446,6 +468,11 @@ pub struct RemoteRuntime {
     link: OnceCell<(Arc<ComputerLink>, Option<RunDemandGuard>)>,
     /// The authority that binds the first channel, when this runtime is lazy.
     connector: Option<Arc<RemoteConnector>>,
+    /// Memoized bind failure for a Hosted Computer within this Run, preventing
+    /// repeated wake timeouts on subsequent actions of the same turn. Local
+    /// Computers leave this unset so an offline machine that reconnects mid-Run
+    /// stays reachable.
+    hosted_bind_failure: std::sync::Mutex<Option<String>>,
     /// The Bot whose folder the work uses.
     bot: Id,
     /// The Space-wide request counter.
@@ -487,6 +514,7 @@ impl RemoteRuntime {
         Self {
             link: cell,
             connector: None,
+            hosted_bind_failure: std::sync::Mutex::new(None),
             bot,
             ids,
             timeout,
@@ -514,6 +542,7 @@ impl RemoteRuntime {
         Self {
             link: OnceCell::new(),
             connector: Some(connector),
+            hosted_bind_failure: std::sync::Mutex::new(None),
             bot,
             ids,
             timeout,
@@ -529,6 +558,15 @@ impl RemoteRuntime {
 
     /// Returns the live channel, binding it once when this runtime is lazy.
     async fn ensure_link(&self) -> Result<Arc<ComputerLink>, String> {
+        if self
+            .connector
+            .as_ref()
+            .is_some_and(|connector| connector.hosted)
+            && let Ok(failed) = self.hosted_bind_failure.lock()
+            && let Some(reason) = failed.as_ref()
+        {
+            return Err(reason.clone());
+        }
         let (link, _) = self
             .link
             .get_or_try_init(|| async {
@@ -536,7 +574,23 @@ impl RemoteRuntime {
                     .connector
                     .as_ref()
                     .ok_or_else(|| "this runtime has no Computer".to_owned())?;
-                connector.bind().await
+                if connector.hosted
+                    && let Ok(failed) = self.hosted_bind_failure.lock()
+                    && let Some(reason) = failed.as_ref()
+                {
+                    return Err(reason.clone());
+                }
+                match connector.bind().await {
+                    Ok(bound) => Ok(bound),
+                    Err(reason) => {
+                        if connector.hosted
+                            && let Ok(mut failed) = self.hosted_bind_failure.lock()
+                        {
+                            *failed = Some(reason.clone());
+                        }
+                        Err(reason)
+                    }
+                }
             })
             .await?;
         Ok(Arc::clone(link))

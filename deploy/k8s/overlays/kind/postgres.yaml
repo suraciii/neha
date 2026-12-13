@@ -1,0 +1,138 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neha-postgres-init
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-postgres
+    app.kubernetes.io/part-of: neha
+data:
+  01-neha-roles.sh: |
+    #!/bin/sh
+    set -eu
+    runtime_role="${NEHA_PG_RUNTIME_ROLE:-neha_runtime}"
+    case "$runtime_role" in
+      ""|[0-9]*|*[!a-zA-Z0-9_]*)
+        echo "NEHA_PG_RUNTIME_ROLE must be a simple SQL identifier: $runtime_role" >&2
+        exit 1
+        ;;
+    esac
+    psql -v ON_ERROR_STOP=1 \
+      --username "$POSTGRES_USER" \
+      --dbname "$POSTGRES_DB" \
+      --set=runtime_role="$runtime_role" \
+      --set=runtime_password="$POSTGRES_PASSWORD" <<'SQL'
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'runtime_role') AS runtime_exists \gset
+    \if :runtime_exists
+      SELECT format(
+        'ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L;',
+        :'runtime_role', :'runtime_password'
+      ) \gexec
+    \else
+      SELECT format(
+        'CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L;',
+        :'runtime_role', :'runtime_password'
+      ) \gexec
+    \endif
+    SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') AS reader_exists \gset
+    \if :reader_exists
+      ALTER ROLE neha_migrate_reader LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+    \else
+      CREATE ROLE neha_migrate_reader LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+    \endif
+    SQL
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-postgres
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-postgres
+    app.kubernetes.io/part-of: neha
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neha-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neha-postgres
+        app.kubernetes.io/part-of: neha
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POSTGRES_DB
+              value: neha
+            - name: POSTGRES_USER
+              value: neha_owner
+            - name: POSTGRES_PASSWORD
+              value: kind-only-not-a-secret
+            - name: NEHA_PG_RUNTIME_ROLE
+              value: neha_runtime
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "neha_owner", "-d", "neha"]
+            periodSeconds: 2
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: init
+          configMap:
+            name: neha-postgres-init
+            defaultMode: 365
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neha-postgres
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-postgres
+    app.kubernetes.io/part-of: neha
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: neha-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-from-space
+  namespace: neha-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-space
+      ports:
+        - protocol: TCP
+          port: 5432

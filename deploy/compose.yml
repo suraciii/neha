@@ -21,6 +21,29 @@ services:
     volumes:
       - ./data:/data
 
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${NEHA_POSTGRES_DB:-neha}
+      POSTGRES_USER: ${NEHA_POSTGRES_OWNER_USER:-neha_owner}
+      POSTGRES_PASSWORD: ${NEHA_POSTGRES_PASSWORD:?set NEHA_POSTGRES_PASSWORD in .env}
+      NEHA_PG_RUNTIME_ROLE: ${NEHA_PG_RUNTIME_ROLE:-neha_runtime}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - database
+
   caddy:
     image: caddy:2.10-alpine
     restart: unless-stopped
@@ -51,6 +74,8 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       caddy:
         condition: service_started
       supervisor:
@@ -59,6 +84,13 @@ services:
       NEHA_HOME: /data
       NEHA_BIND: 0.0.0.0
       NEHA_DEPLOYMENT_MODE: ${NEHA_DEPLOYMENT_MODE:-standalone}
+      # Standalone and Cluster deployments require PostgreSQL; SQLite is only
+      # for Local (single-machine) mode. This stack wires the bundled `postgres`
+      # service; set NEHA_PG_INIT_DATABASE_URL empty (not unset) to skip
+      # owner-side startup initialization when using an external override.
+      NEHA_DATABASE_URL: ${NEHA_DATABASE_URL:-postgres://${NEHA_PG_RUNTIME_ROLE:-neha_runtime}:${NEHA_POSTGRES_PASSWORD:?set NEHA_POSTGRES_PASSWORD in .env}@postgres:5432/${NEHA_POSTGRES_DB:-neha}}
+      NEHA_PG_INIT_DATABASE_URL: ${NEHA_PG_INIT_DATABASE_URL-postgres://${NEHA_POSTGRES_OWNER_USER:-neha_owner}:${NEHA_POSTGRES_PASSWORD:?set NEHA_POSTGRES_PASSWORD in .env}@postgres:5432/${NEHA_POSTGRES_DB:-neha}}
+      NEHA_PG_RUNTIME_ROLE: ${NEHA_PG_RUNTIME_ROLE:-neha_runtime}
       # The unified single-Space runtime is the default. Multi-Space uses the
       # subdomain router and Caddyfile.multi from the same Compose project.
       NEHA_MULTI_SPACE: ${NEHA_MULTI_SPACE:-0}
@@ -98,6 +130,7 @@ services:
       - ./data:/data
     networks:
       - internal
+      - database
       - workers
 
   supervisor:
@@ -157,9 +190,13 @@ networks:
       config:
         - subnet: 172.28.0.0/24
           ip_range: 172.28.0.0/25
+  database:
+    name: neha-database
+    internal: true
   workers:
     name: neha-workers
 
 volumes:
   caddy_data:
   caddy_config:
+  postgres_data:

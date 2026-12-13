@@ -120,9 +120,43 @@ for documents in (kind, production):
     )
     assert sum(document["kind"] == "ServiceAccount" for document in documents) == 1
     space = one(documents, "Deployment", "neha-space", "neha-system")
-    space_env = env(space["spec"]["template"]["spec"]["containers"][0])
+    space_container = space["spec"]["template"]["spec"]["containers"][0]
+    space_env = env(space_container)
     assert space_env["NEHA_DEPLOYMENT_MODE"] == "standalone"
+    assert space_env["NEHA_PG_RUNTIME_ROLE"] == "neha_runtime"
+    assert any(
+        entry["name"] == "NEHA_DATABASE_URL"
+        and entry["valueFrom"]["secretKeyRef"] == {
+            "name": "neha-database",
+            "key": "runtime-url",
+        }
+        for entry in space_container["env"]
+    )
     assert "NEHA_MULTI_SPACE" not in space_env
+    pg_egress = one(documents, "NetworkPolicy", "allow-space-postgres", "neha-system")
+    if documents is kind:
+        one(documents, "Deployment", "neha-postgres", "neha-system")
+        one(documents, "Service", "neha-postgres", "neha-system")
+        one(documents, "NetworkPolicy", "allow-postgres-from-space", "neha-system")
+        assert pg_egress["spec"]["egress"] == [
+            {
+                "to": [
+                    {
+                        "podSelector": {
+                            "matchLabels": {"app.kubernetes.io/name": "neha-postgres"}
+                        }
+                    }
+                ],
+                "ports": [{"protocol": "TCP", "port": 5432}],
+            }
+        ]
+    else:
+        assert pg_egress["spec"]["egress"] == [
+            {
+                "to": [{"ipBlock": {"cidr": "192.0.2.20/32"}}],
+                "ports": [{"protocol": "TCP", "port": 5432}],
+            }
+        ]
 
     role = one(documents, "Role", "neha-supervisor", "neha-workers")
     verbs = {}
@@ -143,6 +177,7 @@ for documents in (kind, production):
     assert account["automountServiceAccountToken"] is True
     if any(document["kind"] == "Secret" for document in documents):
         one(documents, "Secret", "neha-supervisor-token", "neha-system")
+        one(documents, "Secret", "neha-database", "neha-system")
     binding = one(documents, "RoleBinding", "neha-supervisor", "neha-workers")
     assert binding["roleRef"]["kind"] == "Role"
     assert binding["subjects"] == [
@@ -430,6 +465,11 @@ assert system_to_gateway["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabe
 assert system_to_gateway["spec"]["egress"][0]["ports"] == [
     {"protocol": "TCP", "port": 7337}
 ]
+assert not any(
+    document["kind"] == "NetworkPolicy"
+    and document["metadata"]["name"] == "allow-space-postgres"
+    for document in cluster
+), "Cluster overlays use allow-cluster-postgres instead of allow-space-postgres"
 cluster_postgres = one(cluster, "NetworkPolicy", "allow-cluster-postgres", "neha-system")
 assert cluster_postgres["spec"]["podSelector"]["matchExpressions"][0]["values"] == [
     "neha-gateway",

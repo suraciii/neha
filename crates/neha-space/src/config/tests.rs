@@ -2174,7 +2174,7 @@ fn database_plan_parses_and_validates_modes_and_redacts_debug() {
     );
     assert_eq!(
         DatabasePlan::from_env_lookup(
-            DeploymentMode::Standalone,
+            DeploymentMode::Local,
             os_env_lookup(&[("NEHA_DATABASE_URL", "sqlite:///tmp/space.db")]),
         )
         .unwrap(),
@@ -2187,31 +2187,34 @@ fn database_plan_parses_and_validates_modes_and_redacts_debug() {
         )
         .is_err()
     );
-    for values in [
-        &[][..],
-        &[("NEHA_DATABASE_URL", "sqlite:///tmp/space.db")][..],
-        &[("NEHA_DATABASE_URL", "mysql://127.0.0.1/neha")][..],
-        &[
-            ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
-            ("NEHA_PG_MAX_CONNECTIONS", "1"),
-        ][..],
-        &[
-            ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
-            ("NEHA_PG_MAX_CONNECTIONS", "abc"),
-        ][..],
-        &[
-            ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
-            ("NEHA_PG_INIT_DATABASE_URL", "sqlite:///tmp/init.db"),
-        ][..],
-        &[
-            ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
-            ("NEHA_PG_STATEMENT_CACHE", "-1"),
-        ][..],
-    ] {
-        assert!(
-            DatabasePlan::from_env_lookup(DeploymentMode::Cluster, os_env_lookup(values)).is_err(),
-            "{values:?}"
-        );
+    for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
+        for values in [
+            &[][..],
+            &[("NEHA_DATABASE_URL", "")][..],
+            &[("NEHA_DATABASE_URL", "sqlite:///tmp/space.db")][..],
+            &[("NEHA_DATABASE_URL", "mysql://127.0.0.1/neha")][..],
+            &[
+                ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
+                ("NEHA_PG_MAX_CONNECTIONS", "1"),
+            ][..],
+            &[
+                ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
+                ("NEHA_PG_MAX_CONNECTIONS", "abc"),
+            ][..],
+            &[
+                ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
+                ("NEHA_PG_INIT_DATABASE_URL", "sqlite:///tmp/init.db"),
+            ][..],
+            &[
+                ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
+                ("NEHA_PG_STATEMENT_CACHE", "-1"),
+            ][..],
+        ] {
+            assert!(
+                DatabasePlan::from_env_lookup(deployment, os_env_lookup(values)).is_err(),
+                "{deployment:?}: {values:?}"
+            );
+        }
     }
 
     let plan = DatabasePlan::from_env_lookup(
@@ -2242,6 +2245,29 @@ fn database_plan_parses_and_validates_modes_and_redacts_debug() {
     let debug = format!("{plan:?}");
     assert!(!debug.contains("RUNTIME_SECRET"), "{debug}");
     assert!(!debug.contains("OWNER_SECRET"), "{debug}");
+
+    // Empty NEHA_PG_INIT_DATABASE_URL disables owner-side startup setup
+    // (used when Compose or K8s overrides an external DB initialized out of band).
+    let no_init = DatabasePlan::from_env_lookup(
+        DeploymentMode::Standalone,
+        os_env_lookup(&[
+            (
+                "NEHA_DATABASE_URL",
+                "postgres://runtime:pw@db.internal/neha",
+            ),
+            ("NEHA_PG_INIT_DATABASE_URL", "   "),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        no_init,
+        DatabasePlan::Postgres {
+            url: "postgres://runtime:pw@db.internal/neha".to_owned(),
+            init_url: None,
+            max_connections: None,
+            statement_cache: None,
+        }
+    );
 }
 
 #[test]
@@ -2273,7 +2299,19 @@ fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
     assert_eq!(local.passivation_idle, DEFAULT_PASSIVATION_IDLE);
     assert_eq!(local.gateway_url.as_deref(), Some("https://gw.example"));
 
-    // Standalone validates optional KEK, WorkerPlan mutual exclusion, and policy overrides.
+    // Standalone requires PostgreSQL, allows local File storage and optional KEK,
+    // and enforces WorkerPlan mutual exclusion and policy overrides.
+    assert!(
+        DeploymentPlan::from_env_lookup(
+            Storage::Local,
+            false,
+            None,
+            true,
+            os_env_lookup(&[("NEHA_DEPLOYMENT_MODE", "standalone")]),
+        )
+        .is_err(),
+        "Standalone without PostgreSQL must be refused"
+    );
     let standalone = DeploymentPlan::from_env_lookup(
         Storage::Local,
         true,
@@ -2281,6 +2319,7 @@ fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
         true,
         os_env_lookup(&[
             ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_DATABASE_URL", "postgres://neha@db.internal/neha"),
             ("NEHA_KEK", &kek_hex),
             ("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787/"),
             ("NEHA_CONTAINERIZED", "1"),
@@ -2291,6 +2330,7 @@ fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
     )
     .unwrap();
     assert_eq!(standalone.deployment, DeploymentMode::Standalone);
+    assert!(standalone.database.is_postgres());
     assert!(standalone.kek.is_some());
     assert!(standalone.workers.is_supervisor());
     assert!(standalone.containerized);

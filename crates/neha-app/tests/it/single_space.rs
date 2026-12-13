@@ -1,5 +1,6 @@
 //! The real `neha serve` entry point on an empty Local Deployment.
 
+#[cfg(feature = "postgres")]
 use std::net::SocketAddr;
 use std::process::Stdio;
 use std::time::Duration;
@@ -329,8 +330,13 @@ async fn a_partially_restored_old_home_without_a_database_is_refused() {
     assert!(!directory.path().join("spaces").exists());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
+    let Some(pg) = crate::pg_fixture::StandalonePg::new().await else {
+        eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
     let directory = tempfile::tempdir().expect("a temporary home");
     let home = directory.path().join("home");
     let credential = directory.path().join("credential.json");
@@ -347,6 +353,9 @@ async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
         .env("HOME", &user)
         .env("XDG_CONFIG_HOME", &user)
         .env("NEHA_DEPLOYMENT_MODE", "standalone")
+        .env("NEHA_DATABASE_URL", &pg.runtime_url)
+        .env("NEHA_PG_INIT_DATABASE_URL", &pg.owner_url)
+        .env("NEHA_PG_RUNTIME_ROLE", &pg.role)
         .env("NEHA_BIND", "127.0.0.1")
         .env("NEHA_PUBLIC_URL", format!("http://localhost:{public_port}"))
         .env("NEHA_LOG", "info")
@@ -437,6 +446,8 @@ async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
     assert!(stdout.contains("Account: Hosted Owner"), "{stdout}");
     assert!(stdout.contains("owner@example.com"), "{stdout}");
     child.kill().await.expect("the test server stops");
+    let _ = child.wait().await;
+    pg.cleanup().await;
 }
 
 #[tokio::test]
@@ -685,10 +696,12 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
     child.kill().await.expect("the test server stops");
 }
 
+#[cfg(feature = "postgres")]
 struct LoopbackForwarder {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
+#[cfg(feature = "postgres")]
 impl LoopbackForwarder {
     fn start(listeners: Vec<tokio::net::TcpListener>, target: SocketAddr) -> Self {
         let tasks = listeners
@@ -713,6 +726,7 @@ impl LoopbackForwarder {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl Drop for LoopbackForwarder {
     fn drop(&mut self) {
         for task in &self.tasks {
@@ -721,6 +735,7 @@ impl Drop for LoopbackForwarder {
     }
 }
 
+#[cfg(feature = "postgres")]
 async fn bind_loopback_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
     for _ in 0..128 {
         match tokio::net::TcpListener::bind("[::1]:0").await {

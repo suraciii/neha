@@ -12,6 +12,7 @@ A Space holds everything a User or trusted circle shares: Users, Bots, Memory, C
 - **Control Plane vs Space split**: The Control Plane owns Accounts, Sessions, Deployment Providers, and multi-Space Hosting. Each Space owns its Record, Files, and Member projections so it stays self-contained and portable.
 - **A private circle of trust**: Members of one Space trust one another, keeping Groups, Boards, and cross-Board routing low-friction while Chats, Personal Providers, and Vault entries stay private.
 - **Append-only Record as truth**: All durable Space state derives from the Space's Record; projections, search indexes, and client state are rebuildable views, never competing sources of truth.
+- **SQLite for Local, PostgreSQL for servers**: Single-machine Local Spaces stay zero-setup on embedded SQLite, while Standalone and Cluster server deployments require PostgreSQL so concurrent service workloads avoid single-writer SQLite contention.
 
 ## Principles
 

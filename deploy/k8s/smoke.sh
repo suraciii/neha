@@ -207,6 +207,7 @@ printf 'api_service=%s:443\ncontrol_plane=%s:%s\n' \
 if [[ ${RESTART_DEPLOYMENTS:-1} == 1 ]]; then
   k -n neha-system rollout restart deployment/neha-space deployment/neha-supervisor
 fi
+k -n neha-system rollout status deployment/neha-postgres --timeout=180s
 k -n neha-system rollout status deployment/neha-supervisor --timeout=180s
 k -n neha-system rollout status deployment/neha-space --timeout=180s
 

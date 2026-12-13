@@ -212,9 +212,13 @@ async fn catalog_cache_follows_deployment_mode_at_public_entry() {
         } else {
             command.env_remove("NEHA_WORKER_SUPERVISOR_URL");
         }
+        if mode != "local" {
+            command.env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
+        } else {
+            command.env_remove("NEHA_TEST_ALLOW_SQLITE_CLUSTER");
+        }
         if mode == "cluster" {
             command.env("NEHA_GATEWAY_SECRET", "gateway-secret");
-            command.env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
         } else {
             command.env_remove("NEHA_GATEWAY_SECRET");
         }
@@ -330,6 +334,11 @@ async fn deployment_policy_separates_worker_backing_from_containerization() {
             command.env("NEHA_WORKERS_DISABLED", "true");
         } else {
             command.env_remove("NEHA_WORKERS_DISABLED");
+        }
+        if mode != "local" {
+            command.env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
+        } else {
+            command.env_remove("NEHA_TEST_ALLOW_SQLITE_CLUSTER");
         }
         if containerized {
             command.env("NEHA_CONTAINERIZED", "1");
@@ -708,6 +717,7 @@ async fn a_standalone_space_router_answers_internal_with_404() {
         ])
         .env(CHILD, "1")
         .env("NEHA_DEPLOYMENT_MODE", "standalone")
+        .env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1")
         .env_remove("NEHA_GATEWAY_SECRET")
         .env_remove("NEHA_WORKER_SUPERVISOR_URL")
         .output()
@@ -1813,7 +1823,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
         proxy: neha_space::proxy::ProxyConfig::standalone_for_test(),
         kek: None,
         containerized: false,
-        database_plan: None,
+        database_plan: Some(neha_space::DatabasePlan::Sqlite),
         clock: Arc::new(neha_space::clock::SystemClock),
         presence_clock: Box::new(neha_space::presence::SystemClock),
         private_roots: neha_space::PrivateRoots::default(),
@@ -1877,7 +1887,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             proxy: neha_space::proxy::ProxyConfig::standalone_for_test(),
             kek: None,
             containerized: false,
-            database_plan: None,
+            database_plan: Some(neha_space::DatabasePlan::Sqlite),
             clock: Arc::new(neha_space::clock::SystemClock),
             presence_clock: Box::new(neha_space::presence::SystemClock),
             private_roots: neha_space::PrivateRoots::default(),

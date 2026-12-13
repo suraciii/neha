@@ -1526,6 +1526,144 @@ async fn a_stale_pull_failure_is_ignored_by_a_new_bind() {
 }
 
 #[tokio::test]
+async fn a_fresh_start_failure_ends_the_wait_and_short_circuits_the_run() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector_with_timeouts(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+        Duration::from_secs(2),
+        Duration::from_secs(3),
+    );
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bind never acquired demand"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    worker.set_start_failure_for_test(
+        computer,
+        "the Supervisor ensure request answered 409 Conflict: epoch is stale",
+    );
+    let first = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("a fresh start failure ends the wait at once")
+        .unwrap();
+    assert_eq!(first.status, ActionStatus::Failed);
+    assert_eq!(first.output.text, "the Computer could not be started");
+    assert!(
+        !first.output.text.contains("409") && !first.output.text.contains("epoch"),
+        "internal Supervisor details must not leak to Bot actions: {}",
+        first.output.text
+    );
+    assert!(
+        !worker.has_run_demand(computer),
+        "a failed wake releases its demand"
+    );
+
+    // A second Computer action in the same Run must short-circuit without
+    // re-entering billing admission (`pricing.release` is NOT notified here, so
+    // any re-entry into `connector.bind()` would block past the timeout) or
+    // acquiring demand.
+    let second = tokio::time::timeout(
+        Duration::from_secs(1),
+        runtime.execute(Action::Shell {
+            command: "echo again".to_owned(),
+        }),
+    )
+    .await
+    .expect("a repeated Hosted Computer action in the same Run must short-circuit");
+    assert_eq!(second.status, ActionStatus::Failed);
+    assert_eq!(second.output.text, first.output.text);
+    assert!(!worker.has_run_demand(computer));
+}
+
+#[tokio::test]
+async fn a_stale_start_failure_is_ignored_by_a_new_bind() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    worker.set_start_failure_for_test(computer, "an older start failure");
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector_with_timeouts(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        Arc::clone(&links),
+        meter,
+        stop_rx,
+        None,
+        Duration::from_millis(500),
+        Duration::from_millis(600),
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the stale start failure does not end the new bind")
+            .unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+}
+
+#[tokio::test]
 async fn a_pod_drain_during_billing_admission_cancels_the_bind() {
     let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
     let (_stop, stop_rx) = watch::channel(false);

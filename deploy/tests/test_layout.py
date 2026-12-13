@@ -73,6 +73,12 @@ class DeploymentLayoutTests(unittest.TestCase):
     def test_hosted_defaults_and_cluster_modes_are_explicit(self) -> None:
         base = (ROOT / "k8s/base/space.yaml").read_text(encoding="utf-8")
         self.assertIn("name: NEHA_DEPLOYMENT_MODE\n              value: standalone", base)
+        self.assertIn("name: NEHA_DATABASE_URL", base)
+        self.assertIn("name: neha-database", base)
+        self.assertIn("key: runtime-url", base)
+        self.assertIn("name: NEHA_PG_RUNTIME_ROLE\n              value: neha_runtime", base)
+        base_net = (ROOT / "k8s/base/network-policies.yaml").read_text(encoding="utf-8")
+        self.assertIn("name: allow-space-postgres", base_net)
         dockerfile = (ROOT / "space.Dockerfile").read_text(encoding="utf-8")
         self.assertIn("NEHA_DEPLOYMENT_MODE=standalone", dockerfile)
         cluster = (ROOT / "k8s/overlays/cluster/space-patch.yaml").read_text(encoding="utf-8")
@@ -285,8 +291,26 @@ class DeploymentLayoutTests(unittest.TestCase):
 
     def test_compose_pulls_published_images_and_preserves_the_r1_contract(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")
+        postgres = service_block(compose, "postgres")
         space = service_block(compose, "space")
         supervisor = service_block(compose, "supervisor")
+        self.assertIn("image: postgres:17-alpine", postgres)
+        self.assertIn("POSTGRES_DB: ${NEHA_POSTGRES_DB:-neha}", postgres)
+        self.assertIn("POSTGRES_USER: ${NEHA_POSTGRES_OWNER_USER:-neha_owner}", postgres)
+        self.assertIn(
+            "POSTGRES_PASSWORD: ${NEHA_POSTGRES_PASSWORD:?set NEHA_POSTGRES_PASSWORD in .env}",
+            postgres,
+        )
+        self.assertIn("- postgres_data:/var/lib/postgresql/data", postgres)
+        self.assertIn("- ./postgres-init:/docker-entrypoint-initdb.d:ro", postgres)
+        self.assertIn("- database", postgres)
+        self.assertNotIn("- internal", postgres)
+        self.assertNotIn("- workers", postgres)
+        self.assertTrue((ROOT / "postgres-init" / "01-neha-roles.sh").is_file())
+        self.assertIn("NEHA_DATABASE_URL:", space)
+        self.assertIn("NEHA_PG_INIT_DATABASE_URL:", space)
+        self.assertIn("NEHA_PG_RUNTIME_ROLE: ${NEHA_PG_RUNTIME_ROLE:-neha_runtime}", space)
+        self.assertIn("- database", space)
         self.assertIn(
             "image: ${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-space:${NEHA_IMAGE_TAG:-latest}",
             space,
@@ -368,6 +392,7 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertIn("target: supervisor", supervisor)
 
         env = (ROOT / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("NEHA_POSTGRES_PASSWORD=", env)
         self.assertIn("NEHA_IMAGE_REGISTRY=ghcr.io/suraciii", env)
         # The first public preview has no :latest release; the example points
         # at the Beta channel until a Stable exists.

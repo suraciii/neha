@@ -180,6 +180,14 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 /// Desktop for minutes between manager passes.
 const IMAGE_PULL_RETRY_MAX: Duration = Duration::from_secs(30);
 
+/// Maximum interval backoff between background manager retries after repeated
+/// Supervisor failures for the same Computer.
+const ERROR_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// Minimum interval before repeating the same `worker.fail` warning for a
+/// Computer that remains in an error state.
+const WARN_REPEAT_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
 impl WorkerConfig {
     /// Reads the deployment's worker settings, when it has any.
     ///
@@ -429,6 +437,30 @@ enum CreateOutcome {
     PullFailed(String),
 }
 
+/// Why one Supervisor `start` request failed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum StartError {
+    /// The container no longer exists (`404 Not Found`), so the manager can
+    /// self-heal by recreating and starting it once before reporting failure.
+    MissingContainer(String),
+    /// Every other Supervisor error.
+    Failed(String),
+}
+
+impl StartError {
+    fn message(&self) -> &str {
+        match self {
+            Self::MissingContainer(message) | Self::Failed(message) => message,
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::MissingContainer(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
 /// One Supervisor answer, classified before the Space retries anything.
 enum SupervisorReply {
     /// The ordinary answer; the caller reads its status and body.
@@ -617,8 +649,32 @@ impl SupervisorClient {
         }
     }
 
-    async fn start(&self, computer: Id, epoch: u64) -> Result<(), String> {
-        self.post(computer, "start", epoch).await
+    async fn start(&self, computer: Id, epoch: u64) -> Result<(), StartError> {
+        let mut request = self
+            .client
+            .post(format!("{}/v1/workers/{computer}/start", self.base))
+            .bearer_auth(&self.token)
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
+        if let Some(space_id) = &self.space_id {
+            request = request.query(&[("space_id", space_id)]);
+        }
+        let response = self
+            .send("start", request)
+            .await
+            .map_err(StartError::Failed)?
+            .response("start")
+            .map_err(StartError::Failed)?;
+        if response.status().is_success() {
+            Ok(())
+        } else if response.status() == reqwest::StatusCode::NOT_FOUND {
+            Err(StartError::MissingContainer(
+                supervisor_response_failure("start", response).await,
+            ))
+        } else {
+            Err(StartError::Failed(
+                supervisor_response_failure("start", response).await,
+            ))
+        }
     }
 
     async fn stop(&self, computer: Id, epoch: u64) -> Result<(), String> {
@@ -1190,17 +1246,35 @@ pub struct WorkerRuntime {
     /// viewer can fail fast instead of waiting out the long pull budget. The
     /// observation time scopes the failure to the watch that saw it.
     pull_failure: Mutex<HashMap<Id, PullFailure>>,
+    /// The latest Supervisor create, ensure, or start failure for each
+    /// Computer, tagged with a monotonic generation so a waiting Hosted
+    /// Computer bind can tell a fresh failure from one recorded before it
+    /// acquired demand.
+    start_failure: Mutex<HashMap<Id, StartFailure>>,
+    /// Monotonic generation counter for [`Self::start_failure`], never reset
+    /// on removal so clear-and-re-fail never collides with a prior generation.
+    start_failure_generation: AtomicU64,
     /// When the Supervisor asked this Computer's next create to wait until.
     create_after: Mutex<HashMap<Id, Instant>>,
     /// Bumped on every image-pull state transition, so waiting viewers wake
     /// instead of polling the state.
     pull_changes: tokio::sync::watch::Sender<u64>,
+    /// Bumped whenever a Computer's start failure is recorded or cleared, so
+    /// waiting Hosted Computer binds wake immediately.
+    start_failure_changes: tokio::sync::watch::Sender<u64>,
     /// Computers whose Worker stopped and must be compared with the current
     /// image and resources before it starts again.
     reconcile: Mutex<HashSet<Id>>,
     /// Wakes the manager as soon as demand appears instead of waiting out its
     /// idle reconcile interval.
     demand: tokio::sync::Notify,
+    /// Computers whose error backoff should be cleared on the next manager
+    /// pass because new explicit demand (Wake or Run demand) arrived.
+    backoff_resets: Mutex<HashSet<Id>>,
+    /// Set by Space-wide `notify_demand()` calls so explicit Space-level
+    /// triggers clear error backoff; releasing demand (`RunDemandGuard::drop`)
+    /// deliberately leaves this false.
+    backoff_reset_all: AtomicBool,
     /// Set when another resource spent the shared credit or limit, so the
     /// manager re-checks every running Computer before its next slice.
     billing_recheck_all: AtomicBool,
@@ -1240,6 +1314,12 @@ struct PullFailure {
     at: Instant,
 }
 
+/// One recorded Supervisor start failure and its monotonic generation.
+struct StartFailure {
+    message: String,
+    generation: u64,
+}
+
 /// Keeps one Run's demand for one Computer until the turn ends.
 ///
 /// The guard is held by the runtime that first needed the Computer, so a
@@ -1276,8 +1356,8 @@ impl Drop for RunDemandGuard {
         };
         if empty {
             // The manager re-reads demand before it stops; waking it lets the
-            // idle transition happen promptly instead of one reconcile later.
-            self.runtime.notify_demand();
+            // idle transition happen promptly without resetting error backoff.
+            self.runtime.notify_demand_released();
         }
     }
 }
@@ -1352,10 +1432,15 @@ impl WorkerRuntime {
             held_until: Mutex::new(HashMap::new()),
             pulling: Mutex::new(HashSet::new()),
             pull_failure: Mutex::new(HashMap::new()),
+            start_failure: Mutex::new(HashMap::new()),
+            start_failure_generation: AtomicU64::new(0),
             create_after: Mutex::new(HashMap::new()),
             pull_changes: tokio::sync::watch::channel(0).0,
+            start_failure_changes: tokio::sync::watch::channel(0).0,
             reconcile: Mutex::new(HashSet::new()),
             demand: tokio::sync::Notify::new(),
+            backoff_resets: Mutex::new(HashSet::new()),
+            backoff_reset_all: AtomicBool::new(false),
             billing_recheck_all: AtomicBool::new(false),
             run_demands: Mutex::new(HashMap::new()),
             billing_recheck_owners: Mutex::new(HashSet::new()),
@@ -1373,7 +1458,34 @@ impl WorkerRuntime {
     /// A permit is kept while the manager is busy, so a notification that
     /// arrives before the manager waits is not lost.
     pub fn notify_demand(&self) {
+        self.backoff_reset_all.store(true, Ordering::SeqCst);
         self.demand.notify_one();
+    }
+
+    /// Wakes the manager for one Computer's explicit demand, resetting error
+    /// backoff for that Computer only.
+    fn notify_demand_for(&self, computer: Id) {
+        if let Ok(mut resets) = self.backoff_resets.lock() {
+            resets.insert(computer);
+        }
+        self.demand.notify_one();
+    }
+
+    /// Wakes the manager after Run demand was released without clearing error
+    /// backoff.
+    fn notify_demand_released(&self) {
+        self.demand.notify_one();
+    }
+
+    /// Consumes pending error-backoff resets since the last manager wake.
+    fn take_backoff_resets(&self) -> (bool, HashSet<Id>) {
+        let all = self.backoff_reset_all.swap(false, Ordering::SeqCst);
+        let computers = self
+            .backoff_resets
+            .lock()
+            .map(|mut resets| std::mem::take(&mut *resets))
+            .unwrap_or_default();
+        (all, computers)
     }
 
     /// Records one Run's demand for a Computer and wakes the manager.
@@ -1399,7 +1511,7 @@ impl WorkerRuntime {
                 }
             }
         }
-        self.notify_demand();
+        self.notify_demand_for(computer);
         RunDemandGuard {
             runtime: Arc::clone(self),
             computer,
@@ -1739,6 +1851,12 @@ impl WorkerRuntime {
         self.notify_pull_change();
     }
 
+    /// Records a Supervisor start failure for a lazy-bind test.
+    #[cfg(test)]
+    pub(crate) fn set_start_failure_for_test(&self, computer: Id, message: &str) {
+        self.record_start_failure(computer, message);
+    }
+
     /// Whether the Supervisor is pulling this Computer's Worker image.
     #[must_use]
     pub(crate) fn pulling(&self, computer: Id) -> bool {
@@ -1761,6 +1879,71 @@ impl WorkerRuntime {
                 .get(&computer)
                 .map(|failure| (failure.message.clone(), failure.at))
         })
+    }
+
+    /// The generation of the latest recorded start failure for this Computer,
+    /// if one is present.
+    #[must_use]
+    pub(crate) fn start_failure_generation(&self, computer: Id) -> Option<u64> {
+        self.start_failure
+            .lock()
+            .ok()
+            .and_then(|failures| failures.get(&computer).map(|failure| failure.generation))
+    }
+
+    /// The latest Supervisor create, ensure, or start failure for this
+    /// Computer and its monotonic generation, when one occurred.
+    #[must_use]
+    pub(crate) fn start_failure(&self, computer: Id) -> Option<(String, u64)> {
+        self.start_failure.lock().ok().and_then(|failures| {
+            failures
+                .get(&computer)
+                .map(|failure| (failure.message.clone(), failure.generation))
+        })
+    }
+
+    /// Returns a receiver that ticks whenever a Computer's start failure is
+    /// recorded or cleared.
+    pub(crate) fn start_failure_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.start_failure_changes.subscribe()
+    }
+
+    /// Wakes every waiter observing start-failure transitions.
+    fn notify_start_failure_change(&self) {
+        self.start_failure_changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    /// Records a scrubbed Supervisor create/ensure/start failure for one
+    /// Computer and wakes waiting Hosted binds.
+    fn record_start_failure(&self, computer: Id, failure: &str) {
+        let generation = self
+            .start_failure_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        if let Ok(mut failures) = self.start_failure.lock() {
+            failures.insert(
+                computer,
+                StartFailure {
+                    message: scrub_error(failure),
+                    generation,
+                },
+            );
+        }
+        self.notify_start_failure_change();
+    }
+
+    /// Clears a recorded start failure once a Worker starts, connects, or is
+    /// removed.
+    fn clear_start_failure(&self, computer: Id) {
+        let removed = self
+            .start_failure
+            .lock()
+            .map(|mut failures| failures.remove(&computer).is_some())
+            .unwrap_or(false);
+        if removed {
+            self.notify_start_failure_change();
+        }
     }
 
     /// When the Supervisor asked this Computer's next create to wait until.
@@ -1799,6 +1982,7 @@ impl WorkerRuntime {
         if let Ok(mut deadlines) = self.create_after.lock() {
             deadlines.insert(computer, Instant::now() + retry_after);
         }
+        self.clear_start_failure(computer);
         self.notify_pull_change();
     }
 
@@ -1933,7 +2117,7 @@ impl WorkerRuntime {
     }
 
     /// Starts a worker without a manual hold; the manager's tick uses it.
-    async fn start(&self, computer: Id) -> Result<(), String> {
+    async fn start(&self, computer: Id) -> Result<(), StartError> {
         self.client.start(computer, self.epoch()).await
     }
 
@@ -1943,9 +2127,10 @@ impl WorkerRuntime {
     /// before the worker exists therefore waits for the manager instead of
     /// asking the Supervisor to start a container it has not created.
     pub async fn wake(&self, computer: Id) -> Result<(), String> {
+        self.clear_start_failure(computer);
         self.hold(computer);
         self.set_phase(computer, WorkerPhase::Starting);
-        self.notify_demand();
+        self.notify_demand_for(computer);
         Ok(())
     }
 
@@ -2007,6 +2192,7 @@ impl WorkerRuntime {
         if result.is_ok() {
             self.forget_resets(computer);
             self.forget_image_pull(computer);
+            self.clear_start_failure(computer);
             self.reconciled(computer);
             if let Ok(mut runtime) = runtime.lock() {
                 runtime.end_reset(computer);
@@ -2408,13 +2594,15 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                     runtime: &runtime,
                     config: &config,
                 };
-                state.spawn_pass(&manager, &mut tasks, trigger == PassTrigger::Event);
+                state.spawn_pass(&manager, &mut tasks, trigger);
             }
             // There is no barrier between passes: a Supervisor call for one
             // Desktop may still be running while another pass serves a later
             // Wake or channel change.
             let follow_up = tokio::select! {
                 _ = runtime.wait_demand() => {
+                    let (reset_all, reset_computers) = runtime.take_backoff_resets();
+                    state.clear_error_backoff(reset_all, &reset_computers);
                     // Another resource spent the shared credit or one owner's
                     // monthly limit: the affected running Computers check
                     // again now, without waiting for their next slice.
@@ -2437,8 +2625,12 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                     None
                 }
                 // Any Computer channel change re-runs the decisions that read
-                // it, and a receiver that fell behind re-checks immediately.
-                _ = link_changes.recv() => {
+                // it, and resets error backoff only for the Computer that
+                // changed (never for unrelated failing Computers).
+                link_event = link_changes.recv() => {
+                    if let Ok(computer) = link_event {
+                        state.clear_error_backoff_for(computer);
+                    }
                     pass = Some(PassTrigger::Event);
                     None
                 }
@@ -2506,7 +2698,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                     match joined {
                         Some(Ok((task, ManagerTask::Computer(outcome)))) => {
                             let owed = state.finish_task(task);
-                            state.apply(&server, outcome);
+                            state.apply(&server, &config, outcome);
                             owed
                         }
                         Some(Ok((task, ManagerTask::Reset))) => state.finish_task(task),
@@ -2586,7 +2778,14 @@ struct ManagerState {
     /// When the manager last asked the Supervisor to start each Worker, so a
     /// Worker that is still connecting is not asked to start every pass.
     last_start: HashMap<Id, Instant>,
-    warned: HashSet<Id>,
+    /// Last warning emitted per Computer and when it was emitted, so sustained
+    /// errors do not spam logs yet still re-surface on error change, recovery,
+    /// or after [`WARN_REPEAT_INTERVAL`].
+    warned: HashMap<Id, (String, Instant)>,
+    /// Per-Computer exponential backoff for repeated background interval
+    /// failures. Explicit demand/link events bypass this hold-off so a fresh
+    /// Wake or Run retries immediately.
+    error_backoff: HashMap<Id, ErrorBackoff>,
     /// Computers with a manager task in flight: one task per Computer.
     in_flight: HashSet<Id>,
     /// The Computer each in-flight task is deciding, so a panic or a drained
@@ -2595,9 +2794,37 @@ struct ManagerState {
     /// Computers a demand-triggered pass could not serve because a task was
     /// still in flight; their completion runs the pass they were owed.
     pending_pass: HashSet<Id>,
+    /// Computers that received an explicit backoff reset while a task was in
+    /// flight, so their follow-up pass runs immediately even if the in-flight
+    /// task finished with an error.
+    pending_backoff_reset: HashSet<Id>,
 }
 
 impl ManagerState {
+    /// Clears error backoff for explicit Space-wide or per-Computer demand
+    /// triggers, remembering resets for Computers currently in flight.
+    fn clear_error_backoff(&mut self, all: bool, computers: &HashSet<Id>) {
+        if all {
+            self.error_backoff.clear();
+            for computer in &self.in_flight {
+                self.pending_backoff_reset.insert(*computer);
+            }
+            return;
+        }
+        for computer in computers {
+            self.clear_error_backoff_for(*computer);
+        }
+    }
+
+    /// Clears error backoff for one Computer, deferring to its follow-up pass
+    /// if a task is already in flight.
+    fn clear_error_backoff_for(&mut self, computer: Id) {
+        self.error_backoff.remove(&computer);
+        if self.in_flight.contains(&computer) {
+            self.pending_backoff_reset.insert(computer);
+        }
+    }
+
     /// Spawns one task per Computer (and per pending reset) not in flight.
     ///
     /// A pass is not a barrier: tasks from earlier passes may still run, and
@@ -2607,8 +2834,10 @@ impl ManagerState {
         &mut self,
         manager: &ManagerSpawn<'_>,
         tasks: &mut tokio::task::JoinSet<ManagerTask>,
-        event: bool,
+        trigger: PassTrigger,
     ) {
+        let event = trigger == PassTrigger::Event;
+        let respect_error_backoff = trigger != PassTrigger::Initial;
         let resetting = resetting_computers(manager.server, manager.runtime);
         let computers = snapshot(manager.server);
         // A reset owns the Computer's lifecycle decision until it completes,
@@ -2641,14 +2870,21 @@ impl ManagerState {
             if resetting.contains(&computer) {
                 continue;
             }
-            let _ = self.spawn_computer(manager, tasks, computer, workspace, event);
+            let _ = self.spawn_computer(
+                manager,
+                tasks,
+                computer,
+                workspace,
+                event,
+                respect_error_backoff,
+            );
         }
     }
 
     /// Spawns one Computer's lifecycle task from the manager's current state.
     ///
-    /// Returns false when the Computer is already in flight; an event pass then
-    /// records the follow-up pass it is owed.
+    /// Returns false when the Computer is already in flight or backing off an
+    /// interval retry; an event pass then records the follow-up pass it is owed.
     fn spawn_computer(
         &mut self,
         manager: &ManagerSpawn<'_>,
@@ -2656,11 +2892,21 @@ impl ManagerState {
         computer: Id,
         workspace: String,
         event: bool,
+        respect_error_backoff: bool,
     ) -> bool {
+        let now = Instant::now();
+        if respect_error_backoff
+            && !manager.server.links.online(computer)
+            && self
+                .error_backoff
+                .get(&computer)
+                .is_some_and(|backoff| now < backoff.retry_after)
+        {
+            return false;
+        }
         if !self.begin_computer(computer, event) {
             return false;
         }
-        let now = Instant::now();
         // The manager's own decisions are this task's snapshot. The live state
         // a command or a channel change alters is read again under the lock
         // below; `last_active` falls back to the moment the task was spawned.
@@ -2758,7 +3004,11 @@ impl ManagerState {
                 .store(self.running.len() as u64, Ordering::Relaxed);
             return;
         };
-        let _ = self.spawn_computer(manager, tasks, computer, workspace, false);
+        let reset_backoff = self.pending_backoff_reset.remove(&computer);
+        if reset_backoff {
+            self.error_backoff.remove(&computer);
+        }
+        let _ = self.spawn_computer(manager, tasks, computer, workspace, false, !reset_backoff);
     }
 
     /// Records one spawned task as in flight for its Computer.
@@ -2806,14 +3056,16 @@ impl ManagerState {
         self.last_active.remove(&computer);
         self.last_start.remove(&computer);
         self.warned.remove(&computer);
+        self.error_backoff.remove(&computer);
         self.pending_pass.remove(&computer);
+        self.pending_backoff_reset.remove(&computer);
     }
 
     /// Applies one Computer task's decision to the manager's state.
     ///
     /// The phase is not applied here: the task publishes it under the
     /// lifecycle lock, before a command that changed this Computer could run.
-    fn apply(&mut self, server: &SpaceServer, outcome: ComputerTickOutcome) {
+    fn apply(&mut self, server: &SpaceServer, config: &WorkerConfig, outcome: ComputerTickOutcome) {
         let computer = outcome.computer;
         if outcome.skipped {
             // A reset owns the Computer and wakes demand when it ends: this
@@ -2850,12 +3102,39 @@ impl ManagerState {
             self.last_start.insert(computer, attempt);
         }
         if let Some(error) = outcome.error {
-            warn_once(&mut self.warned, computer, &error);
+            let now = Instant::now();
+            warn_rate_limited(&mut self.warned, computer, &error, now);
+            let entry = self.error_backoff.entry(computer).or_insert(ErrorBackoff {
+                consecutive: 0,
+                retry_after: now,
+            });
+            entry.consecutive = entry.consecutive.saturating_add(1);
+            let delay = error_backoff_delay(config.reconcile_interval, entry.consecutive);
+            entry.retry_after = now + delay;
+        } else {
+            self.warned.remove(&computer);
+            self.error_backoff.remove(&computer);
         }
         server
             .workers_running
             .store(self.running.len() as u64, Ordering::Relaxed);
     }
+}
+
+/// Consecutive background tick failure state for one Computer.
+#[derive(Clone, Copy, Debug)]
+struct ErrorBackoff {
+    consecutive: u32,
+    retry_after: Instant,
+}
+
+/// Computes exponential backoff (`base * 2^(failures - 1)`) capped at
+/// [`ERROR_BACKOFF_MAX`] (or `base` if `base` exceeds the cap).
+fn error_backoff_delay(base: Duration, consecutive_failures: u32) -> Duration {
+    let base = base.max(Duration::from_millis(1));
+    let cap = ERROR_BACKOFF_MAX.max(base);
+    let shift = consecutive_failures.saturating_sub(1).min(16);
+    base.saturating_mul(1u32 << shift).min(cap)
 }
 
 /// One Computer's manager state when a reconcile tick starts.
@@ -3272,12 +3551,14 @@ async fn run_computer_tick(
                         phase = Some(WorkerPhase::Asleep);
                     }
                     Err(failure) => {
+                        runtime.record_start_failure(computer, &failure);
                         error = Some(failure);
                         phase = Some(WorkerPhase::Asleep);
                     }
                 }
             }
             Err(failure) => {
+                runtime.record_start_failure(computer, &failure);
                 error = Some(failure);
                 phase = Some(WorkerPhase::Asleep);
             }
@@ -3352,12 +3633,14 @@ async fn run_computer_tick(
                             ensured = false;
                         }
                         Err(failure) => {
+                            runtime.record_start_failure(computer, &failure);
                             error = Some(failure);
                             ensured = false;
                         }
                     }
                 }
                 Err(failure) => {
+                    runtime.record_start_failure(computer, &failure);
                     error = Some(failure);
                     ensured = false;
                 }
@@ -3375,6 +3658,7 @@ async fn run_computer_tick(
                 // A healthy Worker receives no Supervisor request at all: one
                 // online channel is the only evidence a running container
                 // needs. The phase still follows the channel every tick.
+                runtime.clear_start_failure(computer);
                 phase = Some(WorkerPhase::Awake);
             } else if !running
                 || last_start
@@ -3395,8 +3679,9 @@ async fn run_computer_tick(
                 // container that died outside this manager is healed here. A
                 // Worker that is still connecting is not asked every tick.
                 start_attempted = Some(now);
-                match supervised(computer, "start", runtime.start(computer)).await {
+                match supervised_start(computer, runtime.start(computer)).await {
                     Ok(()) => {
+                        runtime.clear_start_failure(computer);
                         running = true;
                         phase = Some(if server.links.online(computer) {
                             WorkerPhase::Awake
@@ -3404,11 +3689,78 @@ async fn run_computer_tick(
                             WorkerPhase::Starting
                         });
                     }
-                    Err(failure) => {
+                    Err(StartError::MissingContainer(_)) => {
+                        // The container was removed outside this manager (e.g.
+                        // Docker prune or Pod eviction). Self-heal inline once
+                        // before reporting a start failure so waiting Runs are
+                        // not aborted on a recoverable 404.
+                        let recreated = match token_for(&server, computer).await {
+                            Ok(token) => {
+                                supervised_create(
+                                    computer,
+                                    "create",
+                                    runtime.create(computer, &workspace, &token),
+                                )
+                                .await
+                            }
+                            Err(failure) => Err(failure),
+                        };
+                        match recreated {
+                            Ok(CreateOutcome::Created) => {
+                                runtime.reconciled(computer);
+                                match supervised_start(computer, runtime.start(computer)).await {
+                                    Ok(()) => {
+                                        runtime.clear_start_failure(computer);
+                                        provisioned = true;
+                                        running = true;
+                                        phase = Some(if server.links.online(computer) {
+                                            WorkerPhase::Awake
+                                        } else {
+                                            WorkerPhase::Starting
+                                        });
+                                    }
+                                    Err(failure) => {
+                                        let failure = failure.into_message();
+                                        runtime.record_start_failure(computer, &failure);
+                                        phase = Some(WorkerPhase::Asleep);
+                                        provisioned = false;
+                                        running = false;
+                                        stopped = false;
+                                        error = Some(failure);
+                                    }
+                                }
+                            }
+                            Ok(CreateOutcome::ImagePulling { .. }) => {
+                                waiting_pull = true;
+                                provisioned = false;
+                                running = false;
+                                phase = Some(if demand {
+                                    WorkerPhase::Starting
+                                } else {
+                                    WorkerPhase::Asleep
+                                });
+                            }
+                            Ok(CreateOutcome::PullFailed(failure)) => {
+                                provisioned = false;
+                                running = false;
+                                phase = Some(WorkerPhase::Asleep);
+                                error = Some(failure);
+                            }
+                            Err(failure) => {
+                                runtime.record_start_failure(computer, &failure);
+                                provisioned = false;
+                                running = false;
+                                stopped = false;
+                                phase = Some(WorkerPhase::Asleep);
+                                error = Some(failure);
+                            }
+                        }
+                    }
+                    Err(StartError::Failed(failure)) => {
+                        runtime.record_start_failure(computer, &failure);
                         phase = Some(WorkerPhase::Asleep);
-                        // The container may have been removed outside this
-                        // manager. Forget the provisioning so the next tick
-                        // asks the Supervisor to create it again.
+                        // Forget the provisioning so a future tick reconciles
+                        // the container with the Supervisor before starting.
                         provisioned = false;
                         running = false;
                         stopped = false;
@@ -3603,7 +3955,30 @@ where
 
     let span = worker_operation_span(computer, operation);
     let result = future.instrument(span.clone()).await;
-    record_worker_operation(&span, computer, operation, result.is_err());
+    record_worker_operation(
+        &span,
+        computer,
+        operation,
+        result.as_ref().err().map(String::as_str),
+    );
+    result
+}
+
+/// Runs one Supervisor `start` request inside a span and records its outcome.
+async fn supervised_start<F>(computer: Id, future: F) -> Result<(), StartError>
+where
+    F: std::future::Future<Output = Result<(), StartError>>,
+{
+    use tracing::Instrument as _;
+
+    let span = worker_operation_span(computer, "start");
+    let result = future.instrument(span.clone()).await;
+    record_worker_operation(
+        &span,
+        computer,
+        "start",
+        result.as_ref().err().map(StartError::message),
+    );
     result
 }
 
@@ -3624,11 +3999,12 @@ where
 
     let span = worker_operation_span(computer, operation);
     let result = future.instrument(span.clone()).await;
-    let failed = match &result {
-        Ok(CreateOutcome::PullFailed(_)) | Err(_) => true,
-        Ok(CreateOutcome::Created | CreateOutcome::ImagePulling { .. }) => false,
+    let error = match &result {
+        Ok(CreateOutcome::PullFailed(message)) => Some(message.as_str()),
+        Err(message) => Some(message.as_str()),
+        Ok(CreateOutcome::Created | CreateOutcome::ImagePulling { .. }) => None,
     };
-    record_worker_operation(&span, computer, operation, failed);
+    record_worker_operation(&span, computer, operation, error);
     result
 }
 
@@ -3648,17 +4024,19 @@ fn record_worker_operation(
     span: &tracing::Span,
     computer: Id,
     operation: &'static str,
-    failed: bool,
+    error: Option<&str>,
 ) {
+    let failed = error.is_some();
     crate::metrics::install().worker_operation(operation, if failed { "failed" } else { "ok" });
     span.in_scope(|| {
-        if failed {
+        if let Some(error) = error {
             tracing::warn!(
                 target: "neha::worker",
                 event = "worker.operation",
                 computer_id = %computer,
                 operation,
                 outcome = "failed",
+                error_message = scrub_error(error).as_str(),
                 "a worker operation failed"
             );
         } else {
@@ -3674,16 +4052,31 @@ fn record_worker_operation(
     });
 }
 
-fn warn_once(warned: &mut HashSet<Id>, computer: Id, error: &str) {
-    if warned.insert(computer) {
+/// Emits a scrubbed `worker.fail` warning when the error is new, changed, or
+/// has persisted past [`WARN_REPEAT_INTERVAL`].
+fn warn_rate_limited(
+    warned: &mut HashMap<Id, (String, Instant)>,
+    computer: Id,
+    error: &str,
+    now: Instant,
+) {
+    let scrubbed = scrub_error(error);
+    let should_warn = match warned.get(&computer) {
+        None => true,
+        Some((last_error, last_at)) => {
+            last_error != &scrubbed || now.duration_since(*last_at) >= WARN_REPEAT_INTERVAL
+        }
+    };
+    if should_warn {
         tracing::warn!(
             target: "neha::worker",
             event = "worker.fail",
             computer_id = %computer,
             operation = "worker",
-            error_message = scrub_error(error).as_str(),
+            error_message = scrubbed.as_str(),
             "a worker operation failed"
         );
+        warned.insert(computer, (scrubbed, now));
     }
 }
 
@@ -4533,6 +4926,7 @@ mod tests {
             computer,
             format!("workspaces/{computer}"),
             false,
+            false,
         ));
         let Ok((task, joined)) = tasks
             .join_next_with_id()
@@ -4546,7 +4940,7 @@ mod tests {
         let ManagerTask::Computer(outcome) = joined else {
             panic!("expected a Computer outcome");
         };
-        state.apply(server, outcome);
+        state.apply(server, manager.config, outcome);
     }
 
     /// A manager task that queued behind a Stop must decide from live demand:
@@ -4582,6 +4976,7 @@ mod tests {
             computer,
             format!("workspaces/{computer}"),
             false,
+            false,
         ));
         runtime.stop(computer).await.unwrap();
         let supervisor_calls = calls.lock().unwrap().clone();
@@ -4591,7 +4986,7 @@ mod tests {
         let Ok(ManagerTask::Computer(outcome)) = joined else {
             panic!("expected a Computer outcome");
         };
-        state.apply(&server, outcome);
+        state.apply(&server, &config, outcome);
 
         assert_eq!(
             recorded_operations(&calls, "start", computer),
@@ -4637,6 +5032,7 @@ mod tests {
             computer,
             format!("workspaces/{computer}"),
             false,
+            false,
         ));
         // The reset loses its POST answer, so the Computer stays marked for the
         // background reconciliation; it releases the lifecycle lock with the
@@ -4661,7 +5057,7 @@ mod tests {
             outcome.skipped,
             "the queued task did not skip the Computer the reset owns"
         );
-        state.apply(&server, outcome);
+        state.apply(&server, &config, outcome);
 
         assert!(
             calls.lock().unwrap().is_empty(),
@@ -4723,6 +5119,7 @@ mod tests {
             computer,
             format!("workspaces/{computer}"),
             false,
+            false,
         ));
 
         let joined = tasks.join_next().await.expect("the manager task ends");
@@ -4740,7 +5137,7 @@ mod tests {
             "the task must publish the phase under the lifecycle lock"
         );
         assert_eq!(runtime.phase(computer), WorkerPhase::Awake);
-        state.apply(&server, outcome);
+        state.apply(&server, &config, outcome);
         assert!(!runtime.reconcile_pending(computer));
         assert!(state.running.contains(&computer));
         supervisor_task.abort();
@@ -4771,6 +5168,7 @@ mod tests {
             &mut tasks,
             computer,
             format!("workspaces/{computer}"),
+            false,
             false,
         ));
         let Ok((task, joined)) = tasks
@@ -4803,7 +5201,7 @@ mod tests {
             "a phase-only tick made a Supervisor call"
         );
         assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
-        state.apply(&server, outcome);
+        state.apply(&server, &config, outcome);
         assert_eq!(
             runtime.phase(computer),
             WorkerPhase::Asleep,
@@ -4876,6 +5274,7 @@ mod tests {
             computer,
             format!("workspaces/{computer}"),
             false,
+            false,
         ));
         let joined = tasks.join_next().await.expect("the manager task ends");
         let Ok(ManagerTask::Computer(outcome)) = joined else {
@@ -4888,7 +5287,7 @@ mod tests {
             "the offline re-wake waited out the dead start's backoff"
         );
         assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
-        state.apply(&server, outcome);
+        state.apply(&server, &config, outcome);
         assert!(state.running.contains(&computer));
         supervisor_task.abort();
         close_space(&server).await;
@@ -6097,7 +6496,7 @@ mod tests {
 
         client.start(computer, 3).await.unwrap();
         client.stop(computer, 3).await.unwrap();
-        let conflict = client.start(computer, 3).await.unwrap_err();
+        let conflict = client.start(computer, 3).await.unwrap_err().into_message();
         assert!(conflict.contains("409"), "{conflict}");
         assert!(conflict.contains("epoch is stale"), "{conflict}");
         assert_eq!(attempts.load(Ordering::SeqCst), 5);
@@ -6237,5 +6636,270 @@ mod tests {
         );
         server.store.drain().await;
         server.store.checkpoint().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_supervisor_start_records_start_failure_backs_off_and_resets_on_recovery() {
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let fail_create = Arc::clone(&fail);
+        let app = Router::new()
+            .route(
+                "/v1/workers",
+                post(move || {
+                    let fail_create = Arc::clone(&fail_create);
+                    async move {
+                        if fail_create.load(Ordering::SeqCst) {
+                            (
+                                axum::http::StatusCode::CONFLICT,
+                                Json(
+                                    json!({"error": "epoch 0 is older than the recorded epoch 1"}),
+                                ),
+                            )
+                                .into_response()
+                        } else {
+                            axum::http::StatusCode::CREATED.into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/start",
+                post(|| async { axum::http::StatusCode::NO_CONTENT }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let supervisor_task = tokio::spawn(axum::serve(listener, app).into_future());
+        let (_directory, server, runtime, config, computer) =
+            manager_space(format!("http://{address}")).await;
+        let config = config.with_reconcile_interval(Duration::from_secs(5));
+        let mut state = ManagerState::default();
+        let manager = ManagerSpawn {
+            server: &server,
+            runtime: &runtime,
+            config: &config,
+        };
+        let mut tasks = tokio::task::JoinSet::new();
+        let failure_watch = runtime.start_failure_changes();
+
+        runtime.wake(computer).await.unwrap();
+        run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+        assert!(
+            failure_watch.has_changed().unwrap_or(false),
+            "a Supervisor create failure must notify waiting Hosted binds"
+        );
+        let (message, _) = runtime
+            .start_failure(computer)
+            .expect("the create failure is recorded as a start failure");
+        assert!(message.contains("409 Conflict"), "{message}");
+        assert!(message.contains("epoch 0 is older"), "{message}");
+        assert_eq!(
+            runtime.pull_failure(computer),
+            None,
+            "an ordinary create failure must not become an image pull failure"
+        );
+
+        // Background interval ticks back off while the backoff deadline has not elapsed.
+        assert!(
+            !state.spawn_computer(
+                &manager,
+                &mut tasks,
+                computer,
+                format!("workspaces/{computer}"),
+                false,
+                true,
+            ),
+            "interval retry must wait out the error backoff"
+        );
+        assert_eq!(
+            super::error_backoff_delay(Duration::from_secs(1), 1),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            super::error_backoff_delay(Duration::from_secs(1), 2),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            super::error_backoff_delay(Duration::from_secs(1), 6),
+            super::ERROR_BACKOFF_MAX
+        );
+
+        // Explicit event passes bypass the interval backoff; recovery clears
+        // both the start failure and the backoff/warning state.
+        fail.store(false, Ordering::SeqCst);
+        assert!(state.spawn_computer(
+            &manager,
+            &mut tasks,
+            computer,
+            format!("workspaces/{computer}"),
+            true,
+            false,
+        ));
+        let Ok((task, ManagerTask::Computer(outcome))) = tasks.join_next_with_id().await.unwrap()
+        else {
+            panic!("expected a Computer outcome");
+        };
+        state.finish_task(task);
+        state.apply(&server, &config, outcome);
+
+        assert_eq!(runtime.start_failure(computer), None);
+        assert!(!state.error_backoff.contains_key(&computer));
+        assert!(!state.warned.contains_key(&computer));
+        supervisor_task.abort();
+        close_space(&server).await;
+    }
+
+    #[tokio::test]
+    async fn a_missing_container_start_heals_via_recreate_without_recording_start_failure() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let creates = Arc::new(AtomicUsize::new(0));
+        let start_calls = Arc::clone(&starts);
+        let create_calls = Arc::clone(&creates);
+        let app = Router::new()
+            .route(
+                "/v1/workers",
+                post(move || {
+                    let create_calls = Arc::clone(&create_calls);
+                    async move {
+                        create_calls.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::CREATED.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/start",
+                post(move || {
+                    let start_calls = Arc::clone(&start_calls);
+                    async move {
+                        if start_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                axum::http::StatusCode::NOT_FOUND,
+                                Json(json!({"error": "worker container not found"})),
+                            )
+                                .into_response()
+                        } else {
+                            axum::http::StatusCode::NO_CONTENT.into_response()
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let supervisor_task = tokio::spawn(axum::serve(listener, app).into_future());
+        let (_directory, server, runtime, config, computer) =
+            manager_space(format!("http://{address}")).await;
+        let mut state = ManagerState::default();
+        // Manager believes the container was already provisioned and running,
+        // but it disappeared externally (e.g. Docker prune / Pod eviction).
+        state.provisioned.insert(computer);
+        state.running.insert(computer);
+        state.last_start.insert(
+            computer,
+            Instant::now() - START_RETRY_BACKOFF - Duration::from_secs(1),
+        );
+        let manager = ManagerSpawn {
+            server: &server,
+            runtime: &runtime,
+            config: &config,
+        };
+        let mut tasks = tokio::task::JoinSet::new();
+
+        runtime.wake(computer).await.unwrap();
+        run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+        assert_eq!(creates.load(Ordering::SeqCst), 1);
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            runtime.start_failure(computer),
+            None,
+            "a recoverable 404 start must heal inline without recording start_failure"
+        );
+        assert!(state.provisioned.contains(&computer));
+        assert!(state.running.contains(&computer));
+        assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
+        supervisor_task.abort();
+        close_space(&server).await;
+    }
+
+    #[tokio::test]
+    async fn error_backoff_is_per_computer_and_not_bypassed_by_demand_release() {
+        let app = Router::new().route(
+            "/v1/workers",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CONFLICT,
+                    Json(json!({"error": "epoch 0 is older than 1"})),
+                )
+                    .into_response()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let supervisor_task = tokio::spawn(axum::serve(listener, app).into_future());
+        let (_directory, server, runtime, config, broken) =
+            manager_space(format!("http://{address}")).await;
+        let other = Id::new();
+        let config = config.with_reconcile_interval(Duration::from_secs(5));
+        let mut state = ManagerState::default();
+        let manager = ManagerSpawn {
+            server: &server,
+            runtime: &runtime,
+            config: &config,
+        };
+        let mut tasks = tokio::task::JoinSet::new();
+
+        let guard = runtime.acquire_run_demand(broken, Id::new(), Id::new());
+        let (all, resets) = runtime.take_backoff_resets();
+        assert!(!all && resets.contains(&broken));
+        run_manager_tick(&mut state, &manager, &mut tasks, &server, broken).await;
+        assert!(state.error_backoff.contains_key(&broken));
+
+        // Dropping RunDemandGuard must not clear error backoff for `broken`.
+        drop(guard);
+        let (all, resets) = runtime.take_backoff_resets();
+        state.clear_error_backoff(all, &resets);
+        assert!(
+            !state.spawn_computer(
+                &manager,
+                &mut tasks,
+                broken,
+                format!("workspaces/{broken}"),
+                true,
+                true,
+            ),
+            "releasing Run demand must not bypass error backoff"
+        );
+
+        // Waking an unrelated Computer must not clear `broken`'s error backoff.
+        runtime.wake(other).await.unwrap();
+        let (all, resets) = runtime.take_backoff_resets();
+        state.clear_error_backoff(all, &resets);
+        assert!(
+            !state.spawn_computer(
+                &manager,
+                &mut tasks,
+                broken,
+                format!("workspaces/{broken}"),
+                true,
+                true,
+            ),
+            "waking another Computer must not bypass broken Computer's error backoff"
+        );
+
+        // Explicitly waking `broken` clears its backoff immediately.
+        runtime.wake(broken).await.unwrap();
+        let (all, resets) = runtime.take_backoff_resets();
+        state.clear_error_backoff(all, &resets);
+        assert!(state.spawn_computer(
+            &manager,
+            &mut tasks,
+            broken,
+            format!("workspaces/{broken}"),
+            true,
+            true,
+        ));
+        let _ = tasks.join_next().await;
+        supervisor_task.abort();
+        close_space(&server).await;
     }
 }

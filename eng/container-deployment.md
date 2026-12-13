@@ -7,7 +7,7 @@ This page states how a containerized **Hosted Space** runs. It is an engineering
 - A **Standalone Hosted Space** runs in one Space container behind a TLS proxy on a single Linux host. Its Hosted Computers run in Docker worker containers on the same host.
 - A **Local Space** remains the desktop app's native, non-containerized deployment. It keeps its process-local Hosted Computer runtime and needs `bubblewrap`.
 - A **Local Computer** remains a process on a machine its User controls. Remote Local Computers are a separate capability.
-- A Standalone deployment uses SQLite by default and targets optional PostgreSQL and S3 backends ([Storage](../docs/storage.md)). Multi-node Kubernetes high availability is covered by [Architecture](architecture.md), [Cluster](../specs/space/cluster.md), and [Hosted Worker](../specs/computer/worker.md) rather than in this Docker Compose guide.
+- A Standalone deployment uses PostgreSQL (bundled in `deploy/compose.yml` via `postgres:17-alpine`) and supports local or S3 File storage ([Storage](../docs/storage.md)); SQLite is reserved for Local (single-machine) mode. Multi-node Kubernetes high availability is covered by [Architecture](architecture.md), [Cluster](../specs/space/cluster.md), and [Hosted Worker](../specs/computer/worker.md) rather than in this Docker Compose guide.
 
 Compose sets `NEHA_DEPLOYMENT_MODE=standalone` by default. Standalone keeps the model catalog cache in memory; only Local uses a catalog cache file under the Space home.
 
@@ -56,12 +56,11 @@ The Space creates a worker from the record, not the other way round. A Hosted Co
 
 ## Storage
 
-The Space home stays one directory on a host bind mount:
+The Space home stays one directory on a host bind mount, while the Record, Vault values, push subscriptions, leases, and sealed database state live in PostgreSQL (`postgres_data` volume):
 
 ```text
 data/
-  db/                  SQLite record, encrypted Vault values, push subscriptions, and sealed auxiliary secrets
-  secrets/             master key
+  secrets/             master key (when no KEK is configured)
   blobs/               local File store, when used
   state/               transient Space state
   workspaces/<computer-id>/        a Hosted Computer's Workspace root
@@ -76,7 +75,7 @@ The Supervisor receives the Workspace path relative to the deployment data direc
 
 The Compose Space service keeps its existing `./data:/data` bind mount. Worker mode does not use the Workspace paths under that mount; the Supervisor is the only owner of Worker Workspace lifecycle writes. The Worker still writes business files through its writable bind mount. A batch delete without `keep_data` preserves Workspace data for compatibility with older Space versions. Only explicit `keep_data=false` purges it.
 
-SQLite stays on a local filesystem. Do not place the data directory on NFS, SMB, or a network filesystem.
+Keep PostgreSQL data and Worker Workspaces on a local filesystem or Docker named volume. Do not place them on NFS, SMB, or a network filesystem.
 
 ## Worker security
 
