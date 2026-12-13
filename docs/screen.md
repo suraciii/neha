@@ -2,7 +2,7 @@
 
 A Bot on a worker-backed Hosted Computer has a Screen of its own: a graphical environment and a browser, with that Bot's own browser profile. The Chat shows that Screen in a panel, so you can see what the Bot is doing and take control when it needs you.
 
-A Local Computer's panel shows whether its daemon can access a Screen and lists the desktop permissions it reports. An `unknown` permission means Neha has not checked its state.
+On a wide screen, choose **Show activity and library → Activity** in the Chat header to check the Computer without opening its Screen. Expand **Details** for the Workspace and the permissions a Local Computer reports. An `unknown` permission means Neha has not checked its state.
 
 A Hosted Computer the Space runs inside its own process has no Screen: it has no Worker container to run a graphical session in.
 

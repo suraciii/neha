@@ -24,9 +24,9 @@ A total that only covers unpriced calls shows Unknown. A total that mixes priced
 
 ## Run activity
 
-While a Run works, the Chat shows one live activity row. A finished Run that made at least one external call keeps one folded activity line under its reply, or under its last Bot Message when the page does not hold the reply, `3 actions · Shell command ×2, report.md` for example. The folded line is the resting view of the finished Run and is always visible, even while **Run details** is off.
+While a Run works, the Chat shows one live activity row. After a Run makes external calls and finishes, the Chat shows the number of actions under its reply or last Bot Message. This count appears even when **Run details** is off.
 
-The line's count covers every external call the Run made. It names up to three kinds of call, with file paths where the call names one, and adds `+K more` when the Run made more kinds. Choosing the line opens the list of calls the Message carries; that list is a bounded sample, and its last line says how many calls it left out, such as `+76 calls`.
+Choose the count to see a summary such as `3 actions · Shell command ×2, report.md` and the list of calls. The summary groups the calls by kind. The count covers every external call, but the list can be shorter. Its last line says how many calls it left out, such as `+76 calls`.
 
 The live activity row and the **Run details** reader keep their own states. Reasoning text and each call's input and output stay behind the **Run details** preference, so the folded line never turns them on by itself.
 
@@ -55,7 +55,7 @@ A worker-backed Hosted Computer runs on the deployment's infrastructure and is b
 
 On a Hosted deployment, the Operator sets one hourly rate for every Space, and a rate of `$0` means Free. A single-Space deployment sets it with `neha operator compute price`; a multi-Space deployment sets it in `/admin → Credits` or with the same command. `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the default when the Control Plane names no rate.
 
-The effective rate appears in **Settings → Space → Computers**, in **Settings → Personal → Computers**, and in the Chat's Computer panel. A Local Deployment shows runtime without a rate.
+The effective rate appears in **Settings → Space → Computers**, in **Settings → Personal → Computers**, and under **Show activity and library → Activity → Computer** in a wide Chat. A Local Deployment shows runtime without a rate.
 
 Billing starts when the Computer wakes and stops when it sleeps. Awake time includes Runs, Automations, Watch, Take control, and the idle countdown; image downloads and cold-start failures are not billed. Usage settles every minute at the rate in force.
 

@@ -40,7 +40,6 @@ import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAva
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
-import PageViewer from "@/shared/ui/PageViewer";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import TabBar from "@/shared/ui/TabBar";
 import type { MemorySave } from "../model/botPage";
@@ -70,6 +69,7 @@ import "./BotPanel.css";
 // current protocol adds.
 const BASE_TABS = ["activity", "computer", "vault", "info", "rules", "library"] as const;
 type Tab = (typeof BASE_TABS)[number] | "standing";
+export type BotPanelEntry = Extract<Tab, "info" | "rules" | "standing" | "activity">;
 // What each tab is called. Vault keeps the name the rest of the client uses for
 // the credentials surface; the catalog holds no Bot-tab key for it yet.
 const TAB_LABELS: Record<Tab, MessageKey> = {
@@ -102,6 +102,7 @@ function channelStateLabel(status: ChannelSummary["status"]): string {
 }
 
 interface BotPanelProps {
+  initialTab?: BotPanelEntry;
   account: Account;
   // The Boards the reader can see, so a Page shared through a Board names it.
   boards: BoardView[];
@@ -200,10 +201,11 @@ export default function BotPanel(props: BotPanelProps) {
   // The panel opens on what the Space says about this Bot. Reading it untracked
   // marks it a one-time snapshot: the effect below is what follows the Bot.
   const [draft, setDraft] = createSignal(untrack(() => draftOf(props.bot)));
-  const [tab, setTab] = createSignal<Tab>("activity");
-  // The Page the Library opened, shown full screen over the panel. Closing the
-  // viewer returns to the Library it came from; the tab and its pins stay.
-  const [openPage, setOpenPage] = createSignal<string | null>(null);
+  const entryTab = () => {
+    const requested = props.initialTab ?? "activity";
+    return requested === "standing" && !props.standing.supported ? "activity" : requested;
+  };
+  const [tab, setTab] = createSignal<Tab>(untrack(entryTab));
   const [settingsError, setSettingsError] = createSignal<"primary" | "manage" | null>(null);
   const [editingPicture, setEditingPicture] = createSignal(false);
   // The action stays disabled until the Space's projection answers, so a
@@ -261,9 +263,6 @@ export default function BotPanel(props: BotPanelProps) {
         ? Promise.resolve(false)
         : props.onNotificationMute({ kind: "bot", bot: props.bot.id }, muted),
   });
-  // The Library row that opened the Page, so closing the viewer gives the
-  // keyboard back to it.
-  let pageTrigger: HTMLElement | null = null;
   // Another Bot was opened, so the panel starts from what the Space says. Only
   // the Bot's own id moves the draft and the tab: a Bot the Space read again
   // keeps what the User has typed since.
@@ -273,13 +272,11 @@ export default function BotPanel(props: BotPanelProps) {
     if (id === shown) return;
     shown = id;
     setDraft(draftOf(props.bot));
-    setTab("activity");
-    setOpenPage(null);
+    setTab(untrack(entryTab));
     setSettingsError(null);
     setEditingPicture(false);
     setPendingPrimary(false);
     setPendingManage(null);
-    if (!props.standing.supported) setTab("activity");
   });
 
   // The Space resolves the thinking level a following Bot actually uses. The
@@ -640,18 +637,6 @@ export default function BotPanel(props: BotPanelProps) {
     root?.querySelector<HTMLButtonElement>(`[data-bot-tab="${chosen}"]`)?.focus();
   }
 
-  function openLibraryPage(page: string, trigger: HTMLElement) {
-    // Safari does not focus a button on click, so the row passes its own node
-    // rather than the browser's active element.
-    pageTrigger = trigger;
-    setOpenPage(page);
-  }
-
-  function closeLibraryPage() {
-    setOpenPage(null);
-    queueMicrotask(() => pageTrigger?.focus());
-  }
-
   return (
     <section
       class="page bot-panel"
@@ -660,34 +645,52 @@ export default function BotPanel(props: BotPanelProps) {
       tabindex="-1"
     >
       <PageHeader
+        class="bot-panel__head"
         measure="full"
         identity
         backLabel={t("common.back")}
         onBack={props.onClose}
         start={
           <Show when={props.bot}>
-            {(bot) => <BotAvatar name={bot().name} size="lg" picture={bot().picture} />}
+            {(bot) => (
+              <BotAvatar
+                name={bot().name}
+                size="lg"
+                picture={bot().picture}
+                class="bot-panel__avatar"
+              />
+            )}
           </Show>
         }
         title={props.bot?.name}
         sub={
           <Show when={props.bot}>
-            <>
-              <span>{kindLabel()}</span>
-              <Show when={props.computer}>
-                {(computer) => (
-                  <>
-                    <span class="bot-panel__dot" />
-                    <span
-                      class={computer().online ? "state-text state-text--online" : "state-text"}
-                    >
-                      {sshState(computer()) ??
-                        (computer().online ? t("chat.online") : t("chat.offline"))}
+            {(bot) => (
+              <>
+                <span class="bot-panel__access">
+                  <Icon name={bot().access.kind === "owner_only" ? "lock" : "users"} size="sm" />
+                  <span>
+                    {bot().access.kind === "named"
+                      ? t("bot.access.named")
+                      : accessLabel(bot().access)}
+                  </span>
+                </span>
+                <Show when={props.computer}>
+                  {(computer) => (
+                    <span class="bot-panel__machine">
+                      <span>{kindLabel()}</span>
+                      <span class="bot-panel__dot" aria-hidden="true" />
+                      <span
+                        class={computer().online ? "state-text state-text--online" : "state-text"}
+                      >
+                        {sshState(computer()) ??
+                          (computer().online ? t("chat.online") : t("chat.offline"))}
+                      </span>
                     </span>
-                  </>
-                )}
-              </Show>
-            </>
+                  )}
+                </Show>
+              </>
+            )}
           </Show>
         }
       />
@@ -1288,10 +1291,11 @@ export default function BotPanel(props: BotPanelProps) {
                   <BotLibrary
                     bot={bot()}
                     account={props.account}
+                    users={props.users}
+                    boards={props.boards}
                     commands={props.commands}
                     pageEvents={props.pageEvents}
                     fileEvents={props.fileEvents}
-                    onOpenPage={openLibraryPage}
                   />
                 </Show>
               </div>
@@ -1322,22 +1326,6 @@ export default function BotPanel(props: BotPanelProps) {
               </Show>
             </div>
           </>
-        )}
-      </Show>
-
-      {/* A Page opened from the Library keeps the viewer the Chat uses: full
-          screen over the panel, closed back to the Library. */}
-      <Show when={openPage()}>
-        {(page) => (
-          <PageViewer
-            page={page()}
-            commands={props.commands}
-            account={props.account}
-            users={props.users}
-            boards={props.boards}
-            pageEvents={props.pageEvents}
-            onClose={closeLibraryPage}
-          />
         )}
       </Show>
     </section>

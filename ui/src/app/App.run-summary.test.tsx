@@ -53,13 +53,12 @@ describe("the finished Run's folded line and Automation mark", () => {
     );
     const view = await openChat();
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("3 actions · Shell command ×2, report.md"),
-    );
-    const line = view.getByRole("button", { name: /3 actions/ });
+    const line = await view.findByRole("button", { name: "3 actions" });
     expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(view.container.textContent).not.toContain("report.md");
     fireEvent.click(line);
     await waitFor(() => expect(line.getAttribute("aria-expanded")).toBe("true"));
+    expect(line.textContent).toContain("Shell command ×2, report.md");
     expect(view.container.textContent).toContain("docs/report.md");
   });
 
@@ -82,11 +81,10 @@ describe("the finished Run's folded line and Automation mark", () => {
     );
     const view = await openChat();
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("100 actions · Shell command ×100"),
-    );
-    fireEvent.click(view.getByRole("button", { name: /100 actions/ }));
+    const line = await view.findByRole("button", { name: "100 actions" });
+    fireEvent.click(line);
     await waitFor(() => expect(view.container.textContent).toContain("+76 calls"));
+    expect(line.textContent).toContain("Shell command ×100");
   });
 
   it("keeps an Automation attribution that only a live Message event named", async () => {

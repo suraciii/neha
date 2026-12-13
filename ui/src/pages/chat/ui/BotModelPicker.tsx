@@ -212,16 +212,11 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   // The capsule names the effective Model the composer works with, and the
   // level it runs at, without the row's longer caption.
-  function pillValue(): string {
+  function pillValue(compact = false): string {
     if (gone()) return props.modelName ?? t("bot.model.unavailable");
+    const name = chosen()?.display_name ?? chosen()?.name ?? t("bot.model.default");
     const model =
-      props.model === ""
-        ? t("bot.model.follow.current", {
-            model: defaultModel()?.display_name ?? defaultModel()?.name ?? t("bot.model.default"),
-          })
-        : (props.models.find((known) => known.id === props.model)?.display_name ??
-          props.models.find((known) => known.id === props.model)?.name ??
-          props.model);
+      props.model === "" && !compact ? t("bot.model.follow.current", { model: name }) : name;
     const level = props.thinking !== "" ? props.thinking : (props.defaultThinking ?? "");
     const named = level === "" ? model : `${model} · ${levelName(level)}`;
     return currentMarks().length === 0
@@ -307,6 +302,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
         type="button"
         aria-haspopup="dialog"
         aria-expanded={picking() ? "true" : "false"}
+        title={props.variant === "pill" ? pillValue() : undefined}
         aria-label={
           props.variant === "pill"
             ? t("bot.model.pill", { value: pillValue() })
@@ -315,7 +311,13 @@ export default function BotModelPicker(props: BotModelPickerProps) {
         disabled={props.busy || props.models.length === 0}
         onClick={toggle}
       >
-        <span>{props.variant === "pill" ? pillValue() : value()}</span>
+        <Show when={props.variant === "pill"}>
+          <Icon
+            name={currentMarks().length > 0 || gone() ? "alert" : "cpu"}
+            class="bot-model__compact-icon"
+          />
+        </Show>
+        <span>{props.variant === "pill" ? pillValue(true) : value()}</span>
         <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
       </button>
       <Popover

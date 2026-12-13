@@ -27,6 +27,7 @@ import { type BoardSection, BoardsPage, createBoardsStore } from "@/pages/boards
 import {
   AutomationsPage,
   BotPanel,
+  type BotPanelEntry,
   ChatPage,
   type ChatState,
   computerLabel,
@@ -617,7 +618,6 @@ export default function App() {
     notificationMuted,
     setNotificationMuted,
     openBotChat,
-    openBotPanel,
     pageBotId,
     pageEvents,
     vaultEvents,
@@ -1351,6 +1351,12 @@ export default function App() {
     }
   }
 
+  const [botEntry, setBotEntry] = createSignal<BotPanelEntry>("activity");
+  function openBotPanel(bot: Bot, tab: BotPanelEntry = "activity") {
+    setBotEntry(tab);
+    chatRuntime.openBotPanel(bot);
+  }
+
   // The row's Details item uses the same two steps as the Chat header: open
   // the Bot's Chat first, then put its details over that Chat.
   async function openBotDetails(bot: Bot): Promise<void> {
@@ -1686,6 +1692,7 @@ export default function App() {
                             />
                             <Show when={showManage()}>
                               <BotPanel
+                                initialTab={botEntry()}
                                 account={account()}
                                 boards={[...boards.active(), ...boards.archived()]}
                                 commands={commands}
@@ -1789,6 +1796,7 @@ export default function App() {
                               boards={[...boards.active(), ...boards.archived()]}
                               commands={commands}
                               pageEvents={pageEvents()}
+                              fileEvents={fileEvents()}
                               taskEvents={taskEvents()}
                               threadRequest={threadRequest()}
                               chatView={chatView}

@@ -337,8 +337,12 @@ export async function openSettingsSection(view: View, section: string, id?: stri
   await waitFor(() => expect(panelText(view, section)).toBeTruthy());
 }
 
-// Opens the Bot details panel from the Chat header's name, which is the
-// panel's only entry. The panel opens on its Activity tab.
+export function openComputerPanel(view: View) {
+  flush(() => fireEvent.click(element(view, ".chat__panel-toggle")));
+  return element<HTMLElement>(view, ".computer");
+}
+
+// Opens the Bot details panel from the Chat header's name.
 export async function openBotPanel(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".chat__name")));
