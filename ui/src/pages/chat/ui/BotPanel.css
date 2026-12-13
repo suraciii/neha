@@ -62,22 +62,86 @@
     background: var(--bg);
   }
 
-  .bot-panel .page__head {
+  /* The Bot's profile head: Back above the picture, then a large picture and
+   the Bot's name on the tabs' own measure. The second line states who may use
+   the Bot and which Computer it works on; it is not a status bar. */
+
+  .bot-panel__head {
     flex: none;
-    padding-inline: max(22px, calc((100% - 720px) / 2));
+    min-height: 0;
+    padding: var(--sp-2) max(22px, calc((100% - 720px) / 2)) var(--sp-2);
+    border-bottom: 0;
+    background: var(--bg);
   }
 
-  /* The panel's head is the Chat's compact line: the picture and the name, with
-   Back at the start. The name stays on the body step, never a display line. */
+  .bot-panel__head .page__head-inner {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: var(--sp-5);
+    row-gap: var(--sp-2);
+  }
 
-  .bot-panel .page__titles h1 {
+  .bot-panel__head .page__back {
+    grid-row: 1;
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .bot-panel__avatar {
+    --bav-size: 72px;
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .bot-panel__head .page__titles {
+    grid-row: 2;
+    grid-column: 2;
+  }
+
+  /* The name carries the page; the scope and the Computer stay quiet. */
+
+  .bot-panel__head .page__titles h1 {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-lg);
+    font-size: var(--text-display);
     line-height: 1.2;
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.02em;
+  }
+
+  .bot-panel__head .page__sub {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-1);
+    margin-top: 6px;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+  }
+
+  .bot-panel__access,
+  .bot-panel__machine {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .bot-panel__access {
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .bot-panel__access .icon {
+    flex: none;
+  }
+
+  .bot-panel__machine {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
   }
 
   /* The five sections of the Bot: one strip of tabs above one scrolling pane. */
@@ -485,12 +549,9 @@
      keeps the input's focus ring and carries only the Model and its level. */
 
   .bot-model__trigger--capsule {
-    gap: 3px;
-    min-height: 28px;
-    height: 28px;
-    max-width: min(100%, 260px);
-    padding: 0 8px;
-    border: 1px solid var(--line);
+    gap: var(--sp-1);
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-2);
     border-radius: var(--r-pill);
     background: transparent;
     color: var(--ink-3);
@@ -502,7 +563,6 @@
   }
 
   .bot-model__trigger--capsule:hover:not(:disabled) {
-    border-color: var(--line-strong);
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
@@ -510,6 +570,10 @@
   .bot-model__trigger--capsule .icon {
     width: 12px;
     height: 12px;
+  }
+
+  .bot-model__compact-icon {
+    display: none;
   }
 
   /* The chooser is one portaled popover under the value that opened it: the
@@ -801,7 +865,7 @@
     font-size: var(--text-sm);
   }
 
-  /* The separator between the Bot's kind and its Computer's state. */
+  /* The separator between the Computer's kind and its state. */
 
   .bot-panel__dot {
     width: 2px;
@@ -821,7 +885,7 @@
   @media (max-width: 900px) {
     .bot-panel__tabs-wrap {
       width: 100%;
-      padding-inline: var(--sp-3);
+      padding-inline: var(--gutter-page);
     }
     .bot-panel__tabs {
       flex-wrap: nowrap;
@@ -845,13 +909,18 @@
       border-radius: var(--r-sheet) var(--r-sheet) 0 0;
       background: var(--raised);
     }
-    .bot-panel .page__head {
+    .bot-panel__head {
       gap: 8px;
-      padding: 8px 14px 4px;
+      padding: 8px var(--gutter-page) 4px;
       border-bottom: 0;
       background: transparent;
     }
-    .bot-panel .page__identity {
+    .bot-panel__head .page__head-inner {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .bot-panel__head .page__identity {
       display: flex;
       align-items: center;
       gap: 8px;
@@ -864,15 +933,16 @@
       border-radius: 999px;
       background: var(--raised);
     }
-    .bot-panel .page__identity .bav {
+    .bot-panel__head .page__identity .bav {
       --bav-size: 32px;
     }
-    .bot-panel .page__titles h1 {
+    .bot-panel__head .page__titles h1 {
       font-size: var(--text-lg);
       font-weight: 500;
+      letter-spacing: -0.01em;
     }
     /* The pill carries the name; the kind and online state stay in the tabs. */
-    .bot-panel .page__sub {
+    .bot-panel__head .page__sub {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -892,6 +962,20 @@
   }
 
   @media (max-width: 560px) {
+    .bot-model__trigger--capsule {
+      justify-content: center;
+      width: var(--h-ctl-md);
+      padding: 0;
+    }
+    .bot-model__trigger--capsule > span,
+    .bot-model__trigger--capsule > .icon:last-child {
+      display: none;
+    }
+    .bot-model__trigger--capsule .bot-model__compact-icon {
+      display: block;
+      width: 18px;
+      height: 18px;
+    }
     .bot-model__picker {
       width: calc(100vw - 24px);
     }

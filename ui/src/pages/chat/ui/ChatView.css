@@ -82,8 +82,8 @@
     /* The reading column the stream, its bubbles, and the composer share. The
      side gutters grow with the viewport; the column stops growing before the
      line length stops reading. */
-    --chat-read: 720px;
-    --chat-gutter: 24px;
+    --chat-read: clamp(var(--measure-read), 64vw, var(--measure-wide));
+    --chat-gutter: var(--gutter-page);
     --chat-gap: 10px;
     height: 100%;
     display: flex;
@@ -383,13 +383,8 @@
     align-items: center;
     gap: 10px;
     flex: none;
-    min-height: 52px;
-    /* The header's line starts and ends on the reading column's edges, so the
-     Bot's identity lines up with the first bubble and the controls with the
-     composer's end. The gutters grow with the viewport exactly as the
-     stream's do. */
-    padding-block: 7px;
-    padding-inline: max(var(--chat-gutter), calc((100% - var(--chat-read)) / 2));
+    min-height: var(--h-head-chat);
+    padding: var(--sp-3) var(--sp-4);
     background: var(--bg);
   }
 
@@ -407,10 +402,7 @@
     pointer-events: none;
   }
 
-  /* The identity wrapper exists for the phone's name pill; above the narrow
-   breakpoint it generates no box, and the header lays its picture, titles, and
-   controls out as the one compact line it always drew. */
-
+  .chat__tools,
   .chat__identity {
     display: contents;
   }
@@ -926,21 +918,18 @@
     transform: translateY(1px);
   }
 
-  /* The screen toggle is part of the header's quiet control group: the reference
-   draws it as an icon alone, so the wide header keeps a 32px glyph button and
-   the phone band below restores the floating pill and its word. */
-
+  .chat__panel-toggle,
   .chat__screen {
     display: grid;
-    width: 32px;
-    height: 32px;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
     place-items: center;
     flex: none;
     padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink-2);
     font: inherit;
     cursor: pointer;
     transition:
@@ -961,26 +950,46 @@
     transform: translateY(1px);
   }
 
-  .chat__panel-toggle {
-    display: grid;
-    width: 32px;
-    height: 32px;
-    place-items: center;
-    flex: none;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    cursor: pointer;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
-  }
-
   .chat__screen-long {
     display: none;
+  }
+
+  /* The identity stays at the centre of the conversation, independent of
+     which tools are available. A live Run gives that space back to controls. */
+  .chat__head--quiet {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  }
+
+  .chat__head--quiet .chat__identity {
+    display: flex;
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  .chat__head--quiet .chat__tools {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin: 0;
+  }
+
+  @media (min-width: 901px) {
+    .chat__head--quiet .chat__name {
+      gap: var(--sp-2);
+      min-height: var(--h-ctl-lg);
+      padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
+      border: 1px solid var(--line);
+      border-radius: var(--r-pill);
+    }
+
+    .chat__head--quiet .chat__name-chev {
+      display: none;
+    }
+
+    .chat__head--quiet .chat__avatar .bav {
+      --bav-size: 28px;
+    }
   }
 
   /* -------------------------------------------------------------- stream --- */
@@ -998,7 +1007,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 22px var(--chat-gutter) 16px;
+    padding: var(--sp-3) var(--chat-gutter) var(--sp-5);
   }
 
   .chat__loading {
@@ -1392,7 +1401,9 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 28px;
+    min-height: var(--h-pill-bar);
+    max-width: 100%;
+    overflow-wrap: anywhere;
     padding: 0 2px;
     border: 0;
     background: transparent;
@@ -1417,6 +1428,7 @@
 
   .chat__run-summary-actions {
     display: grid;
+    max-width: 100%;
     gap: 2px;
     margin: 0;
     padding: 0 2px 2px 20px;
@@ -1434,7 +1446,7 @@
 
   .chat__run-summary-action-name {
     color: var(--ink-3);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .chat__run-summary-action-path {
@@ -1514,15 +1526,12 @@
     }
   }
 
-  /* A bubble is one turn's own surface: Grok Bot's airy neutral grey for the
-   Bot and crisp ink for the User (turning over in dark theme). Snug padding
-   matches Grok Bot's measured ~2.5x glyph-height proportions on single-line
-   messages while giving multi-paragraph Markdown replies a clean 82% cap. */
+  /* Hold long replies to a reading measure even in a wide two-column Chat. */
 
   .chat__bubble {
     min-width: 0;
-    max-width: 82%;
-    padding: 8px 14px;
+    max-width: min(82%, 72ch);
+    padding: 10px var(--sp-4);
     border-radius: var(--r-bubble);
     background: var(--accent-wash);
     color: var(--ink);
@@ -1536,8 +1545,8 @@
   .chat__text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    font-size: var(--text-base);
-    line-height: 1.48;
+    font-size: var(--text-lg);
+    line-height: 1.5;
     text-wrap: pretty;
   }
 
@@ -1670,7 +1679,7 @@
     position: relative;
     flex: none;
     width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
-    margin: 0 auto 18px;
+    margin: 0 auto var(--sp-5);
   }
 
   .chat__unavailable {
@@ -1767,9 +1776,9 @@
     align-items: flex-end;
     gap: 6px;
     min-height: var(--h-composer);
-    padding: 5px 5px 5px 8px;
+    padding: var(--sp-2);
     border: 1px solid var(--control-line);
-    border-radius: var(--r-pill);
+    border-radius: calc(var(--h-composer) / 2 + var(--sp-1));
     background: var(--raised);
     transition:
       background-color 140ms var(--ease-soft),
@@ -1777,45 +1786,28 @@
       box-shadow 140ms var(--ease-soft);
   }
 
-  /* The Chat's Model value sits under the field it affects: a quiet capsule
-     that names the Model and the thinking level the next Message runs at. */
-
-  .composer__meta {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 28px;
-    padding: 4px 8px 0;
-  }
-
+  /* Model selection shares the send line; the draft keeps most of the room. */
   .chat-model {
     display: inline-flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    justify-content: center;
+    min-height: var(--h-ctl-md);
+    max-width: 34%;
     min-width: 0;
   }
 
   .chat-model__value {
-    display: inline-flex;
-    align-items: center;
-    height: 28px;
-    max-width: 240px;
-    padding: 0 10px;
+    display: block;
+    padding-inline: var(--sp-2);
     overflow: hidden;
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
     color: var(--ink-3);
     font-size: var(--text-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .chat-model__value--readonly {
-    border-color: transparent;
-    background: var(--sunken);
-  }
-
   .chat-model__error {
+    overflow-wrap: anywhere;
     color: var(--danger);
     font-size: var(--text-sm);
   }
@@ -1840,11 +1832,11 @@
     min-width: 0;
     min-height: 24px;
     max-height: 132px;
-    padding: 7px 2px;
+    padding: 6px var(--sp-1);
     resize: none;
     border: 0;
     background: transparent;
-    font-size: var(--text-base);
+    font-size: var(--text-lg);
     line-height: 1.5;
     /* The field grows with the lines the User writes, up to the pill's compact
      ceiling; a browser without field sizing keeps the one-line pill. */
@@ -1859,16 +1851,13 @@
     outline: none;
   }
 
-  /* The attach control is the reference's `+`: ink on the pill, no surface of
-   its own until it is hovered. */
-
   .composer__attach {
     display: grid;
     place-items: center;
     flex: none;
-    width: 32px;
-    height: 32px;
-    margin-bottom: 2px;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    background: var(--accent-wash);
     border-radius: 50%;
     color: var(--ink);
     transition:
@@ -2166,8 +2155,12 @@
       background: var(--raised);
     }
 
-    .chat__identity + * {
+    .chat__head:not(.chat__head--quiet) .chat__identity + * {
       margin-left: auto;
+    }
+
+    .chat__head--quiet {
+      grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
     }
 
     .chat__avatar .bav {

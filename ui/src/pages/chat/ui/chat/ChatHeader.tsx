@@ -48,8 +48,7 @@ type ChatHeaderProps = Pick<
   | "canStop"
   | "stopping"
   | "screenOpen"
-  | "computerPanelOpen"
-  | "onComputerPanelToggle"
+  | "onOpenSidebar"
   | "retiring"
   | "onStop"
   | "onScreenToggle"
@@ -478,16 +477,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
     <header
       class={`chat__head${props.group ? " chat__head--group" : ""}${
         props.canStop ? " chat__head--stoppable" : ""
-      }`}
+      }${!props.group && !props.canStop && background().length === 0 && projection() === "idle" ? " chat__head--quiet" : ""}`}
     >
       <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
         <Icon name="chevron-left" size="sm" />
       </button>
-      {/* The Bot's identity is one control: the picture, the name, and a
-          quiet chevron open its details panel, so the header offers a single
-          focus target instead of a picture and a name that lead to the same
-          place. On a phone the same control is the reference's floating name
-          pill; the wrapper generates no box above the narrow breakpoint. */}
+      {/* The picture and name open the Bot's details as one focus target. */}
       <div class="chat__identity">
         <Show
           when={props.group}
@@ -716,33 +711,35 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </button>
         </Show>
       </Show>
-      <Show when={available() && props.bot && screenReady()}>
-        <button
-          class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
-          type="button"
-          onClick={props.onScreenToggle}
-          onPointerEnter={warmScreen}
-          onFocus={warmScreen}
-          aria-pressed={props.screenOpen ? "true" : "false"}
-          aria-label={screenAria()}
-          title={screenAria()}
-        >
-          <Icon name="monitor" size="sm" />
-          <span class="chat__screen-long">{screenLabel()}</span>
-        </button>
-      </Show>
-      <Show when={available() && props.onComputerPanelToggle && !props.computerPanelOpen}>
-        <button
-          class="chat__panel-toggle"
-          type="button"
-          onClick={() => props.onComputerPanelToggle?.()}
-          aria-label={t("computer.panel.open")}
-          title={t("computer.panel.open")}
-          aria-expanded="false"
-        >
-          <Icon name="columns" size="sm" />
-        </button>
-      </Show>
+      <div class="chat__tools">
+        <Show when={available() && props.bot && screenReady()}>
+          <button
+            class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
+            type="button"
+            onClick={props.onScreenToggle}
+            onPointerEnter={warmScreen}
+            onFocus={warmScreen}
+            aria-pressed={props.screenOpen ? "true" : "false"}
+            aria-label={screenAria()}
+            title={screenAria()}
+          >
+            <Icon name="monitor" size="sm" />
+            <span class="chat__screen-long">{screenLabel()}</span>
+          </button>
+        </Show>
+        <Show when={available() && props.onOpenSidebar}>
+          <button
+            class="chat__panel-toggle"
+            type="button"
+            onClick={() => props.onOpenSidebar?.()}
+            aria-label={t("chat.sidebar.open")}
+            title={t("chat.sidebar.open")}
+            aria-expanded="false"
+          >
+            <Icon name="columns" size="sm" />
+          </button>
+        </Show>
+      </div>
       <Show when={available() && state().tone === "running"}>
         <span
           class="chat__state"

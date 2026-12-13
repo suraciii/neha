@@ -241,7 +241,9 @@ The Bot works in its own directory on the machine, `~/.neha/computer-workspaces/
 
 ## Manage a Bot in the browser
 
-The signed-in client lists your Bots below **Search**. Choose the **+** at the top right of the roster to create a Bot. Choose a Bot to open its Chat, then select its picture or name to open its details. Your avatar at the top left opens the account menu and **Settings**.
+Choose **Search** or **+** at the top of the roster to find a conversation or create a Bot. Your name at the bottom opens the account menu and **Settings**.
+
+Choose a Bot to open its Chat. Select its picture or name in the header for full details. On a wide screen, **Show activity and library** opens a sidebar without leaving the Chat. **Activity** shows work in progress and shortcuts to the Bot's settings. **Library** lists the Bot's Pages and Files you can read. Closing the sidebar keeps your draft.
 
 Settings → Personal → Preferences → Appearance offers System, Light, and Dark for this browser. System follows the device's light or dark setting and follows it when it changes; Light and Dark pin the client. The choice applies at once, applies before the client paints when it opens again, and stays in the browser without changing the record.
 
@@ -334,7 +336,7 @@ target/debug/neha chat send --file notes.txt --bot "$RUNNER_ID" "Read the attach
 
 ## Open a File in the browser
 
-A Bot delivers a File with a Bot Message. Open that Chat in the browser: the Message shows a file card with the File's name and size. PNG, JPEG, WebP, and GIF files show a preview, and choosing the preview opens the original image in the client; every card keeps its own download control.
+A Bot delivers a File with a Bot Message. Choose a PNG, JPEG, WebP, or GIF preview to open the original image. On a desktop, hover over the preview or focus it with the keyboard to see the name, size, and download control. Touch screens show them below the picture.
 
 Every file type keeps a download control, so a downloaded File opens in the application the machine names for its type. The CLI downloads the same File with `neha file get <file-id>`, from an id that `neha chat files` prints.
 

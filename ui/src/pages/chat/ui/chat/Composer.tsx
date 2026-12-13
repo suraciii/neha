@@ -51,7 +51,7 @@ export default function Composer(props: ComposerProps) {
   const canPost = () =>
     !modelBlocked() && (!props.group || canPostGroup(props.group, props.account));
   const { composer, identity, status } = props;
-  // The Chat's Model value sits under the composer's pill, beside the field it
+  // The Chat's Model value sits inside the composer, beside the field it
   // affects. Its one stable pair of inputs lets the element below mount once:
   // a Bot or Model read-back updates it in place and never remounts the
   // chooser the reader has open. Only reacting with no Bot, no Models, or no
@@ -269,6 +269,22 @@ export default function Composer(props: ComposerProps) {
           <span class="composer__hint" id={composer.hintId}>
             {t("chat.hint")}
           </span>
+          <Show when={modelValue()}>
+            {(value) => (
+              <ChatModelValue
+                account={props.account}
+                bot={value().bot}
+                models={value().models}
+                providers={props.providers ?? []}
+                vendors={props.vendors ?? []}
+                privateBot={privateBot()}
+                defaultThinking={props.defaultThinking}
+                defaultThinkingPreference={props.defaultThinkingPreference}
+                busy={props.submitting}
+                onModel={value().onModel}
+              />
+            )}
+          </Show>
           <button
             class="btn btn--primary btn--icon-only composer__send"
             type="submit"
@@ -279,24 +295,6 @@ export default function Composer(props: ComposerProps) {
           </button>
         </div>
       </div>
-      <Show when={modelValue()}>
-        {(value) => (
-          <div class="composer__meta">
-            <ChatModelValue
-              account={props.account}
-              bot={value().bot}
-              models={value().models}
-              providers={props.providers ?? []}
-              vendors={props.vendors ?? []}
-              privateBot={privateBot()}
-              defaultThinking={props.defaultThinking}
-              defaultThinkingPreference={props.defaultThinkingPreference}
-              busy={props.submitting}
-              onModel={value().onModel}
-            />
-          </div>
-        )}
-      </Show>
       <Show when={props.group && composer.mentionOpen()}>
         <div
           class="mention"

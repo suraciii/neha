@@ -12,6 +12,7 @@ import {
   maybeButton,
   mobile,
   openChat,
+  openComputerPanel,
   record,
   setViewWidth,
   useView,
@@ -177,7 +178,10 @@ describe("the Page viewer", () => {
   it("makes the covered Computer panel inert with the Chat", async () => {
     flush(() => setViewWidth(1440));
     space.bot.computer = space.hostedComputer.id;
-    const view = await openPageViewer();
+    const view = await openPageCard();
+    openComputerPanel(view);
+    flush(() => fireEvent.click(element(view, "button.page-card")));
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
     const screen = view.container.querySelector<HTMLElement>(".computer__screen--button");
     expect(screen).toBeTruthy();
     expect(screen?.closest("[inert]")).toBeTruthy();

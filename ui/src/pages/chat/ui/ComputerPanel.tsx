@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import {
   type Bot,
   type ChatStatus,
@@ -65,8 +65,6 @@ interface ComputerPanelProps {
   // Whether the Chat's Screen is open over the conversation. The static
   // preview collapses while it is, so one Computer never shows two screens.
   screenOpen?: boolean;
-  // Collapses the desktop right rail so the conversation keeps the main area.
-  onClose?: () => void;
 }
 
 // The Chat's current state in the reader's language. A wait names the User it
@@ -247,10 +245,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       null
     );
   };
-  // The Home Computer keeps every existing control. A granted Computer gets its
-  // own summary, because the Chat's Screen and Stop control belong to the
-  // machine the Bot lives on.
-  const onHome = () => props.computer === null || chosen()?.home !== false;
   // Whether the target can be reached now. An SSH Computer reports Ready or
   // Connected as online and Unreachable as not; the word it reads comes from
   // the state the Space records, not this boolean.
@@ -269,7 +263,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     fallbackElement: () => workspaceRef,
   });
   createEffect(
-    () => props.computer?.workspace,
+    () => chosen()?.computer.workspace ?? "",
     () => {
       copyFeedback.reset();
     },
@@ -294,6 +288,21 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     if (props.computer?.kind === "hosted") return "hosted";
     if (props.computer?.kind === "local" && props.computer.screen === true) return "local";
     return null;
+  };
+  // The explanation under the machine: how a Screen behaves, or why one is
+  // absent. It is steady-state copy, so it sits with the facts rather than in
+  // the live card.
+  const noteText = (): string | null => {
+    const kind = note();
+    if (kind === null) return null;
+    if (kind === "screen") return t("computer.panel.screenNote");
+    if (kind === "local") {
+      return localViewing()
+        ? t("computer.panel.localScreenNote")
+        : t("computer.panel.localViewingUnavailable");
+    }
+    if (kind === "ssh") return t("computer.panel.sshNoScreenNote");
+    return t("computer.panel.noScreenNote");
   };
   const localHere = () => localComputerIsHere(props.computer, props.localComputerId);
   const localViewing = () => props.computer?.supports_local_viewing === true;
@@ -351,8 +360,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     computeSupported() &&
     capability()?.always_on !== true &&
     props.computer.asleep !== true &&
-    (props.computer.online === true || props.computer.starting === true) &&
-    !stopping();
+    (props.computer.online === true || props.computer.starting === true);
   async function stopComputer() {
     const computer = props.computer;
     if (computer === null || stopping()) return;
@@ -360,13 +368,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     setStopFailed(false);
     try {
       await props.commands.command("computer_stop", { computer: computer.id });
-      // Stopping ends the charge the panel exists to control; leaving it open
-      // would keep a now-sleeping Computer in front of the reader.
-      props.onClose?.();
     } catch {
-      setStopFailed(true);
+      if (props.computer?.id === computer.id) setStopFailed(true);
     } finally {
-      setStopping(false);
+      if (props.computer?.id === computer.id) setStopping(false);
     }
   }
   // Only an awake Desktop reads as online; a sleeping or starting one is a
@@ -375,12 +380,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const computerOnline = (): boolean =>
     desktopState() === "awake" || (desktopState() === null && props.computer?.online === true);
 
-  // What the clickable preview says it opens.
-  const previewText = (): string => {
-    if (desktopState() === "asleep") return t("computer.panel.desktopAsleep");
-    if (desktopState() === "starting") return t("computer.panel.desktopStarting");
-    return t("computer.panel.screen");
-  };
   // The compact status row for a Computer that offers no screen to this client.
   const compactText = (): string => {
     const computer = props.computer;
@@ -397,6 +396,34 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // Short verb action on the horizontal Computer card.
   const previewAction = (): string =>
     desktopState() === "asleep" ? t("computer.panel.wakeAction") : t("computer.panel.openAction");
+  // The name and state of the machine the reader sees: the Home Computer's
+  // worker phase, or the online word of a granted Computer.
+  const targetTitle = (target: PanelTarget): string =>
+    target.home ? displayName() : target.computer.name;
+  const targetState = (target: PanelTarget): string => {
+    if (target.home) return computerState();
+    return (
+      sshStateWithReason(target.computer) ??
+      (target.computer.online === true ? t("chat.online") : t("chat.offline"))
+    );
+  };
+  const targetDot = (target: PanelTarget): string =>
+    `computer__status-dot${online(target) ? " computer__status-dot--online" : ""}`;
+  // Why a granted Computer's own screen stays out of this Chat, or the Home
+  // Computer's own compact reason when it offers no screen.
+  const targetReason = (target: PanelTarget): string => {
+    if (target.home) return compactText();
+    if (target.computer.kind === "ssh") return t("computer.panel.sshNoScreen");
+    return target.computer.screen === true
+      ? t("chat.target.screenUnavailable")
+      : t("computer.panel.localNoScreen");
+  };
+  // The steady-state explanation that belongs with the facts.
+  const targetNote = (target: PanelTarget): string | null => {
+    if (target.home) return noteText();
+    if (target.computer.kind === "ssh") return t("computer.panel.sshNoScreenNote");
+    return target.computer.screen === true ? t("chat.target.screenElsewhere") : null;
+  };
 
   // A reader whose pointer or keyboard is on a screen entry is about to open the
   // Screen: warm its chunk while the press is still coming. The local-here
@@ -408,25 +435,72 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   };
 
   return (
-    <aside class="computer" aria-labelledby="computer-panel-title">
-      <div class="computer__head">
-        <h2 class="computer__title" id="computer-panel-title">
-          {t("computer.panel.title")}
-        </h2>
-        <Show when={props.onClose}>
-          {(close) => (
-            <button
-              class="icon-btn computer__close"
-              type="button"
-              aria-label={t("computer.panel.close")}
-              title={t("computer.panel.close")}
-              onClick={() => close()()}
-            >
-              <Icon name="x" size="sm" />
-            </button>
-          )}
-        </Show>
-      </div>
+    <>
+      {/* An idle Chat has no work line: the tab stays quiet until a Run gives
+          it something to show. A live Run keeps the state, the plan's progress,
+          and the step it is on. */}
+      <Show when={activeWork()}>
+        <section class="computer__work" aria-labelledby="computer-work-title">
+          <h3 class="computer__work-title" id="computer-work-title">
+            {t("computer.work.title")}
+          </h3>
+          <p class={`computer__state computer__state--${props.status}`}>{statusOf(props.status)}</p>
+          <Show
+            when={plan().total > 0}
+            fallback={
+              <Show when={step() > 0}>
+                <p class="computer__now">
+                  <span>{t("chat.activity.step", { count: step() })}</span>
+                  <Show when={tool()}>
+                    {(name) => (
+                      <>
+                        <span class="computer__dot" aria-hidden="true">
+                          ·
+                        </span>
+                        <span class="computer__tool">{name()}</span>
+                      </>
+                    )}
+                  </Show>
+                </p>
+              </Show>
+            }
+          >
+            <div class="computer__progress">
+              <span
+                class="computer__bar"
+                role="progressbar"
+                aria-label={t("bot.activity.plan")}
+                aria-valuemin={0}
+                aria-valuemax={plan().total}
+                aria-valuenow={plan().done}
+                aria-valuetext={t("chat.activity.progress", {
+                  done: plan().done,
+                  total: plan().total,
+                })}
+              >
+                <span class="computer__bar-fill" style={{ width: `${percent()}%` }} />
+              </span>
+              <span class="computer__count">
+                {t("chat.activity.plan.count", { done: plan().done, total: plan().total })}
+              </span>
+            </div>
+          </Show>
+        </section>
+      </Show>
+
+      <Show when={subagents().length > 0}>
+        <section class="computer__subagents" aria-labelledby="computer-subagents-title">
+          <h3 class="computer__section" id="computer-subagents-title">
+            {t("chat.subagent.title")}
+          </h3>
+          <SubagentList
+            items={subagents()}
+            commands={props.commands}
+            accountId={props.accountId}
+            onChanged={refreshRecent}
+          />
+        </section>
+      </Show>
 
       {/* A Bot that may use more than its Home Computer picks the machine the
           panel shows with one pill per Computer. The Run's own target is
@@ -451,10 +525,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     class={`computer__status-dot${online(target) ? " computer__status-dot--online" : ""}`}
                     aria-hidden="true"
                   />
-                  <span>
-                    {sshState(target.computer) ??
-                      (online(target) ? t("chat.online") : t("chat.offline"))}
-                  </span>
+                  <span>{sshState(target.computer) ?? targetState(target)}</span>
                   <Show when={target.home}>
                     <span class="computer__target-tag">{t("chat.target.home")}</span>
                   </Show>
@@ -471,401 +542,291 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </fieldset>
       </Show>
 
-      {/* A granted Computer is not the machine the Bot lives on: the Chat's
-          Screen and Stop control stay with the Home Computer. The selection
-          still says what the chosen machine is, and why its screen stays out
-          rather than leaving the preview blank. */}
-      <Show when={multi() && !onHome() ? chosen() : null}>
-        {(target) => (
-          <div class="computer__target-detail" data-computer={target().id}>
-            <div class="computer__screen computer__screen--compact">
-              <Icon name="monitor" size="lg" />
-              <span class="computer__screen-text">
-                {target().computer.kind === "ssh"
-                  ? t("computer.panel.sshNoScreen")
-                  : target().computer.screen === true
-                    ? t("chat.target.screenUnavailable")
-                    : t("computer.panel.localNoScreen")}
-              </span>
-            </div>
-            <Show when={target().computer.screen === true}>
-              <p class="computer__note">{t("chat.target.screenElsewhere")}</p>
-            </Show>
-            <Show when={target().computer.kind === "ssh"}>
-              <p class="computer__note">{t("computer.panel.sshNoScreenNote")}</p>
-            </Show>
-            <section class="computer__details" aria-labelledby="computer-target-details-title">
-              <h3 class="computer__section" id="computer-target-details-title">
-                {t("computer.panel.details")}
-              </h3>
-              <dl class="computer__facts">
-                <div class="computer__fact">
-                  <dt>{t("bot.computer.name")}</dt>
-                  <dd>{target().computer.name}</dd>
-                </div>
-                <div class="computer__fact">
-                  <dt>{t("bot.computer.kind")}</dt>
-                  <dd>{computerKind(target().computer)}</dd>
-                </div>
-                <div class="computer__fact">
-                  <dt>{t("bot.computer.status")}</dt>
-                  <dd>
-                    <span class={online(target()) ? "state-text state-text--online" : "state-text"}>
-                      {sshStateWithReason(target().computer) ??
-                        (online(target()) ? t("chat.online") : t("chat.offline"))}
-                    </span>
-                  </dd>
-                </div>
-                <div class="computer__fact">
-                  <dt>{t("bot.computer.sharing")}</dt>
-                  <dd>{computerSharing(target().computer.sharing)}</dd>
-                </div>
-                <Show when={sshEndpoint(target().computer) !== null}>
-                  <div class="computer__fact">
-                    <dt>{t("bot.computer.sshAddress")}</dt>
-                    <dd class="mono">{sshEndpoint(target().computer)}</dd>
-                  </div>
-                  <div class="computer__fact">
-                    <dt>{t("bot.computer.access")}</dt>
-                    <dd>{sshReadOnly(target().computer)}</dd>
-                  </div>
-                </Show>
-                <Show when={target().computer.workspace !== ""}>
-                  <div class="computer__fact computer__fact--workspace">
-                    <dt>
-                      {t(
-                        target().computer.kind === "ssh"
-                          ? "bot.computer.remoteDir"
-                          : "bot.computer.workspace",
-                      )}
-                    </dt>
-                    <dd class="computer__workspace">
-                      <span
-                        class="mono computer__workspace-path"
-                        title={target().computer.workspace}
-                      >
-                        {target().computer.workspace}
-                      </span>
-                    </dd>
-                  </div>
-                </Show>
-              </dl>
-            </section>
-          </div>
-        )}
-      </Show>
-
-      <Show when={onHome()}>
-        {/* Grok Bot-style compact horizontal Computer card: name, status, and
-          action on the left with a 16:10 mini screen thumbnail on the right. */}
-        <Show when={preview()}>
-          <button
-            class="computer__screen computer__screen--button"
-            type="button"
-            onClick={props.onWatch}
-            onPointerEnter={warmScreen}
-            onFocus={warmScreen}
-          >
-            <span class="computer__screen-meta">
-              <span class="computer__screen-title">{displayName()}</span>
-              <span class="computer__screen-text">{previewText()}</span>
-              <span class="computer__screen-cta">
-                <span
-                  class={`computer__status-dot${computerOnline() ? " computer__status-dot--online" : ""}`}
-                  aria-hidden="true"
-                />
-                {previewAction()}
-              </span>
-            </span>
-            <span class="computer__thumb" aria-hidden="true">
-              <Icon name="monitor" size="md" />
-            </span>
-          </button>
-        </Show>
-        {/* A Computer with no screen keeps the compact status row. */}
-        <Show when={!screenOffered()}>
-          <div class="computer__screen computer__screen--compact">
-            <Icon name="monitor" size="lg" />
-            <span class="computer__screen-text">{compactText()}</span>
-          </div>
-        </Show>
-        <Show when={note()}>
-          {(kind) => (
-            <p class="computer__note">
-              {kind() === "screen"
-                ? t("computer.panel.screenNote")
-                : kind() === "local"
-                  ? localViewing()
-                    ? t("computer.panel.localScreenNote")
-                    : t("computer.panel.localViewingUnavailable")
-                  : kind() === "ssh"
-                    ? t("computer.panel.sshNoScreenNote")
-                    : t("computer.panel.noScreenNote")}
-            </p>
-          )}
-        </Show>
-        {/* A draining Computer is winding down after its usage ran out; the
-          Workspace stays, so the reader is told the files are safe. The
-          server's reason names the actual limit: usage, an Operator pause, or
-          a ban. */}
-        <Show when={draining()}>
-          <p class="computer__drain" role="status">
-            {t("computer.panel.drainingReason", { reason: drainingReason() ?? "" })}
-          </p>
-        </Show>
+      <section class="computer__machine" aria-labelledby="computer-panel-title">
+        <h2 class="computer__section" id="computer-panel-title">
+          {t("computer.panel.title")}
+        </h2>
         <Show
-          when={
-            props.computer?.kind === "hosted" &&
-            computeSupported() &&
-            capability()?.compute_paused === true
-          }
-        >
-          <p class="computer__note">{t("computer.panel.computePaused")}</p>
-        </Show>
-        <Show when={props.computer?.kind === "hosted" && computeSupported() && computeRate() > 0}>
-          <p class="computer__compute">
-            {t("computer.panel.computeRate", { rate: formatHourlyRate(computeRate()) })}
-          </p>
-        </Show>
-        <Show when={canStopComputer()}>
-          <div class="computer__controls">
-            <button
-              class="btn btn--quiet btn--sm computer__stop"
-              type="button"
-              disabled={stopping()}
-              onClick={() => void stopComputer()}
-            >
-              <Icon name="stop" size="sm" />
-              {stopping() ? t("computer.panel.stopping") : t("computer.panel.stop")}
-            </button>
-          </div>
-        </Show>
-        <Show when={stopFailed()}>
-          <p class="computer__note" role="alert">
-            {t("computer.panel.stopFailed")}
-          </p>
-        </Show>
-        <Show when={props.computer?.kind === "local" && props.computer.screen === true}>
-          <Show when={viewers() > 0}>
-            <p class="computer__viewers" role="status">
-              {viewers() === 1
-                ? t("computer.panel.viewers.one")
-                : t("computer.panel.viewers.many", { count: viewers() })}
-            </p>
-          </Show>
-          <Show when={localWatchable()}>
-            <button
-              class="btn btn--quiet computer__watch"
-              type="button"
-              onClick={props.onWatch}
-              onPointerEnter={warmScreen}
-              onFocus={warmScreen}
-            >
-              <Icon name="monitor" size="sm" />
-              {t("computer.panel.watch")}
-            </button>
-          </Show>
-        </Show>
-      </Show>
-
-      <section class="computer__work" aria-labelledby="computer-work-title">
-        <h3 class="computer__work-title" id="computer-work-title">
-          {t("computer.work.title")}
-        </h3>
-        <p class={`computer__state computer__state--${props.status}`}>{statusOf(props.status)}</p>
-        <Show
-          when={plan().total > 0}
-          fallback={
-            <Show when={step() > 0}>
-              <p class="computer__now">
-                <span>{t("chat.activity.step", { count: step() })}</span>
-                <Show when={tool()}>
-                  {(name) => (
-                    <>
-                      <span class="computer__dot" aria-hidden="true">
-                        ·
-                      </span>
-                      <span class="computer__tool">{name()}</span>
-                    </>
-                  )}
-                </Show>
-              </p>
-            </Show>
-          }
-        >
-          <div class="computer__progress">
-            <span
-              class="computer__bar"
-              role="progressbar"
-              aria-label={t("bot.activity.plan")}
-              aria-valuemin={0}
-              aria-valuemax={plan().total}
-              aria-valuenow={plan().done}
-              aria-valuetext={t("chat.activity.progress", {
-                done: plan().done,
-                total: plan().total,
-              })}
-            >
-              <span class="computer__bar-fill" style={{ width: `${percent()}%` }} />
-            </span>
-            <span class="computer__count">
-              {t("chat.activity.plan.count", { done: plan().done, total: plan().total })}
-            </span>
-          </div>
-        </Show>
-      </section>
-
-      <Show when={subagents().length > 0}>
-        <section class="computer__subagents" aria-labelledby="computer-subagents-title">
-          <h3 class="computer__section" id="computer-subagents-title">
-            {t("chat.subagent.title")}
-          </h3>
-          <SubagentList
-            items={subagents()}
-            commands={props.commands}
-            accountId={props.accountId}
-            onChanged={refreshRecent}
-          />
-        </section>
-      </Show>
-
-      <Show when={onHome()}>
-        <Show when={props.computer?.kind === "local"}>
-          <section class="computer__apps" aria-labelledby="computer-apps-title">
-            <h3 class="computer__section" id="computer-apps-title">
-              {t("computer.appControl.title")}
-            </h3>
-            <dl class="computer__facts">
-              <div class="computer__fact">
-                <dt>{t("computer.appControl.status")}</dt>
-                <dd>
-                  {props.computer?.app_control === true
-                    ? t("computer.appControl.available")
-                    : t("computer.appControl.unavailable")}
-                </dd>
-              </div>
-              <div class="computer__fact">
-                <dt>{t("computer.appControl.access")}</dt>
-                <dd>{t("computer.appControl.ownerOnly")}</dd>
-              </div>
-            </dl>
-          </section>
-        </Show>
-
-        <Show when={(props.computer?.permissions?.length ?? 0) > 0}>
-          <section class="computer__permissions" aria-labelledby="computer-permissions-title">
-            <h3 class="computer__section" id="computer-permissions-title">
-              {t("computer.panel.permissions")}
-            </h3>
-            <dl class="computer__facts">
-              <For each={props.computer?.permissions ?? []}>
-                {(permission) => (
-                  <div class="computer__fact">
-                    <dt>{permissionKind(permission.kind)}</dt>
-                    <dd>{permissionState(permission.state)}</dd>
-                  </div>
-                )}
-              </For>
-            </dl>
-          </section>
-        </Show>
-
-        <Show
-          when={props.computer}
+          when={chosen()}
           fallback={
             <p class="computer__loading" role="status">
               {t("chat.loading")}
             </p>
           }
         >
-          {(computer) => (
-            <section class="computer__details">
-              <h3 class="computer__section">{t("computer.panel.details")}</h3>
-              <dl class="computer__facts">
-                <div class="computer__fact">
-                  <dt>{t("bot.computer.name")}</dt>
-                  <dd>{displayName()}</dd>
-                </div>
-                <div class="computer__fact">
-                  <dt>{t("bot.computer.kind")}</dt>
-                  <dd>{computerKind(computer())}</dd>
-                </div>
-                <div class="computer__fact">
-                  <dt>{t("bot.computer.status")}</dt>
-                  <dd>
-                    <span class={computerOnline() ? "state-text state-text--online" : "state-text"}>
-                      {computerState()}
+          {(target) => (
+            <>
+              {/* A granted Computer is not the machine the Bot lives on: the
+                  Chat's Screen and Stop control stay with the Home Computer, so
+                  its card names the machine and state without an action. The
+                  Home Computer without a screen keeps the same quiet card. */}
+              <Show when={!target().home || !screenOffered()}>
+                <div class="computer__screen computer__screen--compact" data-computer={target().id}>
+                  <span class="computer__screen-meta">
+                    <span class="computer__screen-title">{targetTitle(target())}</span>
+                    <span class="computer__screen-state">
+                      <span class={targetDot(target())} aria-hidden="true" />
+                      {targetState(target())}
                     </span>
-                  </dd>
+                    <span class="computer__screen-text">{targetReason(target())}</span>
+                  </span>
+                  <span class="computer__thumb" aria-hidden="true">
+                    <Icon name="monitor" size="md" />
+                  </span>
                 </div>
-                <div class="computer__fact">
-                  <dt>{t("bot.computer.sharing")}</dt>
-                  <dd>{computerSharing(computer().sharing)}</dd>
-                </div>
-                <Show when={sshEndpoint(computer()) !== null}>
-                  <div class="computer__fact">
-                    <dt>{t("bot.computer.sshAddress")}</dt>
-                    <dd class="mono">{sshEndpoint(computer())}</dd>
-                  </div>
-                  <div class="computer__fact">
-                    <dt>{t("bot.computer.access")}</dt>
-                    <dd>{sshReadOnly(computer())}</dd>
+              </Show>
+              {/* The Home Computer's screen is the one this Chat can open. Its
+                  card says the name and the real phase; the action is the card's
+                  own label rather than a second copy of the state. */}
+              <Show when={target().home && preview()}>
+                <button
+                  class="computer__screen computer__screen--button"
+                  type="button"
+                  onClick={props.onWatch}
+                  onPointerEnter={warmScreen}
+                  onFocus={warmScreen}
+                >
+                  <span class="computer__screen-meta">
+                    <span class="computer__screen-title">{targetTitle(target())}</span>
+                    <span class="computer__screen-state">
+                      <span class={targetDot(target())} aria-hidden="true" />
+                      {targetState(target())}
+                    </span>
+                    <span class="computer__screen-action">{previewAction()}</span>
+                  </span>
+                  <span class="computer__thumb" aria-hidden="true">
+                    <Icon name="monitor" size="md" />
+                  </span>
+                </button>
+              </Show>
+              <Show when={target().home}>
+                {/* A draining Computer is winding down after its usage ran out;
+                    the Workspace stays, so the reader is told the files are safe.
+                    The server's reason names the actual limit: usage, an
+                    Operator pause, or a ban. */}
+                <Show when={draining()}>
+                  <p class="computer__drain" role="status">
+                    {t("computer.panel.drainingReason", { reason: drainingReason() ?? "" })}
+                  </p>
+                </Show>
+                <Show
+                  when={
+                    props.computer?.kind === "hosted" &&
+                    computeSupported() &&
+                    capability()?.compute_paused === true
+                  }
+                >
+                  <p class="computer__notice">{t("computer.panel.computePaused")}</p>
+                </Show>
+                <Show
+                  when={
+                    props.computer?.kind === "hosted" && computeSupported() && computeRate() > 0
+                  }
+                >
+                  <p class="computer__compute">
+                    {t("computer.panel.computeRate", { rate: formatHourlyRate(computeRate()) })}
+                  </p>
+                </Show>
+                <Show when={canStopComputer()}>
+                  <div class="computer__controls">
+                    <button
+                      class="btn btn--quiet btn--sm computer__stop"
+                      type="button"
+                      disabled={stopping()}
+                      onClick={() => void stopComputer()}
+                    >
+                      <Icon name="stop" size="sm" />
+                      {stopping() ? t("computer.panel.stopping") : t("computer.panel.stop")}
+                    </button>
                   </div>
                 </Show>
-                {/* A Local Computer's record names no Workspace: the machine keeps
-                  it, and the Space holds no copy. Say nothing rather than invent
-                  one. Long paths truncate onto one line with a quiet copy action. */}
-                <Show when={computer().workspace !== ""}>
-                  <div class="computer__fact computer__fact--workspace">
-                    <dt>
-                      {t(
-                        computer().kind === "ssh"
-                          ? "bot.computer.remoteDir"
-                          : "bot.computer.workspace",
-                      )}
-                    </dt>
-                    <dd class="computer__workspace">
+                <Show when={stopFailed()}>
+                  <p class="computer__notice computer__notice--danger" role="alert">
+                    {t("computer.panel.stopFailed")}
+                  </p>
+                </Show>
+                <Show when={props.computer?.kind === "local" && props.computer.screen === true}>
+                  <Show when={viewers() > 0}>
+                    <p class="computer__viewers" role="status">
+                      {viewers() === 1
+                        ? t("computer.panel.viewers.one")
+                        : t("computer.panel.viewers.many", { count: viewers() })}
+                    </p>
+                  </Show>
+                  <Show when={localWatchable()}>
+                    <button
+                      class="btn btn--quiet computer__watch"
+                      type="button"
+                      onClick={props.onWatch}
+                      onPointerEnter={warmScreen}
+                      onFocus={warmScreen}
+                    >
+                      <Icon name="monitor" size="sm" />
+                      {t("computer.panel.watch")}
+                    </button>
+                  </Show>
+                </Show>
+              </Show>
+            </>
+          )}
+        </Show>
+      </section>
+
+      {/* The record's low-frequency facts, the platform permissions, and the
+          steady-state screen explanation stay one native disclosure. It opens
+          in place, so the Workspace can still be read and copied. */}
+      <details class="computer__more">
+        <summary>
+          {t("computer.panel.details")}
+          <Icon name="chevron-down" size="sm" />
+        </summary>
+        <div class="computer__more-body">
+          <Show
+            when={chosen()}
+            fallback={
+              <p class="computer__loading" role="status">
+                {t("chat.loading")}
+              </p>
+            }
+          >
+            {(target) => (
+              <>
+                <dl class="computer__facts">
+                  <div class="computer__fact">
+                    <dt>{t("bot.computer.name")}</dt>
+                    <dd>{targetTitle(target())}</dd>
+                  </div>
+                  <div class="computer__fact">
+                    <dt>{t("bot.computer.kind")}</dt>
+                    <dd>{computerKind(target().computer)}</dd>
+                  </div>
+                  <div class="computer__fact">
+                    <dt>{t("bot.computer.status")}</dt>
+                    <dd>
                       <span
-                        ref={(element) => {
-                          workspaceRef = element;
-                        }}
-                        class="mono computer__workspace-path"
-                        title={computer().workspace}
+                        class={online(target()) ? "state-text state-text--online" : "state-text"}
                       >
-                        {computer().workspace}
-                      </span>
-                      <button
-                        class="computer__copy"
-                        type="button"
-                        aria-label={copyWorkspaceLabel()}
-                        title={copyWorkspaceLabel()}
-                        data-state={copyFeedback.state()}
-                        onClick={() => void copyFeedback.copy(computer().workspace)}
-                      >
-                        <Icon
-                          name={
-                            copyFeedback.state() === "copied"
-                              ? "check"
-                              : copyFeedback.state() === "failed"
-                                ? "alert"
-                                : "copy"
-                          }
-                          size="sm"
-                        />
-                      </button>
-                      <span class="sr-only" role="status" aria-live="polite">
-                        {copyFeedback.state() === "copied" || copyFeedback.state() === "failed"
-                          ? copyWorkspaceLabel()
-                          : ""}
+                        {targetState(target())}
                       </span>
                     </dd>
                   </div>
+                  <div class="computer__fact">
+                    <dt>{t("bot.computer.sharing")}</dt>
+                    <dd>{computerSharing(target().computer.sharing)}</dd>
+                  </div>
+                  <Show when={sshEndpoint(target().computer) !== null}>
+                    <div class="computer__fact">
+                      <dt>{t("bot.computer.sshAddress")}</dt>
+                      <dd class="mono">{sshEndpoint(target().computer)}</dd>
+                    </div>
+                    <div class="computer__fact">
+                      <dt>{t("bot.computer.access")}</dt>
+                      <dd>{sshReadOnly(target().computer)}</dd>
+                    </div>
+                  </Show>
+                  {/* A Local Computer's record names no Workspace: the machine
+                      keeps it, and the Space holds no copy. Say nothing rather
+                      than invent one. Long paths truncate onto one line with a
+                      quiet copy action. */}
+                  <Show when={target().computer.workspace !== ""}>
+                    <div class="computer__fact computer__fact--workspace">
+                      <dt>
+                        {t(
+                          target().computer.kind === "ssh"
+                            ? "bot.computer.remoteDir"
+                            : "bot.computer.workspace",
+                        )}
+                      </dt>
+                      <dd class="computer__workspace">
+                        <span
+                          ref={(element) => {
+                            workspaceRef = element;
+                          }}
+                          class="mono computer__workspace-path"
+                          title={target().computer.workspace}
+                        >
+                          {target().computer.workspace}
+                        </span>
+                        <button
+                          class="computer__copy"
+                          type="button"
+                          aria-label={copyWorkspaceLabel()}
+                          title={copyWorkspaceLabel()}
+                          data-state={copyFeedback.state()}
+                          onClick={() => void copyFeedback.copy(target().computer.workspace)}
+                        >
+                          <Icon
+                            name={
+                              copyFeedback.state() === "copied"
+                                ? "check"
+                                : copyFeedback.state() === "failed"
+                                  ? "alert"
+                                  : "copy"
+                            }
+                            size="sm"
+                          />
+                        </button>
+                        <span class="sr-only" role="status" aria-live="polite">
+                          {copyFeedback.state() === "copied" || copyFeedback.state() === "failed"
+                            ? copyWorkspaceLabel()
+                            : ""}
+                        </span>
+                      </dd>
+                    </div>
+                  </Show>
+                </dl>
+
+                <Show when={target().home && target().computer.kind === "local"}>
+                  <section class="computer__apps" aria-labelledby="computer-apps-title">
+                    <h3 class="computer__section" id="computer-apps-title">
+                      {t("computer.appControl.title")}
+                    </h3>
+                    <dl class="computer__facts">
+                      <div class="computer__fact">
+                        <dt>{t("computer.appControl.status")}</dt>
+                        <dd>
+                          {target().computer.app_control === true
+                            ? t("computer.appControl.available")
+                            : t("computer.appControl.unavailable")}
+                        </dd>
+                      </div>
+                      <div class="computer__fact">
+                        <dt>{t("computer.appControl.access")}</dt>
+                        <dd>{t("computer.appControl.ownerOnly")}</dd>
+                      </div>
+                    </dl>
+                  </section>
                 </Show>
-              </dl>
-            </section>
-          )}
-        </Show>
-      </Show>
-    </aside>
+
+                <Show when={target().home && (target().computer.permissions?.length ?? 0) > 0}>
+                  <section
+                    class="computer__permissions"
+                    aria-labelledby="computer-permissions-title"
+                  >
+                    <h3 class="computer__section" id="computer-permissions-title">
+                      {t("computer.panel.permissions")}
+                    </h3>
+                    <dl class="computer__facts">
+                      <For each={target().computer.permissions ?? []}>
+                        {(permission) => (
+                          <div class="computer__fact">
+                            <dt>{permissionKind(permission.kind)}</dt>
+                            <dd>{permissionState(permission.state)}</dd>
+                          </div>
+                        )}
+                      </For>
+                    </dl>
+                  </section>
+                </Show>
+
+                <Show when={targetNote(target())}>
+                  {(note) => <p class="computer__note">{note()}</p>}
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
+      </details>
+    </>
   );
 }

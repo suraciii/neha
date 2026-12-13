@@ -1,20 +1,16 @@
 @layer pages {
-  /* The Chat's Computer panel: the third column a wide viewport adds beside the
-   roster and the conversation. It follows the reference's right column: a
-   compact header line, the screen's frame with a centred caption, and quiet
-   section labels over hairline rows. The component owns these styles; the
-   tokens they use live in styles.css. */
+  /* The optional Bot sidebar shares its measure with Group background work. */
 
   .computer {
     display: flex;
     flex: none;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--sp-4);
     width: 320px;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 0 16px var(--sp-6);
+    padding: 0 var(--sp-4) var(--sp-6);
     border-left: 1px solid var(--line);
     background: var(--raised);
   }
@@ -45,6 +41,112 @@
     font-size: var(--text-sm);
     line-height: 1.2;
     font-weight: 500;
+  }
+
+  /* The identity head: the Bot's picture and name centred, with the close
+   control in the corner instead of a title line. The group panel keeps the
+   compact 52px head above. */
+
+  .computer__head--identity {
+    position: relative;
+    z-index: auto;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    min-height: 0;
+    margin: 0;
+    padding: var(--sp-8) 0 0;
+    border-bottom: 0;
+    background: transparent;
+  }
+
+  .computer__head--identity .icon-btn {
+    position: absolute;
+    top: var(--sp-3);
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    border: 1px solid var(--line);
+    border-radius: 50%;
+  }
+
+  .computer__settings {
+    inset-inline-start: 0;
+  }
+
+  .computer__close {
+    inset-inline-end: 0;
+  }
+
+  .computer__identity {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+    max-width: 100%;
+    text-align: center;
+  }
+
+  .computer__identity .bav {
+    --bav-size: 72px;
+  }
+
+  .computer__bot-name {
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-title);
+    line-height: 1.25;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .computer__tabs {
+    align-self: center;
+    flex: none;
+  }
+
+  .computer > [role="tabpanel"]:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    padding-top: var(--sp-2);
+  }
+
+  .computer .bot-library__filters {
+    justify-self: center;
+  }
+
+  .computer__shortcuts {
+    display: grid;
+    gap: var(--sp-1);
+    margin-bottom: var(--sp-2);
+  }
+
+  .computer__shortcuts button {
+    display: flex;
+    gap: var(--sp-3);
+    align-items: center;
+    min-height: var(--h-ctl-lg);
+    padding-inline: var(--sp-3);
+    border-radius: var(--r-md);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+  }
+
+  .computer__shortcuts button:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .computer__shortcuts button:active {
+    background: var(--sunken);
+  }
+
+  .computer__shortcuts .icon:last-child {
+    margin-inline-start: auto;
+    color: var(--ink-4);
   }
 
   /* The selector above the Computer's card: one pill per Computer the Bot may
@@ -163,25 +265,22 @@
     }
   }
 
-  /* The summary of a granted Computer, which is not the machine the Bot lives
-   on: its name and state, and the reason its Screen stays out of this Chat. */
+  /* Grok Bot-style horizontal Computer card: computer name, state, and action
+   on the left with a 16:10 mini screen thumbnail on the right. A Computer
+   without a screen this Chat can open keeps the same card without the action. */
 
-  .computer__target-detail {
+  .computer__machine {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
   }
-
-  /* Grok Bot-style horizontal Computer card: computer name, state, and action
-   on the left with a 16:10 mini screen thumbnail on the right. A Local Computer
-   without a screen keeps the compact status row instead. */
 
   .computer__screen {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
-    padding: 12px 14px;
+    padding: 10px 12px;
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
     background: var(--raised);
@@ -217,7 +316,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
     min-width: 0;
   }
 
@@ -231,15 +330,21 @@
     white-space: nowrap;
   }
 
-  .computer__screen-cta {
+  .computer__screen-state {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    margin-top: 2px;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .computer__screen-action {
     color: var(--ink-2);
     font-size: var(--text-sm);
     font-weight: 500;
-    line-height: 1.3;
+    line-height: 1.4;
   }
 
   .computer__status-dot {
@@ -270,20 +375,21 @@
     color: var(--ink);
   }
 
-  /* Reserve a preview card only for a Computer that offers a screen. */
+  /* A Computer without a screen this Chat can open keeps the card's quiet
+   surface: the same name and state, and the reason its screen stays out. */
 
   .computer__screen--compact {
-    justify-content: flex-start;
-    gap: var(--sp-2);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
+    background: var(--raised);
+    border-color: var(--line);
   }
 
   .computer__screen--compact .icon {
     flex: none;
-    width: 18px;
-    height: 18px;
     color: var(--ink-4);
+  }
+
+  .computer__screen--compact .computer__screen-title {
+    color: var(--ink-2);
   }
 
   .computer__screen-text {
@@ -297,7 +403,7 @@
    Chinese copy never orphans a half-word. */
 
   .computer__note {
-    margin-top: -8px;
+    margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
@@ -305,9 +411,20 @@
     text-wrap: balance;
   }
 
-  .computer__screen--compact + .computer__note {
-    margin-top: -8px;
+  /* Live operational copy stays outside the disclosure: a pause, a failure, or
+   a billing rate is not a low-frequency detail. */
+
+  .computer__notice {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
     text-align: start;
+    text-wrap: pretty;
+  }
+
+  .computer__notice--danger {
+    color: var(--danger);
   }
 
   .computer__viewers {
@@ -326,8 +443,7 @@
    label-value rows as the Computer's details, without a second card shell. */
 
   .computer__permissions,
-  .computer__apps,
-  .computer__details {
+  .computer__apps {
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -336,6 +452,7 @@
   /* A quiet section label over the rows it names. */
 
   .computer__section {
+    margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-weight: 500;
@@ -386,6 +503,58 @@
 
   .computer__fact--workspace {
     align-items: center;
+  }
+
+  /* The record's facts, the platform permissions, and the steady-state screen
+   explanation are one native disclosure. The summary reads as a quiet row; the
+   chevron turns over when it opens. */
+
+  .computer__more {
+    border-top: 1px solid var(--line);
+  }
+
+  .computer__more > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-height: 40px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .computer__more > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .computer__more > summary:hover {
+    color: var(--ink);
+  }
+
+  .computer__more > summary:focus-visible {
+    border-radius: var(--r-sm);
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  .computer__more > summary .icon {
+    flex: none;
+    color: var(--ink-4);
+    transition: transform 140ms var(--ease-soft);
+  }
+
+  .computer__more[open] > summary .icon {
+    transform: rotate(180deg);
+  }
+
+  .computer__more-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    padding: var(--sp-2) 0 0;
   }
 
   .computer__workspace {
@@ -440,20 +609,11 @@
   /* The Chat's current work: its state, and the plan's progress or the step and
    tool the Run works with now. */
 
-  .computer__work {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
-  }
-
+  .computer__work,
   .computer__subagents {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
   }
 
   .computer__work-title {
@@ -478,10 +638,6 @@
 
   .computer__state--failed {
     color: var(--danger);
-  }
-
-  .computer__state--idle {
-    color: var(--ink-4);
   }
 
   .computer__progress {
@@ -541,7 +697,7 @@
    and the draining line is a soft notice, not an alarm. */
 
   .computer__compute {
-    margin-top: -8px;
+    margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
@@ -549,7 +705,7 @@
   }
 
   .computer__drain {
-    margin-top: -4px;
+    margin: 0;
     padding: 8px 10px;
     border: 1px solid var(--line);
     border-radius: var(--r-sm);

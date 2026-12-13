@@ -7,7 +7,7 @@ import { waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { desktop, element, openChat, record, useView } from "@/test/view";
+import { desktop, element, openChat, openComputerPanel, record, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -62,6 +62,7 @@ describe("the Chat's plan count", () => {
     workingChat();
     desktop();
     const view = await openChat();
+    openComputerPanel(view);
     record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan() });
