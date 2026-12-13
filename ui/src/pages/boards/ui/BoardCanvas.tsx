@@ -32,6 +32,9 @@ interface BoardCanvasProps {
   onFocusConsumed?: () => void;
   // The selected document lives with the Board, so switching tabs keeps it.
   selectedDoc?: string | null;
+  // Advances on every selection change and Search focus; async writes capture
+  // it and drop their answer when it no longer matches.
+  selectionEpoch?: number;
   onSelectDoc?: (doc: string | null) => void;
   // Whether the current Search target matched no document and the Canvas must
   // stay at its root. Owned by the Board so a remount keeps the root state.
@@ -64,10 +67,13 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   const focusMissed = () => props.focusMissed === true;
   const markFocusMissed = (missed: boolean) => props.onFocusMissed?.(missed);
   let appliedRequest: number | null = null;
+  let pendingFocusEpoch: number | null = null;
   let docsGeneration = 0;
   let docGeneration = 0;
-  let saveGeneration = 0;
-  let createGeneration = 0;
+  // Only the latest Save/Create owns the shared busy flag. Selection validity
+  // is the epoch's job, never this counter's.
+  let writeGeneration = 0;
+  const selectionEpoch = () => props.selectionEpoch ?? 0;
   // A Board switch or a tab unmount can leave a read or create in flight. Its
   // answer belongs to the Canvas that asked, never to the one on screen now.
   let disposed = false;
@@ -75,8 +81,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     disposed = true;
     docsGeneration += 1;
     docGeneration += 1;
-    saveGeneration += 1;
-    createGeneration += 1;
+    writeGeneration += 1;
   });
 
   const writable = () => canPostBoard(props.board, props.account) && !props.board.archived;
@@ -91,6 +96,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
 
   async function readDocs(): Promise<void> {
     const current = ++docsGeneration;
+    const epochAtStart = selectionEpoch();
     try {
       const answer = await props.commands.command("board_canvas_read", {
         board: props.board.board,
@@ -105,16 +111,24 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       // split. A Board name matches nothing and leaves the Canvas root empty.
       const wanted = pendingDoc();
       if (wanted !== null) {
-        const matched = rows.find((row) => `${props.board.name} / ${row.doc}` === wanted);
-        setPendingDoc(null);
-        markFocusMissed(matched === undefined);
-        selectDoc(matched?.doc ?? null);
-        props.onFocusConsumed?.();
+        // The focus is fresh only while its epoch is current. A selection or a
+        // newer Search that landed during the read retires this one.
+        if (pendingFocusEpoch === selectionEpoch()) {
+          const matched = rows.find((row) => `${props.board.name} / ${row.doc}` === wanted);
+          setPendingDoc(null);
+          pendingFocusEpoch = null;
+          markFocusMissed(matched === undefined);
+          selectDoc(matched?.doc ?? null);
+          props.onFocusConsumed?.();
+        } else {
+          setPendingDoc(null);
+          pendingFocusEpoch = null;
+        }
       } else if (focusMissed()) {
         // A Search result that matched no document stays at the Canvas root
         // until the reader chooses one; a later event must not pick the first.
         selectDoc(null);
-      } else {
+      } else if (epochAtStart === selectionEpoch()) {
         // The selected document may have gone away; keep it while it exists.
         const chosen = selected();
         selectDoc(
@@ -133,19 +147,20 @@ export default function BoardCanvas(props: BoardCanvasProps) {
 
   async function readDoc(name: string, quiet: boolean): Promise<void> {
     const current = ++docGeneration;
+    const epochAtStart = selectionEpoch();
     if (!quiet) setDocLoading(true);
     try {
       const answer = await props.commands.command("board_canvas_read", {
         board: props.board.board,
         doc: name,
       });
-      if (disposed || current !== docGeneration) return;
+      if (disposed || current !== docGeneration || epochAtStart !== selectionEpoch()) return;
       if (!Array.isArray(answer) && answer.doc === name) {
         setDoc(answer);
         setDocError(null);
       }
     } catch (reason) {
-      if (disposed || current !== docGeneration) return;
+      if (disposed || current !== docGeneration || epochAtStart !== selectionEpoch()) return;
       setDocError(boardCommandError(reason));
     } finally {
       if (!disposed && current === docGeneration) setDocLoading(false);
@@ -183,9 +198,11 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       if (request === null || name === null || request === appliedRequest) return;
       appliedRequest = request;
       setPendingDoc(name);
+      pendingFocusEpoch = selectionEpoch();
       if (!docsLoading()) {
         const matched = summaries().find((row) => `${props.board.name} / ${row.doc}` === name);
         setPendingDoc(null);
+        pendingFocusEpoch = null;
         markFocusMissed(matched === undefined);
         selectDoc(matched?.doc ?? null);
         props.onFocusConsumed?.();
@@ -198,25 +215,24 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   createEffect(
     () => [props.board.board, selected(), props.events] as const,
     ([, name], previous) => {
+      const changed = previous === undefined || previous[1] !== name;
       if (name === null) {
-        // A Search miss or a cleared selection retires the document read that
-        // was on its way. Without moving the generation, that read would land
-        // over the root and draw a document the result did not choose.
+        // A cleared selection retires the document read that was on its way;
+        // the parent already advanced the epoch. An event with no selection
+        // change only clears a stale document, it does not invalidate writes.
         docGeneration += 1;
-        saveGeneration += 1;
-        createGeneration += 1;
         setDoc(null);
         setDocLoading(false);
         setDocError(null);
-        setEditing(false);
-        setDraft("");
-        setConflict(null);
-        setSaveError(null);
-        setSaving(false);
-        setCreating(false);
+        if (changed) {
+          setEditing(false);
+          setDraft("");
+          setConflict(null);
+          setSaveError(null);
+          setCreating(false);
+        }
         return;
       }
-      const changed = previous === undefined || previous[1] !== name;
       if (changed) {
         setEditing(false);
         setDraft("");
@@ -250,7 +266,8 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     if (current === null || saving() || !writable()) return;
     const targetBoard = props.board.board;
     const targetDoc = current.doc;
-    const saveId = ++saveGeneration;
+    const writeId = ++writeGeneration;
+    const epochAtStart = selectionEpoch();
     setSaving(true);
     setSaveError(null);
     setConflict(null);
@@ -261,8 +278,8 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         expected_revision: baseRevision(),
         content: draft(),
       });
-      if (disposed || saveId !== saveGeneration || props.board.board !== targetBoard) return;
-      if (selected() !== targetDoc) {
+      if (disposed || props.board.board !== targetBoard) return;
+      if (epochAtStart !== selectionEpoch() || selected() !== targetDoc) {
         // The reader moved to the Canvas root or another document while the
         // write was on its way; the answer must not reopen the old document.
         void readDocs();
@@ -273,14 +290,15 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       setDraft("");
       await readDocs();
     } catch (reason) {
-      if (disposed || saveId !== saveGeneration || props.board.board !== targetBoard) return;
+      if (disposed || props.board.board !== targetBoard || epochAtStart !== selectionEpoch())
+        return;
       if (isCanvasConflict(reason)) {
         setConflict(canvasRevision(reason));
       } else {
         setSaveError(boardCommandError(reason));
       }
     } finally {
-      if (saveId === saveGeneration) setSaving(false);
+      if (writeId === writeGeneration) setSaving(false);
     }
   }
 
@@ -306,7 +324,8 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     const name = newName().trim();
     if (name === "" || saving() || !writable()) return;
     const boardAtStart = props.board.board;
-    const createId = ++createGeneration;
+    const writeId = ++writeGeneration;
+    const epochAtStart = selectionEpoch();
     setSaving(true);
     setCreateError(null);
     try {
@@ -316,7 +335,12 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         expected_revision: 0,
         content: "",
       });
-      if (disposed || createId !== createGeneration || props.board.board !== boardAtStart) {
+      if (
+        disposed ||
+        props.board.board !== boardAtStart ||
+        epochAtStart !== selectionEpoch() ||
+        writeId !== writeGeneration
+      ) {
         if (!disposed && props.board.board === boardAtStart) void readDocs();
         return;
       }
@@ -327,7 +351,14 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       setDoc(saved);
       await readDocs();
     } catch (reason) {
-      if (disposed || createId !== createGeneration || props.board.board !== boardAtStart) return;
+      if (
+        disposed ||
+        props.board.board !== boardAtStart ||
+        epochAtStart !== selectionEpoch() ||
+        writeId !== writeGeneration
+      ) {
+        return;
+      }
       // A duplicate name is refused as a lost revision race (the current
       // document is ahead of the zero this create names), so say what the
       // reader has to change instead of repeating the conflict wording.
@@ -335,7 +366,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         isCanvasConflict(reason) ? t("boards.canvasExists", { name }) : boardCommandError(reason),
       );
     } finally {
-      if (createId === createGeneration) setSaving(false);
+      if (writeId === writeGeneration) setSaving(false);
     }
   }
 

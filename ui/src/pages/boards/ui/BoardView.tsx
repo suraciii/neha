@@ -93,6 +93,18 @@ export default function BoardView(props: BoardViewProps) {
   // The selected Canvas document lives above the Canvas tab, so switching to
   // Tasks and back keeps the reader's document.
   const [canvasDoc, setCanvasDoc] = createSignal<string | null>(null);
+  // Every selection change (Some→None, None→Some, Some(a)→Some(b)) and every
+  // new Search focus advances this epoch. A Canvas write that started under an
+  // older epoch is stale, whatever its target says.
+  const [canvasEpoch, setCanvasEpoch] = createSignal(0);
+  const chooseCanvasDoc = (doc: string | null): void => {
+    if (doc === canvasDoc()) return;
+    setCanvasDoc(doc);
+    setCanvasEpoch((epoch) => epoch + 1);
+  };
+  const bumpCanvasEpoch = (): void => {
+    setCanvasEpoch((epoch) => epoch + 1);
+  };
   // A Search target that matched no document leaves the Canvas at its root;
   // that state lives here too, so a tab round trip does not select document 1.
   const [canvasFocusMissed, setCanvasFocusMissed] = createSignal(false);
@@ -214,6 +226,9 @@ export default function BoardView(props: BoardViewProps) {
       }
       if (focus.doc !== null && focus.doc !== undefined) {
         setTab("canvas");
+        // A new Search focus is a selection intent even when it misses and the
+        // document stays null.
+        bumpCanvasEpoch();
         setCanvasFocus({ doc: focus.doc, request: focus.request });
       }
       if (focus.task !== null && focus.task !== undefined) {
@@ -278,6 +293,7 @@ export default function BoardView(props: BoardViewProps) {
         setCanvasFocus(null);
         setCanvasDoc(null);
         setCanvasFocusMissed(false);
+        bumpCanvasEpoch();
         appliedFocus = 0;
       }
       void loadBoard();
@@ -583,7 +599,8 @@ export default function BoardView(props: BoardViewProps) {
                   focusRequest={canvasFocus()?.request ?? null}
                   onFocusConsumed={() => setCanvasFocus(null)}
                   selectedDoc={canvasDoc()}
-                  onSelectDoc={setCanvasDoc}
+                  selectionEpoch={canvasEpoch()}
+                  onSelectDoc={chooseCanvasDoc}
                   focusMissed={canvasFocusMissed()}
                   onFocusMissed={setCanvasFocusMissed}
                   account={props.account}

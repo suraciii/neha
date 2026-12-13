@@ -1842,4 +1842,106 @@ describe("a standalone Board", () => {
     expect(element(view, ".board-canvas__blank")).toBeTruthy();
     expect(view.container.querySelector(".board-canvas__title")).toBeNull();
   });
+  it("opens a document created while the Canvas is at the Search-miss root", async () => {
+    space.boards = [boardFixture()];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Old doc",
+          revision: 1,
+          content: "# Old",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Old doc"));
+
+    space.searchAnswers.launch = {
+      groups: [
+        {
+          kind: "board",
+          more: false,
+          results: [
+            {
+              id: "board1",
+              place: "board1",
+              title: "Launch Board",
+              at: "2026-01-01T08:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const search = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(search!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "launch" },
+      }),
+    );
+    await waitFor(() => expect(document.querySelector(".search__row")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector<HTMLButtonElement>(".search__row")!));
+    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
+
+    flush(() => fireEvent.click(button(view, "New document")));
+    flush(() =>
+      fireEvent.input(element<HTMLInputElement>(view, 'input[name="canvas_doc_name"]'), {
+        target: { value: "Fresh" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Create")));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Fresh"));
+  });
+
+  it("keeps a manually selected document when a pending Create returns", async () => {
+    space.boards = [boardFixture()];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Old doc",
+          revision: 1,
+          content: "# Old",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+        {
+          doc: "Second doc",
+          revision: 1,
+          content: "# Second",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Old doc"));
+    flush(() => fireEvent.click(button(view, "New document")));
+    flush(() =>
+      fireEvent.input(element<HTMLInputElement>(view, 'input[name="canvas_doc_name"]'), {
+        target: { value: "Fresh" },
+      }),
+    );
+    let release!: () => void;
+    space.holds.board_canvas_save = [new Promise<void>((resolve) => (release = resolve))];
+    flush(() => fireEvent.click(button(view, "Create")));
+
+    const second = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".board-canvas__document"),
+    ].find((known) => known.textContent?.includes("Second doc"));
+    flush(() => fireEvent.click(second!));
+    await waitFor(() =>
+      expect(element(view, ".board-canvas__title").textContent).toBe("Second doc"),
+    );
+
+    release();
+    await drain();
+    await waitFor(() =>
+      expect(element(view, ".board-canvas__title").textContent).toBe("Second doc"),
+    );
+  });
 });
