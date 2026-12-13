@@ -452,8 +452,9 @@ async function withBrowser(options, mock, home, username, password) {
     // The submit label changes with the selection count ("Connect the 1
     // selected Models"), so the form's submit button is the stable selector.
     await page.locator('form.provider-connect button[type="submit"]').first().click();
-    // The first Bot is the User's own work; the release smoke creates it and
-    // lands in its Chat, the same path a first-run User takes.
+    // New already offers Groups before the Provider connects. Wait for setup
+    // to finish before opening the menu that also offers New Bot.
+    await page.locator("form.provider-connect").first().waitFor({ state: "hidden" });
     await page.getByRole("button", { name: /^new$/i }).click();
     await page.getByRole("menuitem", { name: /new bot/i }).click();
     await page.locator('input[name="bot_name"]').fill("Smoke");
