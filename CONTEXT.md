@@ -216,7 +216,7 @@ A Computer reached by the Space over SSH and SFTP using a credential sealed in t
 _Avoid_: remote host (as the term), SSH workspace, bastion, jump host
 
 **Default Computer**:
-The shared Hosted Computer every User receives by default. Every new Bot on a Hosted Computer starts on its owner's Default Computer.
+The Computer a User's new Bots start on by default. It is the shared Hosted Computer a Space provides, or, when a Local Deployment can provide none, the Local Computer for the machine running the Space.
 _Avoid_: Space Computer, personal Computer, team Computer, built-in Computer
 
 **Screen**:

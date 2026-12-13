@@ -517,6 +517,8 @@ async function pollRemotePairing(spaceUrl, device, pollSecret, { fetchImpl = fet
 const STATUS_TARGET = "neha::computer::status";
 // The daemon's action span and its one per-Action record share this target.
 const ACTION_TARGET = "neha::computer";
+/** The connect-failure reason that means the Space refused the pairing token. */
+const CREDENTIAL_REJECTED = "credential";
 
 /** The ancestry of live Unix processes. A driver or shell can start a new
  * session, so a signal to the daemon's group alone does not reach them all. */
@@ -595,6 +597,23 @@ function localComputerStatus(line) {
 }
 
 /**
+ * The reason one daemon stderr line reports a failed Space connection, or null.
+ *
+ * The managed daemon keeps retrying by itself; a `credential` reason means the
+ * Space refused the saved pairing token, which only a fresh pairing can repair.
+ * The line is read without its target so a daemon that names the record on a
+ * neighbouring target is still recognized.
+ */
+function localComputerConnectFailure(line) {
+  let record;
+  try { record = JSON.parse(line); } catch { return null; }
+  if (record?.service !== "neha-computer" || record.event !== "computer.connect.failed") {
+    return null;
+  }
+  return typeof record.reason === "string" && record.reason !== "" ? record.reason : null;
+}
+
+/**
  * Whether one daemon stderr line records a finished remote Action.
  *
  * The daemon reports an Action when it finishes, never when it starts; that
@@ -659,11 +678,13 @@ function stopComputerDaemon(child, { force = false, graceMs = 8000, closeMs = 50
 
 module.exports = {
   ACTION_TARGET,
+  CREDENTIAL_REJECTED,
   STATUS_TARGET,
   applyPairing,
   findPairing,
   isLocalComputerAction,
   localComputerActionPhase,
+  localComputerConnectFailure,
   localComputerId,
   localComputerStatus,
   machineName,

@@ -9,7 +9,7 @@ import {
   computerOffersScreen,
   type SshProbeResult,
 } from "@/shared/api";
-import { spacePageBridge } from "@/shared/desktop";
+import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { type MessageKey, permissionSummary, t } from "@/shared/i18n";
 import { sshStatusText } from "@/shared/lib/sshStatus";
 import {
@@ -193,10 +193,16 @@ export default function ComputersSection(
     },
   );
   const managed = createMemo(() => {
-    const others = props.computers.filter((computer) => !computer.space);
-    if (!computeSupported()) return others;
-    const spaceComputer = props.computers.find((computer) => computer.space);
-    return spaceComputer ? [spaceComputer, ...others] : others;
+    // The Space Computer is the worker-backed Hosted one; a Local default
+    // Computer belongs to this machine and is listed like any other Computer,
+    // whether or not the Space runs a worker.
+    const hostedSpace = computeSupported()
+      ? (props.computers.find((computer) => computer.space && computer.kind === "hosted") ?? null)
+      : null;
+    const others = props.computers.filter(
+      (computer) => !computer.space || computer.kind === "local",
+    );
+    return hostedSpace ? [hostedSpace, ...others] : others;
   });
   const displayName = (computer: Computer) =>
     computer.space ? t("computer.space") : computer.name;
@@ -320,7 +326,12 @@ export default function ComputersSection(
   const [savingRename, setSavingRename] = createSignal(false);
   const [connecting, setConnecting] = createSignal(false);
   const [connected, setConnected] = createSignal(false);
+  // A pairing record exists for this machine; the button reconnects rather
+  // than connecting for the first time.
+  const [pairedHere, setPairedHere] = createSignal(false);
   const [connectFailed, setConnectFailed] = createSignal(false);
+  // The shell's own words for why the last attempt failed; cleared on retry.
+  const [connectReason, setConnectReason] = createSignal<string | null>(null);
   // One Computer opens its grant picker at a time: the owner chooses a Bot,
   // then grants it. The picker closes on success and stays retryable on a
   // refused write.
@@ -356,30 +367,50 @@ export default function ComputersSection(
     },
   );
 
-  // This machine can pair itself with a Hosted Space through the shell. The
-  // Local Space already has its own consent in the launcher, so it keeps the
-  // command fallback rather than offering a second, redundant path.
+  // This machine connects to a Space through the shell when the shell opened
+  // the page. The Local Space starts this machine's Local Computer from its own
+  // signed-in session, so its retry needs no pairing code; a Hosted Space pairs
+  // with a one-use code. A browser has no bridge and keeps the command fallback.
   const localPairing = () => {
     const bridge = spacePageBridge();
-    if (!bridge?.pairLocalComputer) return null;
-    const localHost =
-      location.protocol === "http:" && /^neha-[a-f0-9]+\.localhost$/.test(location.hostname);
-    return localHost ? null : bridge;
+    if (!bridge) return null;
+    if (localSpacePage()) return bridge.retryLocalComputer ? bridge : null;
+    return bridge.pairLocalComputer ? bridge : null;
   };
 
-  // A pairing made earlier (from this section, the menu, or the CLI) already
-  // puts this machine on the Space; the button reports that instead of asking
-  // the shell to pair a second time.
+  // The shell owns this machine's own Computer: a pairing record on disk is a
+  // configuration, not connectivity. A Hosted Space has no daemon here, so for
+  // that page the saved pairing that names it is the whole answer.
   createEffect(
-    () => localPairing()?.localComputerId,
-    (read) => {
-      if (!read) return;
+    () => localPairing(),
+    (bridge) => {
+      if (!bridge) return;
       let live = true;
-      void read()
-        .then((id) => {
-          if (live && id !== null && id !== undefined) setConnected(true);
-        })
-        .catch(() => {});
+      if (localSpacePage()) {
+        const read = bridge.localComputerStatus;
+        if (!read) return;
+        void read()
+          .then((status) => {
+            // A live attempt reports its own outcome; a status read that lands
+            // after the User acted must not overwrite it.
+            if (!live || connecting() || connected()) return;
+            setPairedHere(status.paired);
+            setConnected(status.paired && status.online);
+            if (!status.online && typeof status.message === "string" && status.message !== "") {
+              setConnectFailed(true);
+              setConnectReason(status.message);
+            }
+          })
+          .catch(() => {});
+      } else {
+        const read = bridge.localComputerId;
+        if (!read) return;
+        void read()
+          .then((id) => {
+            if (live && id !== null && id !== undefined) setConnected(true);
+          })
+          .catch(() => {});
+      }
       return () => {
         live = false;
       };
@@ -395,18 +426,35 @@ export default function ComputersSection(
       if (!subscribe) return;
       return subscribe((state) => {
         if (state.phase === "connected") {
+          setPairedHere(true);
           setConnected(true);
           setConnectFailed(false);
+          setConnectReason(null);
           setConnecting(false);
           props.onNote("settings.computers.connect.done");
         } else if (state.phase === "cancelled") {
           // The User stopped the pairing; nothing failed and a retry is
           // available as soon as they ask for one.
+          setConnected(false);
+          setConnectFailed(false);
+          setConnectReason(null);
           setConnecting(false);
         } else {
           setConnected(false);
           setConnectFailed(true);
+          setConnectReason(
+            typeof state.message === "string" && state.message !== "" ? state.message : null,
+          );
           setConnecting(false);
+          // The attempt may have written a pairing before the daemon failed;
+          // read whether one now exists so the button says Reconnect, not
+          // Connect, on the next try.
+          const read = localPairing()?.localComputerStatus;
+          if (read && localSpacePage()) {
+            void read()
+              .then((status) => setPairedHere(status.paired))
+              .catch(() => {});
+          }
         }
       });
     },
@@ -414,13 +462,35 @@ export default function ComputersSection(
 
   async function connectThisComputer() {
     const bridge = localPairing();
-    if (!bridge?.pairLocalComputer || connecting() || connected()) return;
+    if (!bridge || connecting() || connected()) return;
     props.onNote(null);
     setConnectFailed(false);
+    setConnectReason(null);
     setConnected(false);
     setConnecting(true);
     try {
-      const result = await bridge.pairLocalComputer();
+      // The Local Space has no pairing code: the shell starts this machine's
+      // Local Computer from the page's session and reports the terminal state,
+      // so a successful retry is completed by `onLocalComputerState`.
+      if (localSpacePage() && bridge.retryLocalComputer) {
+        const result = await bridge.retryLocalComputer();
+        if (result.cancelled) {
+          setConnecting(false);
+          return;
+        }
+        if (!result.ok) {
+          setConnectFailed(true);
+          setConnectReason(result.message ?? null);
+          setConnecting(false);
+        }
+        return;
+      }
+      const pair = bridge.pairLocalComputer;
+      if (!pair) {
+        setConnecting(false);
+        return;
+      }
+      const result = await pair();
       if (result.cancelled) {
         setConnecting(false);
         return;
@@ -438,6 +508,7 @@ export default function ComputersSection(
       }
     } catch {
       setConnectFailed(true);
+      setConnectReason(null);
       setConnecting(false);
     }
   }
@@ -1379,7 +1450,9 @@ export default function ComputersSection(
                   ? t("settings.computers.connect.working")
                   : connected()
                     ? t("settings.computers.connect.connected")
-                    : t("settings.computers.connect.action")}
+                    : pairedHere()
+                      ? t("settings.computers.connect.reconnect")
+                      : t("settings.computers.connect.action")}
                 <Icon name="arrow-right" size="sm" />
               </button>
             </div>
@@ -1396,6 +1469,9 @@ export default function ComputersSection(
             <Show when={connectFailed()}>
               <span class="field__hint" role="alert">
                 {t("settings.computers.connect.failed")}
+                <Show when={connectReason()}>
+                  {(reason) => <> {t("settings.computers.connect.reason", { reason: reason() })}</>}
+                </Show>
               </span>
             </Show>
           </div>

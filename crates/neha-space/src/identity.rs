@@ -360,6 +360,25 @@ impl Identity {
         Ok(())
     }
 
+    /// Replaces a Local Computer's pairing token when this machine pairs it
+    /// again.
+    ///
+    /// A default Local Computer is recorded before any daemon pairs it, so the
+    /// first successful ticket resumes that same Computer and keeps the Bots
+    /// already living on it. Revoking first also retires the old token and any
+    /// pairing code that could restore it; the new token lands in the same
+    /// transaction, so no daemon can authenticate with either credential
+    /// between the two steps.
+    pub async fn replace_computer_token(
+        &self,
+        computer: Id,
+        credential: &str,
+    ) -> Result<(), IdentityError> {
+        self.retire_computer_tokens(computer, Some(credential))
+            .await?;
+        Ok(())
+    }
+
     /// Records a worker's token when this record does not hold it yet.
     ///
     /// A Supervisor keeps the token in the Space's private state so a restart
@@ -414,6 +433,16 @@ impl Identity {
     /// wait for it like any offline Computer. Idempotent: revoking again
     /// removes what is already gone and reports no token.
     pub async fn revoke_computer(&self, computer: Id) -> Result<bool, IdentityError> {
+        self.retire_computer_tokens(computer, None).await
+    }
+
+    /// Retires a Computer's token and pairing rows, optionally recording the
+    /// replacement credential in the same transaction.
+    async fn retire_computer_tokens(
+        &self,
+        computer: Id,
+        replacement: Option<&str>,
+    ) -> Result<bool, IdentityError> {
         let computer_str = computer.to_string();
         let mut tx = self.begin_write().await?;
         let removed_token = {
@@ -457,6 +486,19 @@ impl Identity {
                     .push("token_hash = ")
                     .bind(&hash);
                 exec.execute(del_hash).await?;
+            }
+
+            if let Some(credential) = replacement {
+                let token_hash = digest(credential);
+                let mut insert = exec.sql();
+                insert
+                    .insert("computer_tokens")
+                    .col("token_hash", &token_hash)
+                    .col("computer_id", computer)
+                    .col("created_at", now())
+                    .col("finalized", 1_i64)
+                    .finish();
+                exec.execute(insert).await?;
             }
             removed_token
         };

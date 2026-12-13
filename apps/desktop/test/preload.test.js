@@ -87,6 +87,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "getSpaceLabel",
     "hostedRoot",
     "localComputerId",
+    "localComputerStatus",
     "notify",
     "onLocalComputerCode",
     "onLocalComputerState",
@@ -96,6 +97,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "openSpaces",
     "openYourSpaces",
     "pairLocalComputer",
+    "retryLocalComputer",
     "setLocale",
   ]);
 });

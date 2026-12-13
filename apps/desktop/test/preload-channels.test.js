@@ -147,6 +147,8 @@ test("the Space bridge maps each method to its own channel", async () => {
   await page.exposed.nehaDesktop.getSpaceLabel();
   await page.exposed.nehaDesktop.localComputerId("p1");
   await page.exposed.nehaDesktop.pairLocalComputer();
+  await page.exposed.nehaDesktop.retryLocalComputer();
+  await page.exposed.nehaDesktop.localComputerStatus();
   await page.exposed.nehaDesktop.hostedRoot();
   await page.exposed.nehaDesktop.openYourSpaces();
   assert.deepEqual(
@@ -156,6 +158,8 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.spaceLabel,
       CHANNELS.localComputerId,
       CHANNELS.localComputerConnect,
+      CHANNELS.localComputerRetry,
+      CHANNELS.localComputerStatus,
       CHANNELS.hostedRoot,
       CHANNELS.openYourSpaces,
     ],

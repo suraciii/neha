@@ -17,6 +17,184 @@ const BIN: &str = env!("CARGO_BIN_EXE_neha");
 const METRICS_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const PASSWORD: &str = "correct horse battery";
 
+/// A real Local `neha serve` with no Hosted backend, already joined as Owner.
+struct NoHostedLocalSpace {
+    _directory: tempfile::TempDir,
+    child: tokio::process::Child,
+    address: String,
+    origin: String,
+    session_token: String,
+}
+
+/// Starts a Local Space that cannot provide a Hosted Computer, then joins its
+/// Owner through the real CLI exactly as a first run does.
+async fn start_no_hosted_local_space() -> NoHostedLocalSpace {
+    let directory = tempfile::tempdir().expect("a temporary home");
+    let user = directory.path().join("user");
+    std::fs::create_dir_all(&user).expect("the user configuration directory");
+    let mut child = Command::new(BIN)
+        .args(["serve", "--port", "0"])
+        .env_clear()
+        .env("NEHA_HOME", directory.path())
+        .env("HOME", &user)
+        .env("XDG_CONFIG_HOME", &user)
+        .env("LOCALAPPDATA", &user)
+        .env("APPDATA", &user)
+        .env("NEHA_DEPLOYMENT_MODE", "local")
+        .env("NEHA_BIND", "127.0.0.1")
+        // Simulate Windows/macOS where no Hosted sandbox or Worker backend exists.
+        .env("NEHA_WORKERS_DISABLED", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("neha serve starts");
+    let stderr = child.stderr.take().expect("the server stderr");
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr).lines();
+        while reader.next_line().await.ok().flatten().is_some() {}
+    });
+
+    let mut lines = BufReader::new(child.stdout.take().expect("the server stdout")).lines();
+    let (address, setup) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut address = None;
+        let mut setup = None;
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(found) = line.strip_prefix("Neha is listening on ") {
+                address = Some(found.to_owned());
+            } else if let Some(found) = line.strip_prefix("Setup: ") {
+                setup = Some(found.to_owned());
+            }
+            if let (Some(address), Some(setup)) = (&address, &setup) {
+                return (address.clone(), setup.clone());
+            }
+        }
+        panic!("neha serve exited before printing Setup");
+    })
+    .await
+    .expect("neha serve becomes ready");
+
+    let setup_url = reqwest::Url::parse(&setup).expect("a Setup URL");
+    let origin = setup_url.origin().ascii_serialization();
+    let credential_path = directory.path().join("credential.json");
+    // Run real `neha join` against `http://neha-<hash>.localhost:<port>` with an
+    // unreachable HTTP_PROXY to prove Control Plane CLI requests pin `*.localhost`
+    // to loopback and bypass system proxies.
+    let join = Command::new(BIN)
+        .args(["join", &setup, "--name", "Owner"])
+        .env_clear()
+        .env("NEHA_HOME", directory.path())
+        .env("NEHA_CREDENTIAL", &credential_path)
+        .env("NEHA_PASSWORD", PASSWORD)
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("http_proxy", "http://127.0.0.1:1")
+        .output()
+        .await
+        .expect("neha join runs");
+    assert!(
+        join.status.success(),
+        "Local join failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&join.stdout),
+        String::from_utf8_lossy(&join.stderr)
+    );
+    let credential: Value = serde_json::from_str(
+        &std::fs::read_to_string(&credential_path).expect("saved CLI credential"),
+    )
+    .expect("credential JSON");
+    let session_token = credential["token"]
+        .as_str()
+        .expect("saved session token")
+        .to_owned();
+    assert!(!session_token.is_empty());
+
+    NoHostedLocalSpace {
+        _directory: directory,
+        child,
+        address,
+        origin,
+        session_token,
+    }
+}
+
+/// Opens the CLI command socket on the canonical `.localhost` origin.
+async fn open_space_socket(
+    origin: &str,
+    session_token: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    let ws_url = format!("{}/api/socket", origin.replacen("http://", "ws://", 1));
+    let mut request = ws_url
+        .into_client_request()
+        .expect("a Space socket request");
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {session_token}")
+            .parse()
+            .expect("a Bearer header"),
+    );
+    let (mut socket, _) = neha_computer::daemon::connect_websocket(request, None, true)
+        .await
+        .expect("connect_websocket dials *.localhost via loopback");
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: Vec::new(),
+                time_zone: None,
+                release: None,
+            })
+            .expect("a hello frame")
+            .into(),
+        ))
+        .await
+        .expect("the WebSocket hello");
+    let _ = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("the hello reply")
+        .expect("a frame")
+        .expect("a valid frame");
+    socket
+}
+
+/// Sends one `bot_list` command and returns the Bot rows.
+async fn list_bots(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Vec<Value> {
+    let id = neha::id::Id::new();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id,
+                command: neha::surface::CommandCall::BotList,
+            })
+            .expect("a bot_list frame")
+            .into(),
+        ))
+        .await
+        .expect("send bot_list");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(frame) = socket.next().await {
+            let Message::Text(text) = frame.expect("a socket frame") else {
+                continue;
+            };
+            if let Ok(ServerFrame::Confirmed {
+                id: reply_id,
+                result,
+                ..
+            }) = serde_json::from_str::<ServerFrame>(text.as_str())
+                && reply_id == id
+            {
+                return result.as_array().cloned().expect("a bot list array");
+            }
+        }
+        panic!("socket closed before answering bot_list");
+    })
+    .await
+    .expect("bot_list response")
+}
+
 #[tokio::test]
 async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_bootstrap() {
     let directory = tempfile::tempdir().expect("a temporary home");
@@ -485,86 +663,10 @@ async fn the_retired_master_key_environment_is_not_read() {
 
 #[tokio::test]
 async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_ticket_pairing() {
-    let directory = tempfile::tempdir().expect("a temporary home");
-    let user = directory.path().join("user");
-    std::fs::create_dir_all(&user).expect("the user configuration directory");
-
-    let mut child = Command::new(BIN)
-        .args(["serve", "--port", "0"])
-        .env_clear()
-        .env("NEHA_HOME", directory.path())
-        .env("HOME", &user)
-        .env("XDG_CONFIG_HOME", &user)
-        .env("LOCALAPPDATA", &user)
-        .env("APPDATA", &user)
-        .env("NEHA_DEPLOYMENT_MODE", "local")
-        .env("NEHA_BIND", "127.0.0.1")
-        // Simulate Windows/macOS where no Hosted sandbox or Worker backend exists.
-        .env("NEHA_WORKERS_DISABLED", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("neha serve starts");
-    let stderr = child.stderr.take().expect("the server stderr");
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr).lines();
-        while reader.next_line().await.ok().flatten().is_some() {}
-    });
-
-    let mut lines = BufReader::new(child.stdout.take().expect("the server stdout")).lines();
-    let (address, setup) = tokio::time::timeout(Duration::from_secs(10), async {
-        let mut address = None;
-        let mut setup = None;
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(found) = line.strip_prefix("Neha is listening on ") {
-                address = Some(found.to_owned());
-            } else if let Some(found) = line.strip_prefix("Setup: ") {
-                setup = Some(found.to_owned());
-            }
-            if let (Some(address), Some(setup)) = (&address, &setup) {
-                return (address.clone(), setup.clone());
-            }
-        }
-        panic!("neha serve exited before printing Setup");
-    })
-    .await
-    .expect("neha serve becomes ready");
-
-    let setup_url = reqwest::Url::parse(&setup).expect("a Setup URL");
-    let origin = setup_url.origin().ascii_serialization();
-    let credential_path = directory.path().join("credential.json");
-
-    // Run real `neha join` against `http://neha-<hash>.localhost:<port>` with an
-    // unreachable HTTP_PROXY to prove Control Plane CLI requests pin `*.localhost`
-    // to loopback and bypass system proxies.
-    let join = Command::new(BIN)
-        .args(["join", &setup, "--name", "Owner"])
-        .env_clear()
-        .env("NEHA_HOME", directory.path())
-        .env("NEHA_CREDENTIAL", &credential_path)
-        .env("NEHA_PASSWORD", PASSWORD)
-        .env("HTTP_PROXY", "http://127.0.0.1:1")
-        .env("http_proxy", "http://127.0.0.1:1")
-        .output()
-        .await
-        .expect("neha join runs");
-    assert!(
-        join.status.success(),
-        "Local join failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&join.stdout),
-        String::from_utf8_lossy(&join.stderr)
-    );
-    let credential: Value = serde_json::from_str(
-        &std::fs::read_to_string(&credential_path).expect("saved CLI credential"),
-    )
-    .expect("credential JSON");
-    let session_token = credential["token"]
-        .as_str()
-        .expect("saved session token")
-        .to_owned();
-    assert!(!session_token.is_empty());
+    let mut space = start_no_hosted_local_space().await;
+    let address = &space.address;
+    let origin = &space.origin;
+    let session_token = &space.session_token;
 
     // A bare `127.0.0.1` Host on the SingleOrigin Local listener redirects
     // instead of issuing a ticket, which is why Desktop must address `origin`.
@@ -574,116 +676,92 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
         .build()
         .expect("a raw loopback client")
         .post(format!("{address}/api/computer/ticket"))
-        .bearer_auth(&session_token)
+        .bearer_auth(session_token)
         .send()
         .await
         .expect("a bare loopback ticket request");
     assert_eq!(redirected.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
 
-    // Connect the CLI command socket via `*.localhost` before pairing: without a
-    // Hosted sandbox or Local Computer, Neha cannot be created yet.
-    let ws_url = format!("{}/api/socket", origin.replacen("http://", "ws://", 1));
-    let mut ws_request = ws_url
-        .into_client_request()
-        .expect("a Space socket request");
-    ws_request.headers_mut().insert(
-        "authorization",
-        format!("Bearer {session_token}")
-            .parse()
-            .expect("a Bearer header"),
-    );
-    let (mut socket, _) = neha_computer::daemon::connect_websocket(ws_request, None, true)
-        .await
-        .expect("connect_websocket dials *.localhost via loopback");
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Hello {
-                version: PROTOCOL_VERSION,
-                capabilities: Vec::new(),
-                time_zone: None,
-                release: None,
-            })
-            .expect("a hello frame")
-            .into(),
-        ))
-        .await
-        .expect("the WebSocket hello");
-    let _ = tokio::time::timeout(Duration::from_secs(5), socket.next())
-        .await
-        .expect("the hello reply")
-        .expect("a frame")
-        .expect("a valid frame");
+    let mut socket = open_space_socket(origin, session_token).await;
 
-    async fn list_bots(
-        socket: &mut tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >,
-    ) -> Vec<Value> {
-        let id = neha::id::Id::new();
-        socket
-            .send(Message::Text(
-                serde_json::to_string(&ClientFrame::Command {
-                    id,
-                    command: neha::surface::CommandCall::BotList,
-                })
-                .expect("a bot_list frame")
-                .into(),
-            ))
-            .await
-            .expect("send bot_list");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(frame) = socket.next().await {
-                let Message::Text(text) = frame.expect("a socket frame") else {
-                    continue;
-                };
-                if let Ok(ServerFrame::Confirmed {
-                    id: reply_id,
-                    result,
-                    ..
-                }) = serde_json::from_str::<ServerFrame>(text.as_str())
-                    && reply_id == id
-                {
-                    return result.as_array().cloned().expect("a bot list array");
-                }
-            }
-            panic!("socket closed before answering bot_list");
-        })
-        .await
-        .expect("bot_list response")
-    }
-
-    assert!(
-        list_bots(&mut socket).await.is_empty(),
-        "without a Hosted sandbox or paired Local Computer, no Primary Bot exists yet"
+    // A Local Space with no Hosted sandbox records this machine as the Owner's
+    // default Local Computer, so Neha's Chat is usable before any daemon pairs.
+    let bots = list_bots(&mut socket).await;
+    assert_eq!(
+        bots.len(),
+        1,
+        "a Local Space without a Hosted sandbox still offers Neha on this machine"
     );
+    assert_eq!(bots[0]["name"], json!("Neha"));
+    assert_eq!(bots[0]["primary"], json!(true));
+    let default_computer: neha::id::Id =
+        serde_json::from_value(bots[0]["computer"].clone()).expect("the Bot's Computer id");
 
     // Request and redeem a local ticket against the canonical `*.localhost`
     // origin through the real CLI helpers.
-    let ticket = neha_app::client::request_ticket(&origin, &session_token)
+    let ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("request_ticket succeeds against *.localhost");
-    let paired = neha_app::client::pair_with_ticket(&origin, &ticket)
+    let paired = neha_app::client::pair_with_ticket(origin, &ticket)
         .await
         .expect("pair_with_ticket succeeds against *.localhost");
 
-    // Pairing a Local Computer immediately offers Neha as Primary Bot on it.
+    // The ticket attached the daemon to the Computer Neha already lives on,
+    // instead of recording a second one and leaving Neha behind.
+    assert_eq!(
+        paired.computer,
+        default_computer.to_string(),
+        "the local ticket pairs the machine the default Neha lives on"
+    );
     let bots = list_bots(&mut socket).await;
-    assert_eq!(bots.len(), 1, "pairing must offer the initial Primary Bot");
+    assert_eq!(bots.len(), 1, "pairing must not record a second Bot");
     assert_eq!(bots[0]["name"], json!("Neha"));
     assert_eq!(bots[0]["primary"], json!(true));
     assert_eq!(bots[0]["computer"], json!(paired.computer));
+
+    // A second ticket resumes the same default Computer and retires the first
+    // credential, so re-pairing never strands Neha on an older record.
+    let second_ticket = neha_app::client::request_ticket(origin, session_token)
+        .await
+        .expect("a second ticket is issued");
+    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket)
+        .await
+        .expect("the second pairing succeeds");
+    assert_eq!(
+        repaired.computer, paired.computer,
+        "a second ticket resumes the same default Computer"
+    );
+    let bots = list_bots(&mut socket).await;
+    assert_eq!(bots.len(), 1, "re-pairing must not record a second Bot");
+    assert_eq!(bots[0]["computer"], json!(repaired.computer));
 
     // The Computer daemon WebSocket also dials `*.localhost` over loopback.
     let computer_ws_url = format!(
         "{}/api/computer/socket",
         origin.replacen("http://", "ws://", 1)
     );
+    let mut replaced_request = computer_ws_url
+        .clone()
+        .into_client_request()
+        .expect("a replaced Computer socket request");
+    replaced_request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", paired.credential)
+            .parse()
+            .expect("a replaced Computer Bearer header"),
+    );
+    assert!(
+        neha_computer::daemon::connect_websocket(replaced_request, None, true)
+            .await
+            .is_err(),
+        "a replaced credential is refused"
+    );
     let mut computer_request = computer_ws_url
         .into_client_request()
         .expect("a Computer socket request");
     computer_request.headers_mut().insert(
         "authorization",
-        format!("Bearer {}", paired.credential)
+        format!("Bearer {}", repaired.credential)
             .parse()
             .expect("a Computer Bearer header"),
     );
@@ -693,7 +771,81 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
             .expect("the Computer channel connects to *.localhost via loopback");
     let _ = computer_socket.close(None).await;
     let _ = socket.close(None).await;
-    child.kill().await.expect("the test server stops");
+    space.child.kill().await.expect("the test server stops");
+}
+
+#[tokio::test]
+async fn a_local_ticket_first_records_one_default_computer() {
+    let mut space = start_no_hosted_local_space().await;
+    let origin = &space.origin;
+    let session_token = &space.session_token;
+
+    // The ticket lands before any app socket. The pairing itself offers Neha,
+    // and it marks this machine as the Owner's default Local Computer.
+    let ticket = neha_app::client::request_ticket(origin, session_token)
+        .await
+        .expect("request_ticket succeeds against *.localhost");
+    let paired = neha_app::client::pair_with_ticket(origin, &ticket)
+        .await
+        .expect("pair_with_ticket succeeds against *.localhost");
+
+    let mut socket = open_space_socket(origin, session_token).await;
+    let bots = list_bots(&mut socket).await;
+    assert_eq!(bots.len(), 1, "the first local ticket still offers Neha");
+    assert_eq!(bots[0]["computer"], json!(paired.computer));
+
+    // A second ticket resumes the same record instead of stranding Neha on an
+    // older Computer, and the first credential stops working.
+    let second_ticket = neha_app::client::request_ticket(origin, session_token)
+        .await
+        .expect("a second ticket is issued");
+    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket)
+        .await
+        .expect("the second pairing succeeds");
+    assert_eq!(
+        repaired.computer, paired.computer,
+        "a second ticket resumes the same default Computer"
+    );
+    let bots = list_bots(&mut socket).await;
+    assert_eq!(bots.len(), 1, "re-pairing must not record a second Bot");
+    assert_eq!(bots[0]["computer"], json!(repaired.computer));
+
+    let computer_ws_url = format!(
+        "{}/api/computer/socket",
+        origin.replacen("http://", "ws://", 1)
+    );
+    let mut replaced_request = computer_ws_url
+        .clone()
+        .into_client_request()
+        .expect("a replaced Computer socket request");
+    replaced_request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", paired.credential)
+            .parse()
+            .expect("a replaced Computer Bearer header"),
+    );
+    assert!(
+        neha_computer::daemon::connect_websocket(replaced_request, None, true)
+            .await
+            .is_err(),
+        "the replaced credential is refused"
+    );
+    let mut computer_request = computer_ws_url
+        .into_client_request()
+        .expect("a Computer socket request");
+    computer_request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", repaired.credential)
+            .parse()
+            .expect("a Computer Bearer header"),
+    );
+    let (mut computer_socket, _) =
+        neha_computer::daemon::connect_websocket(computer_request, None, true)
+            .await
+            .expect("the Computer channel connects to *.localhost via loopback");
+    let _ = computer_socket.close(None).await;
+    let _ = socket.close(None).await;
+    space.child.kill().await.expect("the test server stops");
 }
 
 #[cfg(feature = "postgres")]

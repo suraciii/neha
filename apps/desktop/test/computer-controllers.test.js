@@ -76,6 +76,36 @@ function seedSpace(main, key) {
   return { entry, webContents, sent, closes: () => closes };
 }
 
+function seedLocalSpace(main, origin) {
+  const sent = [];
+  const webContents = {
+    isDestroyed: () => false,
+    send: (...args) => sent.push(args),
+    close: () => {},
+    loadURL: async () => {},
+    getURL: () => `${origin}/`,
+  };
+  main.context.__localPage = webContents;
+  vm.runInContext(
+    `
+      spaces.set("local", {
+        key: "local",
+        view: { webContents: __localPage },
+        waiting: 0,
+        lastUsed: 0,
+        url: ${JSON.stringify(`${origin}/`)},
+        origin: ${JSON.stringify(origin)},
+        online: true,
+      });
+      localOrigin = ${JSON.stringify(origin)};
+      localListening = ${JSON.stringify(origin)};
+      model.local = { localComputer: true };
+    `,
+    main.context,
+  );
+  return { webContents, sent };
+}
+
 function fakeSpawn({ failFirstRun = false } = {}) {
   const calls = [];
   const pairingCalls = [];
@@ -122,6 +152,26 @@ function loadControllerMain(t, options = {}) {
   return main;
 }
 
+/** An in-memory ticket and pairing command for the explicit reconnect. */
+function stubTicketPipeline(main) {
+  vm.runInContext(
+    `
+      __tickets = 0;
+      __pairs = 0;
+      requestTicket = async () => {
+        __tickets += 1;
+        return "ticket";
+      };
+      writeTicketFile = async () => "/tmp/local-computer.ticket";
+      runPairing = async () => {
+        __pairs += 1;
+        return true;
+      };
+    `,
+    main.context,
+  );
+}
+
 function closeAll(t, spawned) {
   t.after(() => {
     for (const child of spawned.children) child.emit("close", 0, null);
@@ -141,6 +191,18 @@ async function publish(child, event, fields = {}) {
     target: "neha::computer::status",
     event,
     ...fields,
+  })}\n`);
+  await flush();
+  await flush();
+}
+
+/** Reports one Space connection the saved credential could not open. */
+async function publishConnectFailure(child, reason = "credential") {
+  child.stderr.write(`${JSON.stringify({
+    service: "neha-computer",
+    target: "neha::computer::status",
+    event: "computer.connect.failed",
+    reason,
   })}\n`);
   await flush();
   await flush();
@@ -680,11 +742,14 @@ test("watchForLocalLogin skips a 401 stale cookie across polls until a fresh log
   main.context.__onAttempt = (value) => {
     attempts.push(value);
     if (value === "expired-cookie") {
-      const error = new Error("the Space did not issue a Local Computer ticket (401)");
-      error.status = 401;
-      throw error;
+      return {
+        ok: false,
+        status: 401,
+        message: "The Local Space did not issue a Local Computer ticket (401).",
+      };
     }
     done();
+    return { ok: true };
   };
   main.context.__onWait = () => {
     waitCalls += 1;
@@ -705,9 +770,7 @@ test("watchForLocalLogin skips a 401 stale cookie across polls until a fresh log
       model.local = { localComputer: true };
       installDriver = () => {};
       wait = async () => { __onWait(); };
-      startLocalComputer = async (_controller, _origin, cookie) => {
-        __onAttempt(cookie.value);
-      };
+      startLocalComputer = async (_controller, _origin, cookie) => __onAttempt(cookie.value);
     `,
     main.context,
   );
@@ -733,11 +796,14 @@ test("watchForLocalLogin survives pre-setup 503 retries on a stale cookie and pa
   main.context.__onAttempt = (value) => {
     attempts.push(value);
     if (value === "pre-setup-stale-cookie") {
-      const error = new Error("the Space did not issue a Local Computer ticket (503)");
-      error.status = 503;
-      throw error;
+      return {
+        ok: false,
+        status: 503,
+        message: "The Local Space did not issue a Local Computer ticket (503).",
+      };
     }
     done();
+    return { ok: true };
   };
   main.context.__onWait = () => {
     waitCalls += 1;
@@ -751,9 +817,7 @@ test("watchForLocalLogin survives pre-setup 503 retries on a stale cookie and pa
       model.local = { localComputer: true };
       installDriver = () => {};
       wait = async () => { __onWait(); };
-      startLocalComputer = async (_controller, _origin, cookie) => {
-        __onAttempt(cookie.value);
-      };
+      startLocalComputer = async (_controller, _origin, cookie) => __onAttempt(cookie.value);
     `,
     main.context,
   );
@@ -766,6 +830,422 @@ test("watchForLocalLogin survives pre-setup 503 retries on a stale cookie and pa
     "initial attempt plus 10 retries, then retired without ending the watcher",
   );
   assert.equal(attempts.at(-1), "post-setup-cookie");
+});
+
+test("a failed login attempt tells the Local Space page why, instead of only logging", async (t) => {
+  const main = loadControllerMain(t);
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: "session-token" },
+  ];
+  vm.runInContext(
+    `
+      installDriver = () => {};
+      startLocalComputer = async () => ({
+        ok: false,
+        message: "The saved Local Computer pairing could not be read.",
+      });
+    `,
+    main.context,
+  );
+
+  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  await until(
+    () => local.sent.some(([event]) => event === "desktop:local-computer-state"),
+    "the page hears the failed start",
+  );
+  const [event, payload] = local.sent.find(
+    ([name]) => name === "desktop:local-computer-state",
+  );
+  assert.equal(event, "desktop:local-computer-state");
+  assert.equal(payload.phase, "failed");
+  assert.equal(payload.message, "The saved Local Computer pairing could not be read.");
+});
+
+test("the Local Space retry starts this machine's Local Computer without a pairing code", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const workspace = path.join(main.home, "workspace");
+  const local = seedLocalSpace(main, origin);
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: "session-token" },
+  ];
+  registerIpc(main);
+  stubTicketPipeline(main);
+  vm.runInContext(
+    `
+      __paired = false;
+      pairingFor = () => (__paired ? {
+        computer: "p-local",
+        workspace: ${JSON.stringify(workspace)},
+        space_key: "http://neha-0123456789abcdef.localhost",
+        space_url: ${JSON.stringify(origin)},
+      } : null);
+      runPairing = async () => { __pairs += 1; __paired = true; return true; };
+    `,
+    main.context,
+  );
+
+  const result = await main.ipc.get("desktop:local-computer-retry")({
+    sender: local.webContents,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(
+    vm.runInContext("__tickets ?? 0", main.context),
+    1,
+    "the explicit retry asks for a fresh ticket",
+  );
+  assert.equal(
+    vm.runInContext("__pairs ?? 0", main.context),
+    1,
+    "…and rebuilds the pairing",
+  );
+  assert.equal(spawned.calls.length, 1);
+  assert.deepEqual(cliArgs(spawned.calls[0]), [
+    "computer", "run", "--space", "http://neha-0123456789abcdef.localhost", "--workspace", workspace,
+  ]);
+  const answer = JSON.stringify(result);
+  assert.equal(answer.includes("session-token"), false, "the renderer never sees the cookie");
+  assert.equal(
+    local.sent.some(
+      ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "connected",
+    ),
+    false,
+    "a spawned daemon is not Connected yet",
+  );
+  await publish(spawned.children[0], "computer.connected");
+  assert.equal(
+    local.sent.some(
+      ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "connected",
+    ),
+    true,
+    "the daemon's own report turns the page Connected",
+  );
+});
+
+test("the Local Space retry refuses a page without its signed-in session", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  const acme = seedSpace(main, ACME);
+  registerIpc(main);
+  const retry = main.ipc.get("desktop:local-computer-retry");
+
+  const otherPage = await retry({ sender: acme.webContents });
+  assert.equal(otherPage.ok, false);
+  assert.match(otherPage.message, /not the Local Space/);
+
+  // The harness cookie store holds no `neha_host`: the page is not signed in.
+  const signedOut = await retry({ sender: local.webContents });
+  assert.equal(signedOut.ok, false);
+  assert.match(signedOut.message, /sign in/i);
+  assert.equal(
+    await main.ipc.get("desktop:local-computer-status")({ sender: acme.webContents }),
+    null,
+    "a Hosted Space page may not read this machine's own Computer status",
+  );
+  const status = await main.ipc.get("desktop:local-computer-status")({
+    sender: local.webContents,
+  });
+  assert.equal(status.paired, false);
+  assert.equal(status.online, false);
+  assert.equal(status.message, null);
+  assert.equal(spawned.calls.length, 0);
+  assert.equal(local.sent.length, 0);
+});
+
+test("a failed Local Space retry sends the page a reason with no path or secret", async (t) => {
+  const spawned = fakeSpawn({ failFirstRun: true });
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  pair(
+    main.home,
+    "http://neha-0123456789abcdef.localhost",
+    "p-local",
+    path.join(main.home, "workspace"),
+  );
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: "session-token" },
+  ];
+  registerIpc(main);
+  stubTicketPipeline(main);
+
+  const result = await main.ipc.get("desktop:local-computer-retry")({
+    sender: local.webContents,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /could not start/);
+  for (const secret of [main.home, "session-token", "cookie", "ticket"]) {
+    assert.equal(result.message.includes(secret), false, result.message);
+  }
+  const failed = local.sent.find(
+    ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "failed",
+  );
+  assert.ok(failed, "the page hears the failure");
+  assert.equal(failed[1].message, result.message);
+});
+
+test("an explicit retry reuses a saved pairing and only restarts the daemon", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  pair(
+    main.home,
+    "http://neha-0123456789abcdef.localhost",
+    "p-local",
+    path.join(main.home, "workspace"),
+  );
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: "session-token" },
+  ];
+  stubTicketPipeline(main);
+  registerIpc(main);
+
+  // The automatic path starts the saved pairing: no ticket, no new pairing.
+  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  await until(() => spawned.calls.length === 1, "the watcher starts the saved pairing");
+  assert.equal(vm.runInContext("__tickets ?? 0", main.context), 0);
+  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 0);
+
+  // The daemon is gone by the time the User asks from the page.
+  spawned.children[0].emit("close", 0, null);
+  await flush();
+  const result = await main.ipc.get("desktop:local-computer-retry")({
+    sender: local.webContents,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(
+    vm.runInContext("__tickets ?? 0", main.context),
+    0,
+    "a saved pairing that was not refused is reused",
+  );
+  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 0);
+  assert.equal(spawned.calls.length, 2, "the retry starts the saved pairing again");
+});
+
+test("a daemon that exits before connecting ends the page's wait", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  pair(
+    main.home,
+    "http://neha-0123456789abcdef.localhost",
+    "p-local",
+    path.join(main.home, "workspace"),
+  );
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: "session-token" },
+  ];
+  registerIpc(main);
+
+  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  await until(() => spawned.calls.length === 1, "the saved pairing started");
+  await flush();
+  spawned.children[0].emit("close", 1, null);
+  await flush();
+
+  const failed = local.sent.find(
+    ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "failed",
+  );
+  assert.ok(failed, "the page hears the unexpected exit");
+  assert.match(failed[1].message, /stopped/);
+  const status = await main.ipc.get("desktop:local-computer-status")({
+    sender: local.webContents,
+  });
+  assert.equal(status.online, false);
+  assert.match(status.message, /stopped/, "a page that opens later reads the reason");
+});
+
+test("a retry after a silent spawn restarts the live daemon", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  pair(
+    main.home,
+    "http://neha-0123456789abcdef.localhost",
+    "p-local",
+    path.join(main.home, "workspace"),
+  );
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: "session-token" },
+  ];
+  registerIpc(main);
+  stubTicketPipeline(main);
+  const retry = main.ipc.get("desktop:local-computer-retry");
+
+  const first = await retry({ sender: local.webContents });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(spawned.calls.length, 1);
+
+  // The daemon spawned but never reported Connected. Pressing Reconnect again
+  // must not be an empty success: it restarts the daemon with a new wait.
+  const second = retry({ sender: local.webContents });
+  await flush();
+  spawned.children[0].emit("close", 0, null);
+  const result = await second;
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(spawned.calls.length, 2, "the retry restarts the live daemon");
+  assert.equal(vm.runInContext("__tickets ?? 0", main.context), 0);
+  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 0);
+});
+
+test("a rejected credential waits for the User to reconnect", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  pair(
+    main.home,
+    "http://neha-0123456789abcdef.localhost",
+    "p-local",
+    path.join(main.home, "workspace"),
+  );
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: "session-token" },
+  ];
+  stubTicketPipeline(main);
+  registerIpc(main);
+
+  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  await until(() => spawned.calls.length === 1, "the saved pairing started");
+  await publishConnectFailure(spawned.children[0], "credential");
+  assert.equal(controllerState(main, "local", "credentialRejected"), true);
+  const failed = local.sent.find(
+    ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "failed",
+  );
+  assert.ok(failed, "the page hears the rejection");
+  assert.match(failed[1].message, /reconnect/i);
+
+  // Neither a driver restart nor the daemon's close may revive it.
+  vm.runInContext(`computerController("local").restartRequested = true;`, main.context);
+  vm.runInContext(`restartControllerDaemon(computerController("local"))`, main.context);
+  spawned.children[0].emit("close", 0, null);
+  await flush();
+  assert.equal(spawned.calls.length, 1, "a rejected credential is never restarted automatically");
+
+  // A fresh watcher, such as returning to the Local Space, stays idle.
+  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  await flush();
+  assert.equal(spawned.calls.length, 1);
+
+  const cached = await main.ipc.get("desktop:local-computer-status")({
+    sender: local.webContents,
+  });
+  assert.equal(cached.paired, true);
+  assert.equal(cached.online, false);
+  assert.match(cached.message, /reconnect/i, "a page that opens later still reads the reason");
+
+  // Only the explicit reconnect replaces the rejected pairing.
+  const retried = await main.ipc.get("desktop:local-computer-retry")({
+    sender: local.webContents,
+  });
+  assert.equal(retried.ok, true, JSON.stringify(retried));
+  assert.equal(vm.runInContext("__tickets ?? 0", main.context), 1);
+  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 1);
+  assert.equal(controllerState(main, "local", "credentialRejected"), false);
+
+  // The daemon's own connected report, not its spawn, turns the page online.
+  const started = await main.ipc.get("desktop:local-computer-status")({
+    sender: local.webContents,
+  });
+  assert.equal(started.online, false);
+  assert.equal(
+    local.sent.some(
+      ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "connected",
+    ),
+    false,
+    "the reconnect alone does not show Connected",
+  );
+  await publish(spawned.children[1], "computer.connected");
+  assert.equal(
+    local.sent.some(
+      ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "connected",
+    ),
+    true,
+    "the daemon's own report shows Connected",
+  );
+  const online = await main.ipc.get("desktop:local-computer-status")({
+    sender: local.webContents,
+  });
+  assert.equal(online.online, true);
+  assert.equal(online.message, null);
+});
+
+test("the Local Space page cannot restart a Computer the User stopped or disabled", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: "session-token" },
+  ];
+  registerIpc(main);
+  const retry = main.ipc.get("desktop:local-computer-retry");
+
+  vm.runInContext(`computerController("local").stoppedFromMenu = true;`, main.context);
+  vm.runInContext(`activeKey = "local";`, main.context);
+  const menu = vm.runInContext(`activeComputerState()`, main.context);
+  assert.equal(
+    menu.canStart,
+    true,
+    "the menu can restart an unpaired Local Computer the User wants",
+  );
+  const stopped = await retry({ sender: local.webContents });
+  assert.equal(stopped.ok, false);
+  assert.equal(stopped.message, "This computer was stopped from the menu. Start it there.");
+
+  vm.runInContext(
+    `computerController("local").stoppedFromMenu = false; model.local = { localComputer: false };`,
+    main.context,
+  );
+  const disabled = await retry({ sender: local.webContents });
+  assert.equal(disabled.ok, false);
+  assert.equal(disabled.message, "This computer was stopped from the menu. Start it there.");
+  const disabledMenu = vm.runInContext(`activeComputerState()`, main.context);
+  assert.equal(disabledMenu.canStart, false, "a disabled Local Computer has no menu Start");
+  assert.equal(spawned.calls.length, 0);
+});
+
+test("the Local Space retry re-checks the page after reading its session", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const local = seedLocalSpace(main, origin);
+  registerIpc(main);
+  const retry = main.ipc.get("desktop:local-computer-retry");
+  const nextOrigin = "http://neha-ffffffffffffffff.localhost:7444";
+  const mutations = [
+    () => vm.runInContext(`localOrigin = ${JSON.stringify(nextOrigin)};`, main.context),
+    () => vm.runInContext(`spaces.delete("local");`, main.context),
+  ];
+  main.electron.session.defaultSession.cookies.get = async () => {
+    mutations.shift()?.();
+    return [{ name: "neha_host", value: "session-token" }];
+  };
+
+  const moved = await retry({ sender: local.webContents });
+  assert.equal(moved.ok, false);
+  assert.match(moved.message, /no longer the Local Space/);
+
+  const gone = await retry({ sender: local.webContents });
+  assert.equal(gone.ok, false);
+  assert.equal(spawned.calls.length, 0);
 });
 
 test("the pairing ticket file holds the issued ticket and the Space origin", async (t) => {

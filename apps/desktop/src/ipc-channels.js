@@ -39,6 +39,8 @@ const CHANNELS = Object.freeze({
   hostedRoot: "desktop:hosted-root",
   openYourSpaces: "desktop:open-your-spaces",
   localComputerConnect: "desktop:local-computer-connect",
+  localComputerRetry: "desktop:local-computer-retry",
+  localComputerStatus: "desktop:local-computer-status",
   localComputerId: "desktop:local-computer-id",
   localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",

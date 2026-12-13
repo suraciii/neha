@@ -35,10 +35,12 @@ const { parseStartupLine, startupUrl } = require("./startup");
 const { archiveLegacyHome, hasLegacyLayout } = require("./data-layout");
 const {
   ACTION_TARGET,
+  CREDENTIAL_REJECTED,
   applyPairing,
   findPairing,
   isLocalComputerAction,
   localComputerActionPhase,
+  localComputerConnectFailure,
   localComputerId,
   localComputerStatus,
   machineName,
@@ -192,7 +194,8 @@ const lib = {
   spawn, spawnSync, randomBytes, fs, os, path, readline, pathToFileURL,
   selection, probe, sendSpaceRequest, send, parseSpaceTitle, parseStartupLine, startupUrl,
   archiveLegacyHome, hasLegacyLayout, applyPairing, findPairing, localComputerId,
-  localComputerStatus, isLocalComputerAction, localComputerActionPhase, machineName, migratePairing, migrationCandidate,
+  localComputerStatus, isLocalComputerAction, localComputerActionPhase, localComputerConnectFailure,
+  CREDENTIAL_REJECTED, machineName, migratePairing, migrationCandidate,
   prefetchPairings,
   pairingWorkspace, pathsOverlap, pollRemotePairing, randomSecret, readPairings,
   refreshPairing, removePairing, spaceKey, startRemotePairing, stopComputerDaemon,

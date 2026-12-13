@@ -10,9 +10,11 @@ const vm = require("node:vm");
 const { exposeMain } = require("./support/main-harness");
 
 const {
+  CREDENTIAL_REJECTED,
   UNREADABLE_PAIRINGS,
   applyPairing,
   isLocalComputerAction,
+  localComputerConnectFailure,
   localComputerId,
   migratePairing,
   migrationCandidate,
@@ -386,6 +388,27 @@ test("only the daemon's finished-Action record counts as remote work", () => {
     JSON.stringify({ service: "another", target: "neha::computer", event: "computer.action", bot_id: COMPUTER }),
   ]) {
     assert.equal(isLocalComputerAction(line), false, line);
+  }
+});
+
+test("recognizes only the daemon's credential-rejection record", () => {
+  const record = (fields) => JSON.stringify({ service: "neha-computer", ...fields });
+  assert.equal(
+    localComputerConnectFailure(record({
+      target: "neha::computer::status",
+      event: "computer.connect.failed",
+      reason: CREDENTIAL_REJECTED,
+    })),
+    "credential",
+  );
+  for (const line of [
+    "not json",
+    record({ target: "neha::computer::status", event: "computer.connected" }),
+    record({ target: "neha::computer::status", event: "computer.connect.failed" }),
+    record({ target: "neha::computer::status", event: "computer.connect.failed", reason: "" }),
+    JSON.stringify({ service: "another", event: "computer.connect.failed", reason: "credential" }),
+  ]) {
+    assert.equal(localComputerConnectFailure(line), null, line);
   }
 });
 

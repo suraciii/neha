@@ -117,8 +117,8 @@ pub(crate) use chats::{
 };
 pub(crate) use computers::{
     computer_grant_add, computer_grant_remove, computer_reset, computer_users,
-    discard_hosted_workspace, ensure_space_computer, fresh_hosted, hosted_workspace,
-    local_computer, viewed_computer, viewed_computer_for,
+    discard_hosted_workspace, ensure_space_computer, fresh_hosted, hosted_computer_available,
+    hosted_workspace, local_computer, offer_computer, viewed_computer, viewed_computer_for,
 };
 // The tests drive the delegated check and the unkeyed fingerprint on their
 // own, so the module keeps both reachable without exporting them to callers.
@@ -404,6 +404,11 @@ pub struct CommandContext<'a> {
     /// Computer is created and how its online state is reported, not the
     /// record.
     pub(crate) hosted: crate::computer::HostedBackend,
+    /// The deployment topology this Space runs under.
+    ///
+    /// A Local deployment runs on its Owner's own machine, so a Space with no
+    /// Hosted sandbox may record that machine as the Owner's default Computer.
+    pub(crate) deployment: crate::config::DeploymentMode,
     /// The worker runtime, when this Space runs managed Desktops.
     pub worker: Option<&'a crate::workers::WorkerRuntime>,
     /// Bills worker-backed Hosted Computer sessions, when this Space runs Workers.

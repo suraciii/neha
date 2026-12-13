@@ -1,6 +1,6 @@
 # Computers
 
-A Computer is the machine a Bot's actions run on: a Hosted Computer the Space provides, a Local Computer a User controls, or an SSH Computer the Space reaches over SSH. Every User receives a Default Computer, a shared Hosted Computer they own by default, and a new Bot starts on it unless its owner names another Computer.
+A Computer is the machine a Bot's actions run on: a Hosted Computer the Space provides, a Local Computer a User controls, or an SSH Computer the Space reaches over SSH. Every User receives a Default Computer, and a new Bot starts on it unless its owner names another Computer. It is normally a shared Hosted Computer; on a Local Deployment that provides no Hosted Computer, the Owner's Default Computer is the machine running the Space, recorded before any daemon pairs.
 
 This guide creates and shares Hosted Computers, adds and deletes SSH Computers, and pairs the machine that runs a Space as a Local Computer. It follows [Quick start](quickstart.md), so the Space, its Admin, a Provider, and a Chat already exist.
 
@@ -33,7 +33,7 @@ No pairing code is entered. The command reads the startup ticket the Space wrote
 Pair this Computer with the Space at http://127.0.0.1:7337? [y/N]
 ```
 
-Answer `y`, and it prints the new Computer:
+Answer `y`, and it prints the Computer. If this machine already has a recorded default Local Computer, the pairing resumes it instead of creating a second one:
 
 ```text
 Paired Computer <computer-id> with http://127.0.0.1:7337.
@@ -63,7 +63,7 @@ The Computer belongs to the User the ticket names: the Space Owner for a startup
 
 Update a Space before the machines paired to it: a Space accepts a daemon one version older, so a newer daemon connects only after the Space update.
 
-Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing the same Space again updates that one entry: the new Computer replaces the old one in the same Workspace, and the other Spaces' entries stay as they were.
+Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing this machine with the same Space again resumes its recorded default Local Computer, so the Bots already on it keep their Home; any other paired machine keeps its own entry.
 
 ### Run a Linux server as a Local Computer service
 
@@ -180,13 +180,13 @@ The machine keeps its pairings in one protected configuration file, `~/.config/n
 
 `neha computer revoke <computer-id>` withdraws a Local Computer's access. The owner runs it from any signed-in client; the machine's daemon drops that Space's connection and its next reconnect is refused, so it stops retrying for that Space. Revocation is per Space: the daemon keeps serving the machine's other Spaces and exits only when every paired Space has revoked it or the User stops it. The Computer stays listed as offline. Its Bots keep chatting, and each Computer tool answers offline.
 
-Revocation is not deletion: the Computer record and its Workspace stay. Pair the machine again to use it, which creates a new Computer; move Bots to it with `neha bot move`.
+Revocation is not deletion: the Computer record and its Workspace stay. Pair the machine again to use it: this machine's recorded default Local Computer resumes the same record, while pairing any other revoked record creates a new Computer. Move Bots to a new one with `neha bot move`.
 
 An older Neha kept its pairing in `~/.neha/computer.json` and its Workspaces in `~/Neha`. While that file exists, `computer pair` and `computer run` refuse; the old file and the old Workspaces are not read or moved. Delete the old file, or move it into storage that the machine's Bots cannot read, then pair again; the old Workspaces stay where they are. Storage outside the machine is the safe place for a copy.
 
 The old file may still hold a valid credential. Renaming it in place does not hide it from the machine's Bots, so keep any copy private.
 
-Re-pairing adds a new Computer; the Bots on the old one stay bound to it, and their directories and queued work stay there. Move a Bot to the new Computer with `neha bot move`; [Moving a Bot](#moving-a-bot) covers the details.
+Re-pairing this machine's recorded default Local Computer resumes it, so its Bots stay where they are. Re-pairing any other record adds a new Computer; the Bots on the old one stay bound to it, and their directories and queued work stay there. Move a Bot to the new Computer with `neha bot move`; [Moving a Bot](#moving-a-bot) covers the details.
 
 ## Create a Bot on a Computer
 
@@ -203,7 +203,9 @@ Each line gives one Computer's id, name, kind, sharing, state, and workspace. Th
 <computer-id>  Computer          local   shared  offline
 ```
 
-Every User owns a Default Computer (the CLI prints its default name as `Space Computer`). It appears in the list once the Space has created it, which happens the first time a Bot needs one. On a worker-backed Space, the browser client's Settings → Personal → Personal Computers lists it under a Default mark and offers Wake and Stop alone; every other Space shows no such row. Settings → Space → Space Computers shows it in the Admin's Hosted Computers list.
+Every User owns a Default Computer. On a Space that can provide Hosted Computers it is the shared Hosted Computer named `Space Computer`; it appears in the list once the Space has created it, which happens the first time a Bot needs one. On a worker-backed Space, the browser client's Settings → Personal → Personal Computers lists it under a Default mark and offers Wake and Stop alone. Settings → Space → Space Computers shows it in the Admin's Hosted Computers list.
+
+When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is the Local Computer named `This computer` (the browser client labels it Default Computer), recorded the first time Neha is offered. It shows `offline` until the desktop app or `neha computer run` pairs this machine, and the Bot's Chat works before that: Computer tools answer offline, and the settings page's **Connect this computer** retry pairs the daemon without a `neha` command on `PATH`.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 
@@ -235,7 +237,7 @@ The first action on this Local Computer asks for approval in the Chat: the Bot w
 
 ## The Hosted Computer
 
-A Hosted Computer needs no machine of yours: it runs on the Space's machine. Every User receives a Default Computer, the shared Hosted Computer they own by default. The Space creates it the first time a Bot needs one, and a new Bot starts on it unless its owner names another Computer. The Default Computer is shared across its owner's Bots on a Hosted Computer.
+A Hosted Computer needs no machine of yours: it runs on the Space's machine. Every User receives a Default Computer; on a Space that can provide Hosted Computers it is the shared Hosted Computer they own by default. The Space creates it the first time a Bot needs one, and a new Bot starts on it unless its owner names another Computer. The Default Computer is shared across its owner's Bots on a Hosted Computer.
 
 A Local Space and a desktop deployment run a Hosted Computer inside the Space process, fenced by `bubblewrap`. A containerized Hosted Space runs each Hosted Computer in a worker container instead; [Run a Space in containers](container.md) covers that deployment. The user-visible contract is the same: one Computer, one Workspace, and a channel that connects out to the Space.
 
@@ -675,7 +677,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 
 ## Limits
 
-- A Local Computer can be revoked but not deleted; re-pairing creates a new Computer and leaves the old record offline.
+- A Local Computer can be revoked but not deleted; re-pairing this machine's recorded default resumes it, while any other record stays offline and a new Computer takes the pairing.
 - An SSH Computer can be deleted, and its sealed credential goes with it. The Space refuses Delete while a Bot, a Grant, or a Run still uses it, and a User may own at most 20.
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
 - Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. Saving and restoring a Workspace are not available.

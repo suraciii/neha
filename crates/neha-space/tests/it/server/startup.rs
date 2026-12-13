@@ -873,10 +873,11 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
         })
         .collect();
     assert_eq!(created.len(), 1, "one pairing records one local Computer");
-    assert_eq!(
-        created[0].data,
-        json!({"computer": computer, "owner": owner, "kind": "local", "workspace": ""})
-    );
+    let created = &created[0].data;
+    assert_eq!(created["computer"], json!(computer));
+    assert_eq!(created["owner"], json!(owner));
+    assert_eq!(created["kind"], json!("local"));
+    assert_eq!(created["workspace"], json!(""));
 
     // The credential opens the Computer channel.
     let mut admin = open_socket(&running, &token).await;

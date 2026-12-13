@@ -13,7 +13,7 @@ use crate::bot::expiry::Expiry;
 use crate::bot::run::RunQueue;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
-use crate::config::SpaceConfig;
+use crate::config::{DeploymentMode, SpaceConfig};
 use crate::error::{ApiError, identity_error};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
@@ -89,6 +89,11 @@ pub struct CommandPlane {
     pub(crate) pairings: tokio::sync::Mutex<PairingAttempts>,
     /// The command-plane locks, in the one global order.
     pub(crate) locks: Arc<Locks>,
+    /// The deployment topology this Space runs under.
+    ///
+    /// A Local deployment runs on its Owner's own machine, so a Space with no
+    /// Hosted sandbox may record that machine as the Owner's default Computer.
+    pub(crate) deployment: DeploymentMode,
     pub(crate) worker_runtime: Option<Arc<WorkerRuntime>>,
     /// Bills worker-backed Hosted Computer sessions; absent when the Space runs
     /// no Workers (Local, or a deployment with Hosted Computers disabled).
@@ -219,6 +224,7 @@ impl CommandPlane {
             locks: &self.locks,
             management_held: false,
             hosted: self.hosted_backend(),
+            deployment: self.deployment,
             worker: self.worker_runtime.as_deref(),
             compute_meter: self.compute_meter.as_ref(),
             mcp_tools: &self.mcp_tools,

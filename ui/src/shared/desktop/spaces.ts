@@ -173,6 +173,13 @@ export interface SpacePageBridge {
   // the pairing token or the polling secret. `cancelled` means the User declined
   // the confirmation. An older shell has no such method.
   pairLocalComputer?(): Promise<LocalComputerPairResult>;
+  // The Local Space starts this machine's Local Computer from the page's own
+  // signed-in session, so its retry needs no pairing code. An older shell has
+  // no such method.
+  retryLocalComputer?(): Promise<LocalComputerPairResult>;
+  // Whether this machine's own Computer is paired AND online. A pairing record
+  // on disk is not connectivity. An older shell has no such method.
+  localComputerStatus?(): Promise<LocalComputerStatus>;
   // A pairing started from the native menu delivers its one-use code here.
   onLocalComputerCode?(callback: (payload: { code: string }) => void): () => void;
   // The shell's terminal pairing state. Connected means the pairing table, the
@@ -204,11 +211,28 @@ export interface LocalComputerPairResult {
   expiresIn?: number;
   cancelled?: boolean;
   message?: string;
+  // A pairing was written before a later step failed; the saved token is still
+  // usable, so the next attempt must reuse it.
+  paired?: boolean;
+}
+
+/** This machine's own Local Computer, as only the desktop shell knows it. */
+export interface LocalComputerStatus {
+  // A pairing record exists on this machine.
+  paired: boolean;
+  // The daemon is running and has reported the Space connection, not merely
+  // that the shell spawned it.
+  online: boolean;
+  // The shell's controller phase: offline, starting, or online.
+  phase: string;
+  // The last redacted failure, kept for a page that opens after the attempt.
+  message?: string | null;
 }
 
 export interface LocalComputerState {
   phase: "connected" | "failed" | "cancelled";
-  message?: string;
+  // Why the shell's transaction failed, in its own redacted words.
+  message?: string | null;
 }
 
 export type DesktopBridge = LauncherBridge | SpacePageBridge;
@@ -232,6 +256,16 @@ export function launcherBridge(): LauncherBridge | null {
 export function spacePageBridge(): SpacePageBridge | null {
   const bridge = window.nehaDesktop;
   return bridge && "openSpaces" in bridge ? bridge : null;
+}
+
+// Whether this page is the bundled Local Space, which the shell serves on a
+// `http://neha-<hash>.localhost` address. A Hosted Space answers on its own
+// origin, and a browser tab showing the Local Space has no shell bridge at all.
+export function localSpacePage(): boolean {
+  return (
+    window.location.protocol === "http:" &&
+    /^neha-[a-f0-9]+\.localhost$/.test(window.location.hostname)
+  );
 }
 
 // The Local Computer this desktop shell paired, without letting a Space page

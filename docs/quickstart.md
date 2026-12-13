@@ -119,7 +119,7 @@ target/debug/neha model list
 
 ## Create a Bot and chat
 
-A new Bot gets its own Chat and starts on your Default Computer. That is the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one.
+A new Bot gets its own Chat and starts on your Default Computer. That is normally the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one. On a machine where Neha cannot provide a Hosted Computer (for example the packaged desktop app on macOS or Windows), your Default Computer is the machine running the Space: Neha appears as soon as you sign in, and pairing the desktop app's Local Computer lets its tools run. Chat works before that pairing; Computer tools answer offline until it succeeds.
 
 ```bash
 target/debug/neha bot create Scout
@@ -260,7 +260,7 @@ The panel shows the Bot's name, its picture (chosen at creation or drawn from it
 
 For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Rules & memory tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
-Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Personal Computers shows the Computers you added or created with each one's name, kind, sharing, and state. On a worker-backed Space it also starts with the Default Computer, which offers Wake and Stop; every other Space does not list one. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
+Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Personal Computers shows the Computers you added or created with each one's name, kind, sharing, and state. On a worker-backed Space it starts with the Hosted Default Computer, which offers Wake and Stop; a Local Deployment without a Hosted sandbox lists the default Local Computer instead, with **Connect this computer** to pair or retry the daemon without a `neha` command on `PATH`. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
 
 Notifications are opt-in for each installed browser. You can mute one Bot from its details panel or roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 

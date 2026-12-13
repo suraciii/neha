@@ -3031,7 +3031,7 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
 }
 
 #[test]
-fn a_hosted_bot_is_refused_when_bubblewrap_is_missing() {
+fn a_bot_starts_on_this_machine_when_bubblewrap_is_missing() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
@@ -3039,7 +3039,29 @@ fn a_hosted_bot_is_refused_when_bubblewrap_is_missing() {
     let invite = invite.expect("a fresh Space prints an invitation");
     run(&home, &credential, &["join", &invite, "--name", "Ada"]);
 
-    let refused = cli(&home, &credential, &["bot", "create", "Scout"]);
+    // Without a Hosted sandbox the default Computer is this machine, recorded
+    // before any daemon pairs, so the Bot and its Chat exist.
+    let created = cli(&home, &credential, &["bot", "create", "Scout"]);
+    assert!(
+        created.status.success(),
+        "a Bot starts on this machine:\nstderr: {}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&created.stdout);
+    let bot = first_word(&field(&stdout, "Created Bot "));
+    let computer = field(&stdout, "Computer: ");
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(
+        shown.contains(&format!("Computer: {computer} (Local, online: false)")),
+        "the Bot starts on this machine, offline until it pairs:\n{shown}"
+    );
+
+    // An explicit Hosted request still refuses with the sandbox reason.
+    let refused = cli(
+        &home,
+        &credential,
+        &["bot", "create", "Hosted", "--computer", "hosted"],
+    );
     assert!(!refused.status.success(), "Hosted must not fall back");
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
