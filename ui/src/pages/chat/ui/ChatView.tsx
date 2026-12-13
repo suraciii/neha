@@ -29,6 +29,7 @@ import { formatMicroUsd } from "@/shared/lib/usage";
 import { createMediaQuery } from "@/shared/lib/viewport";
 import GroupCanvas from "@/shared/ui/GroupCanvas";
 import Icon from "@/shared/ui/Icon";
+import PageViewer from "@/shared/ui/PageViewer";
 import TaskFormSheet, { type TaskFormResult } from "@/shared/ui/TaskFormSheet";
 import {
   clearGroupViewRequest,
@@ -52,7 +53,6 @@ import { createComposer } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
 import type { GroupAction } from "./GroupActionDialog";
 import GroupThreads from "./GroupThreads";
-import PageViewer from "./PageViewer";
 import ThreadView from "./ThreadView";
 import "./ChatView.css";
 
@@ -1163,6 +1163,7 @@ export default function ChatView(props: ChatViewProps) {
             commands={props.commands}
             account={props.account}
             users={props.users}
+            boards={props.boards ?? []}
             pageEvents={props.pageEvents}
             onClose={closePage}
           />

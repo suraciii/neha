@@ -1,4 +1,7 @@
 @layer pages {
+  /* The Boards index, the All Tasks read, and one open Board. They share the
+     page head and the 960px management measure; the Board's own tabs, Canvas,
+     and Outputs live below that head. */
   .boards-page {
     display: flex;
     flex: 1;
@@ -13,13 +16,28 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-5) 20px;
+    padding: var(--sp-5) 20px var(--sp-7);
   }
 
   .boards-page__body > .task-list,
-  .boards-page__empty,
-  .boards-page__layout {
+  .boards-page__body > .boards-page__empty,
+  .boards-page__body > .boards-page__list,
+  .boards-page__body > .boards-page__views,
+  .boards-page__body > .banner {
     width: min(100%, var(--measure-wide));
+    margin-inline: auto;
+  }
+
+  .boards-page__views {
+    display: flex;
+    gap: var(--sp-1);
+    margin-bottom: var(--sp-4);
+  }
+
+  .boards-page__count {
+    margin-inline-start: 6px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
   }
 
   .boards-page__empty {
@@ -38,112 +56,145 @@
 
   .boards-page__empty h2 {
     color: var(--ink);
-    font-size: var(--text-md);
+    font-size: var(--text-lg);
     font-weight: 600;
-  }
-
-  .boards-page__layout {
-    display: grid;
-    grid-template-columns: 200px minmax(0, 1fr);
-    gap: var(--sp-5);
-    width: min(100%, var(--measure-wide));
-    margin-inline: auto;
   }
 
   .boards-page__list {
     display: grid;
-    align-content: start;
-    gap: 2px;
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--line);
+    list-style: none;
   }
 
-  .boards-page__mobile-board {
-    display: none;
-  }
-
-  .boards-page__board-row {
+  .boards-page__row {
     display: grid;
-    gap: 2px;
+    gap: var(--sp-1);
     width: 100%;
-    min-height: 44px;
-    padding: 8px 10px;
-    border-radius: var(--r-sm);
-    color: var(--ink-2);
+    padding: var(--sp-3) var(--sp-2);
+    border-bottom: 1px solid var(--line);
+    color: var(--ink);
     text-align: start;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+    transition: background 140ms var(--ease-soft);
   }
 
-  .boards-page__board-row:hover,
-  .boards-page__board-row.is-active {
+  .boards-page__row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .boards-page__row-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .boards-page__row-name {
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .boards-page__row-meta {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .boards-page__row-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    padding-top: var(--sp-1);
+  }
+
+  /* The open Board: a management head, its tabs, and the one body the chosen
+     tab owns. */
+  .board-view__head .page__head-inner {
+    padding-inline: 20px;
+  }
+
+  .board-view__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .board-view__recover {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .board-view__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    margin-top: var(--sp-1);
+  }
+
+  .board-view__archived {
     background: var(--accent-soft);
     color: var(--ink);
   }
 
-  .boards-page__board-row span {
-    overflow: hidden;
-    font-size: var(--text-md);
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .boards-page__board-row small {
-    overflow: hidden;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .boards-page__detail {
-    display: grid;
-    gap: var(--sp-4);
-    min-width: 0;
-  }
-
-  .boards-page__detail-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--sp-3);
-  }
-
-  .boards-page__detail-head h2 {
-    margin: 0 0 var(--sp-1);
-    font-size: var(--text-md);
-    font-weight: 600;
-  }
-
-  .boards-page__detail-head p {
+  .board-view__note {
     margin: 0;
+    padding: var(--sp-2) 20px;
+    border-bottom: 1px solid var(--line);
+    background: var(--accent-wash);
     color: var(--ink-3);
     font-size: var(--text-sm);
-    line-height: 1.5;
   }
 
-  .boards-page__detail-actions {
+  .board-view__banner {
+    margin: var(--sp-3) 20px 0;
+  }
+
+  .board-view__tabs {
     display: flex;
-    flex-wrap: wrap;
+    gap: var(--sp-1);
+    padding: var(--sp-2) 20px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .board-view__body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-4) 20px var(--sp-7);
+  }
+
+  .board-view__body > .task-list,
+  .board-view__body > .boards-page__empty,
+  .board-view__body > .board-canvas,
+  .board-view__body > .board-outputs,
+  .board-view__body > .board-thread,
+  .board-view__tasks-head {
+    width: min(100%, var(--measure-wide));
+    margin-inline: auto;
+  }
+
+  .board-view__tasks-head {
+    display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-bottom: var(--sp-3);
   }
 
-  .boards-page__tasks {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .boards-page__tasks h3 {
+  .board-view__section-title {
     margin: 0;
-    font-size: var(--text-md);
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
-  .boards-page__detail .task-list {
-    width: 100%;
-  }
-
+  /* The create form is a medium dialog; its choice lists stay hairline rows. */
   .board-form__choices {
     display: grid;
     gap: 2px;
@@ -156,7 +207,6 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    width: 100%;
     min-height: var(--h-ctl-sm);
     padding: 6px 8px;
     border-radius: var(--r-sm);
@@ -168,45 +218,139 @@
     background: var(--ink-hover-soft);
   }
 
-  @media (max-width: 900px) {
-    .boards-page__head {
-      padding: 8px var(--sp-4) 6px;
-      border-bottom: 0;
-      background: transparent;
-    }
+  .board-form__choice .field__hint {
+    display: block;
+    margin: 0;
+  }
 
+  /* Board settings: one form for the name and labels, then the Grants list. */
+  .board-settings__form {
+    display: grid;
+    gap: var(--sp-4);
+    padding-bottom: var(--sp-4);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .board-settings__choices {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .board-settings__choice {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: var(--h-ctl-sm);
+    padding: 6px 8px;
+    border-radius: var(--r-sm);
+    font-size: var(--text-md);
+    transition: background-color 140ms var(--ease-soft);
+  }
+
+  .board-settings__choice:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .board-settings__actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .board-settings__grants {
+    display: grid;
+    gap: var(--sp-2);
+    padding-top: var(--sp-4);
+  }
+
+  .board-settings__title {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  .board-settings__grant {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 40px;
+    padding: var(--sp-1) 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .board-settings__who {
+    flex: 1;
+    min-width: 120px;
+    overflow: hidden;
+    font-size: var(--text-md);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .board-settings__hint {
+    flex-basis: 100%;
+    margin: 0;
+  }
+
+  .board-settings__role {
+    width: auto;
+    min-width: 110px;
+  }
+
+  .board-settings__remove {
+    width: auto;
+  }
+
+  .board-settings__add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+  }
+
+  .board-settings__pick {
+    flex: 1;
+    min-width: 180px;
+  }
+
+  .board-settings__note {
+    margin-bottom: var(--sp-3);
+  }
+
+  @media (max-width: 900px) {
     .boards-page__body {
       padding: var(--sp-4);
     }
 
+    .board-view__head .page__head-inner,
+    .board-view__tabs {
+      padding-inline: var(--sp-4);
+    }
+
+    .board-view__body {
+      padding: var(--sp-4) var(--sp-4) var(--sp-7);
+    }
+
+    .board-view__note {
+      padding-inline: var(--sp-4);
+    }
+
+    .board-view__banner {
+      margin-inline: var(--sp-4);
+    }
+
+    .boards-page__views {
+      overflow-x: auto;
+    }
+
     .boards-page__empty {
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      align-items: flex-start;
-      width: 100%;
-      min-height: 100%;
+      min-height: 60%;
+      align-content: center;
       margin: 0;
-      text-align: left;
-    }
-
-    .boards-page__layout {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .boards-page__list {
-      display: none;
-    }
-
-    .boards-page__mobile-board {
-      display: grid;
-      gap: var(--sp-2);
-    }
-
-    .boards-page__mobile-board .input {
-      width: 100%;
-      min-height: 40px;
-      font-size: 16px;
     }
   }
 }

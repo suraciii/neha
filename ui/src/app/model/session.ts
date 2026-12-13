@@ -46,6 +46,8 @@ export interface SessionDeps {
   // The device page asks for an Account alone; the workspace loads when the
   // User leaves it.
   deviceRouteOwnsScreen: () => boolean;
+  // Forgets the previous account's Board lists when the workspace ends.
+  resetBoards: () => void;
 }
 
 export function createSession(deps: SessionDeps) {
@@ -134,6 +136,7 @@ export function createSession(deps: SessionDeps) {
     setChat(() => emptyChatState());
     setSettings(() => emptySettingsState());
     setShell(() => emptyShellState());
+    deps.resetBoards();
     deps.resetRoute();
     setAuthMode("login");
     void commands.close();

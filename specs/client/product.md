@@ -106,4 +106,3 @@ Owned by [Vault](../vault/product.md). Vault settings filter entries by group, s
 - Your Spaces opens no Space automatically; Accounts choose Open per Space.
 - Users cannot hide Bots from the roster.
 - Group member sheets open no Bot details panel.
-- The client has no standalone Board view yet (Board-owned Canvas, Outputs, Grants, Archive); the CLI and backend already support them.

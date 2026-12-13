@@ -58,6 +58,7 @@ function renderTab(rules: Rule[], options: TabOptions = {}) {
     <RulesTab
       bot={() => options.bot ?? bot}
       computers={() => options.computers ?? [home]}
+      boards={() => []}
       isOwner={() => true}
       rules={() => rules}
       memories={() => options.memories ?? memories}

@@ -1,11 +1,15 @@
 //! Boards, Tasks and their command surface in the fake Space.
 
 import type {
+  BoardCanvasDoc,
+  BoardOutputsResult,
   BoardView,
   Bot,
   CommandResultMap,
   EventKind,
   Group,
+  GroupPrincipal,
+  GroupRole,
   Message,
   TaskView,
 } from "@/shared/api";
@@ -31,6 +35,15 @@ export interface BoardTaskState {
     tags?: string[] | null;
   }[];
   boardDeletes: string[];
+  boardGrants: {
+    board: string;
+    principal: { kind: string; id?: string };
+    role: string;
+  }[];
+  boardGrantRevokes: { board: string; principal: { kind: string; id?: string } }[];
+  boardArchives: { board: string; archived: boolean }[];
+  boardCanvases: Record<string, BoardCanvasDoc[]>;
+  boardOutputs: Record<string, BoardOutputsResult>;
   taskCreates: {
     group: string;
     text: string;
@@ -61,6 +74,11 @@ export function resetBoardTask(state: BoardTaskState): void {
   state.boardCreates = [];
   state.boardUpdates = [];
   state.boardDeletes = [];
+  state.boardGrants = [];
+  state.boardGrantRevokes = [];
+  state.boardArchives = [];
+  state.boardCanvases = {};
+  state.boardOutputs = {};
   state.taskCreates = [];
   state.taskPromotes = [];
   state.taskUpdates = [];
@@ -73,9 +91,11 @@ interface Helpers {
   requireGroupPost: (group: Group) => void;
   requireTask: (task: TaskView) => TaskView;
   requireTaskManager: (task: TaskView) => void;
+  boardFor: (board: string) => BoardView | undefined;
+  boardRole: (board: BoardView) => GroupRole | null;
   nextTaskId: () => string;
   nextBoardId: () => string;
-  addTaskMessage: (group: Group, text: string, replyTo?: string) => Message;
+  addTaskMessage: (container: { id: string }, text: string, replyTo?: string) => Message;
   taskState: (task: TaskView) => TaskView["state"];
   canUseBot: (bot: Bot) => boolean;
   botFor: (id: string) => Bot;
@@ -87,6 +107,12 @@ type BoardTaskName =
   | "board_delete"
   | "board_list"
   | "board_show"
+  | "board_grant_set"
+  | "board_grant_revoke"
+  | "board_archive"
+  | "board_canvas_read"
+  | "board_canvas_save"
+  | "board_outputs"
   | "task_create"
   | "task_promote"
   | "task_update"
@@ -115,16 +141,38 @@ export function boardTaskCommand(
     taskState,
     canUseBot,
     botFor,
+    boardRole,
   } = helpers;
   // A standalone Board is readable through its own Grants; the fake lists no
   // legacy attached Board, which the client no longer asks for.
   const readableBoard = (board: BoardView): boolean =>
-    board.owner === account.id ||
-    account.is_admin ||
-    board.everyone !== undefined ||
-    board.members.some(
-      (member) => member.member.kind === "user" && member.member.id === account.id,
-    );
+    board.owner === account.id || account.is_admin || boardRole(board) !== null;
+  const requireBoard = (id: string): BoardView => {
+    const board = helpers.boardFor(id);
+    if (!board || !readableBoard(board)) throw refuse("not_found", "no such Board");
+    return board;
+  };
+  const requireBoardManager = (board: BoardView): void => {
+    if (boardRole(board) !== "manage") {
+      throw refuse("forbidden", "only a Board manager may change the Board");
+    }
+  };
+  const requireBoardPost = (board: BoardView): void => {
+    if (board.archived) throw refuse("conflict", "the Board is archived");
+    const role = boardRole(board);
+    if (role !== "post" && role !== "manage") {
+      throw refuse("forbidden", "the User cannot post in the Group");
+    }
+  };
+  const requireWritable = (board: BoardView): void => {
+    if (board.archived) throw refuse("conflict", "the Board is archived");
+  };
+  // Grant, name, and claimant writes stay open on an archived Board; only a
+  // Task's own writes follow the read-only rule.
+  const requireTaskWritable = (task: TaskView): void => {
+    const board = helpers.boardFor(task.group);
+    if (board?.archived === true) throw refuse("conflict", "the Board is archived");
+  };
   switch (name) {
     case "board_create": {
       const asked = args as {
@@ -181,8 +229,8 @@ export function boardTaskCommand(
       };
       const known = state.boards.find((board) => board.board === asked.board);
       if (!known) throw refuse("not_found", "no such Board");
-      if (known.owner !== account.id) {
-        throw refuse("forbidden", "only the Board owner changes it");
+      if (boardRole(known) !== "manage") {
+        throw refuse("forbidden", "only a Board manager changes it");
       }
       state.boardUpdates.push(asked);
       const next: BoardView = {
@@ -232,6 +280,144 @@ export function boardTaskCommand(
       if (!known || !readableBoard(known)) throw refuse("not_found", "no such Board");
       return JSON.parse(JSON.stringify(known)) satisfies CommandResultMap["board_show"];
     }
+    case "board_grant_set": {
+      const asked = args as { board: string; principal: GroupPrincipal; role: GroupRole };
+      const known = requireBoard(asked.board);
+      requireBoardManager(known);
+      if (asked.principal.kind === "user" && asked.principal.id === known.owner) {
+        throw refuse("invalid_argument", "the Board Owner's role is implicit");
+      }
+      if (asked.principal.kind === "bot" && asked.role !== "post") {
+        throw refuse("invalid_argument", "a Bot holds Post");
+      }
+      if (asked.principal.kind === "everyone" && asked.role === "manage") {
+        throw refuse("invalid_argument", "everyone holds Read or Post");
+      }
+      state.boardGrants.push(asked);
+      if (asked.principal.kind === "everyone") {
+        known.everyone = asked.role;
+      } else {
+        const member = known.members.find(
+          (known) =>
+            known.member.kind === asked.principal.kind && known.member.id === asked.principal.id,
+        );
+        if (member) member.role = asked.role;
+        else {
+          known.members.push({
+            member: asked.principal,
+            role: asked.role,
+            ...(asked.principal.kind === "bot" ? { subscription: "mentions" as const } : {}),
+          });
+        }
+      }
+      emit("neha.board.grant_set", { ...asked });
+      return { board: known.board } satisfies CommandResultMap["board_grant_set"];
+    }
+    case "board_grant_revoke": {
+      const asked = args as { board: string; principal: GroupPrincipal };
+      const known = requireBoard(asked.board);
+      requireBoardManager(known);
+      state.boardGrantRevokes.push(asked);
+      if (asked.principal.kind === "everyone") delete known.everyone;
+      else {
+        known.members = known.members.filter(
+          (member) =>
+            member.member.kind !== asked.principal.kind || member.member.id !== asked.principal.id,
+        );
+      }
+      emit("neha.board.grant_revoked", { ...asked });
+      return { board: known.board } satisfies CommandResultMap["board_grant_revoke"];
+    }
+    case "board_archive": {
+      const asked = args as { board: string; archived: boolean };
+      const known = requireBoard(asked.board);
+      requireBoardManager(known);
+      state.boardArchives.push(asked);
+      known.archived = asked.archived;
+      if (asked.archived) {
+        // Archiving stops active and blocked Task Runs and returns them ready.
+        state.tasks = state.tasks.map((task) =>
+          task.group === known.board && (task.state === "claimed" || task.state === "blocked")
+            ? {
+                ...task,
+                state: "ready" as const,
+                active_run: null,
+                claimed_by: null,
+                changed_seq: String(state.seq + 1),
+              }
+            : task,
+        );
+      }
+      emit("neha.board.archived", { ...asked });
+      return { board: known.board } satisfies CommandResultMap["board_archive"];
+    }
+    case "board_canvas_read": {
+      const asked = args as { board: string; doc?: string | null };
+      const known = requireBoard(asked.board);
+      const docs = state.boardCanvases[known.board] ?? [];
+      if (asked.doc !== undefined && asked.doc !== null) {
+        const doc = docs.find((knownDoc) => knownDoc.doc === asked.doc);
+        if (!doc) throw refuse("not_found", "no such Canvas document");
+        return JSON.parse(JSON.stringify(doc)) satisfies CommandResultMap["board_canvas_read"];
+      }
+      return JSON.parse(
+        JSON.stringify(
+          docs.map((doc) => ({
+            doc: doc.doc,
+            revision: doc.revision,
+            updated_at: doc.updated_at,
+            updated_by: doc.updated_by,
+          })),
+        ),
+      ) satisfies CommandResultMap["board_canvas_read"];
+    }
+    case "board_canvas_save": {
+      const asked = args as {
+        board: string;
+        doc: string;
+        expected_revision: number;
+        content: string;
+      };
+      const known = requireBoard(asked.board);
+      requireBoardPost(known);
+      const docs = state.boardCanvases[known.board] ?? [];
+      state.boardCanvases[known.board] = docs;
+      const current = docs.find((doc) => doc.doc === asked.doc.trim());
+      const revision = current?.revision ?? 0;
+      if (revision !== asked.expected_revision) {
+        throw refuse(
+          "conflict",
+          `the Canvas document is at revision ${revision}, expected ${asked.expected_revision}`,
+        );
+      }
+      if (!current && docs.length >= 16) {
+        throw refuse("invalid_argument", "the Board has reached its document limit");
+      }
+      const saved: BoardCanvasDoc = {
+        doc: current?.doc ?? asked.doc.trim(),
+        revision: revision + 1,
+        content: asked.content,
+        updated_at: "2026-01-01T00:00:00.000Z",
+        updated_by: { kind: "user", id: account.id },
+      };
+      state.boardCanvases[known.board] = current
+        ? docs.map((doc) => (doc.doc === saved.doc ? saved : doc))
+        : [...docs, saved];
+      emit("neha.board.canvas_saved", {
+        board: known.board,
+        doc: saved.doc,
+        revision: saved.revision,
+        content: saved.content,
+      });
+      return JSON.parse(JSON.stringify(saved)) satisfies CommandResultMap["board_canvas_save"];
+    }
+    case "board_outputs": {
+      const asked = args as { board: string };
+      const known = requireBoard(asked.board);
+      return JSON.parse(
+        JSON.stringify(state.boardOutputs[known.board] ?? { pages: [], files: [] }),
+      ) satisfies CommandResultMap["board_outputs"];
+    }
     case "task_create": {
       const asked = args as {
         group: string;
@@ -241,10 +427,13 @@ export function boardTaskCommand(
         needs: string[];
       };
       const group = state.groups.find((known) => known.id === asked.group);
-      if (!group) throw refuse("not_found", "no such Group");
-      requireGroupPost(group);
+      const board = group ? undefined : helpers.boardFor(asked.group);
+      if (!group && !board) throw refuse("not_found", "no such Group or Board");
+      if (group) requireGroupPost(group);
+      else requireBoardPost(board!);
+      const members = group ? group.members : board!.members;
       if (asked.assignee) {
-        const member = group.members.find(
+        const member = members.find(
           (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
         );
         if (member?.role !== "post") {
@@ -256,15 +445,15 @@ export function boardTaskCommand(
       }
       for (const need of asked.needs) {
         const known = state.tasks.find((task) => task.task === need);
-        if (!known || known.group !== group.id || known.state === "canceled") {
+        if (!known || known.group !== asked.group || known.state === "canceled") {
           throw refuse("invalid_argument", "a need is a Task in the Group");
         }
       }
       state.taskCreates.push(asked);
-      const root = addTaskMessage(group, asked.text);
+      const root = addTaskMessage({ id: asked.group }, asked.text);
       const task: TaskView = {
         task: nextTaskId(),
-        group: group.id,
+        group: asked.group,
         root_message: root.id,
         thread: root.id,
         owner: account.id,
@@ -293,7 +482,7 @@ export function boardTaskCommand(
         state: task.state,
       });
       if (task.assignee) {
-        addTaskMessage(group, "Assigned to the Bot.", root.id);
+        addTaskMessage({ id: asked.group }, "Assigned to the Bot.", root.id);
       }
       return {
         task: task.task,
@@ -387,13 +576,16 @@ export function boardTaskCommand(
       const known = state.tasks.find((task) => task.task === asked.task);
       if (!known) throw refuse("not_found", "no such Task");
       requireTaskManager(known);
+      requireTaskWritable(known);
       const group = state.groups.find((candidate) => candidate.id === known.group);
-      if (!group) throw refuse("not_found", "no such Group");
+      const board = group ? undefined : helpers.boardFor(known.group);
+      if (!group && !board) throw refuse("not_found", "no such Group or Board");
+      const members = group ? group.members : board!.members;
       if (asked.clear_assignee && asked.assignee) {
         throw refuse("invalid_argument", "a Task can name or clear its assignee, not both");
       }
       if (asked.assignee) {
-        const member = group.members.find(
+        const member = members.find(
           (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
         );
         if (member?.role !== "post") {
@@ -407,7 +599,7 @@ export function boardTaskCommand(
         throw refuse("invalid_argument", "a Task cannot need itself");
       }
       for (const need of asked.needs ?? []) {
-        if (!state.tasks.some((task) => task.task === need && task.group === group.id)) {
+        if (!state.tasks.some((task) => task.task === need && task.group === known.group)) {
           throw refuse("invalid_argument", "a need is a Task in the Group");
         }
       }
@@ -436,7 +628,8 @@ export function boardTaskCommand(
           by: next.owner,
         });
       }
-      if (asked.assignee) addTaskMessage(group, "Assigned to the Bot.", next.root_message);
+      if (asked.assignee)
+        addTaskMessage({ id: known.group }, "Assigned to the Bot.", next.root_message);
       return { task: next.task } satisfies CommandResultMap["task_update"];
     }
     case "task_list": {
@@ -447,7 +640,9 @@ export function boardTaskCommand(
       }
       let tasks = state.tasks.filter((task) => {
         const group = state.groups.find((known) => known.id === task.group);
-        return group !== undefined && readsGroup(group);
+        if (group !== undefined) return readsGroup(group);
+        const board = helpers.boardFor(task.group);
+        return board !== undefined && boardRole(board) !== null;
       });
       if (asked.group) tasks = tasks.filter((task) => task.group === asked.group);
       else if (asked.board) {
@@ -471,6 +666,7 @@ export function boardTaskCommand(
       const known = state.tasks.find((task) => task.task === asked.task);
       if (!known) throw refuse("not_found", "no such Task");
       requireTaskManager(known);
+      requireTaskWritable(known);
       if (["completed", "failed", "canceled"].includes(known.state)) {
         throw refuse("invalid_argument", "a finished or canceled Task cannot be canceled again");
       }
@@ -495,8 +691,14 @@ export function boardTaskCommand(
       const known = state.tasks.find((task) => task.task === asked.task);
       if (!known) throw refuse("not_found", "no such Task");
       requireTask(known);
+      requireTaskWritable(known);
       if (known.owner !== account.id) {
         throw refuse("forbidden", "only the Task owner reopens it");
+      }
+      const board = helpers.boardFor(known.group);
+      const role = board ? boardRole(board) : null;
+      if (board && role !== "post" && role !== "manage") {
+        throw refuse("forbidden", "the User cannot post in the Board");
       }
       if (known.state !== "completed" && known.state !== "failed") {
         throw refuse("invalid_argument", "only a completed or failed Task can be reopened");

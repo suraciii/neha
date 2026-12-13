@@ -11,6 +11,7 @@
 // events and the HTTP push bodies.
 
 import type { CatalogRefresh, CatalogStatus } from "@/generated/catalog";
+import type { BoardCanvasSummary, BoardOutputsResult } from "@/generated/commands";
 import type { ErrorCode } from "@/generated/error";
 import type { PathStyle } from "@/generated/folder";
 import type { DeploymentConfig } from "@/generated/host";
@@ -65,6 +66,7 @@ import type {
 import type {
   ActionView,
   ApprovalAudienceView,
+  BoardCanvasDoc,
   BoardView,
   BotTombstone,
   BotView,
@@ -195,6 +197,9 @@ export type {
   ApprovalMode,
   ApprovalScope,
   Author,
+  BoardCanvasDoc,
+  BoardCanvasSummary,
+  BoardOutputsResult,
   BotAccess,
   BotPicture,
   BotPictureColour,
@@ -555,6 +560,9 @@ export type AttentionEntry =
       kind: "question";
       question: QuestionView;
       conversation: Chat | Group | null;
+      // The Conversation id, even when it is a Board this page cannot resolve
+      // into a Chat or Group.
+      conversationId?: string | null;
       bot: string | null;
       botName: string;
       detail: string;
@@ -565,6 +573,7 @@ export type AttentionEntry =
       kind: "approval";
       approval: GroupApproval;
       conversation: Chat | Group | null;
+      conversationId?: string | null;
       bot: string | null;
       botName: string;
       // What the approval asks for, in the record's words.
@@ -576,6 +585,7 @@ export type AttentionEntry =
       kind: "credential";
       request: VaultRequest;
       conversation: Chat | Group | null;
+      conversationId?: string | null;
       bot: string | null;
       botName: string;
       // What the request asks for, in the User's words.
@@ -589,6 +599,7 @@ export type AttentionEntry =
       run: string;
       wait: RunWaitView;
       conversation: Chat | Group | null;
+      conversationId?: string | null;
       bot: string | null;
       botName: string;
       // What the request needs, in the User's words.

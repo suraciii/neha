@@ -31,9 +31,9 @@ import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
+import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
-import FileLightbox from "./FileLightbox";
 import "./RunDetailsView.css";
 
 interface RunDetailsViewProps {

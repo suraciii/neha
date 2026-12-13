@@ -9,6 +9,7 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
+  BoardView,
   Bot,
   CatalogVendor,
   ChatStatus,
@@ -61,6 +62,8 @@ export interface ChatPageProps {
   providers?: Provider[];
   vendors?: CatalogVendor[];
   groups?: Group[];
+  // The Boards the reader can see, so a Page shared through a Board names it.
+  boards?: BoardView[];
   commands: Commands;
   // Moves when the record reports a Page change, so Page Cards and an open
   // Page viewer read their Page again.
@@ -500,6 +503,7 @@ export default function ChatPage(props: ChatPageProps) {
                 providers={props.providers}
                 vendors={props.vendors}
                 groups={props.groups}
+                boards={props.boards}
                 commands={commands}
                 pageEvents={props.pageEvents}
                 taskEvents={props.taskEvents}

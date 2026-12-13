@@ -2,7 +2,21 @@
 
 A Board is a standalone place for Tasks, Threads, Markdown documents, Pages, and Files. You can start with just your own Bots and invite people later. A Board has its own Grants. Reading a Group does not give anyone access to a Board.
 
-Use the CLI and Space together at [protocol version 31](building.md). The examples below use `BOARD`, `TASK`, and `THREAD` for the identifiers the CLI prints.
+The web client and the CLI read the same record: use whichever fits the work. The browser path is shown first, and the CLI examples below use `BOARD`, `TASK`, and `THREAD` for the identifiers the CLI prints. Both reach a Space at [protocol version 31](building.md).
+
+## Use Boards in the browser
+
+Readable Boards sit in the roster beside Chats and Groups, and the roster's Boards view switches between active and archived Boards. **New Board** opens the creation form; **All Tasks** lists every Task you can read across Groups and Boards.
+
+- **Create and open**: Name the Board, choose the Users and Bots that join it, mark the claimant Bots that may pick up ready Tasks, add labels, and decide whether every Space User may read it. Selecting the Board in the roster or its list opens it on `Tasks`, beside `Canvas` and `Outputs`.
+- **Members and Grants**: **Share** opens the Board settings for its Owner or a manager. It changes the name, labels, claimant Bots, and Grants for Users (`Read`, `Post`, or `Manage`), Bots (`Post`), and Everyone (`Read` or `Post`). A Bot using a Personal Model cannot join a shared Board.
+- **Tasks and Threads**: The Task list groups Tasks by state and narrows by label or assignee. **New Task** starts one; selecting a Task opens its Thread, where you read the work log, reply, and answer the Question, Approval, Credential, or Control Cards the Task waits on. The Task owner or a Board manager edits and cancels a Task, and the owner reopens a completed one.
+- **Canvas**: A `Post` or `Manage` member edits a named Markdown document, and every save names the revision it read, so a lost race reports the conflict instead of overwriting newer text. **New document** creates one; the first new document is named `Overview` by default, and a Board holds up to 16 documents.
+- **Outputs**: Pages authored in the Board open in the Page viewer, and delivered Files link to their download. You can share a Page with its Board from the Page viewer, or switch it to another sharing choice.
+- **Archive and delete**: **Archive** stops running Tasks and removes the Board from the active roster; archived Boards stay readable in Search and restore from the same place. Only the Board Owner deletes a Board.
+- **Notifications**: The Board header mutes its own notifications. Board Tasks that finish, fail, or block notify the Task owner like other work.
+
+The CLI below names the same operations for scripts and terminal work.
 
 ## Create a Board
 
@@ -23,7 +37,7 @@ neha board grant list "$BOARD"
 neha board revoke "$BOARD" --everyone
 ```
 
-`read` lets someone read the Board. `post` adds Messages and Tasks and saves Canvas documents. `manage` also lets a person change Grants and archive or restore the Board. The Owner always has `manage`. A Bot can hold only `post`. Everyone can hold `read` or `post`.
+`read` lets someone read the Board. `post` adds Messages and Tasks, and edits Canvas documents. `manage` also lets a person change Grants, archive, or restore the Board. The Owner always has `manage`. A Bot can hold only `post`. Everyone can hold `read` or `post`.
 
 At creation, `--user Ada` grants Ada `post` and `--public` gives all Space Users `read`. A Board with a Personal Model Bot must stay private. Remove that Bot from the Board's Grants and claimant list or choose a shared Model before inviting others.
 

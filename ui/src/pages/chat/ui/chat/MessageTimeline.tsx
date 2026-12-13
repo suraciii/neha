@@ -14,32 +14,34 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
+import { isAudienceApproval } from "@/shared/lib/approvals";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dayLabel, escapeControls, plainPreview, timeOfDay } from "@/shared/lib/format";
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
+import { compareSeq } from "@/shared/lib/seq";
 import { actionLabel, toolDisplayName } from "@/shared/lib/toolNames";
+import {
+  ApprovalCard,
+  CredentialCard,
+  GroupApprovalCard,
+  QuestionCard,
+  TakeoverCard,
+} from "@/shared/ui/AnswerCards";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import TaskCard from "@/shared/ui/TaskCard";
 import { appContextKey } from "../../model/appContext";
-import { isAudienceApproval } from "../../model/approvals";
 import { cardFile } from "../../model/cards";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
-import { compareSeq } from "../../model/seq";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
-import ApprovalCard from "../ApprovalCard";
 import CardPlaceholder from "../CardPlaceholder";
-import CredentialCard from "../CredentialCard";
-import FileCard from "../FileCard";
-import GroupApprovalCard from "../GroupApprovalCard";
 import PageCard from "../PageCard";
-import QuestionCard from "../QuestionCard";
-import TakeoverCard from "../TakeoverCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";

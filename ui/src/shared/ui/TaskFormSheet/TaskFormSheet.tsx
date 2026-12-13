@@ -1,7 +1,13 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import type { Bot, CommandArgs, Commands, Group, Message, TaskView } from "@/shared/api";
+import type { BoardView, Bot, CommandArgs, Commands, Group, Message, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { assignableBots, taskResultId, taskTags, taskTitle } from "@/shared/lib/domain";
+import {
+  assignableBoardBots,
+  assignableBots,
+  taskResultId,
+  taskTags,
+  taskTitle,
+} from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
@@ -14,7 +20,8 @@ export interface TaskFormResult {
 
 interface TaskFormSheetProps {
   mode: "create" | "promote" | "edit";
-  group: Group;
+  // The Group or standalone Board the Task belongs to.
+  group: Group | BoardView;
   task?: TaskView;
   rootMessage?: Message;
   tasks: TaskView[];
@@ -46,7 +53,12 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   // first editable value takes the keyboard instead of losing it.
   onSettled(() => (textInput ?? tagsInput)?.focus());
 
-  const bots = () => assignableBots(props.group, props.bots);
+  const standalone = () => ("board" in props.group ? props.group : null);
+  const scope = () => standalone()?.board ?? (props.group as Group).id;
+  const bots = () =>
+    standalone() === null
+      ? assignableBots(props.group as Group, props.bots)
+      : assignableBoardBots(standalone(), props.bots);
   const rootText = () =>
     props.task ? taskTitle(props.task, props.titles) : (props.rootMessage?.text ?? "");
   const title = () =>
@@ -57,7 +69,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         : t("task.edit.title");
   const needsTasks = () =>
     props.tasks.filter((task) => {
-      if (task.group !== props.group.id || task.task === props.task?.task) return false;
+      if (task.group !== scope() || task.task === props.task?.task) return false;
       return task.state !== "canceled" || needs().includes(task.task);
     });
 
@@ -86,7 +98,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       let messageId = props.task?.root_message ?? props.rootMessage?.id ?? "";
       if (props.mode === "create") {
         const result = await props.commands.command("task_create", {
-          group: props.group.id,
+          group: scope(),
           text: text().trim(),
           assignee: chosenAssignee,
           tags: chosenTags,

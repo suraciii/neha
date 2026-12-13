@@ -6,6 +6,7 @@ import type { Accessor } from "solid-js";
 import { Show } from "solid-js";
 import type {
   Account,
+  BoardView,
   Bot,
   CommandArgs,
   Commands,
@@ -23,6 +24,8 @@ export interface SearchPageProps {
   // Every Bot the surface may narrow the search to.
   bots: Accessor<Bot[]>;
   groups: Accessor<Group[]>;
+  // The Boards the surface may narrow the search to.
+  boards: Accessor<BoardView[]>;
   users: Accessor<User[]>;
   // The shell's route says the surface is open.
   open: Accessor<boolean>;
@@ -38,6 +41,7 @@ export default function SearchPage(props: SearchPageProps) {
     const arguments_: CommandArgs<"search"> = { query };
     if (filters.bot !== null) arguments_.bot = filters.bot;
     if (filters.group !== null) arguments_.chat = filters.group;
+    if (filters.board !== null) arguments_.chat = filters.board;
     if (filters.file) arguments_.file = true;
     if (filters.since !== null) arguments_.since = filters.since;
     if (filters.older) arguments_.older = true;
@@ -51,6 +55,7 @@ export default function SearchPage(props: SearchPageProps) {
         account={props.account()}
         bots={props.bots()}
         groups={props.groups()}
+        boards={props.boards()}
         users={props.users()}
         onSearch={runSearch}
         onOpen={props.onOpen}

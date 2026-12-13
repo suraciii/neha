@@ -23,7 +23,7 @@ import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
-import { type BoardSection, BoardsPage } from "@/pages/boards";
+import { type BoardSection, BoardsPage, createBoardsStore } from "@/pages/boards";
 import {
   AutomationsPage,
   BotPanel,
@@ -47,7 +47,6 @@ import {
 import { SetupPage } from "@/pages/setup";
 import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
-  type Account,
   ApiError,
   type ApprovalMode,
   adminConsoleUrl,
@@ -430,7 +429,16 @@ export default function App() {
     libraryEvents,
     libraryOpenings,
     taskEvents,
+    boardEvents,
+    boardContentEvents,
     boardOpenings,
+    board,
+    boardTask,
+    boardFocus,
+    openBoard,
+    openBoardTask,
+    closeBoard,
+    closeBoardTask,
     threadRequest,
     openGroupThread,
     peopleEvents,
@@ -453,6 +461,14 @@ export default function App() {
     chooseSettingsSection,
     closeBotPanel,
   } = route;
+
+  // The Boards the roster and the Boards surfaces share. It reads when the
+  // signed-in workspace is ready and again on every Board event.
+  const boards = createBoardsStore({
+    commands,
+    ready: () => shellState.workspace === "ready" && shellState.account !== null,
+    events: boardEvents,
+  });
 
   // The reader covers the mounted Chat or Bot panel without taking either out
   // of the tree, so both keep their tab, draft, and scroll while it is open.
@@ -477,7 +493,13 @@ export default function App() {
   // for setup, the conversation, the Bot panel and the frame classes.
   const libraryView = () => view() === "plugins";
   const boardSection = (): BoardSection | null =>
-    view() === "boards" ? "boards" : view() === "all-tasks" ? "all-tasks" : null;
+    view() === "boards"
+      ? "boards"
+      : view() === "all-tasks"
+        ? "all-tasks"
+        : view() === "board"
+          ? "board"
+          : null;
   const manageMcpCredentials = () => {
     leaveSettingsTo({
       ...screen(),
@@ -522,6 +544,15 @@ export default function App() {
     setProviderEvents: route.setProviderEvents,
     setComputerEvents: route.setComputerEvents,
     setTaskEvents: route.setTaskEvents,
+    setBoardEvents: route.setBoardEvents,
+    setBoardContentEvents: route.setBoardContentEvents,
+    // Only a Board this page knows, or the Board it has open, owns the Board
+    // content stream. A conversation the page has not read yet could be an
+    // ordinary Chat or Group arriving before the workspace lists; those events
+    // keep their normal preview, unread, File, and live Card handling.
+    isBoardConversation: (conversation) =>
+      board() === conversation ||
+      [...boards.active(), ...boards.archived()].some((board) => board.board === conversation),
     account: () => shellState.account,
     providers: () => shellState.providers,
     // The record feed is created just below, once this runtime exists: it owns
@@ -665,6 +696,7 @@ export default function App() {
     isMobile,
     restoreScreen,
     resetRoute: () => route.reset(),
+    resetBoards: () => boards.reset(),
     deviceRouteOwnsScreen: () => readDeviceRoute() !== undefined,
   });
   const {
@@ -686,15 +718,20 @@ export default function App() {
   // read is lazy, so a waiting request pulls the Vault in as soon as it
   // appears instead of waiting for Settings to open.
   let vaultPulledForRequest = false;
+  const requestWaits = (request: {
+    saved?: boolean;
+    declined?: boolean;
+    granted_entry?: string | null;
+    expired?: boolean;
+  }): boolean =>
+    request.saved !== true &&
+    request.declined !== true &&
+    request.granted_entry == null &&
+    request.expired !== true;
   createEffect(
     () =>
-      chatState.credentials.some(
-        (request) =>
-          request.saved !== true &&
-          request.declined !== true &&
-          request.granted_entry == null &&
-          request.expired !== true,
-      ),
+      chatState.credentials.some(requestWaits) ||
+      Object.values(chatState.requests).some(requestWaits),
     (waiting) => {
       if (!waiting) {
         vaultPulledForRequest = false;
@@ -1363,7 +1400,14 @@ export default function App() {
     shellState.providers.length > 0 && shellState.models.some((model) => model.is_default);
   async function openTask(task: TaskView) {
     const group = chatState.groups.find((known) => known.id === task.group);
-    if (!group) return;
+    if (!group) {
+      // A standalone Board's Task opens in its Board first, then the Task's
+      // Thread as a second phone step. Back returns to the Board's Tasks, not
+      // all the way to the All Tasks list.
+      openBoard(task.group);
+      openBoardTask(task.task);
+      return;
+    }
     setView("chats");
     remember({
       chat: group.id,
@@ -1372,6 +1416,7 @@ export default function App() {
       search: false,
       section: null,
       bot: null,
+      board: null,
     });
     await selectGroup(group);
     openGroupThread(group.id, task.thread);
@@ -1525,7 +1570,10 @@ export default function App() {
                           unread={chatState.unread}
                           attention={attentionEntries()}
                           libraryOpen={libraryView()}
-                          boardsOpen={view() === "boards"}
+                          boards={boards.active()}
+                          archivedBoards={boards.archived()}
+                          activeBoardId={board()}
+                          boardsOpen={view() === "boards" || view() === "board"}
                           allTasksOpen={view() === "all-tasks"}
                           automationsOpen={view() === "automations"}
                           computers={chatState.computers}
@@ -1576,6 +1624,7 @@ export default function App() {
                           newBotRequest={newBotRequest()}
                           onPlugins={() => selectView("plugins")}
                           onBoards={() => selectView("boards")}
+                          onBoard={(known) => openBoard(known.board)}
                           onAllTasks={() => selectView("all-tasks")}
                           onAutomations={() => selectView("automations")}
                           onSettings={() => openSettings()}
@@ -1594,14 +1643,38 @@ export default function App() {
                           <main class="main" inert={libraryView()}>
                             <BoardsPage
                               section={boardSection}
+                              boardId={board}
+                              boardTask={boardTask()}
+                              onOpenBoardTask={openBoardTask}
+                              onCloseBoardTask={closeBoardTask}
+                              focus={boardFocus()}
                               account={account}
                               commands={commands}
+                              boards={boards.active}
+                              archivedBoards={boards.archived}
+                              boardsStatus={boards.status}
+                              boardsError={boards.error}
+                              refreshBoards={boards.refresh}
                               groups={() => chatState.groups}
                               bots={() => chatState.bots}
                               users={() => chatState.users}
-                              events={taskEvents}
+                              computers={() => chatState.computers}
+                              credentials={() => Object.values(chatState.requests)}
+                              vaultEntries={() => settingsState.vault}
+                              onVaultChanged={refreshVault}
+                              onOpenBotChat={(bot) => {
+                                const known = chatState.bots.find((row) => row.id === bot);
+                                if (known) void openBotChat(known);
+                              }}
+                              events={() => boardEvents() + boardContentEvents() + taskEvents()}
                               openings={boardOpenings}
+                              pageEvents={pageEvents}
+                              notificationMuted={notificationMuted}
+                              notificationBusy={notificationBusy}
+                              onNotificationMute={setNotificationMuted}
                               onNavigate={selectView}
+                              onOpenBoard={(known) => openBoard(known)}
+                              onCloseBoard={closeBoard}
                               onOpenTask={(task) => void openTask(task)}
                             />
                             <AutomationsPage
@@ -1614,6 +1687,7 @@ export default function App() {
                             <Show when={showManage()}>
                               <BotPanel
                                 account={account()}
+                                boards={[...boards.active(), ...boards.archived()]}
                                 commands={commands}
                                 pageEvents={pageEvents()}
                                 vaultEvents={vaultEvents()}
@@ -1712,6 +1786,7 @@ export default function App() {
                               providers={shellState.providers}
                               vendors={vendors()}
                               groups={chatState.groups}
+                              boards={[...boards.active(), ...boards.archived()]}
                               commands={commands}
                               pageEvents={pageEvents()}
                               taskEvents={taskEvents()}
@@ -1849,6 +1924,7 @@ export default function App() {
                             account={account}
                             bots={() => chatState.bots}
                             groups={() => chatState.groups}
+                            boards={boards.active}
                             users={() => chatState.users}
                             open={searchOpen}
                             onOpen={(kind, result) => openSearchResult(kind, result)}

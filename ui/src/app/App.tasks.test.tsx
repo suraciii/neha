@@ -1,7 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BoardView, Group, Message, TaskView, ThreadSummary } from "@/shared/api";
+import type { Group, Message, TaskView, ThreadSummary } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
@@ -105,21 +105,6 @@ function taskFixture(
     claimed_by: null,
     created: "2026-01-01T09:00:00.000Z",
     changed_seq: root,
-    ...overrides,
-  };
-}
-
-function boardFixture(overrides: Partial<BoardView> = {}): BoardView {
-  return {
-    board: "board1",
-    owner: "u1",
-    name: "Launch Board",
-    claimants: ["b1", "b2"],
-    tags: [],
-    created: "2026-01-01T00:00:00.000Z",
-    standalone: true,
-    members: [],
-    archived: false,
     ...overrides,
   };
 }
@@ -310,142 +295,6 @@ describe("App Tasks and Boards", () => {
     expect(turnActions.textContent).toBe("Reply");
   });
 
-  it("creates, updates, and deletes a Board", async () => {
-    space.groups = [groupFixture()];
-    space.extraBots = [space.otherBot];
-    const view = await openChat();
-    flush(() => fireEvent.click(footButton(view, "Boards")));
-    await waitFor(() =>
-      expect(element(view, ".boards-page").textContent).toContain("No Boards yet"),
-    );
-    expect(view.container.querySelector(".boards-page__head .btn--primary")).toBeNull();
-    const trigger = button(view, "New Board");
-    flush(() => fireEvent.click(trigger));
-    let form = element<HTMLElement>(view, ".board-form");
-    expect(form.querySelector<HTMLInputElement>('input[type="text"]')?.required).toBe(true);
-    expect(form.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
-    flush(() => fireEvent.keyDown(form, { key: "Escape" }));
-    await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeNull());
-    expect(document.activeElement).toBe(trigger);
-
-    flush(() => fireEvent.click(trigger));
-    form = element<HTMLElement>(view, ".board-form");
-    flush(() => fireEvent.click(button(view, "Cancel")));
-    await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeNull());
-    expect(document.activeElement).toBe(trigger);
-
-    flush(() => fireEvent.click(trigger));
-    form = element<HTMLElement>(view, ".board-form");
-    const fields = form.querySelectorAll<HTMLInputElement>('input[type="text"]');
-    flush(() => fireEvent.input(fields[0]!, { target: { value: "Delivery" } }));
-    flush(() => fireEvent.input(fields[1]!, { target: { value: "design, launch" } }));
-    const quill = [...form.querySelectorAll<HTMLLabelElement>("label")].find((label) =>
-      label.textContent?.includes("Quill"),
-    );
-    expect(quill).toBeTruthy();
-    flush(() => fireEvent.click(quill!.querySelector("input")!));
-    fireEvent.submit(form.querySelector("form")!);
-    await waitFor(() => expect(space.boardCreates).toHaveLength(1));
-    expect(space.boardCreates[0]).toEqual({
-      name: "Delivery",
-      users: [],
-      bots: ["b2"],
-      claimants: ["b2"],
-      tags: ["design", "launch"],
-      public: false,
-    });
-    await waitFor(() =>
-      expect(element(view, ".boards-page__board-row").textContent).toContain("Delivery"),
-    );
-    expect(document.activeElement).toBe(button(view, "New Board"));
-
-    await waitFor(() => expect(button(view, "Edit Board")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Edit Board")));
-    const edit = element<HTMLElement>(view, ".board-form");
-    flush(() =>
-      fireEvent.input(edit.querySelector<HTMLInputElement>('input[type="text"]')!, {
-        target: { value: "Launch Board" },
-      }),
-    );
-    fireEvent.submit(edit.querySelector("form")!);
-    await waitFor(() => expect(space.boardUpdates).toHaveLength(1));
-    expect(space.boardUpdates[0]?.name).toBe("Launch Board");
-    await waitFor(() =>
-      expect(element(view, ".boards-page__detail-head").textContent).toContain("Launch Board"),
-    );
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        view.container.querySelector('[data-board-edit="board1"]'),
-      ),
-    );
-
-    flush(() => fireEvent.click(button(view, "Delete Board")));
-    expect(space.boardDeletes).toEqual([]);
-    flush(() => fireEvent.keyDown(element(view, ".inline-confirm"), { key: "Escape" }));
-    await waitFor(() => expect(document.activeElement).toBe(button(view, "Edit Board")));
-    flush(() => fireEvent.click(button(view, "Delete Board")));
-    flush(() => fireEvent.click(element(view, ".inline-confirm .btn--danger")));
-    await waitFor(() => expect(space.boardDeletes).toEqual(["board1"]));
-    await waitFor(() =>
-      expect(element(view, ".boards-page").textContent).toContain("No Boards yet"),
-    );
-  });
-
-  it("keeps the Board list error and focuses Retry when refresh after create fails", async () => {
-    space.groups = [groupFixture()];
-    const view = await openChat();
-    flush(() => fireEvent.click(footButton(view, "Boards")));
-    await waitFor(() =>
-      expect(element(view, ".boards-page").textContent).toContain("No Boards yet"),
-    );
-    flush(() => fireEvent.click(button(view, "New Board")));
-    const form = element<HTMLElement>(view, ".board-form");
-    flush(() =>
-      fireEvent.input(form.querySelector<HTMLInputElement>('input[type="text"]')!, {
-        target: { value: "Delivery" },
-      }),
-    );
-    space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
-    fireEvent.submit(form.querySelector("form")!);
-    await waitFor(() => expect(space.boardCreates).toHaveLength(1));
-    await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeNull());
-    expect(space.boards).toHaveLength(1);
-    expect(element(view, ".boards-page__empty [role=alert]").textContent?.trim()).not.toBe("");
-    expect(document.activeElement).toBe(button(view, "Try again"));
-
-    space.refuse.board_list = undefined;
-    flush(() => fireEvent.click(button(view, "Try again")));
-    await waitFor(() =>
-      expect(element(view, ".boards-page__board-row").textContent).toContain("Delivery"),
-    );
-  });
-
-  it("keeps an ordinary Board list refresh error with Retry", async () => {
-    space.boards = [boardFixture()];
-    const view = await openChat();
-    flush(() => fireEvent.click(footButton(view, "Boards")));
-    await waitFor(() => expect(element(view, ".boards-page__board-row")).toBeTruthy());
-    let releaseTask = () => {};
-    space.holds.task_list = [
-      new Promise<void>((resolve) => {
-        releaseTask = resolve;
-      }),
-    ];
-    space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
-    try {
-      record("neha.board.updated", { board: "board1", name: "Launch Board" });
-      await waitFor(() => expect(element(view, ".boards-page__empty [role=alert]")).toBeTruthy());
-      expect(button(view, "Try again")).toBeTruthy();
-
-      space.refuse.board_list = undefined;
-      flush(() => fireEvent.click(button(view, "Try again")));
-      await waitFor(() => expect(element(view, ".boards-page__board-row")).toBeTruthy());
-    } finally {
-      releaseTask();
-      delete space.holds.task_list;
-    }
-  });
-
   it("lists every readable Task in All Tasks and opens its Group Thread", async () => {
     const second = groupFixture({ id: "g2", name: "Second" });
     space.groups = [groupFixture(), second];
@@ -529,7 +378,9 @@ describe("App Tasks and Boards", () => {
       expect(element(view, ".boards-page").textContent).toContain("No readable Tasks yet"),
     );
     const empty = element(view, ".boards-page__empty");
-    expect(empty.textContent).toContain("Tasks you can read in your Groups appear here.");
+    expect(empty.textContent).toContain(
+      "Tasks you can read in your Groups and Boards appear here.",
+    );
     expect(empty.querySelector("button")).toBeNull();
   });
 

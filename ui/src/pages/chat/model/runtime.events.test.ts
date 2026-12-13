@@ -1,4 +1,4 @@
-import { createRoot, createStore } from "solid-js";
+import { createRoot, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRecordFeed } from "@/app/model/record";
 import type {
@@ -22,12 +22,20 @@ afterEach(() => {
 });
 
 function runtime(
-  options: { state?: Partial<ReturnType<typeof emptyChatState>>; groups?: Group[] } = {},
+  options: {
+    state?: Partial<ReturnType<typeof emptyChatState>>;
+    groups?: Group[];
+    boards?: string[];
+    groupFails?: boolean;
+  } = {},
 ) {
   const command = vi.fn(async (name: string) => {
     if (name === "notification_list") return { mutes: [] };
     if (name === "presence_report") return {};
-    if (name === "group_list") return (options.groups ?? []).map((group) => ({ ...group }));
+    if (name === "group_list") {
+      if (options.groupFails === true) throw new Error("group_list unavailable");
+      return (options.groups ?? []).map((group) => ({ ...group }));
+    }
     if (name === "chat_list" || name === "approval_list") return [];
     if (name === "conversation_read" || name === "chat_read" || name === "file_list") {
       return [];
@@ -43,6 +51,8 @@ function runtime(
     supportsStandingWork: () => true,
   } as unknown as Commands;
   const readComputers = vi.fn(async () => []);
+  const setBoardEvents = vi.fn();
+  const setBoardContentEvents = vi.fn();
   const [chatState, setChatState] = createStore({
     ...emptyChatState(),
     ...options.state,
@@ -67,6 +77,9 @@ function runtime(
       setProviderEvents: vi.fn(),
       setComputerEvents: vi.fn(),
       setTaskEvents: vi.fn(),
+      setBoardEvents,
+      setBoardContentEvents,
+      isBoardConversation: (conversation) => options.boards?.includes(conversation) ?? false,
       setView: vi.fn(),
       settingsOpen: () => false,
       searchOpen: () => false,
@@ -83,16 +96,30 @@ function runtime(
     };
   });
   disposers.push(dispose);
-  return { value, command, readComputers, chatState, handlers: () => handlers };
+  return {
+    value,
+    command,
+    readComputers,
+    chatState,
+    handlers: () => handlers,
+    record: () => record,
+    setBoardEvents,
+    setBoardContentEvents,
+  };
 }
 
-function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "2"): RecordEvent {
+function event(
+  kind: RecordEvent["kind"],
+  data: Record<string, unknown>,
+  seq = "2",
+  author: RecordEvent["author"] = { kind: "bot", id: "b1" },
+): RecordEvent {
   return {
     seq,
     kind,
     version: 1,
     at: "2026-01-01T00:00:00.000Z",
-    author: { kind: "bot", id: "b1" },
+    author,
     data,
   } as unknown as RecordEvent;
 }
@@ -220,5 +247,132 @@ describe("the runtime's Group approval expiry", () => {
     expect(chatState.groups[0]?.status).toBe("waiting");
     expect(chatState.activeGroup?.status).toBe("waiting");
     expect(command).not.toHaveBeenCalledWith("group_list");
+  });
+});
+
+describe("the runtime's Board event split", () => {
+  it("sends a Board Message to Board content and a Board event to the lists", async () => {
+    const { record, setBoardEvents, setBoardContentEvents } = runtime({ boards: ["board1"] });
+    record().handleRecordEvent(event("neha.message.added", { chat: "board1", message: "m1" }));
+    expect(setBoardContentEvents).toHaveBeenCalledTimes(1);
+    expect(setBoardEvents).not.toHaveBeenCalled();
+
+    record().handleRecordEvent(event("neha.board.updated", { board: "board1", name: "Launch" }));
+    expect(setBoardEvents).toHaveBeenCalledTimes(1);
+    expect(setBoardContentEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a Chat Message out of the Board content counter", async () => {
+    const { record, setBoardEvents, setBoardContentEvents, chatState } = runtime();
+    record().handleRecordEvent(
+      event("neha.message.added", { chat: "h1", message: "m1", text: "hello" }),
+    );
+    expect(setBoardContentEvents).not.toHaveBeenCalled();
+    expect(setBoardEvents).not.toHaveBeenCalled();
+    flush();
+    // The empty store is the resumed-snapshot case: an ordinary Chat Message
+    // must still reach its preview instead of being mistaken for a Board.
+    const preview = chatState.previews.h1;
+    expect(preview && "text" in preview ? preview.text : null).toBe("hello");
+  });
+});
+
+describe("the runtime's deferred Group unread", () => {
+  it("marks another User's Group Message unread once calibration names the Group", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Project",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const { value, record, chatState } = runtime({ groups: [group] });
+    record().handleRecordEvent(
+      event("neha.message.added", { chat: "g1", message: "m1", text: "hello" }, "2", {
+        kind: "user",
+        id: "u2",
+      }),
+    );
+    flush();
+    expect(chatState.unread.g1).not.toBe(true);
+
+    await value.recordHooks.calibrate();
+    flush();
+    expect(chatState.unread.g1).toBe(true);
+  });
+});
+
+describe("the runtime's deferred Group unread lifecycle", () => {
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Project",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+
+  function groupMessage(record: () => ReturnType<typeof createRecordFeed>) {
+    record().handleRecordEvent(
+      event("neha.message.added", { chat: "g1", message: "m1", text: "hello" }, "2", {
+        kind: "user",
+        id: "u2",
+      }),
+    );
+  }
+
+  it("does not resurrect a deferred unread after the session resets", async () => {
+    const { value, record, chatState } = runtime({ groups: [group] });
+    groupMessage(record);
+    value.resetSession();
+    await value.recordHooks.calibrate();
+    flush();
+    expect(chatState.unread.g1).not.toBe(true);
+  });
+
+  it("does not resurrect a deferred unread after the Group is forgotten", async () => {
+    const { value, record, chatState } = runtime({ groups: [group] });
+    groupMessage(record);
+    record().handleRecordEvent(event("neha.group.deleted", { group: "g1" }));
+    await value.recordHooks.calibrate();
+    flush();
+    expect(chatState.unread.g1).not.toBe(true);
+  });
+});
+
+describe("the runtime's bounded deferred unread", () => {
+  it("does not grow past the cap while the Group read keeps failing", async () => {
+    const many: Group[] = Array.from({ length: 300 }, (_, index) => ({
+      id: `g${index}`,
+      owner: "u1",
+      name: `Group ${index}`,
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    }));
+    const options = { groups: [] as Group[], groupFails: true };
+    const { value, record, chatState } = runtime(options);
+    for (let index = 0; index < many.length; index += 1) {
+      record().handleRecordEvent(
+        event(
+          "neha.message.added",
+          { chat: `g${index}`, message: `m${index}`, text: "hello" },
+          String(index + 2),
+          { kind: "user", id: "u2" },
+        ),
+      );
+    }
+    await value.recordHooks.calibrate();
+    options.groups = many;
+    options.groupFails = false;
+    await value.recordHooks.calibrate();
+    flush();
+    // The oldest Conversations fell out of the bounded set; the newest remain.
+    expect(chatState.unread.g0).not.toBe(true);
+    expect(chatState.unread.g299).toBe(true);
   });
 });

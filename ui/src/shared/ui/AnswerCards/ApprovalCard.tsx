@@ -1,12 +1,12 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Approval, ApprovalScope, BotPicture, Caution, Computer } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "@/shared/lib/approvals";
+import { computerKind } from "@/shared/lib/computerKind";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "../model/approvals";
-import { computerKind } from "../model/computer";
 import "./ApprovalCard.css";
 
 interface ApprovalCardProps {

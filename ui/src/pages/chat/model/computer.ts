@@ -5,14 +5,15 @@
 
 import { type Bot, type Computer, type ComputerSharing, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import {
+  computerCanControl,
+  localComputerCanControl,
+  localComputerCanWatch,
+} from "@/shared/lib/computerControl";
+import { computerKind } from "@/shared/lib/computerKind";
 import { sshStatusText } from "@/shared/lib/sshStatus";
 
-// Its kind: a Local Computer the User controls, a Hosted Computer the Space
-// provides, or an SSH Computer the Space reaches at an account on a host.
-export function computerKind(computer: Computer): string {
-  if (computer.kind === "ssh") return t("chat.sshComputer");
-  return computer.kind === "local" ? t("chat.localComputer") : t("chat.hostedComputer");
-}
+export { computerCanControl, computerKind, localComputerCanControl, localComputerCanWatch };
 
 // The account, host, and port the Space signs in to an SSH Computer with. The
 // settings are the owner's alone: a reader who is not the owner is told only
@@ -94,54 +95,5 @@ export function localComputerIsHere(
 ): boolean {
   return (
     computer?.kind === "local" && localComputerId !== undefined && localComputerId === computer.id
-  );
-}
-
-// A remote browser may watch its owner's Local Computer, read-only. The Space
-// enforces the same grant; this keeps the client from offering a refused action.
-export function localComputerCanWatch(
-  computer: Computer | null | undefined,
-  bot: Bot | null | undefined,
-  accountId: string,
-  localComputerId: string | null | undefined,
-): boolean {
-  return (
-    bot?.owner === accountId &&
-    computer?.kind === "local" &&
-    computer.screen === true &&
-    computer.supports_local_viewing === true &&
-    computer.online &&
-    computer.owner === accountId &&
-    localComputerId !== undefined &&
-    localComputerId !== computer.id
-  );
-}
-
-// A remote browser may claim its owner's Local Computer only when the daemon
-// also advertises control. Watching and ownership remain prerequisites, and a
-// same-machine client still keeps the status-only rule above.
-export function localComputerCanControl(
-  computer: Computer | null | undefined,
-  bot: Bot | null | undefined,
-  accountId: string,
-  localComputerId: string | null | undefined,
-): boolean {
-  return (
-    computer?.supports_local_control === true &&
-    localComputerCanWatch(computer, bot, accountId, localComputerId)
-  );
-}
-
-// Hosted Computers keep their existing watch-and-control surface. A remote
-// Local Computer joins it only when its daemon advertises verified input.
-export function computerCanControl(
-  computer: Computer | null | undefined,
-  bot: Bot | null | undefined,
-  accountId: string,
-  localComputerId: string | null | undefined,
-): boolean {
-  return (
-    computerOffersScreen(computer) ||
-    localComputerCanControl(computer, bot, accountId, localComputerId)
   );
 }

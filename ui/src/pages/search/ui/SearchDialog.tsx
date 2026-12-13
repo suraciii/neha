@@ -1,6 +1,7 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   Account,
+  BoardView,
   Bot,
   Group,
   SearchKind,
@@ -56,6 +57,7 @@ const NEUTRAL_KIND: MessageKey = "browse.category.other";
 export interface SearchFilters {
   bot: string | null;
   group: string | null;
+  board: string | null;
   file: boolean;
   since: string | null;
   older: boolean;
@@ -66,6 +68,7 @@ interface SearchDialogProps {
   // Every Bot the surface may narrow the search to.
   bots: Bot[];
   groups: Group[];
+  boards: BoardView[];
   users: User[];
   // Runs one search and answers the Space's grouped result.
   onSearch: (query: string, filters: SearchFilters) => Promise<SearchResults>;
@@ -78,6 +81,7 @@ export default function SearchDialog(props: SearchDialogProps) {
   const [query, setQuery] = createSignal("");
   const [bot, setBot] = createSignal("");
   const [group, setGroup] = createSignal("");
+  const [board, setBoard] = createSignal("");
   const [fileOnly, setFileOnly] = createSignal(false);
   const [range, setRange] = createSignal<SearchRange>("any");
   const [older, setOlder] = createSignal(false);
@@ -122,6 +126,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       const found = await props.onSearch(words, {
         bot: bot() === "" ? null : bot(),
         group: group() === "" ? null : group(),
+        board: board() === "" ? null : board(),
         file: fileOnly(),
         since: since(),
         older: wide,
@@ -179,6 +184,8 @@ export default function SearchDialog(props: SearchDialogProps) {
     if (place == null) return null;
     const group = props.groups.find((known) => known.id === place);
     if (group) return group.name;
+    const board = props.boards.find((known) => known.board === place);
+    if (board) return board.name;
     const known = props.bots.find((bot) => bot.chat === place);
     return known?.name ?? null;
   }
@@ -216,8 +223,14 @@ export default function SearchDialog(props: SearchDialogProps) {
       if (author !== null) parts.push(author);
       const at = when(result.at);
       if (at !== null) parts.push(at);
-    } else if (kind === "bot" || kind === "group") {
-      parts.push(kind === "bot" ? t("search.result.bot") : t("search.result.group"));
+    } else if (kind === "bot" || kind === "group" || kind === "board") {
+      parts.push(
+        kind === "bot"
+          ? t("search.result.bot")
+          : kind === "group"
+            ? t("search.result.group")
+            : t("search.result.board"),
+      );
       const at = when(result.at);
       if (at !== null) parts.push(t("search.result.created", { when: at }));
     } else {
@@ -256,12 +269,13 @@ export default function SearchDialog(props: SearchDialogProps) {
   }
 
   function hasActiveFilters(): boolean {
-    return bot() !== "" || group() !== "" || fileOnly() || range() !== "any";
+    return bot() !== "" || group() !== "" || board() !== "" || fileOnly() || range() !== "any";
   }
 
   function clearFilters() {
     setBot("");
     setGroup("");
+    setBoard("");
     setFileOnly(false);
     setRange("any");
     narrow();
@@ -314,7 +328,10 @@ export default function SearchDialog(props: SearchDialogProps) {
               value={bot()}
               onChange={(event) => {
                 setBot(event.currentTarget.value);
-                if (event.currentTarget.value) setGroup("");
+                if (event.currentTarget.value) {
+                  setGroup("");
+                  setBoard("");
+                }
                 narrow();
               }}
             >
@@ -333,13 +350,38 @@ export default function SearchDialog(props: SearchDialogProps) {
               value={group()}
               onChange={(event) => {
                 setGroup(event.currentTarget.value);
-                if (event.currentTarget.value) setBot("");
+                if (event.currentTarget.value) {
+                  setBot("");
+                  setBoard("");
+                }
                 narrow();
               }}
             >
               <option value="">{t("search.filter.allGroups")}</option>
               <For each={props.groups}>
                 {(known) => <option value={known.id}>{known.name}</option>}
+              </For>
+            </select>
+          </label>
+        </Show>
+        <Show when={props.boards.length > 0}>
+          <label class="search__filter">
+            <span class="search__filter-label">{t("search.filter.board")}</span>
+            <select
+              class="input search__select"
+              value={board()}
+              onChange={(event) => {
+                setBoard(event.currentTarget.value);
+                if (event.currentTarget.value) {
+                  setBot("");
+                  setGroup("");
+                }
+                narrow();
+              }}
+            >
+              <option value="">{t("search.filter.anyBoard")}</option>
+              <For each={props.boards}>
+                {(known) => <option value={known.board}>{known.name}</option>}
               </For>
             </select>
           </label>
@@ -378,7 +420,7 @@ export default function SearchDialog(props: SearchDialogProps) {
         <Show when={!error() && !loading() && answer() === null && query().trim() === ""}>
           <p class="search__state search__state-text search__hint">
             {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.bot")} ·{" "}
-            {t("search.kind.group")} · {t("search.kind.canvas")}
+            {t("search.kind.group")} · {t("search.kind.board")} · {t("search.kind.canvas")}
           </p>
         </Show>
         <Show when={error()}>

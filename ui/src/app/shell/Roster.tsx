@@ -13,6 +13,7 @@ import { computerIsOwnMachine, computerLabel } from "@/pages/chat";
 import type {
   Account,
   AttentionEntry,
+  BoardView,
   Bot,
   BotPicture,
   Chat,
@@ -52,7 +53,14 @@ import HostedSpaceChip from "./HostedSpaceChip";
 import "./Roster.css";
 
 // The views beside the roster. Settings opens over the current view.
-export type ShellView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
+export type ShellView =
+  | "chats"
+  | "bots"
+  | "plugins"
+  | "boards"
+  | "board"
+  | "all-tasks"
+  | "automations";
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
@@ -99,6 +107,11 @@ interface RosterProps {
   onRetryWorkspace: () => void;
   // The Plugins row reads as the one open while a library view is on screen.
   libraryOpen: boolean;
+  // The readable Boards, so the roster lists them beside Chats and Groups.
+  boards?: BoardView[];
+  archivedBoards?: BoardView[];
+  // The Board on screen, so its row reads as the one open.
+  activeBoardId?: string | null;
   boardsOpen?: boolean;
   allTasksOpen?: boolean;
   automationsOpen?: boolean;
@@ -150,6 +163,7 @@ interface RosterProps {
   newBotRequest: number;
   onPlugins: () => void;
   onBoards?: () => void;
+  onBoard?: (board: BoardView) => void;
   onAllTasks?: () => void;
   onAutomations?: () => void;
   onSettings: () => void;
@@ -397,6 +411,29 @@ export default function Roster(props: RosterProps) {
   const [botMenuAnchor, setBotMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
   const [botMuteError, setBotMuteError] = createSignal(false);
   const [botPrimaryError, setBotPrimaryError] = createSignal(false);
+  // Which Board list the roster shows: the active Boards by default, the
+  // archived ones on request. The Boards page opens the same two lists.
+  const [showArchivedBoards, setShowArchivedBoards] = createSignal(false);
+  const boardRows = () =>
+    showArchivedBoards() ? (props.archivedBoards ?? []) : (props.boards ?? []);
+  const hasBoards = () =>
+    (props.boards ?? []).length > 0 || (props.archivedBoards ?? []).length > 0;
+  // A Board is not a Chat or Group, so the attention entries keep no resolved
+  // Conversation for it. The request they carry still names its Board, which is
+  // enough to mark the row that waits.
+  const boardConversation = (entry: AttentionEntry): string | null =>
+    entry.conversationId ??
+    (entry.kind === "question"
+      ? entry.question.chat
+      : entry.kind === "approval"
+        ? "conversation" in entry.approval
+          ? entry.approval.conversation
+          : entry.approval.chat
+        : entry.kind === "credential"
+          ? entry.request.chat
+          : (entry.conversation?.id ?? null));
+  const boardWaiting = (id: string): boolean =>
+    props.attention.some((entry) => boardConversation(entry) === id);
   let botMenuTrigger: HTMLElement | undefined;
   let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
   let longPressTrigger: HTMLElement | null = null;
@@ -1380,6 +1417,72 @@ export default function Roster(props: RosterProps) {
                   />
                 )}
               </For>
+            </Show>
+            <Show when={hasBoards()}>
+              <div class="roster__boards-head">
+                <h2 class="roster__group-heading">{t("boards.title")}</h2>
+                <fieldset class="roster__boards-filter" aria-label={t("boards.title")}>
+                  <button
+                    class={`roster__boards-toggle${showArchivedBoards() ? "" : " is-active"}`}
+                    type="button"
+                    aria-pressed={showArchivedBoards() ? "false" : "true"}
+                    onClick={() => setShowArchivedBoards(false)}
+                  >
+                    {t("boards.active")}
+                  </button>
+                  <button
+                    class={`roster__boards-toggle${showArchivedBoards() ? " is-active" : ""}`}
+                    type="button"
+                    aria-pressed={showArchivedBoards() ? "true" : "false"}
+                    onClick={() => setShowArchivedBoards(true)}
+                  >
+                    {t("boards.archived")}
+                  </button>
+                </fieldset>
+              </div>
+              <Show
+                when={boardRows().length > 0}
+                fallback={
+                  <p class="roster__boards-empty">
+                    {showArchivedBoards() ? t("boards.empty.archived") : t("boards.empty.read")}
+                  </p>
+                }
+              >
+                <For each={boardRows()}>
+                  {(board) => {
+                    const active = () =>
+                      props.boardsOpen === true && props.activeBoardId === board.board;
+                    return (
+                      <button
+                        class={`roster__row roster__row--board${active() ? " is-active" : ""}`}
+                        type="button"
+                        aria-current={active() ? "page" : undefined}
+                        data-board-row={board.board}
+                        onClick={() => props.onBoard?.(board)}
+                      >
+                        <span class="roster__avatar roster__board-avatar">
+                          <Icon name="columns" size="sm" />
+                        </span>
+                        <span class="roster__text">
+                          <span class="roster__top">
+                            <span class="roster__name">{board.name}</span>
+                          </span>
+                          <span
+                            class={`roster__preview${boardWaiting(board.board) ? " roster__preview--waiting" : ""}`}
+                            data-board-waiting={boardWaiting(board.board) ? "true" : undefined}
+                          >
+                            {boardWaiting(board.board)
+                              ? t("roster.waiting")
+                              : board.tags.length > 0
+                                ? board.tags.join(" · ")
+                                : t("boards.tab.tasks")}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </Show>
             </Show>
           </div>
         </div>

@@ -73,22 +73,6 @@ import {
   ProtocolError,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { compareBotIds, orderBots } from "@/shared/lib/domain";
-import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import {
-  nativeNotificationsAvailable,
-  showNativeNotification,
-  windowIsWatched,
-} from "@/shared/lib/push";
-import { hasUsage, usageFrom } from "@/shared/lib/usage";
-import type { CredentialSubmission } from "@/shared/lib/vault";
-import {
-  type CustomProviderInput,
-  customProviderArguments,
-  type ProviderConnectInput,
-  vendorConnectArguments,
-} from "@/shared/ui/ProviderConnectForm";
-import { appContextFor, appContextKey } from "./appContext";
 import {
   approvalAudience,
   approvalConversation,
@@ -98,7 +82,24 @@ import {
   isWaitingApproval,
   mergeApprovals,
   mergeGroupApprovals,
-} from "./approvals";
+} from "@/shared/lib/approvals";
+import { compareBotIds, orderBots } from "@/shared/lib/domain";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
+import {
+  nativeNotificationsAvailable,
+  showNativeNotification,
+  windowIsWatched,
+} from "@/shared/lib/push";
+import { isOlderSeq } from "@/shared/lib/seq";
+import { hasUsage, usageFrom } from "@/shared/lib/usage";
+import type { CredentialSubmission } from "@/shared/lib/vault";
+import {
+  type CustomProviderInput,
+  customProviderArguments,
+  type ProviderConnectInput,
+  vendorConnectArguments,
+} from "@/shared/ui/ProviderConnectForm";
+import { appContextFor, appContextKey } from "./appContext";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { computerCanControl } from "./computer";
@@ -143,7 +144,6 @@ import {
   ownGroupRun,
   projectRuns,
 } from "./selectors";
-import { isOlderSeq } from "./seq";
 import { createStandingWorkRuntime } from "./standingRuntime";
 import type { AttentionIdentities, ChatState } from "./store";
 import {
@@ -206,7 +206,14 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 // The shell views the chat's route callbacks name.
-export type ChatView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
+export type ChatView =
+  | "chats"
+  | "bots"
+  | "plugins"
+  | "boards"
+  | "board"
+  | "all-tasks"
+  | "automations";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.
@@ -310,6 +317,11 @@ export interface ChatRuntimeDeps {
   setProviderEvents: Setter<number>;
   setComputerEvents: Setter<number>;
   setTaskEvents: Setter<number>;
+  setBoardEvents: Setter<number>;
+  setBoardContentEvents: Setter<number>;
+  // Whether a conversation belongs to a standalone Board, so its Messages and
+  // Files refresh the Board surfaces instead of a private Chat projection.
+  isBoardConversation: (conversation: string) => boolean;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
@@ -362,6 +374,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setProviderEvents,
     setComputerEvents,
     setTaskEvents,
+    setBoardEvents,
+    setBoardContentEvents,
+    isBoardConversation,
     setView,
     record,
     settingsOpen,
@@ -651,6 +666,23 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The Chat each Run this page heard about works in, from the events that name
   // both. A Run's end names no Chat, so the page remembers it here.
   const runChats = new Map<string, string>();
+  // A Message in a Conversation this page has not read yet may be a Group's:
+  // the record's snapshot can arrive before the Group list. A User Message
+  // from someone else in such a Conversation defers its unread mark until the
+  // calibration read names the Conversation's kind.
+  const pendingUnknownUnread = new Set<string>();
+  // A failed Group read must not grow this set without bound. The set already
+  // keeps one entry per Conversation; the cap bounds the number of distinct
+  // Conversations while the read keeps failing.
+  const MAX_PENDING_UNKNOWN_UNREAD = 256;
+  function rememberPendingUnknownUnread(chat: string): void {
+    if (pendingUnknownUnread.has(chat)) return;
+    if (pendingUnknownUnread.size >= MAX_PENDING_UNKNOWN_UNREAD) {
+      const oldest = pendingUnknownUnread.values().next().value;
+      if (oldest !== undefined) pendingUnknownUnread.delete(oldest);
+    }
+    pendingUnknownUnread.add(chat);
+  }
   // The title a Subagent's parent gave it, so a later Approval card can name
   // the source without waiting for an approval read.
   const runTitles = new Map<string, string>();
@@ -1034,6 +1066,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   function forgetGroup(group: string) {
+    pendingUnknownUnread.delete(group);
     const runs = new Set([
       ...Object.keys(chatState.runs[group]?.active ?? {}),
       ...[...runChats].filter(([, conversation]) => conversation === group).map(([run]) => run),
@@ -1608,6 +1641,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // A failed Group read leaves the live membership events as the answer.
         // Its emptiness is not the Space saying the User left every Group.
       }
+      // A resumed snapshot can carry a Group Message before the Group list.
+      // Now that the kind is known, an unread mark deferred for an unread
+      // Conversation can be applied; a Chat keeps the private-Chat rule.
+      if (groupsRead) {
+        for (const id of pendingUnknownUnread) {
+          if (groups.some((group) => group.id === id) && !readsConversation(id)) {
+            markUnread(setChatState, id);
+          }
+        }
+        pendingUnknownUnread.clear();
+      }
       // A reset closes the socket and rejects its waiters; issuing the next
       // read here would reconnect the signed-out page before the stale-write
       // check below could stop it.
@@ -2089,6 +2133,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     backToList,
     accountId: () => account()?.id ?? null,
     taskChanged: () => setTaskEvents((count) => count + 1),
+    boardChanged: () => setBoardEvents((count) => count + 1),
   };
 
   // The desktop shell has no Web Push. Its page reports the events the Space
@@ -2224,6 +2269,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
     const chat =
       "chat" in event.data && typeof event.data.chat === "string" ? event.data.chat : null;
+    // A Board's Messages and Files are read by the Board's own Thread and
+    // Outputs, never by a private Chat projection. One Board event re-reads
+    // the lists, the open Board, and the Thread it shows.
+    if (
+      (event.kind === "neha.message.added" || event.kind === "neha.file.added") &&
+      chat !== null &&
+      isBoardConversation(chat)
+    ) {
+      // The Board's own surfaces re-read what the Message or File changed; the
+      // Board lists themselves did not change.
+      setBoardContentEvents((count) => count + 1);
+      return;
+    }
     if (applyGroupBoardEvent(groupEvents, event)) {
       // A membership or grant change can take away (or grant) the right to
       // answer what the Group holds: one debounced read of the authoritative
@@ -2557,10 +2615,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       ) {
         noteFile(run, carried);
       }
-      const groupMessage = chatState.groups.some((group) => group.id === chat);
+      const knownGroup = chatState.groups.some((group) => group.id === chat);
+      const knownChat = chatState.chats.some((known) => known.id === chat);
       const ownMessage = event.author.kind === "user" && event.author.id === account()?.id;
-      if ((groupMessage ? !ownMessage : event.author.kind === "bot") && !readsConversation(chat)) {
-        markUnread(setChatState, chat);
+      if (!ownMessage && !readsConversation(chat)) {
+        if (knownGroup) markUnread(setChatState, chat);
+        // A private Chat only marks a Bot Message. A Conversation this page
+        // has not read could be either kind, so a User Message waits for the
+        // calibration Group list instead of being assumed private.
+        else if (event.author.kind === "bot") markUnread(setChatState, chat);
+        else if (!knownChat) rememberPendingUnknownUnread(chat);
       }
     }
     if (event.kind === "neha.chat.compacted") {
@@ -3962,7 +4026,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateShell({ error: null });
     setFocus(focus ?? null);
     setFocusMessage(message ?? null);
-    // Opening a Chat answers its new activity.
+    // Opening a Chat answers its new activity, and a deferred Group unread
+    // for this Conversation must not come back from calibration.
+    pendingUnknownUnread.delete(conversation.id);
     setChatState((draft) => {
       draft.unread[conversation.id] = false;
     });
@@ -5363,6 +5429,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // timers the runtime owns.
   function resetSession(): void {
     record().resetSession();
+    pendingUnknownUnread.clear();
     clearAttentionRefresh();
     attentionUnsupported = false;
     setProviderWriting(false);
