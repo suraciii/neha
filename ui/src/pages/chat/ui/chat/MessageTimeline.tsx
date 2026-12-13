@@ -17,7 +17,13 @@ import type {
 import { locale, t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/approvals";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
-import { dayLabel, escapeControls, plainPreview, timeOfDay } from "@/shared/lib/format";
+import {
+  dayLabel,
+  durationLabel,
+  escapeControls,
+  plainPreview,
+  timeOfDay,
+} from "@/shared/lib/format";
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { compareSeq } from "@/shared/lib/seq";
@@ -165,13 +171,22 @@ function CopyMessageButton(props: { text: string }) {
 // The calls a finished Run made, folded into one quiet line under its reply.
 // The line is always visible; the deeper reader stays behind the Run details
 // preference, so this never turns reasoning or calls on by itself.
-function RunSummaryLine(props: { summary: RunSummary }) {
+function RunSummaryLine(props: {
+  summary: RunSummary;
+  onOpenRun?: (run: string, trigger: HTMLElement) => void;
+}) {
   const [expanded, setExpanded] = createSignal(false);
   const actions = (): RunSummaryAction[] => props.summary.actions ?? [];
   const counts = (): RunSummaryActionCount[] => props.summary.action_counts ?? [];
   // The count is the Run's whole call count; the list is the part a Message
   // read carries, so a very long Run still says how many calls it made.
   const total = () => props.summary.action_count;
+  const failedCount = () => {
+    if (props.summary.failed_count !== undefined) return props.summary.failed_count;
+    return actions().filter((action) => action.status === "failed" || action.status === "timed_out")
+      .length;
+  };
+  const duration = () => props.summary.duration_ms;
   const groups = () => {
     // A Space that knows the whole Run sends its counts; the sample above only
     // bounds the expanded list. An older Space falls back to the sample.
@@ -202,6 +217,13 @@ function RunSummaryLine(props: { summary: RunSummary }) {
     if (hidden > 0) items.push(t("runSummary.moreGroups", { count: hidden }));
     return items.length ? `${count} · ${items.join(", ")}` : count;
   };
+  const actionDetail = (action: RunSummaryAction): string | null => {
+    if (action.path) return action.path;
+    if (action.summary) return action.summary;
+    return null;
+  };
+  const actionFailed = (action: RunSummaryAction): boolean =>
+    action.status === "failed" || action.status === "timed_out";
 
   return (
     <div class="chat__run-summary">
@@ -212,19 +234,76 @@ function RunSummaryLine(props: { summary: RunSummary }) {
         onClick={() => setExpanded((open) => !open)}
       >
         <Icon name="chevron-right" size="sm" class="chat__run-summary-chev" />
-        <span>{line()}</span>
+        <span class="chat__run-summary-text">
+          <span class="chat__run-summary-label">{line()}</span>
+          <Show when={failedCount() > 0 || duration() !== undefined}>
+            <span class="chat__run-summary-meta">
+              <Show when={failedCount() > 0}>
+                <span class="chat__run-summary-failed">
+                  <Icon name="alert" size="sm" />
+                  <span>
+                    {t(failedCount() === 1 ? "runSummary.failed.one" : "runSummary.failed", {
+                      count: failedCount(),
+                    })}
+                  </span>
+                </span>
+              </Show>
+              <Show when={failedCount() > 0 && duration() !== undefined}>
+                <span class="chat__run-summary-sep" aria-hidden="true">
+                  ·
+                </span>
+              </Show>
+              <Show when={duration() !== undefined}>
+                <span class="chat__run-summary-duration">{durationLabel(duration())}</span>
+              </Show>
+            </span>
+          </Show>
+        </span>
       </button>
       <Show when={expanded()}>
         <ol class="chat__run-summary-actions">
           <For each={actions()}>
             {(action) => (
-              <li class="chat__run-summary-action">
-                <span class="chat__run-summary-action-name">
-                  {toolDisplayName(action.tool, action.server != null)}
-                </span>
-                <Show when={action.path}>
-                  {(path) => (
-                    <span class="chat__run-summary-action-path">{escapeControls(path())}</span>
+              <li
+                class={`chat__run-summary-action${actionFailed(action) ? " chat__run-summary-action--failed" : ""}`}
+              >
+                <div class="chat__run-summary-action-row">
+                  <Show when={action.status === "succeeded"}>
+                    <span
+                      class="chat__run-summary-status chat__run-summary-status--succeeded"
+                      role="img"
+                      aria-label={t("runDetails.status.succeeded")}
+                    >
+                      <Icon name="check" size="sm" />
+                    </span>
+                  </Show>
+                  <Show when={actionFailed(action)}>
+                    <span class="chat__run-summary-status chat__run-summary-status--failed">
+                      <Icon name="alert" size="sm" />
+                      <span>
+                        {t(
+                          action.status === "timed_out"
+                            ? "runDetails.status.timed_out"
+                            : "runDetails.status.failed",
+                        )}
+                      </span>
+                    </span>
+                  </Show>
+                  <Show when={action.status === "unknown"}>
+                    <span class="chat__run-summary-status">{t("runDetails.status.unknown")}</span>
+                  </Show>
+                  <span class="chat__run-summary-action-name">
+                    {toolDisplayName(action.tool, action.server != null)}
+                  </span>
+                  <Show when={actionDetail(action)}>
+                    {(detail) => (
+                      <span class="chat__run-summary-action-path">{escapeControls(detail())}</span>
+                    )}
+                  </Show>
+                </div>
+                <Show when={action.error}>
+                  {(error) => (
+                    <p class="chat__run-summary-action-error">{escapeControls(error())}</p>
                   )}
                 </Show>
               </li>
@@ -236,6 +315,15 @@ function RunSummaryLine(props: { summary: RunSummary }) {
             </li>
           </Show>
         </ol>
+        <Show when={props.summary.has_details && props.onOpenRun}>
+          <button
+            class="chat__run-summary-details"
+            type="button"
+            onClick={(event) => props.onOpenRun?.(props.summary.run, event.currentTarget)}
+          >
+            {t("runDetails.viewDetails")}
+          </button>
+        </Show>
       </Show>
     </div>
   );
@@ -772,7 +860,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             : undefined
                         }
                       >
-                        {(summary) => <RunSummaryLine summary={summary()} />}
+                        {(summary) => (
+                          <RunSummaryLine
+                            summary={summary()}
+                            onOpenRun={runDetailsEnabled() ? props.onOpenRun : undefined}
+                          />
+                        )}
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:
@@ -1016,6 +1109,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               activity={activity()}
               computers={props.computers}
               homeComputer={props.bot?.computer ?? null}
+              homeComputerView={props.computer}
               botName={status.botName()}
               botPicture={props.bot?.picture ?? undefined}
               files={props.files}
@@ -1035,11 +1129,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           <For each={props.activities ?? []}>
             {(activity) => {
               const bot = () => identity.botOf(activity.bot ?? "");
+              const homeId = () => bot()?.computer ?? null;
               return (
                 <ActivityCard
                   activity={activity}
                   computers={props.computers}
-                  homeComputer={identity.botOf(activity.bot ?? "")?.computer ?? null}
+                  homeComputer={homeId()}
+                  homeComputerView={props.computers?.find((known) => known.id === homeId()) ?? null}
                   botName={bot()?.name ?? status.botName()}
                   botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
                   files={props.files}

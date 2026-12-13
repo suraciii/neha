@@ -412,3 +412,31 @@ describe("ComputerTab CLI login bridges", () => {
     );
   });
 });
+
+describe("ComputerTab Hosted worker phases", () => {
+  it("shows Asleep, Setting up, and Could not start instead of Offline for Hosted Computers", () => {
+    const asleep: Computer = { ...hosted, online: false, asleep: true, starting: false };
+    const starting: Computer = { ...hosted, online: false, asleep: false, starting: true };
+    const failed: Computer = {
+      ...hosted,
+      online: false,
+      asleep: true,
+      starting: false,
+      start_failed: true,
+    };
+
+    const asleepView = renderTab({ ...bot, computer: hosted.id }, [asleep]);
+    expect(asleepView.view.container.textContent).toContain(t("computer.state.asleep"));
+    expect(asleepView.view.container.textContent).not.toContain(t("chat.offline"));
+    cleanup();
+
+    const startingView = renderTab({ ...bot, computer: hosted.id }, [starting]);
+    expect(startingView.view.container.textContent).toContain(t("computer.state.starting"));
+    expect(startingView.view.container.textContent).not.toContain(t("chat.offline"));
+    cleanup();
+
+    const failedView = renderTab({ ...bot, computer: hosted.id }, [failed]);
+    expect(failedView.view.container.textContent).toContain(t("computer.state.startFailed"));
+    expect(failedView.view.container.textContent).not.toContain(t("chat.offline"));
+  });
+});

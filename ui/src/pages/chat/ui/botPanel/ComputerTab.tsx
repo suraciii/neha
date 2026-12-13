@@ -1,6 +1,7 @@
 import { type Accessor, createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { Bot, Commands, Computer } from "@/shared/api";
+import { type Bot, type Commands, type Computer, computerOffersScreen } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -359,9 +360,15 @@ export default function ComputerTab(props: ComputerTabProps) {
     const computer = props.computer();
     return computer === null ? t("common.loading") : computerSharing(computer.sharing);
   };
+  const hostedState = () => {
+    const computer = props.computer();
+    return hostedWorkerState(computer, computerOffersScreen(computer));
+  };
   const statusLabel = () => {
     const computer = props.computer();
     if (computer === null) return t("common.loading");
+    const hosted = hostedState();
+    if (hosted !== null) return hostedWorkerStateLabel(hosted);
     const sshWord = sshStateWithReason(computer);
     if (sshWord !== null) return sshWord;
     return computer.online ? t("chat.online") : t("chat.offline");
@@ -394,7 +401,9 @@ export default function ComputerTab(props: ComputerTabProps) {
             </Row>
           </Show>
           <Row label={t("bot.computer.status")}>
-            <span>{statusLabel()}</span>
+            <span class={hostedState() === "failed" ? "state-text state-text--danger" : undefined}>
+              {statusLabel()}
+            </span>
           </Row>
           <Show when={(props.computer()?.workspace ?? "") !== ""}>
             <Row

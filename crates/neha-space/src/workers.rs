@@ -1511,6 +1511,34 @@ impl WorkerRuntime {
                 }
             }
         }
+        if !self.is_draining(computer) && !self.links_online(computer) {
+            // Mark an asleep Computer Starting immediately so subscribed clients
+            // show live wake progress before the lifecycle tick acquires its
+            // lock. Keep any prior failure map entry intact here so a fresh
+            // pull/start failure observed during concurrent admission is never
+            // erased; `viewed_computer` hides `start_failed` while `starting`
+            // is true, and a successful create/start/connect clears failures.
+            let transitioned = self
+                .phases
+                .lock()
+                .map(|mut phases| {
+                    if phases
+                        .get(&computer)
+                        .copied()
+                        .unwrap_or(WorkerPhase::Asleep)
+                        == WorkerPhase::Asleep
+                    {
+                        phases.insert(computer, WorkerPhase::Starting);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if transitioned {
+                self.notify_link_change(computer);
+            }
+        }
         self.notify_demand_for(computer);
         RunDemandGuard {
             runtime: Arc::clone(self),
@@ -1562,7 +1590,8 @@ impl WorkerRuntime {
             .send_modify(|version| *version = version.wrapping_add(1));
     }
 
-    /// Invalidates the live views of one Computer after its drain state moved.
+    /// Invalidates the live views of one Computer after its phase, failure, or
+    /// drain state moved.
     fn notify_link_change(&self, computer: Id) {
         let links = self
             .links
@@ -1572,6 +1601,15 @@ impl WorkerRuntime {
         if let Some(links) = links {
             links.notify_change(computer);
         }
+    }
+
+    /// Whether this Computer currently has an online channel in the link table.
+    fn links_online(&self, computer: Id) -> bool {
+        self.links
+            .lock()
+            .ok()
+            .and_then(|links| links.as_ref().and_then(Weak::upgrade))
+            .is_some_and(|links| links.online(computer))
     }
 
     /// Wakes the manager to re-check every running Computer's eligibility
@@ -1691,10 +1729,16 @@ impl WorkerRuntime {
             .unwrap_or(WorkerPhase::Asleep)
     }
 
-    /// Records the phase the manager observed.
+    /// Records the phase the manager observed and notifies subscribed clients
+    /// when the phase changed.
     pub fn set_phase(&self, computer: Id, phase: WorkerPhase) {
-        if let Ok(mut phases) = self.phases.lock() {
-            phases.insert(computer, phase);
+        let changed = self
+            .phases
+            .lock()
+            .map(|mut phases| phases.insert(computer, phase) != Some(phase))
+            .unwrap_or(false);
+        if changed {
+            self.notify_link_change(computer);
         }
     }
 
@@ -1891,6 +1935,23 @@ impl WorkerRuntime {
             .and_then(|failures| failures.get(&computer).map(|failure| failure.generation))
     }
 
+    /// Whether the most recent Worker start or image-pull attempt for this
+    /// Computer failed.
+    #[must_use]
+    pub fn has_start_failure(&self, computer: Id) -> bool {
+        let start = self
+            .start_failure
+            .lock()
+            .map(|failures| failures.contains_key(&computer))
+            .unwrap_or(false);
+        start
+            || self
+                .pull_failure
+                .lock()
+                .map(|failures| failures.contains_key(&computer))
+                .unwrap_or(false)
+    }
+
     /// The latest Supervisor create, ensure, or start failure for this
     /// Computer and its monotonic generation, when one occurred.
     #[must_use]
@@ -1921,16 +1982,56 @@ impl WorkerRuntime {
             .start_failure_generation
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1);
-        if let Ok(mut failures) = self.start_failure.lock() {
-            failures.insert(
-                computer,
-                StartFailure {
-                    message: scrub_error(failure),
-                    generation,
-                },
-            );
-        }
+        let newly_failed = self
+            .start_failure
+            .lock()
+            .map(|mut failures| {
+                failures
+                    .insert(
+                        computer,
+                        StartFailure {
+                            message: scrub_error(failure),
+                            generation,
+                        },
+                    )
+                    .is_none()
+            })
+            .unwrap_or(false);
         self.notify_start_failure_change();
+        if newly_failed {
+            self.notify_link_change(computer);
+        }
+    }
+
+    /// Clears recorded start and image-pull failures without emitting a client
+    /// view invalidation, so callers that also transition `phase` can coalesce
+    /// both updates into one `ComputerChanged` notification.
+    fn clear_wake_failures_quiet(&self, computer: Id) -> bool {
+        let removed_start = self
+            .start_failure
+            .lock()
+            .map(|mut failures| failures.remove(&computer).is_some())
+            .unwrap_or(false);
+        if removed_start {
+            self.notify_start_failure_change();
+        }
+        let removed_pull = self
+            .pull_failure
+            .lock()
+            .map(|mut failures| failures.remove(&computer).is_some())
+            .unwrap_or(false);
+        if removed_pull {
+            self.notify_pull_change();
+        }
+        removed_start || removed_pull
+    }
+
+    /// Clears recorded start and image-pull failures and notifies subscribed
+    /// clients when either was present.
+    fn clear_wake_failures(&self, computer: Id) {
+        if self.clear_wake_failures_quiet(computer) {
+            self.notify_link_change(computer);
+        }
     }
 
     /// Clears a recorded start failure once a Worker starts, connects, or is
@@ -1943,6 +2044,7 @@ impl WorkerRuntime {
             .unwrap_or(false);
         if removed {
             self.notify_start_failure_change();
+            self.notify_link_change(computer);
         }
     }
 
@@ -1976,14 +2078,19 @@ impl WorkerRuntime {
         }
         // A new pull answer from the Supervisor means any earlier failure was
         // superseded: the retry after the pull cooldown starts a new attempt.
-        if let Ok(mut failures) = self.pull_failure.lock() {
-            failures.remove(&computer);
-        }
+        let cleared_pull_failure = self
+            .pull_failure
+            .lock()
+            .map(|mut failures| failures.remove(&computer).is_some())
+            .unwrap_or(false);
         if let Ok(mut deadlines) = self.create_after.lock() {
             deadlines.insert(computer, Instant::now() + retry_after);
         }
         self.clear_start_failure(computer);
         self.notify_pull_change();
+        if cleared_pull_failure {
+            self.notify_link_change(computer);
+        }
     }
 
     /// Records that the Worker image is present and its create succeeded.
@@ -1991,13 +2098,18 @@ impl WorkerRuntime {
         if let Ok(mut pulling) = self.pulling.lock() {
             pulling.remove(&computer);
         }
-        if let Ok(mut failures) = self.pull_failure.lock() {
-            failures.remove(&computer);
-        }
+        let cleared_pull_failure = self
+            .pull_failure
+            .lock()
+            .map(|mut failures| failures.remove(&computer).is_some())
+            .unwrap_or(false);
         if let Ok(mut deadlines) = self.create_after.lock() {
             deadlines.remove(&computer);
         }
         self.notify_pull_change();
+        if cleared_pull_failure {
+            self.notify_link_change(computer);
+        }
     }
 
     /// Records the Local Supervisor's pull failure and ends the wait.
@@ -2005,19 +2117,28 @@ impl WorkerRuntime {
         if let Ok(mut pulling) = self.pulling.lock() {
             pulling.remove(&computer);
         }
-        if let Ok(mut failures) = self.pull_failure.lock() {
-            failures.insert(
-                computer,
-                PullFailure {
-                    message: failure.to_owned(),
-                    at: Instant::now(),
-                },
-            );
-        }
+        let newly_failed = self
+            .pull_failure
+            .lock()
+            .map(|mut failures| {
+                failures
+                    .insert(
+                        computer,
+                        PullFailure {
+                            message: failure.to_owned(),
+                            at: Instant::now(),
+                        },
+                    )
+                    .is_none()
+            })
+            .unwrap_or(false);
         if let Ok(mut deadlines) = self.create_after.lock() {
             deadlines.remove(&computer);
         }
         self.notify_pull_change();
+        if newly_failed {
+            self.notify_link_change(computer);
+        }
     }
 
     /// Clears a pull wait after any ordinary create failure.
@@ -2029,13 +2150,18 @@ impl WorkerRuntime {
         if let Ok(mut pulling) = self.pulling.lock() {
             pulling.remove(&computer);
         }
-        if let Ok(mut failures) = self.pull_failure.lock() {
-            failures.remove(&computer);
-        }
+        let cleared_pull_failure = self
+            .pull_failure
+            .lock()
+            .map(|mut failures| failures.remove(&computer).is_some())
+            .unwrap_or(false);
         if let Ok(mut deadlines) = self.create_after.lock() {
             deadlines.remove(&computer);
         }
         self.notify_pull_change();
+        if cleared_pull_failure {
+            self.notify_link_change(computer);
+        }
     }
 
     /// Forgets everything this Space knows about a Computer's image pull.
@@ -2043,13 +2169,18 @@ impl WorkerRuntime {
         if let Ok(mut pulling) = self.pulling.lock() {
             pulling.remove(&computer);
         }
-        if let Ok(mut failures) = self.pull_failure.lock() {
-            failures.remove(&computer);
-        }
+        let cleared_pull_failure = self
+            .pull_failure
+            .lock()
+            .map(|mut failures| failures.remove(&computer).is_some())
+            .unwrap_or(false);
         if let Ok(mut deadlines) = self.create_after.lock() {
             deadlines.remove(&computer);
         }
         self.notify_pull_change();
+        if cleared_pull_failure {
+            self.notify_link_change(computer);
+        }
     }
 
     /// Whether a manual Wake still holds this Desktop awake.
@@ -2127,9 +2258,18 @@ impl WorkerRuntime {
     /// before the worker exists therefore waits for the manager instead of
     /// asking the Supervisor to start a container it has not created.
     pub async fn wake(&self, computer: Id) -> Result<(), String> {
-        self.clear_start_failure(computer);
         self.hold(computer);
-        self.set_phase(computer, WorkerPhase::Starting);
+        let transitioned = self
+            .phases
+            .lock()
+            .map(|mut phases| {
+                phases.insert(computer, WorkerPhase::Starting) != Some(WorkerPhase::Starting)
+            })
+            .unwrap_or(false);
+        let cleared = self.clear_wake_failures_quiet(computer);
+        if transitioned || cleared {
+            self.notify_link_change(computer);
+        }
         self.notify_demand_for(computer);
         Ok(())
     }
@@ -2557,9 +2697,10 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
         for (computer, _) in snapshot(&server) {
             runtime.set_phase(computer, WorkerPhase::Asleep);
         }
-        // Subscribe before the loop: an event that arrives between a pass and
-        // the wait would otherwise leave the manager waiting for its interval.
-        let mut link_changes = server.links.changes();
+        // Subscribe before the loop: a channel connect or disconnect between a
+        // pass and the wait must wake the manager without reacting to its own
+        // view-only phase/failure broadcasts.
+        let mut link_changes = server.links.channel_changes();
         let mut stopping = server.subscribe_stopping();
         // Hosted Compute settles on its own clock. A settlement that finds an
         // exhausted credit or a paused policy marks the Computer draining here,
@@ -3518,6 +3659,9 @@ async fn run_computer_tick(
                 last_active,
             );
         }
+        if demand && !server.links.online(computer) {
+            runtime.set_phase(computer, WorkerPhase::Starting);
+        }
         match token_for(&server, computer).await {
             Ok(token) => {
                 match supervised_create(
@@ -3530,6 +3674,7 @@ async fn run_computer_tick(
                     Ok(CreateOutcome::Created) => {
                         provisioned = true;
                         created_now = true;
+                        runtime.clear_start_failure(computer);
                         // A create makes the stopped container current: the
                         // stop's reconcile mark is settled here too, or the
                         // next tick would force a start against a Worker this
@@ -3551,14 +3696,18 @@ async fn run_computer_tick(
                         phase = Some(WorkerPhase::Asleep);
                     }
                     Err(failure) => {
-                        runtime.record_start_failure(computer, &failure);
+                        if demand {
+                            runtime.record_start_failure(computer, &failure);
+                        }
                         error = Some(failure);
                         phase = Some(WorkerPhase::Asleep);
                     }
                 }
             }
             Err(failure) => {
-                runtime.record_start_failure(computer, &failure);
+                if demand {
+                    runtime.record_start_failure(computer, &failure);
+                }
                 error = Some(failure);
                 phase = Some(WorkerPhase::Asleep);
             }
@@ -3612,6 +3761,9 @@ async fn run_computer_tick(
             waiting_pull = true;
             ensured = false;
         } else if ensure_needed {
+            if !server.links.online(computer) {
+                runtime.set_phase(computer, WorkerPhase::Starting);
+            }
             match token_for(&server, computer).await {
                 Ok(token) => {
                     match supervised_create(
@@ -3621,7 +3773,10 @@ async fn run_computer_tick(
                     )
                     .await
                     {
-                        Ok(CreateOutcome::Created) => runtime.reconciled(computer),
+                        Ok(CreateOutcome::Created) => {
+                            runtime.clear_start_failure(computer);
+                            runtime.reconciled(computer);
+                        }
                         Ok(CreateOutcome::ImagePulling { .. }) => {
                             // The image is downloading again; the next pass
                             // creates or checks the container when it lands.
@@ -3658,7 +3813,7 @@ async fn run_computer_tick(
                 // A healthy Worker receives no Supervisor request at all: one
                 // online channel is the only evidence a running container
                 // needs. The phase still follows the channel every tick.
-                runtime.clear_start_failure(computer);
+                runtime.clear_wake_failures(computer);
                 phase = Some(WorkerPhase::Awake);
             } else if !running
                 || last_start
@@ -3678,10 +3833,13 @@ async fn run_computer_tick(
                 // A first start, a recovery after a failed start, or a
                 // container that died outside this manager is healed here. A
                 // Worker that is still connecting is not asked every tick.
+                if !server.links.online(computer) {
+                    runtime.set_phase(computer, WorkerPhase::Starting);
+                }
                 start_attempted = Some(now);
                 match supervised_start(computer, runtime.start(computer)).await {
                     Ok(()) => {
-                        runtime.clear_start_failure(computer);
+                        runtime.clear_wake_failures(computer);
                         running = true;
                         phase = Some(if server.links.online(computer) {
                             WorkerPhase::Awake
@@ -3710,7 +3868,7 @@ async fn run_computer_tick(
                                 runtime.reconciled(computer);
                                 match supervised_start(computer, runtime.start(computer)).await {
                                     Ok(()) => {
-                                        runtime.clear_start_failure(computer);
+                                        runtime.clear_wake_failures(computer);
                                         provisioned = true;
                                         running = true;
                                         phase = Some(if server.links.online(computer) {
@@ -6899,6 +7057,122 @@ mod tests {
             true,
         ));
         let _ = tasks.join_next().await;
+        supervisor_task.abort();
+        close_space(&server).await;
+    }
+
+    #[test]
+    fn phase_and_start_failure_notify_clients_without_waking_channel_changes() {
+        let config = WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let links = Arc::new(ComputerLinks::with_hosted_workers());
+        runtime.set_link_table(Arc::downgrade(&links));
+        let mut clients = links.changes();
+        let mut channels = links.channel_changes();
+        let computer = Id::new();
+
+        // Transitioning phase notifies subscribed clients once per real change
+        // and never feeds back into the manager's channel_changes receiver.
+        runtime.set_phase(computer, WorkerPhase::Asleep);
+        assert_eq!(clients.try_recv(), Ok(computer));
+        runtime.set_phase(computer, WorkerPhase::Asleep);
+        assert!(
+            clients.try_recv().is_err(),
+            "unchanged phase must not spam client notifications"
+        );
+        assert!(channels.try_recv().is_err());
+
+        // Recording a start failure sets has_start_failure and notifies clients
+        // once without waking channel_changes.
+        runtime.record_start_failure(computer, "supervisor unreachable");
+        assert!(runtime.has_start_failure(computer));
+        assert_eq!(clients.try_recv(), Ok(computer));
+        runtime.record_start_failure(computer, "supervisor still unreachable");
+        assert!(
+            clients.try_recv().is_err(),
+            "repeated failure while already failed must not spam clients"
+        );
+        assert!(channels.try_recv().is_err());
+
+        // Lazy Run demand immediately marks an asleep offline Computer Starting
+        // with one notification while leaving failure records intact for any
+        // concurrent bind waiter; `viewed_computer` hides `start_failed` while
+        // `starting` is true.
+        runtime.set_pull_failure_for_test(computer, "image pull failed");
+        let _demand = runtime.acquire_run_demand(computer, Id::new(), Id::new());
+        assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
+        assert_eq!(clients.try_recv(), Ok(computer));
+        assert!(
+            clients.try_recv().is_err(),
+            "lazy demand phase transition must emit one ComputerChanged"
+        );
+        assert!(
+            channels.try_recv().is_err(),
+            "view-only phase and failure changes must never trigger channel_changes"
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_create_failure_and_recovery_never_leaves_start_failed_stuck() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/workers",
+            post(move || {
+                let counter = Arc::clone(&counter);
+                async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": "supervisor booting"})),
+                        )
+                            .into_response()
+                    } else {
+                        (axum::http::StatusCode::CREATED, Json(json!({}))).into_response()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let supervisor_task = tokio::spawn(axum::serve(listener, app).into_future());
+        let (_directory, server, runtime, config, computer) =
+            manager_space(format!("http://{address}")).await;
+        let config = config.with_reconcile_interval(Duration::from_millis(1));
+        let mut state = ManagerState::default();
+        let manager = ManagerSpawn {
+            server: &server,
+            runtime: &runtime,
+            config: &config,
+        };
+        let mut tasks = tokio::task::JoinSet::new();
+
+        // First idle boot tick fails while nobody demanded a wake: must not
+        // latch start_failed onto a sleeping Computer.
+        run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+        assert!(!runtime.has_start_failure(computer));
+
+        // Even if a prior start failure was recorded, a successful create clears it.
+        runtime.record_start_failure(computer, "stale failure");
+        assert!(runtime.has_start_failure(computer));
+        state.clear_error_backoff_for(computer);
+        run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+        assert!(
+            !runtime.has_start_failure(computer),
+            "successful provision must clear any prior start failure even when idle"
+        );
+
+        // Explicit wake also clears a stale pull_failure.
+        runtime.set_pull_failure_for_test(computer, "pull denied");
+        assert!(runtime.has_start_failure(computer));
+        runtime.wake(computer).await.unwrap();
+        assert!(!runtime.has_start_failure(computer));
+
         supervisor_task.abort();
         close_space(&server).await;
     }

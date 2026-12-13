@@ -10,6 +10,11 @@ import {
   type RunActivity,
 } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
+import {
+  type HostedWorkerState,
+  hostedWorkerState,
+  hostedWorkerStateLabel,
+} from "@/shared/lib/computerState";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import {
   computeAwakeSeconds,
@@ -21,6 +26,7 @@ import Icon from "@/shared/ui/Icon";
 import {
   computerKind,
   computerSharing,
+  isComputerTool,
   localComputerCanWatch,
   localComputerIsHere,
   sshEndpoint,
@@ -84,12 +90,6 @@ interface PanelTarget {
   home: boolean;
 }
 
-// The Computer the followed Run's newest action names. Only a Computer action
-// carries a target; an MCP call or a record operation names none, so the newest
-// action with a target speaks for the Run.
-const COMPUTER_TOOL =
-  /^(shell|read_file|write_file|list_files|run_skill_script|screenshot|screen_act|transfer_file|app_)/;
-
 function latestActionComputer(activity: RunActivity | null, home: string | null): string | null {
   if (activity === null) return null;
   for (let index = activity.actions.length - 1; index >= 0; index -= 1) {
@@ -100,11 +100,7 @@ function latestActionComputer(activity: RunActivity | null, home: string | null)
     if (typeof action.computer === "string" && action.computer !== "") return action.computer;
     // A Computer action with no recorded target ran on Home; it must speak for
     // the Run instead of letting an older granted action stay selected.
-    if (
-      action.server == null &&
-      typeof action.tool === "string" &&
-      COMPUTER_TOOL.test(action.tool)
-    ) {
+    if (typeof action.tool === "string" && isComputerTool(action.tool, action.server)) {
       return home;
     }
   }
@@ -120,6 +116,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const [capability, setCapability] = createSignal<ComputerCapability | null>(null);
   const [stopping, setStopping] = createSignal(false);
   const [stopFailed, setStopFailed] = createSignal(false);
+  const [waking, setWaking] = createSignal(false);
+  const [wakeFailed, setWakeFailed] = createSignal(false);
   // A billed Computer's `Awake · Xm` must move on its own; one interval serves
   // the whole panel and only runs while the Computer reports a start.
   const [now, setNow] = createSignal(Date.now());
@@ -181,6 +179,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     () => {
       setStopping(false);
       setStopFailed(false);
+      setWaking(false);
+      setWakeFailed(false);
     },
   );
   createEffect(
@@ -321,25 +321,23 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // billed for Compute, so a Local Computer never reads a billing phase from
   // the Space's Compute capability, and an SSH Computer reports Ready,
   // Connected, or Unreachable instead.
-  const desktopState = (): "asleep" | "starting" | "awake" | null => {
+  const desktopState = (): HostedWorkerState | null => {
     const computer = props.computer;
     // A Hosted Computer bills while it is awake whether or not it offers a
     // screen, so the worker phase is shown for either capability.
     const hostedCompute = computer?.kind === "hosted" && computeSupported();
-    if (computer === null || (!screenOffered() && !hostedCompute)) return null;
-    if (computer.starting) return "starting";
-    if (computer.asleep) return "asleep";
-    return "awake";
+    return hostedWorkerState(computer, screenOffered() || hostedCompute);
   };
   const computerState = (): string => {
     const state = desktopState();
-    if (state === "starting") return t("computer.state.starting");
-    if (state === "asleep") return t("computer.state.asleep");
-    if (state === "awake") {
-      const seconds = computeAwakeSeconds(props.computer, now());
-      return seconds === null
-        ? t("computer.state.awake")
-        : `${t("computer.state.awake")} · ${formatComputeDuration(seconds)}`;
+    if (state !== null) {
+      if (state === "awake") {
+        const seconds = computeAwakeSeconds(props.computer, now());
+        return seconds === null
+          ? hostedWorkerStateLabel(state)
+          : `${hostedWorkerStateLabel(state)} · ${formatComputeDuration(seconds)}`;
+      }
+      return hostedWorkerStateLabel(state);
     }
     const ssh = sshStateWithReason(props.computer);
     if (ssh !== null) return ssh;
@@ -374,11 +372,38 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       if (props.computer?.id === computer.id) setStopping(false);
     }
   }
-  // Only an awake Desktop reads as online; a sleeping or starting one is a
-  // plain state, not an offline alarm. An SSH Computer reads as online while
+  async function wakeComputer() {
+    const computer = props.computer;
+    if (computer === null || waking()) return;
+    setWaking(true);
+    setWakeFailed(false);
+    try {
+      await props.commands.command("computer_wake", { computer: computer.id });
+    } catch {
+      if (props.computer?.id === computer.id) setWakeFailed(true);
+    } finally {
+      if (props.computer?.id === computer.id) setWaking(false);
+    }
+  }
+  const canRetryWake = () =>
+    props.computer?.kind === "hosted" &&
+    props.computer.owner === props.accountId &&
+    !screenOffered() &&
+    desktopState() === "failed" &&
+    capability()?.compute_paused !== true;
+  createEffect(
+    () => desktopState() === "failed",
+    (failed) => {
+      if (!failed) setWakeFailed(false);
+    },
+  );
+  // Only an awake Desktop reads as online; a sleeping, starting, or failed one
+  // is reported through its worker phase. An SSH Computer reads as online while
   // the Space reports it Ready or Connected.
   const computerOnline = (): boolean =>
     desktopState() === "awake" || (desktopState() === null && props.computer?.online === true);
+  const computerFailed = (target: PanelTarget): boolean =>
+    target.home && desktopState() === "failed";
 
   // The compact status row for a Computer that offers no screen to this client.
   const compactText = (): string => {
@@ -389,13 +414,21 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       if (computer.screen !== true) return t("computer.panel.localNoScreen");
       return localHere() ? t("computer.panel.localScreenHere") : t("computer.panel.localScreen");
     }
-    if (computer.kind === "hosted") return t("computer.panel.noScreen");
+    if (computer.kind === "hosted") {
+      return desktopState() === "failed"
+        ? t("computer.panel.desktopStartFailed")
+        : t("computer.panel.noScreen");
+    }
     return t("chat.loading");
   };
 
   // Short verb action on the horizontal Computer card.
-  const previewAction = (): string =>
-    desktopState() === "asleep" ? t("computer.panel.wakeAction") : t("computer.panel.openAction");
+  const previewAction = (): string => {
+    const state = desktopState();
+    if (state === "failed") return t("computer.panel.retryWakeAction");
+    if (state === "asleep") return t("computer.panel.wakeAction");
+    return t("computer.panel.openAction");
+  };
   // The name and state of the machine the reader sees: the Home Computer's
   // worker phase, or the online word of a granted Computer.
   const targetTitle = (target: PanelTarget): string =>
@@ -407,8 +440,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       (target.computer.online === true ? t("chat.online") : t("chat.offline"))
     );
   };
-  const targetDot = (target: PanelTarget): string =>
-    `computer__status-dot${online(target) ? " computer__status-dot--online" : ""}`;
+  const targetDot = (target: PanelTarget): string => {
+    if (computerFailed(target)) return "computer__status-dot computer__status-dot--danger";
+    return `computer__status-dot${online(target) ? " computer__status-dot--online" : ""}`;
+  };
+  const targetStateClass = (target: PanelTarget): string => {
+    if (computerFailed(target)) return "state-text state-text--danger";
+    return online(target) ? "state-text state-text--online" : "state-text";
+  };
   // Why a granted Computer's own screen stays out of this Chat, or the Home
   // Computer's own compact reason when it offers no screen.
   const targetReason = (target: PanelTarget): string => {
@@ -521,10 +560,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   {target.home ? displayName() : target.computer.name}
                 </span>
                 <span class="computer__target-state">
-                  <span
-                    class={`computer__status-dot${online(target) ? " computer__status-dot--online" : ""}`}
-                    aria-hidden="true"
-                  />
+                  <span class={targetDot(target)} aria-hidden="true" />
                   <span>{sshState(target.computer) ?? targetState(target)}</span>
                   <Show when={target.home}>
                     <span class="computer__target-tag">{t("chat.target.home")}</span>
@@ -564,7 +600,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 <div class="computer__screen computer__screen--compact" data-computer={target().id}>
                   <span class="computer__screen-meta">
                     <span class="computer__screen-title">{targetTitle(target())}</span>
-                    <span class="computer__screen-state">
+                    <span
+                      class={`computer__screen-state${computerFailed(target()) ? " computer__screen-state--failed" : ""}`}
+                    >
                       <span class={targetDot(target())} aria-hidden="true" />
                       {targetState(target())}
                     </span>
@@ -588,7 +626,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 >
                   <span class="computer__screen-meta">
                     <span class="computer__screen-title">{targetTitle(target())}</span>
-                    <span class="computer__screen-state">
+                    <span
+                      class={`computer__screen-state${computerFailed(target()) ? " computer__screen-state--failed" : ""}`}
+                    >
                       <span class={targetDot(target())} aria-hidden="true" />
                       {targetState(target())}
                     </span>
@@ -625,6 +665,24 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 >
                   <p class="computer__compute">
                     {t("computer.panel.computeRate", { rate: formatHourlyRate(computeRate()) })}
+                  </p>
+                </Show>
+                <Show when={canRetryWake()}>
+                  <div class="computer__controls">
+                    <button
+                      class="btn btn--quiet btn--sm computer__wake"
+                      type="button"
+                      disabled={waking()}
+                      onClick={() => void wakeComputer()}
+                    >
+                      <Icon name="play" size="sm" />
+                      {waking() ? t("computer.panel.waking") : t("computer.panel.retryWakeAction")}
+                    </button>
+                  </div>
+                </Show>
+                <Show when={wakeFailed()}>
+                  <p class="computer__notice computer__notice--danger" role="alert">
+                    {t("computer.panel.wakeFailed")}
                   </p>
                 </Show>
                 <Show when={canStopComputer()}>
@@ -703,11 +761,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   <div class="computer__fact">
                     <dt>{t("bot.computer.status")}</dt>
                     <dd>
-                      <span
-                        class={online(target()) ? "state-text state-text--online" : "state-text"}
-                      >
-                        {targetState(target())}
-                      </span>
+                      <span class={targetStateClass(target())}>{targetState(target())}</span>
                     </dd>
                   </div>
                   <div class="computer__fact">

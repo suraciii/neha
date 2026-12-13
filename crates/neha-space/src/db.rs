@@ -480,6 +480,34 @@ impl<'a> Sql<'a> {
         self
     }
 
+    /// Emits a JSON string-only extraction that returns `NULL` when the field
+    /// is missing or not a JSON string (objects, arrays, numbers, booleans),
+    /// matching `serde_json::Value::as_str` on both SQLite and PostgreSQL.
+    pub fn json_string_field(&mut self, col: &'static str, key: &'static str) -> &mut Self {
+        if self.dialect.is_postgres() {
+            self.sql.push_str("(CASE WHEN jsonb_typeof((");
+            self.sql.push_str(col);
+            self.sql.push_str("::jsonb) -> '");
+            self.sql.push_str(key);
+            self.sql.push_str("') = 'string' THEN (");
+            self.sql.push_str(col);
+            self.sql.push_str("::jsonb ->> '");
+            self.sql.push_str(key);
+            self.sql.push_str("') ELSE NULL END)");
+        } else {
+            self.sql.push_str("(CASE WHEN json_type(");
+            self.sql.push_str(col);
+            self.sql.push_str(", '$.");
+            self.sql.push_str(key);
+            self.sql.push_str("') = 'text' THEN json_extract(");
+            self.sql.push_str(col);
+            self.sql.push_str(", '$.");
+            self.sql.push_str(key);
+            self.sql.push_str("') ELSE NULL END)");
+        }
+        self
+    }
+
     /// Emits a JSON array length expression: `json_array_length(<col>)` on
     /// SQLite or `jsonb_array_length(<col>::jsonb)` on PostgreSQL.
     pub fn json_array_len(&mut self, col: &'static str) -> &mut Self {

@@ -11,6 +11,7 @@ import {
 } from "@/shared/api";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { type MessageKey, permissionSummary, t } from "@/shared/i18n";
+import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import { sshStatusText } from "@/shared/lib/sshStatus";
 import {
   computeAwakeSeconds,
@@ -53,11 +54,8 @@ function sshStateOf(computer: Computer): string {
 // without a screen keeps the online/offline word.
 function stateOf(computer: Computer): string {
   if (computer.kind === "ssh") return sshStateOf(computer);
-  if (computerOffersScreen(computer)) {
-    if (computer.starting) return t("computer.state.starting");
-    if (computer.asleep) return t("computer.state.asleep");
-    return t("computer.state.awake");
-  }
+  const hosted = hostedWorkerState(computer, computerOffersScreen(computer));
+  if (hosted !== null) return hostedWorkerStateLabel(hosted);
   return computer.online ? t("chat.online") : t("chat.offline");
 }
 
@@ -211,10 +209,10 @@ export default function ComputersSection(
   const stateWithRuntime = (computer: Computer): string => {
     if (computer.kind === "ssh") return stateOf(computer);
     const workerBacked = computeSupported() && computer.kind === "hosted";
-    if (!workerBacked && !computerOffersScreen(computer)) return stateOf(computer);
-    if (computer.starting) return t("computer.state.starting");
-    if (computer.asleep) return t("computer.state.asleep");
-    const awake = t("computer.state.awake");
+    const hosted = hostedWorkerState(computer, workerBacked || computerOffersScreen(computer));
+    if (hosted === null) return computer.online ? t("chat.online") : t("chat.offline");
+    if (hosted !== "awake") return hostedWorkerStateLabel(hosted);
+    const awake = hostedWorkerStateLabel(hosted);
     const seconds = computeAwakeSeconds(computer, now());
     return seconds === null ? awake : `${awake} · ${formatComputeDuration(seconds)}`;
   };

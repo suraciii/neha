@@ -8,6 +8,7 @@ import type {
   ToolAction,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { hostedWorkerState } from "@/shared/lib/computerState";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import { hasUsage } from "@/shared/lib/usage";
@@ -15,6 +16,7 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
 import UsageCounts from "@/shared/ui/UsageCounts";
+import { isComputerTool } from "../model/computer";
 import { planProgress, runFailure, usedTools } from "../model/runs";
 import "./ActivityCard.css";
 
@@ -44,6 +46,9 @@ interface ActivityCardProps {
   // The Bot's Home Computer id. Acting there is the everyday case and carries
   // no prefix; only an action elsewhere says where it went.
   homeComputer?: string | null;
+  // The Bot's Home Computer snapshot, when known (needed for shared Bots whose
+  // Home Computer is not in the viewer's own `computers` list).
+  homeComputerView?: Computer | null;
 }
 
 // The live projection carries the Computer an action ran on, as the record
@@ -130,6 +135,40 @@ export default function ActivityCard(props: ActivityCardProps) {
   const needsModelsSettings = () => failureLooksLikeModel(reason());
   const usage = () => (hasUsage(props.activity.usage) ? props.activity.usage : null);
 
+  // The Hosted Computer one running action is waiting to wake, when any.
+  const wakingTargetOf = (action: ToolAction): Computer | null => {
+    if (props.failed || props.stopped || action.status !== "running") return null;
+    const explicit = (action as LocatedAction).computer ?? null;
+    const targetId =
+      explicit ??
+      (isComputerTool(action.tool, action.server)
+        ? (props.homeComputer ?? props.homeComputerView?.id ?? null)
+        : null);
+    if (!targetId) return null;
+    const known =
+      props.computers?.find((computer) => computer.id === targetId) ??
+      (props.homeComputerView?.id === targetId ? props.homeComputerView : null);
+    const state = hostedWorkerState(known, false);
+    if (state === "starting" || state === "asleep") return known;
+    return null;
+  };
+  const wakingComputer = (): Computer | null => {
+    const actions = props.activity.actions;
+    for (let index = actions.length - 1; index >= 0; index -= 1) {
+      const action = actions[index];
+      if (!action) continue;
+      const target = wakingTargetOf(action);
+      if (target) return target;
+    }
+    return null;
+  };
+  const wakingLabel = (): string | null => {
+    const computer = wakingComputer();
+    if (!computer) return null;
+    const name = computer.space ? t("computer.space") : computer.name;
+    return t("chat.activity.waking", { computer: name });
+  };
+
   // The machine one action ran on, when it is not Home. A Chat whose page has
   // not said where Home is leaves the row alone: prefixing every Computer
   // action would put a machine name back on the everyday line.
@@ -181,7 +220,14 @@ export default function ActivityCard(props: ActivityCardProps) {
         <span class="activity__title">{title()}</span>
         <Show
           when={total() > 0}
-          fallback={<span class="activity__tools">{usedTools(props.activity.actions)}</span>}
+          fallback={
+            <Show
+              when={wakingLabel()}
+              fallback={<span class="activity__tools">{usedTools(props.activity.actions)}</span>}
+            >
+              {(waking) => <span class="activity__waking">{waking()}</span>}
+            </Show>
+          }
         >
           <span
             class="activity__progress"
@@ -200,6 +246,9 @@ export default function ActivityCard(props: ActivityCardProps) {
         </Show>
         <Icon name="chevron-down" size="sm" class="activity__chev" />
       </button>
+      <Show when={total() > 0 && wakingLabel()}>
+        {(waking) => <p class="activity__waking-banner">{waking()}</p>}
+      </Show>
       <Show when={expanded()}>
         <Show when={total() > 0}>
           <ol class="activity__plan" aria-label={t("chat.activity.plan")}>
@@ -242,7 +291,9 @@ export default function ActivityCard(props: ActivityCardProps) {
                 <span class="activity__tool">
                   {toolDisplayName(action.tool, action.server != null)}
                 </span>
-                <span class="activity__status">{statusOf(action)}</span>
+                <span class="activity__status">
+                  {wakingTargetOf(action) ? t("chat.activity.wakingShort") : statusOf(action)}
+                </span>
                 <Show when={action.image}>
                   {(_image) => (
                     <img

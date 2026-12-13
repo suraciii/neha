@@ -114,6 +114,36 @@
     font-size: var(--text-sm);
   }
 
+  /* When a running Computer action waits for a sleeping Hosted Computer to
+   come up, name the wake calmly in plain prose instead of code font. */
+
+  .activity__waking {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .activity__waking-banner {
+    margin: 0;
+    padding: 4px 12px 6px 40px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .activity__head[aria-expanded="false"] + .activity__waking-banner {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .activity__head[aria-expanded="true"] + .activity__waking-banner {
+    border-bottom: 1px solid var(--line-soft);
+  }
+
   /* A Run with a plan states how much of it is done: the bar shows the share and
    the count beside it says the numbers, so progress never rests on color. */
 
@@ -426,7 +456,8 @@
     .activity__plan,
     .activity__label,
     .activity__files,
-    .activity__reason {
+    .activity__reason,
+    .activity__waking-banner {
       padding-left: 26px;
       /* The card keeps its own gutter on the text side: the phone's narrow
        column had the words running into the border. */

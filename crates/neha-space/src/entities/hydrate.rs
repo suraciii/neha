@@ -79,6 +79,7 @@ pub(crate) fn recorded_computer(
         // The record does not know a worker's runtime phase either.
         asleep: false,
         starting: false,
+        start_failed: None,
         awake_since: None,
         draining_reason: None,
         // A Local Computer declares what it serves at its handshake; a Hosted

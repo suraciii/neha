@@ -352,7 +352,10 @@ pub(crate) async fn fill_run_summaries(
             || metadata
                 .get(&run.run().id)
                 .is_some_and(|metadata| metadata.has_reasoning);
-        let (actions, action_counts) = summary_actions(run);
+        let (actions, action_counts, failed_count) = summary_actions(run);
+        let duration_ms = (!actions.is_empty())
+            .then(|| run_duration_ms(run.run()))
+            .flatten();
         message.run_summary = Some(RunSummary {
             run: run.run().id,
             action_count,
@@ -360,51 +363,95 @@ pub(crate) async fn fill_run_summaries(
             has_details: action_count > 0 || has_reasoning,
             actions,
             action_counts,
+            duration_ms,
+            failed_count,
         });
     }
     Ok(())
 }
 
-/// A completed Bot reply's calls: a bounded sample and their full counts.
+/// A completed Bot reply's calls: a bounded sample, their full counts, and how
+/// many failed or timed out.
 ///
 /// A Run still working, a stopped Run, and a Run that made no visible call
 /// carry none: the folded line is about work that ended, and a stopped Run
 /// leaves no reply to stand under. The counts cover every call, so a long Run
-/// still says how many times it used a tool even though the sample is short.
+/// still says how many times it used a tool (and how many failed) even though
+/// the sample is short.
 fn summary_actions(
     run: &ResolvedRun,
 ) -> (
     Vec<neha::surface::RunSummaryAction>,
     Vec<neha::surface::RunSummaryActionCount>,
+    Option<u32>,
 ) {
     if !matches!(
         run.run().status,
         neha::record::RunStatus::Succeeded | neha::record::RunStatus::Failed
     ) {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), None);
     }
     let calls: Vec<neha::surface::RunSummaryAction> = match run {
         ResolvedRun::Hot(run) => run
             .actions
             .iter()
             .filter(|action| visible(action))
-            .map(|action| neha::surface::RunSummaryAction {
-                tool: action.tool.clone(),
-                server: action.server,
-                path: action_path(action),
+            .map(|action| {
+                let summary = match (action.server, action.tool.as_str()) {
+                    (None, tools::SHELL) => shell_action_summary(
+                        action.arguments.get("command").and_then(Value::as_str),
+                        action.shell.as_ref().and_then(|shell| shell.exit_code),
+                    ),
+                    (None, tools::RUN_SKILL_SCRIPT) => {
+                        skill_script_summary(action.script.as_deref())
+                    }
+                    _ => None,
+                };
+                neha::surface::RunSummaryAction {
+                    tool: action.tool.clone(),
+                    server: action.server,
+                    path: action_path(action),
+                    status: Some(action.status),
+                    summary,
+                    error: summary_error(action.error.as_deref()),
+                }
             })
             .collect(),
         ResolvedRun::Projected(snapshot) => snapshot
             .action_tools
             .iter()
             .filter(|action| visible_tool(&action.tool, action.server))
-            .map(|action| neha::surface::RunSummaryAction {
-                tool: action.tool.clone(),
-                server: action.server,
-                path: action.path.clone(),
+            .map(|action| {
+                let summary = match (action.server, action.tool.as_str()) {
+                    (None, tools::SHELL) => {
+                        shell_action_summary(action.command.as_deref(), action.exit_code)
+                    }
+                    (None, tools::RUN_SKILL_SCRIPT) => {
+                        skill_script_summary(action.script.as_deref())
+                    }
+                    _ => None,
+                };
+                neha::surface::RunSummaryAction {
+                    tool: action.tool.clone(),
+                    server: action.server,
+                    path: action.path.clone(),
+                    status: Some(action.status),
+                    summary,
+                    error: summary_error(action.error.as_deref()),
+                }
             })
             .collect(),
     };
+    let failed = calls
+        .iter()
+        .filter(|call| {
+            matches!(
+                call.status,
+                Some(neha::record::ActionStatus::Failed | neha::record::ActionStatus::TimedOut)
+            )
+        })
+        .count();
+    let failed_count = u32::try_from(failed).ok().filter(|count| *count > 0);
     let mut counts: Vec<neha::surface::RunSummaryActionCount> = Vec::new();
     for call in &calls {
         if let Some(group) = counts.iter_mut().find(|group| {
@@ -423,15 +470,54 @@ fn summary_actions(
     (
         calls.into_iter().take(MAX_SUMMARY_ACTIONS).collect(),
         counts,
+        failed_count,
     )
+}
+
+/// Concise one-line summary for a `shell` action: first non-empty command line
+/// clipped to 120 characters, plus any non-zero exit code.
+fn shell_action_summary(command: Option<&str>, exit_code: Option<i32>) -> Option<String> {
+    let first_line = command
+        .and_then(|value| value.lines().find(|line| !line.trim().is_empty()))
+        .map(str::trim)
+        .unwrap_or_default();
+    let mut text = if first_line.is_empty() {
+        String::new()
+    } else {
+        clipped(&one_line(first_line), 120)
+    };
+    if let Some(code) = exit_code
+        && code != 0
+    {
+        if text.is_empty() {
+            text = format!("exit {code}");
+        } else {
+            text.push_str(&format!(" · exit {code}"));
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// Concise one-line summary for a `run_skill_script` action.
+fn skill_script_summary(script: Option<&str>) -> Option<String> {
+    let script = script.map(str::trim).unwrap_or_default();
+    (!script.is_empty()).then(|| clipped(&one_line(script), 120))
+}
+
+/// Concise one-line error for a failed action on the folded summary line.
+fn summary_error(error: Option<&str>) -> Option<String> {
+    let error = error.map(str::trim).unwrap_or_default();
+    (!error.is_empty()).then(|| clipped(&one_line(error), 140))
 }
 
 /// The path a file tool named, as the folded line shows its last name.
 fn action_path(action: &ActionView) -> Option<String> {
-    if !matches!(
-        action.tool.as_str(),
-        tools::READ_FILE | tools::WRITE_FILE | tools::LIST_FILES
-    ) {
+    if action.server.is_some()
+        || !matches!(
+            action.tool.as_str(),
+            tools::READ_FILE | tools::WRITE_FILE | tools::LIST_FILES
+        )
+    {
         return None;
     }
     action
@@ -686,6 +772,17 @@ fn cursor(run: &RunView) -> Seq {
     run.started.unwrap_or(run.seq)
 }
 
+fn run_duration_ms(run: &RunView) -> Option<u64> {
+    run.started_at
+        .zip(run.finished_at)
+        .and_then(|(started, finished)| {
+            let elapsed = finished
+                .as_microseconds()
+                .checked_sub(started.as_microseconds())?;
+            u64::try_from(elapsed / 1000).ok()
+        })
+}
+
 fn run_list_item(
     run: &RunView,
     metadata: Option<&StoredRunMetadata>,
@@ -693,15 +790,7 @@ fn run_list_item(
     actions: u32,
     stored_reasoning: bool,
 ) -> RunListItem {
-    let duration_ms = run
-        .started_at
-        .zip(run.finished_at)
-        .and_then(|(started, finished)| {
-            let elapsed = finished
-                .as_microseconds()
-                .checked_sub(started.as_microseconds())?;
-            u64::try_from(elapsed / 1000).ok()
-        });
+    let duration_ms = run_duration_ms(run);
     let usage = run.usage.unwrap_or_default();
     let has_reasoning = has_reasoning(run)
         || stored_reasoning

@@ -4885,6 +4885,14 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
             ("shell", None),
         ]
     );
+    let baseline_by_id = reader.runs_by_ids(&[baseline_run]).await.unwrap();
+    assert_eq!(baseline_by_id.runs.len(), 1);
+    let baseline_tool = &baseline_by_id.runs[0].action_tools[0];
+    assert_eq!(baseline_tool.tool, "shell");
+    assert_eq!(baseline_tool.status, neha::record::ActionStatus::Succeeded);
+    assert_eq!(baseline_tool.command.as_deref(), Some("echo ok"));
+    assert_eq!(baseline_tool.exit_code, Some(0));
+    assert_eq!(baseline_tool.error, None);
 
     let group_children = reader
         .run_children(parent_run, owner, group, 10)
@@ -5071,6 +5079,130 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
         reader.standing_prompt_source(Id::new()).await.unwrap(),
         None
     );
+
+    // 7. Action summary SQL branches (failed shell + non-zero exit + UTF-8,
+    // non-string command, MCP-owned shell, run_skill_script) on SQLite & PG.
+    let summary_run = Id::new();
+    let summary_cmd = Id::new();
+    let failed_shell_act = Id::new();
+    let non_string_shell_act = Id::new();
+    let mcp_shell_act = Id::new();
+    let skill_script_act = Id::new();
+    let mcp_server = Id::new();
+    let skill_id = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "runs-contract:action-summary-branches",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "chat": chat, "bot": bot, "command": summary_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "chat": chat, "bot": bot, "command": summary_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": failed_shell_act, "tool": "shell", "arguments": {"command": "echo 沧州天气"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": summary_run,
+                            "step": 1,
+                            "action": failed_shell_act,
+                            "tool": "shell",
+                            "status": "failed",
+                            "output": "",
+                            "error": "exit status 2",
+                            "shell": {
+                                "exit_code": 2,
+                                "stdout_sha256": sha,
+                                "stdout": "",
+                                "stdout_truncated": false,
+                                "stdout_complete": true,
+                            },
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": non_string_shell_act, "tool": "shell", "arguments": {"command": {"nested": true}}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": non_string_shell_act, "tool": "shell", "status": "failed", "output": "", "error": "invalid command"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": mcp_shell_act, "tool": "shell", "server": mcp_server, "arguments": {"command": "mcp-arg"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": mcp_shell_act, "tool": "shell", "server": mcp_server, "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": skill_script_act, "tool": "run_skill_script", "skill": skill_id, "script": "scripts/run.sh", "arguments": {}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": skill_script_act, "tool": "run_skill_script", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(history_at(31)),
+        )
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let summary_by_id = reader.runs_by_ids(&[summary_run]).await.unwrap();
+    let summary_tools = &summary_by_id.runs[0].action_tools;
+    assert_eq!(summary_tools.len(), 4);
+    assert_eq!(summary_tools[0].status, neha::record::ActionStatus::Failed);
+    assert_eq!(summary_tools[0].command.as_deref(), Some("echo 沧州天气"));
+    assert_eq!(summary_tools[0].exit_code, Some(2));
+    assert_eq!(summary_tools[0].error.as_deref(), Some("exit status 2"));
+
+    assert_eq!(
+        summary_tools[1].command, None,
+        "non-string JSON arguments.command must resolve to None on both SQLite and PostgreSQL"
+    );
+    assert_eq!(summary_tools[2].server, Some(mcp_server));
+    assert_eq!(
+        summary_tools[2].command, None,
+        "MCP tool named shell must not extract built-in shell command"
+    );
+    assert_eq!(summary_tools[3].script.as_deref(), Some("scripts/run.sh"));
 }
 
 /// INT4-decoding projection reads, routing, preload, projection metadata,

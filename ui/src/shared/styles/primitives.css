@@ -749,6 +749,10 @@
     color: var(--accent-2);
   }
 
+  .state-text--danger {
+    color: var(--danger);
+  }
+
   /* A pill beside the header: the Bot works, or its Run failed. It never carries
    the whole state alone; the activity card and the Approval Card say more. */
 

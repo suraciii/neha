@@ -5,7 +5,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry, Usage } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { space, usageOf } from "@/test/fakeSpace";
+import { emitComputerChanged, space, usageOf } from "@/test/fakeSpace";
 import { drain, element, openChat, record, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -1153,5 +1153,39 @@ describe("App run activity", () => {
     await drain();
     expect(states(view)).toEqual(["Working 5/7"]);
     expect(element(view, ".activity__count").textContent).toBe("5 / 7");
+  });
+
+  it("shows live wake status on ActivityCard while a running action waits on a Hosted Computer", async () => {
+    workingChat();
+    space.bot.computer = "p5";
+    space.hostedComputer.online = false;
+    space.hostedComputer.asleep = false;
+    space.hostedComputer.starting = true;
+
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.action.started", {
+      run: "r1",
+      step: 1,
+      action: "a1",
+      tool: "shell",
+      computer: "p5",
+    });
+
+    await waitFor(() =>
+      expect(element(view, ".activity__waking").textContent).toBe("Waking Default Computer…"),
+    );
+    openCard(view);
+    expect(element(view, ".activity__status").textContent).toBe("Waking…");
+
+    // Once the Hosted Computer comes online, the live wake message gives way to
+    // the normal running tool state.
+    space.hostedComputer.online = true;
+    space.hostedComputer.starting = false;
+    emitComputerChanged("p5");
+    await waitFor(() => expect(view.container.querySelector(".activity__waking")).toBeNull());
+    expect(element(view, ".activity__tools").textContent).toBe("Shell command");
+    expect(element(view, ".activity__status").textContent).toBe("Running");
   });
 });

@@ -1404,16 +1404,17 @@
 
   .chat__run-summary-line {
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     min-height: var(--h-pill-bar);
     max-width: 100%;
     overflow-wrap: anywhere;
-    padding: 0 2px;
+    padding: 4px 2px;
     border: 0;
     background: transparent;
     color: var(--ink-4);
     font-size: var(--text-sm);
+    line-height: 1.45;
     text-align: start;
     transition: color 140ms var(--ease-soft);
   }
@@ -1424,6 +1425,7 @@
 
   .chat__run-summary-chev {
     flex: none;
+    margin-top: 2px;
     transition: transform 140ms var(--ease-soft);
   }
 
@@ -1431,12 +1433,48 @@
     transform: rotate(90deg);
   }
 
+  .chat__run-summary-text {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+    min-width: 0;
+  }
+
+  .chat__run-summary-label {
+    min-width: 0;
+  }
+
+  .chat__run-summary-meta {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 6px;
+  }
+
+  .chat__run-summary-sep {
+    color: var(--ink-4);
+  }
+
+  .chat__run-summary-failed {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--danger);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .chat__run-summary-duration {
+    color: var(--ink-4);
+    font-variant-numeric: tabular-nums;
+  }
+
   .chat__run-summary-actions {
     display: grid;
     max-width: 100%;
-    gap: 2px;
+    gap: 6px;
     margin: 0;
-    padding: 0 2px 2px 20px;
+    padding: 2px 2px 4px 20px;
     list-style: none;
     color: var(--ink-4);
     font-size: var(--text-sm);
@@ -1444,9 +1482,34 @@
 
   .chat__run-summary-action {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
+  }
+
+  .chat__run-summary-action-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    min-width: 0;
+  }
+
+  .chat__run-summary-status {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink-4);
+  }
+
+  .chat__run-summary-status--succeeded {
+    color: var(--success);
+  }
+
+  .chat__run-summary-status--failed {
+    color: var(--danger);
+    font-weight: 500;
   }
 
   .chat__run-summary-action-name {
@@ -1455,8 +1518,40 @@
   }
 
   .chat__run-summary-action-path {
+    min-width: 0;
     overflow-wrap: anywhere;
     font-family: var(--font-mono);
+    color: var(--ink-2);
+  }
+
+  .chat__run-summary-action-error {
+    margin: 0;
+    padding-left: 20px;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .chat__run-summary-details {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-ctl-sm);
+    margin: 2px 0 0 14px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .chat__run-summary-details:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
   }
 
   /* The Automation a Bot Message came from: one quiet attribution above the
@@ -1473,6 +1568,11 @@
 
   @media (max-width: 900px) {
     .chat__run-summary-line {
+      min-height: 40px;
+      padding-block: 10px;
+    }
+
+    .chat__run-summary-details {
       min-height: 40px;
     }
   }

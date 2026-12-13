@@ -34,8 +34,9 @@ import type {
   ThinkingLevel,
   User,
 } from "@/shared/api";
-import { api } from "@/shared/api";
+import { api, computerOffersScreen } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
@@ -676,18 +677,33 @@ export default function BotPanel(props: BotPanelProps) {
                   </span>
                 </span>
                 <Show when={props.computer}>
-                  {(computer) => (
-                    <span class="bot-panel__machine">
-                      <span>{kindLabel()}</span>
-                      <span class="bot-panel__dot" aria-hidden="true" />
-                      <span
-                        class={computer().online ? "state-text state-text--online" : "state-text"}
-                      >
-                        {sshState(computer()) ??
-                          (computer().online ? t("chat.online") : t("chat.offline"))}
+                  {(computer) => {
+                    const hosted = () =>
+                      hostedWorkerState(computer(), computerOffersScreen(computer()));
+                    const stateClass = () => {
+                      const state = hosted();
+                      if (state === "failed") return "state-text state-text--danger";
+                      if (state === "awake" || (state === null && computer().online)) {
+                        return "state-text state-text--online";
+                      }
+                      return "state-text";
+                    };
+                    const stateText = () => {
+                      const state = hosted();
+                      if (state !== null) return hostedWorkerStateLabel(state);
+                      return (
+                        sshState(computer()) ??
+                        (computer().online ? t("chat.online") : t("chat.offline"))
+                      );
+                    };
+                    return (
+                      <span class="bot-panel__machine">
+                        <span>{kindLabel()}</span>
+                        <span class="bot-panel__dot" aria-hidden="true" />
+                        <span class={stateClass()}>{stateText()}</span>
                       </span>
-                    </span>
-                  )}
+                    );
+                  }}
                 </Show>
               </>
             )}

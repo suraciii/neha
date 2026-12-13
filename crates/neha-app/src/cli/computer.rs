@@ -545,10 +545,12 @@ fn computer_phase(view: &ComputerView) -> String {
     if view.kind != "hosted" {
         return if view.online { "online" } else { "offline" }.to_owned();
     }
-    if view.asleep {
-        "asleep".to_owned()
-    } else if view.starting {
+    if view.starting {
         "starting".to_owned()
+    } else if view.start_failed == Some(true) && !view.online {
+        "start failed".to_owned()
+    } else if view.asleep {
+        "asleep".to_owned()
     } else {
         "awake".to_owned()
     }
@@ -646,6 +648,7 @@ mod tests {
             permissions: Vec::new(),
             asleep: false,
             starting: false,
+            start_failed: None,
             awake_since: None,
             draining_reason: None,
             supports_grants: true,
@@ -735,6 +738,11 @@ mod tests {
 
         let awake = computer_row(&hosted(false, false, None), None, NOW, true).expect("a row");
         assert!(awake.contains("  awake  "), "{awake}");
+
+        let mut failed_view = hosted(true, false, None);
+        failed_view.start_failed = Some(true);
+        let failed = computer_row(&failed_view, None, NOW, true).expect("a row");
+        assert!(failed.contains("  start failed  "), "{failed}");
     }
 
     #[test]

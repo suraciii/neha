@@ -112,6 +112,7 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
             permissions: Vec::new(),
             asleep: true,
             starting: false,
+            start_failed: None,
             awake_since: None,
             draining_reason: None,
             supports_grants: false,
