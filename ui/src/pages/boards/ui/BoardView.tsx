@@ -93,6 +93,9 @@ export default function BoardView(props: BoardViewProps) {
   // The selected Canvas document lives above the Canvas tab, so switching to
   // Tasks and back keeps the reader's document.
   const [canvasDoc, setCanvasDoc] = createSignal<string | null>(null);
+  // A Search target that matched no document leaves the Canvas at its root;
+  // that state lives here too, so a tab round trip does not select document 1.
+  const [canvasFocusMissed, setCanvasFocusMissed] = createSignal(false);
   let appliedFocus = 0;
   const [archiveArmed, setArchiveArmed] = createSignal(false);
   const [deleteArmed, setDeleteArmed] = createSignal(false);
@@ -274,6 +277,7 @@ export default function BoardView(props: BoardViewProps) {
         setOutputFocus(null);
         setCanvasFocus(null);
         setCanvasDoc(null);
+        setCanvasFocusMissed(false);
         appliedFocus = 0;
       }
       void loadBoard();
@@ -580,6 +584,8 @@ export default function BoardView(props: BoardViewProps) {
                   onFocusConsumed={() => setCanvasFocus(null)}
                   selectedDoc={canvasDoc()}
                   onSelectDoc={setCanvasDoc}
+                  focusMissed={canvasFocusMissed()}
+                  onFocusMissed={setCanvasFocusMissed}
                   account={props.account}
                   users={props.users}
                   bots={props.bots}

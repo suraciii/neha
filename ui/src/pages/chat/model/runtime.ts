@@ -671,6 +671,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // from someone else in such a Conversation defers its unread mark until the
   // calibration read names the Conversation's kind.
   const pendingUnknownUnread = new Set<string>();
+  // A failed Group read must not grow this set without bound. The set already
+  // keeps one entry per Conversation; the cap bounds the number of distinct
+  // Conversations while the read keeps failing.
+  const MAX_PENDING_UNKNOWN_UNREAD = 256;
+  function rememberPendingUnknownUnread(chat: string): void {
+    if (pendingUnknownUnread.has(chat)) return;
+    if (pendingUnknownUnread.size >= MAX_PENDING_UNKNOWN_UNREAD) {
+      const oldest = pendingUnknownUnread.values().next().value;
+      if (oldest !== undefined) pendingUnknownUnread.delete(oldest);
+    }
+    pendingUnknownUnread.add(chat);
+  }
   // The title a Subagent's parent gave it, so a later Approval card can name
   // the source without waiting for an approval read.
   const runTitles = new Map<string, string>();
@@ -2612,7 +2624,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // has not read could be either kind, so a User Message waits for the
         // calibration Group list instead of being assumed private.
         else if (event.author.kind === "bot") markUnread(setChatState, chat);
-        else if (!knownChat) pendingUnknownUnread.add(chat);
+        else if (!knownChat) rememberPendingUnknownUnread(chat);
       }
     }
     if (event.kind === "neha.chat.compacted") {

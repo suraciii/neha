@@ -1493,6 +1493,13 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
     expect(view.container.querySelector(".board-canvas__title")).toBeNull();
     expect(element(view, ".board-view__tabs [aria-pressed=true]").textContent).toBe("Canvas");
+
+    // Leaving and returning to Canvas keeps the root the Search result left.
+    flush(() => fireEvent.click(tab(view, "Tasks")));
+    await waitFor(() => expect(view.container.querySelector(".board-canvas")).toBeNull());
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
+    expect(view.container.querySelector(".board-canvas__title")).toBeNull();
   });
 
   it("keeps a document the reader chose after a focused Search result", async () => {
@@ -1607,5 +1614,49 @@ describe("a standalone Board", () => {
         ),
       ).toBe(true),
     );
+  });
+  it("does not let an old Canvas read select a document in the new Board", async () => {
+    space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Second Board" })];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Old doc",
+          revision: 1,
+          content: "# Old",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+      board2: [
+        {
+          doc: "Second doc",
+          revision: 1,
+          content: "# Second",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    let release!: () => void;
+    space.holds.board_canvas_read = [new Promise<void>((resolve) => (release = resolve))];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".board-view h1")).toBeTruthy());
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas")).toBeTruthy());
+
+    flush(() => fireEvent.click(rosterRow(view, "Second Board")));
+    await waitFor(() =>
+      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Second Board"),
+    );
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() =>
+      expect(element(view, ".board-canvas__title").textContent).toBe("Second doc"),
+    );
+
+    release();
+    await drain();
+    expect(element(view, ".board-canvas__title").textContent).toBe("Second doc");
   });
 });

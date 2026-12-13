@@ -26,12 +26,16 @@ function runtime(
     state?: Partial<ReturnType<typeof emptyChatState>>;
     groups?: Group[];
     boards?: string[];
+    groupFails?: boolean;
   } = {},
 ) {
   const command = vi.fn(async (name: string) => {
     if (name === "notification_list") return { mutes: [] };
     if (name === "presence_report") return {};
-    if (name === "group_list") return (options.groups ?? []).map((group) => ({ ...group }));
+    if (name === "group_list") {
+      if (options.groupFails === true) throw new Error("group_list unavailable");
+      return (options.groups ?? []).map((group) => ({ ...group }));
+    }
     if (name === "chat_list" || name === "approval_list") return [];
     if (name === "conversation_read" || name === "chat_read" || name === "file_list") {
       return [];
@@ -336,5 +340,39 @@ describe("the runtime's deferred Group unread lifecycle", () => {
     await value.recordHooks.calibrate();
     flush();
     expect(chatState.unread.g1).not.toBe(true);
+  });
+});
+
+describe("the runtime's bounded deferred unread", () => {
+  it("does not grow past the cap while the Group read keeps failing", async () => {
+    const many: Group[] = Array.from({ length: 300 }, (_, index) => ({
+      id: `g${index}`,
+      owner: "u1",
+      name: `Group ${index}`,
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    }));
+    const options = { groups: [] as Group[], groupFails: true };
+    const { value, record, chatState } = runtime(options);
+    for (let index = 0; index < many.length; index += 1) {
+      record().handleRecordEvent(
+        event(
+          "neha.message.added",
+          { chat: `g${index}`, message: `m${index}`, text: "hello" },
+          String(index + 2),
+          { kind: "user", id: "u2" },
+        ),
+      );
+    }
+    await value.recordHooks.calibrate();
+    options.groups = many;
+    options.groupFails = false;
+    await value.recordHooks.calibrate();
+    flush();
+    // The oldest Conversations fell out of the bounded set; the newest remain.
+    expect(chatState.unread.g0).not.toBe(true);
+    expect(chatState.unread.g299).toBe(true);
   });
 });

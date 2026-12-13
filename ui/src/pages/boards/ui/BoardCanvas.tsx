@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   Account,
   BoardCanvasDoc,
@@ -33,6 +33,10 @@ interface BoardCanvasProps {
   // The selected document lives with the Board, so switching tabs keeps it.
   selectedDoc?: string | null;
   onSelectDoc?: (doc: string | null) => void;
+  // Whether the current Search target matched no document and the Canvas must
+  // stay at its root. Owned by the Board so a remount keeps the root state.
+  focusMissed?: boolean;
+  onFocusMissed?: (missed: boolean) => void;
 }
 
 const MAX_DOCUMENTS = 16;
@@ -57,11 +61,21 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   const [newName, setNewName] = createSignal("");
   const [createError, setCreateError] = createSignal<string | null>(null);
   const [pendingDoc, setPendingDoc] = createSignal<string | null>(null);
-  const [focusMissed, setFocusMissed] = createSignal(false);
+  const focusMissed = () => props.focusMissed === true;
+  const markFocusMissed = (missed: boolean) => props.onFocusMissed?.(missed);
   let appliedRequest: number | null = null;
   let docsGeneration = 0;
   let docGeneration = 0;
   let saveGeneration = 0;
+  // A Board switch or a tab unmount can leave a read or create in flight. Its
+  // answer belongs to the Canvas that asked, never to the one on screen now.
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    docsGeneration += 1;
+    docGeneration += 1;
+    saveGeneration += 1;
+  });
 
   const writable = () => canPostBoard(props.board, props.account) && !props.board.archived;
   const atLimit = () => summaries().length >= MAX_DOCUMENTS;
@@ -79,7 +93,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       const answer = await props.commands.command("board_canvas_read", {
         board: props.board.board,
       });
-      if (current !== docsGeneration) return;
+      if (disposed || current !== docsGeneration) return;
       const rows = Array.isArray(answer) ? answer : [];
       setSummaries(rows);
       setDocsError(null);
@@ -91,7 +105,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       if (wanted !== null) {
         const matched = rows.find((row) => `${props.board.name} / ${row.doc}` === wanted);
         setPendingDoc(null);
-        setFocusMissed(matched === undefined);
+        markFocusMissed(matched === undefined);
         selectDoc(matched?.doc ?? null);
         props.onFocusConsumed?.();
       } else if (focusMissed()) {
@@ -108,10 +122,10 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         );
       }
     } catch (reason) {
-      if (current !== docsGeneration) return;
+      if (disposed || current !== docsGeneration) return;
       setDocsError(boardCommandError(reason));
     } finally {
-      if (current === docsGeneration) setDocsLoading(false);
+      if (!disposed && current === docsGeneration) setDocsLoading(false);
     }
   }
 
@@ -123,16 +137,16 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         board: props.board.board,
         doc: name,
       });
-      if (current !== docGeneration) return;
+      if (disposed || current !== docGeneration) return;
       if (!Array.isArray(answer) && answer.doc === name) {
         setDoc(answer);
         setDocError(null);
       }
     } catch (reason) {
-      if (current !== docGeneration) return;
+      if (disposed || current !== docGeneration) return;
       setDocError(boardCommandError(reason));
     } finally {
-      if (current === docGeneration) setDocLoading(false);
+      if (!disposed && current === docGeneration) setDocLoading(false);
     }
   }
 
@@ -152,7 +166,6 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         setCreating(false);
         appliedRequest = null;
         setPendingDoc(null);
-        setFocusMissed(false);
         setDocsLoading(true);
       }
       void readDocs();
@@ -171,7 +184,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       if (!docsLoading()) {
         const matched = summaries().find((row) => `${props.board.name} / ${row.doc}` === name);
         setPendingDoc(null);
-        setFocusMissed(matched === undefined);
+        markFocusMissed(matched === undefined);
         selectDoc(matched?.doc ?? null);
         props.onFocusConsumed?.();
       }
@@ -232,13 +245,13 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         expected_revision: baseRevision(),
         content: draft(),
       });
-      if (saveId !== saveGeneration || props.board.board !== targetBoard) return;
+      if (disposed || saveId !== saveGeneration || props.board.board !== targetBoard) return;
       setDoc(saved);
       setEditing(false);
       setDraft("");
       await readDocs();
     } catch (reason) {
-      if (saveId !== saveGeneration || props.board.board !== targetBoard) return;
+      if (disposed || saveId !== saveGeneration || props.board.board !== targetBoard) return;
       if (isCanvasConflict(reason)) {
         setConflict(canvasRevision(reason));
       } else {
@@ -270,22 +283,25 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   async function create() {
     const name = newName().trim();
     if (name === "" || saving() || !writable()) return;
+    const boardAtStart = props.board.board;
     setSaving(true);
     setCreateError(null);
     try {
       const saved = await props.commands.command("board_canvas_save", {
-        board: props.board.board,
+        board: boardAtStart,
         doc: name,
         expected_revision: 0,
         content: "",
       });
+      if (disposed || props.board.board !== boardAtStart) return;
       setCreating(false);
       setNewName("");
-      setFocusMissed(false);
+      markFocusMissed(false);
       selectDoc(saved.doc);
       setDoc(saved);
       await readDocs();
     } catch (reason) {
+      if (disposed || props.board.board !== boardAtStart) return;
       // A duplicate name is refused as a lost revision race (the current
       // document is ahead of the zero this create names), so say what the
       // reader has to change instead of repeating the conflict wording.
@@ -331,7 +347,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
                       aria-pressed={selected() === summary.doc ? "true" : "false"}
                       aria-label={t("boards.canvasOpen", { name: summary.doc })}
                       onClick={() => {
-                        setFocusMissed(false);
+                        markFocusMissed(false);
                         selectDoc(summary.doc);
                       }}
                     >
