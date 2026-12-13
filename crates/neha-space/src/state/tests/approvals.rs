@@ -1269,3 +1269,122 @@ fn a_group_space_management_decision_ignores_the_post_rule() {
         ))
         .unwrap();
 }
+
+#[test]
+fn a_standalone_board_action_grants_no_private_first_run_consent() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let board = Id::new();
+    let skill = Id::new();
+    let server = Id::new();
+    let run = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer, "owner": owner, "kind": "local",
+                "workspace": "/tmp/workspace",
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot, "owner": owner, "name": "Scout",
+                "computer": computer, "chat": chat,
+            }),
+            3,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board, "owner": owner, "name": "Ops",
+                "standalone": true, "claimants": [], "tags": [],
+            }),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board, "principal": {"kind": "bot", "id": bot}, "role": "post",
+            }),
+            5,
+        ))
+        .unwrap();
+    let run_data = serde_json::json!({
+        "run": run, "chat": board, "bot": bot, "command": run, "message": Id::new(),
+    });
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            run_data.clone(),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            run_data,
+            7,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run, "step": 1, "action": Id::new(),
+                "tool": "run_skill_script", "arguments": {},
+                "skill": skill, "script": "run.sh",
+            }),
+            8,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run, "step": 1, "action": Id::new(),
+                "tool": "search", "arguments": {},
+                "server": server,
+            }),
+            9,
+        ))
+        .unwrap();
+    assert!(
+        state.script_runs.is_empty(),
+        "Allow once in a Standalone Board must not mint private-Chat script consent"
+    );
+    assert!(
+        state.mcp_calls.is_empty(),
+        "Allow once in a Standalone Board must not mint private-Chat MCP consent"
+    );
+}

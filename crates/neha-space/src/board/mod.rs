@@ -56,6 +56,7 @@ mod tests {
                 everyone: None,
                 archived: false,
                 canvas_present: None,
+                deleted_bots: Vec::new(),
             },
         );
         if let Some(reader) = reader {

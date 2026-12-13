@@ -526,7 +526,8 @@ copy_dto!(BoardDto, BoardView {
     members: Vec<crate::state::GroupMemberView> = "Default::default",
     everyone: Option<GroupRole> = "Default::default",
     archived: bool = "Default::default",
-} ; canvas_present);
+    deleted_bots: Vec<crate::state::BotTombstone> = "Default::default",
+} + failed: bool ; canvas_present);
 
 /// One entity per Board. The Board ID also identifies the storage row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

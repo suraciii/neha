@@ -110,9 +110,12 @@ interface RosterProps {
   // The readable Boards, so the roster lists them beside Chats and Groups.
   boards?: BoardView[];
   archivedBoards?: BoardView[];
+  // Per-Board working state and open Task count for Roster rows.
+  boardSummaries?: Record<string, { working: boolean; openCount: number }>;
   // The Board on screen, so its row reads as the one open.
   activeBoardId?: string | null;
   boardsOpen?: boolean;
+  onCreateBoard?: () => void;
   allTasksOpen?: boolean;
   automationsOpen?: boolean;
   // The Computers a new Bot may work on.
@@ -412,12 +415,21 @@ export default function Roster(props: RosterProps) {
   const [botMuteError, setBotMuteError] = createSignal(false);
   const [botPrimaryError, setBotPrimaryError] = createSignal(false);
   // Which Board list the roster shows: the active Boards by default, the
-  // archived ones on request. The Boards page opens the same two lists.
+  // archived ones on request. When no active Boards exist the primary nav hides
+  // the section; archived Boards stay reachable from footer Boards and Search.
   const [showArchivedBoards, setShowArchivedBoards] = createSignal(false);
+  const hasActiveBoards = () => (props.boards ?? []).length > 0;
+  const hasArchivedBoards = () => (props.archivedBoards ?? []).length > 0;
   const boardRows = () =>
-    showArchivedBoards() ? (props.archivedBoards ?? []) : (props.boards ?? []);
-  const hasBoards = () =>
-    (props.boards ?? []).length > 0 || (props.archivedBoards ?? []).length > 0;
+    showArchivedBoards() && hasArchivedBoards()
+      ? (props.archivedBoards ?? [])
+      : (props.boards ?? []);
+  createEffect(
+    () => hasArchivedBoards(),
+    (archived) => {
+      if (!archived) setShowArchivedBoards(false);
+    },
+  );
   // A Board is not a Chat or Group, so the attention entries keep no resolved
   // Conversation for it. The request they carry still names its Board, which is
   // enough to mark the row that waits.
@@ -434,15 +446,28 @@ export default function Roster(props: RosterProps) {
           : (entry.conversation?.id ?? null));
   const boardWaiting = (id: string): boolean =>
     props.attention.some((entry) => boardConversation(entry) === id);
+  const boardWorking = (id: string): boolean => props.boardSummaries?.[id]?.working === true;
+  const boardSubline = (board: BoardView): string => {
+    const open = props.boardSummaries?.[board.board]?.openCount ?? 0;
+    if (open === 1) return t("boards.roster.openOne", { count: open });
+    if (open > 1) return t("boards.roster.openMany", { count: open });
+    if (board.tags.length > 0) return board.tags.join(" · ");
+    return t("boards.roster.empty");
+  };
   let botMenuTrigger: HTMLElement | undefined;
   let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
   let longPressTrigger: HTMLElement | null = null;
   let longPressMouseDown: HTMLElement | null = null;
 
-  // Chats and Groups share one scrolling list. Whichever Conversation a link,
+  // Chats, Groups, and Boards share one scrolling list. Whichever row a link,
   // search result, or creation opened is the row the reader needs to see.
   createEffect(
     () => {
+      const boardId = props.activeBoardId;
+      if (boardId) {
+        const listed = hasActiveBoards() && boardRows().some((known) => known.board === boardId);
+        return listed ? `board:${boardId}` : null;
+      }
       const groupId = props.activeGroup?.id;
       const chatId = props.activeChat?.id;
       const id = groupId ?? chatId;
@@ -621,7 +646,11 @@ export default function Roster(props: RosterProps) {
 
   // A workspace view replaces the conversation and owns the selected mark.
   const chatSurfaceActive = () =>
-    !props.libraryOpen && !props.boardsOpen && !props.allTasksOpen && !props.automationsOpen;
+    !props.libraryOpen &&
+    !props.boardsOpen &&
+    !props.activeBoardId &&
+    !props.allTasksOpen &&
+    !props.automationsOpen;
 
   function chatBotName(chat: Chat): string {
     return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");
@@ -705,7 +734,8 @@ export default function Roster(props: RosterProps) {
 
   // Whether the plus has anything to offer: a Space without a Provider offers
   // no New Bot, and one that cannot make Groups offers no New Group.
-  const newActions = () => (props.canCreateBot ? 1 : 0) + (props.onCreateGroup ? 1 : 0);
+  const newActions = () =>
+    (props.canCreateBot ? 1 : 0) + (props.onCreateGroup ? 1 : 0) + (props.onCreateBoard ? 1 : 0);
 
   function closeNewMenu() {
     setNewMenuOpen(false);
@@ -1013,6 +1043,19 @@ export default function Roster(props: RosterProps) {
                   <Icon name="users" size="sm" />
                   {t("group.new")}
                 </button>
+              </Show>
+              <Show when={props.onCreateBoard}>
+                {(createBoard) => (
+                  <button
+                    class="action-menu__item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => chooseNew(createBoard())}
+                  >
+                    <Icon name="columns" size="sm" />
+                    {t("boards.new")}
+                  </button>
+                )}
               </Show>
             </Popover>
           </div>
@@ -1430,27 +1473,29 @@ export default function Roster(props: RosterProps) {
                 )}
               </For>
             </Show>
-            <Show when={hasBoards()}>
+            <Show when={hasActiveBoards()}>
               <div class="roster__boards-head">
                 <h2 class="roster__group-heading">{t("boards.title")}</h2>
-                <fieldset class="roster__boards-filter" aria-label={t("boards.title")}>
-                  <button
-                    class={`roster__boards-toggle${showArchivedBoards() ? "" : " is-active"}`}
-                    type="button"
-                    aria-pressed={showArchivedBoards() ? "false" : "true"}
-                    onClick={() => setShowArchivedBoards(false)}
-                  >
-                    {t("boards.active")}
-                  </button>
-                  <button
-                    class={`roster__boards-toggle${showArchivedBoards() ? " is-active" : ""}`}
-                    type="button"
-                    aria-pressed={showArchivedBoards() ? "true" : "false"}
-                    onClick={() => setShowArchivedBoards(true)}
-                  >
-                    {t("boards.archived")}
-                  </button>
-                </fieldset>
+                <Show when={hasArchivedBoards()}>
+                  <fieldset class="roster__boards-filter" aria-label={t("boards.title")}>
+                    <button
+                      class={`roster__boards-toggle${showArchivedBoards() ? "" : " is-active"}`}
+                      type="button"
+                      aria-pressed={showArchivedBoards() ? "false" : "true"}
+                      onClick={() => setShowArchivedBoards(false)}
+                    >
+                      {t("boards.active")}
+                    </button>
+                    <button
+                      class={`roster__boards-toggle${showArchivedBoards() ? " is-active" : ""}`}
+                      type="button"
+                      aria-pressed={showArchivedBoards() ? "true" : "false"}
+                      onClick={() => setShowArchivedBoards(true)}
+                    >
+                      {t("boards.archived")}
+                    </button>
+                  </fieldset>
+                </Show>
               </div>
               <Show
                 when={boardRows().length > 0}
@@ -1463,7 +1508,7 @@ export default function Roster(props: RosterProps) {
                 <For each={boardRows()}>
                   {(board) => {
                     const active = () =>
-                      props.boardsOpen === true && props.activeBoardId === board.board;
+                      Boolean(props.activeBoardId) && props.activeBoardId === board.board;
                     return (
                       <button
                         class={`roster__row roster__row--board${active() ? " is-active" : ""}`}
@@ -1479,16 +1524,31 @@ export default function Roster(props: RosterProps) {
                           <span class="roster__top">
                             <span class="roster__name">{board.name}</span>
                           </span>
-                          <span
-                            class={`roster__preview${boardWaiting(board.board) ? " roster__preview--waiting" : ""}`}
-                            data-board-waiting={boardWaiting(board.board) ? "true" : undefined}
+                          <Show
+                            when={boardWaiting(board.board)}
+                            fallback={
+                              <Show
+                                when={boardWorking(board.board)}
+                                fallback={
+                                  <span class="roster__preview">{boardSubline(board)}</span>
+                                }
+                              >
+                                <span
+                                  class="roster__state roster__state--working"
+                                  data-board-working="true"
+                                >
+                                  {t("chat.working")}
+                                </span>
+                              </Show>
+                            }
                           >
-                            {boardWaiting(board.board)
-                              ? t("roster.waiting")
-                              : board.tags.length > 0
-                                ? board.tags.join(" · ")
-                                : t("boards.tab.tasks")}
-                          </span>
+                            <span
+                              class="roster__state roster__state--waiting"
+                              data-board-waiting="true"
+                            >
+                              {t("roster.waiting")}
+                            </span>
+                          </Show>
                         </span>
                       </button>
                     );

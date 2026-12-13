@@ -401,7 +401,8 @@ fn plan_approval_bound_with_taint(
                 granted,
                 computer == home && ssh,
                 local || ssh,
-                crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
+                outside_taint.unwrap_or(false)
+                    || crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
             );
         if cross_boundary {
             return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
@@ -2101,6 +2102,50 @@ mod tests {
                 assert_eq!(card.lasting_scope, None, "the card answers once");
             }
             _ => panic!("a tainted detail read forces the one-time card on a Home SSH host"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tainted_parents_subagent_forces_cross_computer_pivot() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Allow, "ls");
+        let parent_id = Id::new();
+        {
+            let mut state = panel.space.state.write().unwrap();
+            let mut parent = state.runs[&panel.run.id].clone();
+            parent.id = parent_id;
+            parent.actions.push(crate::state::ActionView {
+                id: Id::new(),
+                step: 1,
+                tool: "search".to_owned(),
+                arguments: json!({}),
+                server: Some(Id::new()),
+                computer: None,
+                skill: None,
+                script: None,
+                script_sha256: None,
+                finished: true,
+                status: neha::record::ActionStatus::Succeeded,
+                output: String::new(),
+                shell: None,
+                truncated: false,
+                omitted_bytes: 0,
+                error: None,
+                image: None,
+            });
+            state.runs.insert(parent_id, parent);
+            let child = state.runs.get_mut(&panel.run.id).unwrap();
+            child.origin = neha::record::RunOrigin::Subagent;
+            child.subagent = Some(Id::new());
+            child.subagent_parent = Some(parent_id);
+        }
+        match panel.plan("shell", json!({"command": "ls /var/log"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.rule, None, "the pivot outranks the lasting rule");
+                assert_eq!(card.lasting_scope, None, "the pivot answers once");
+            }
+            _ => panic!("a tainted parent's Subagent must not bypass CrossComputerPivot"),
         }
     }
 }

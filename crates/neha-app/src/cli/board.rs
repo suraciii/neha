@@ -685,6 +685,7 @@ mod tests {
             everyone: Some(GroupRole::Read),
             archived: false,
             canvas_present: Some(false),
+            deleted_bots: Vec::new(),
         };
         let expected = serde_json::to_value(&view).unwrap();
         let mut shown = serde_json::to_value(BoardDetails {

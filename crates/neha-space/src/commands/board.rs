@@ -410,6 +410,18 @@ pub(super) async fn task_promote(
         .await
         .map_err(store_error)?
         .ok_or_else(|| ApiError::not_found("no such Message"))?;
+    let group = projected_message.chat;
+    // Check read authority before disclosing whether the Message exists as a
+    // Thread root or reply.
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.reads_group(group, account.id).is_none() {
+            return Err(ApiError::not_found("no such Message"));
+        }
+    }
     if projected_message.reply_to.is_some() {
         return Err(ApiError::invalid_argument(
             "only a root Message becomes a Task",
@@ -422,7 +434,6 @@ pub(super) async fn task_promote(
             "only a root Message becomes a Task",
         ));
     }
-    let group = projected_message.chat;
     if let Some(board) = board {
         return create_task(
             CommandEnvelope {
@@ -859,10 +870,7 @@ async fn task_state(
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = managed_task(&current, task_id, account)?;
         if state == TaskState::Canceled
-            && matches!(
-                view.state,
-                TaskState::Completed | TaskState::Failed | TaskState::Canceled
-            )
+            && matches!(view.state, TaskState::Completed | TaskState::Canceled)
         {
             return Err(ApiError::invalid_argument(
                 "a finished or canceled Task cannot be canceled again",
@@ -1374,10 +1382,12 @@ pub(crate) async fn board_grant(
 }
 
 /// The caller holds the Board lock. Fence each Bot before re-reading its
-/// active Runs so a child cannot escape its parent's archive or deletion.
+/// active Runs and bound Tasks so neither an active child nor a deferred
+/// delivery can escape its parent's archive or deletion.
 async fn stop_board_and_append(
     command: CommandEnvelope<'_>,
     board: Id,
+    task_state: TaskState,
     changes: Vec<EventDraft>,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
@@ -1386,16 +1396,64 @@ async fn stop_board_and_append(
         command_id,
         fingerprint,
     } = command;
+    // Query Subagent Runs from the projection before taking Bot locks so any
+    // finished-but-undelivered child whose parent already left Hot is fenced
+    // behind its Bot's admit and gate.
+    let subagent_bots = context
+        .store
+        .reader()
+        .subagent_runs(crate::store::read::SubagentQuery {
+            chat: Some(board),
+            ..Default::default()
+        })
+        .await
+        .map_err(store_error)?
+        .runs
+        .into_iter()
+        .map(|run| run.bot)
+        .collect::<Vec<_>>();
     let bots = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
+        let mut bots = state
             .chat_all_active_runs(board)
             .into_iter()
             .map(|run| run.bot)
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<std::collections::BTreeSet<_>>();
+        bots.extend(subagent_bots);
+        bots.extend(
+            state
+                .runs
+                .values()
+                .filter(|run| run.chat == board && run.subagent.is_some() && !run.delivered)
+                .map(|run| run.bot),
+        );
+        for task in state
+            .tasks
+            .values()
+            .filter(|task| task.group == board && crate::board::is_bound(task.state))
+        {
+            if let Some(bot) = task.claimed_by {
+                bots.insert(bot);
+            }
+            if let Some(bot) = task
+                .active_run
+                .and_then(|run| state.runs.get(&run).map(|run| run.bot))
+            {
+                bots.insert(bot);
+            }
+        }
+        if let Some(view) = state.boards.get(&board).filter(|view| view.standalone) {
+            bots.extend(view.members.iter().filter_map(|grant| match grant.member {
+                GroupMemberRef::Bot { id } => Some(id),
+                GroupMemberRef::User { .. } => None,
+            }));
+            bots.extend(view.claimants.iter().copied());
+        }
+        bots.retain(|bot| state.bots.contains_key(bot));
+        bots
     };
     let mut admits = Vec::new();
     let mut gates = Vec::new();
@@ -1405,19 +1463,46 @@ async fn stop_board_and_append(
     for bot in bots {
         gates.push(context.runs.gate(bot).await);
     }
-    let runs = {
+    let (runs, bound_tasks) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
+        let mut runs = state
             .chat_all_active_runs(board)
             .into_iter()
             .cloned()
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        runs.sort_by_key(|run| run.seq);
+        let mut bound_tasks = state
+            .tasks
+            .values()
+            .filter(|task| task.group == board && crate::board::is_bound(task.state))
+            .map(|task| task.task)
+            .collect::<Vec<_>>();
+        bound_tasks.sort_unstable();
+        (runs, bound_tasks)
     };
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
+    // Explicitly transition every Claimed/Blocked Task before cancelling its
+    // active Runs so the commit reactor never treats a cancelled deferred
+    // Subagent as zero remaining children of a succeeded parent Run.
+    for task in bound_tasks {
+        drafts.push(EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(account.id),
+            serde_json::to_value(TaskStateChanged {
+                task,
+                state: task_state,
+                run: None,
+                bot: None,
+                by: account.id,
+                reason: None,
+            })
+            .map_err(json_error)?,
+        ));
+    }
     for run in &runs {
         let (ended, confirmation) = super::stop_end_events(context, run)?;
         drafts.extend(ended);
@@ -1496,7 +1581,7 @@ pub(crate) async fn board_archive(
         serde_json::to_value(BoardArchived { board, archived }).map_err(json_error)?,
     );
     if archived {
-        return stop_board_and_append(command, board, vec![draft]).await;
+        return stop_board_and_append(command, board, TaskState::Ready, vec![draft]).await;
     }
     let mut outcome =
         append_board_change(command, vec![draft], json!({"board": board}), None).await?;
@@ -1796,6 +1881,7 @@ pub(crate) async fn board_delete(
             fingerprint,
         },
         board,
+        TaskState::Canceled,
         vec![deletion],
     )
     .await
@@ -2334,6 +2420,11 @@ pub(crate) async fn delivery_decision_locked(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        if crate::state::StateAccess::container_kind(&*state, child.chat).is_none()
+            || state.container_archived(child.chat)
+        {
+            return Ok(DeliveryDecision::Wait);
+        }
         state
             .task_for_thread(child.chat, state.run_thread(child))
             .cloned()

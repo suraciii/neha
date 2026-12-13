@@ -24,6 +24,13 @@ struct Policy<'a> {
     writable: Vec<&'a Path>,
     /// The toolchain and the owner's read-only grants.
     readable: Vec<&'a Path>,
+    /// Dedicated `0700` CLI bridge staging directory outside writable `TMPDIR`.
+    ///
+    /// Granted `file-read*` only (and explicitly denied `file-write*` even if a
+    /// write grant covers a parent temp directory) so a sandboxed child can
+    /// read its staged login copy without ever swapping a parent directory for
+    /// a symlink.
+    bridge_dir: Option<&'a Path>,
     /// The Computer's own configuration roots.
     system_hidden: &'a [PathBuf],
     /// User-sensitive paths that stay unreadable even inside a grant.
@@ -109,6 +116,10 @@ impl Fence {
         for root in &policy.writable {
             rules.push(("allow file-read* file-write*", root));
         }
+        if let Some(bridge_dir) = policy.bridge_dir {
+            rules.push(("allow file-read*", bridge_dir));
+            rules.push(("deny file-write*", bridge_dir));
+        }
         for root in policy.system_hidden.iter().chain(policy.protected.iter()) {
             rules.push(("deny file-read* file-write*", root));
         }
@@ -161,6 +172,7 @@ pub(super) fn shell(
     folder: &File,
     command: &str,
     pty: Option<&Path>,
+    bridge_dir: Option<&Path>,
 ) -> io::Result<(tokio::process::Command, Fence)> {
     // Seatbelt authorizes paths. Refuse a stale cached root before translating
     // its descriptor to a policy, and skip grants that no longer pass the scan.
@@ -212,6 +224,7 @@ pub(super) fn shell(
         home: isolation.home(),
         writable,
         readable,
+        bridge_dir,
         system_hidden: &runtime.system_hidden,
         protected: isolation.protected(),
     };
@@ -253,6 +266,7 @@ pub(super) fn probe_sandbox(system_hidden: &[PathBuf]) -> io::Result<()> {
         home: Some(&home),
         writable: vec![bot.as_path(), grant.as_path()],
         readable: vec![toolchain.as_path()],
+        bridge_dir: None,
         system_hidden: &system_hidden,
         protected: std::slice::from_ref(&protected),
     };

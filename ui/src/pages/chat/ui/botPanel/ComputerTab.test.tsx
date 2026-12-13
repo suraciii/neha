@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Commands, Computer } from "@/shared/api";
 import { setLocale, t, useCatalogs } from "@/shared/i18n";
@@ -310,6 +310,103 @@ describe("ComputerTab CLI login bridges", () => {
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith("bot_update", {
         bot: "b1",
+        cli_bridges: ["pi"],
+      }),
+    );
+  });
+
+  it("resets optimistic bridge state and errors when switching Bots", async () => {
+    const secondBot: Bot = {
+      ...bot,
+      id: "b2",
+      name: "Quill",
+      computer_access: {
+        p1: { full_access: false, grants: [], read_grants: [], cli_bridges: [] },
+      },
+    };
+    const [activeBot, setActiveBot] = createSignal<Bot>(bot);
+    const command = vi.fn(async () => {
+      throw new Error("boom");
+    });
+    const commands = { command } as unknown as Commands;
+    const view = render(() => (
+      <ComputerTab
+        computer={() => home}
+        bot={activeBot}
+        commands={commands}
+        computers={() => [home]}
+        isOwner={() => true}
+        busy={() => false}
+        target={() => ""}
+        armedMove={() => false}
+        armedReset={() => false}
+        armedFull={() => false}
+        fullWanted={() => null}
+        grant={() => ""}
+        readGrant={() => ""}
+        patch={() => {}}
+        move={() => {}}
+        reset={() => {}}
+        fullAccess={() => {}}
+        addGrant={() => {}}
+        addReadGrant={() => {}}
+        onGrantRemove={() => {}}
+        onReadGrantRemove={() => {}}
+      />
+    ));
+    fireEvent.click(view.getByLabelText("Codex"));
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).not.toBeNull());
+
+    flush(() => setActiveBot(secondBot));
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeNull());
+    expect((view.getByLabelText("Codex") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("toggles and revokes CLI login bridges on granted Local Computers", async () => {
+    const onlineGranted: Computer = { ...laptop, online: true, supports_cli_bridges: true };
+    const { view, command } = renderTab(grantedBot, [home, onlineGranted, hosted]);
+    const section = view.container.querySelector<HTMLElement>(
+      'section[aria-label="Granted computers"]',
+    )!;
+    const codex = section.querySelector<HTMLInputElement>('input[name="cli_bridge_p2_codex"]')!;
+    expect(codex).not.toBeNull();
+    fireEvent.click(codex);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("bot_update", {
+        bot: "b1",
+        computer: "p2",
+        cli_bridges: ["codex"],
+      }),
+    );
+
+    cleanup();
+    // An offline/older granted Local Computer keeps stored bridges revocable.
+    const storedGranted: Bot = {
+      ...grantedBot,
+      computer_access: {
+        ...grantedBot.computer_access,
+        p2: {
+          full_access: true,
+          grants: ["/Volumes/Work"],
+          read_grants: ["/Volumes/Notes"],
+          cli_bridges: ["codex", "pi"],
+        },
+      },
+    };
+    const offlineGranted: Computer = { ...laptop, online: false, supports_cli_bridges: false };
+    const revokeView = renderTab(storedGranted, [home, offlineGranted, hosted]);
+    const grantedSection = revokeView.view.container.querySelector<HTMLElement>(
+      'section[aria-label="Granted computers"]',
+    )!;
+    const removeCodex = grantedSection.querySelector<HTMLButtonElement>(
+      `[aria-label="${t("bot.bridges.remove", { bridge: t("bot.bridges.codex") })}"]`,
+    )!;
+    expect(removeCodex).not.toBeNull();
+    fireEvent.click(removeCodex);
+    await waitFor(() =>
+      expect(revokeView.command).toHaveBeenCalledWith("bot_update", {
+        bot: "b1",
+        computer: "p2",
         cli_bridges: ["pi"],
       }),
     );

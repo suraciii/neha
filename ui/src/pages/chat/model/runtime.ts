@@ -322,6 +322,9 @@ export interface ChatRuntimeDeps {
   // Whether a conversation belongs to a standalone Board, so its Messages and
   // Files refresh the Board surfaces instead of a private Chat projection.
   isBoardConversation: (conversation: string) => boolean;
+  // The open standalone Board id while the Board surface is visible, so its
+  // active lease suppresses push notifications for that Board.
+  activeBoardId?: Accessor<string | null>;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
@@ -377,6 +380,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setBoardEvents,
     setBoardContentEvents,
     isBoardConversation,
+    activeBoardId,
     setView,
     record,
     settingsOpen,
@@ -399,6 +403,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const readsConversation = (chat: string) =>
     !settingsOpen() && !searchOpen() && view() === "chats" && activeId() === chat;
   const visibleConversation = (): string | null => {
+    if (settingsOpen() || searchOpen()) return null;
+    if (view() === "board") return activeBoardId?.() ?? null;
     const id = activeId();
     return id !== null && readsConversation(id) ? id : null;
   };
@@ -1758,13 +1764,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const listedQuestions: QuestionView[] = [];
       const listedRequests: VaultRequest[] = [];
       const groupCards = new Map<string, GroupApproval[]>();
+      const boardCardIds = new Set<string>();
       for (const item of items) {
         if (item.approval) {
           if ("chat" in item.approval) fullCards.push(item.approval);
-          if (item.conversation_kind === "group") {
+          if (item.conversation_kind === "group" || item.conversation_kind === "board") {
             const cards = groupCards.get(item.conversation) ?? [];
             cards.push(item.approval);
             groupCards.set(item.conversation, cards);
+            if (item.conversation_kind === "board") boardCardIds.add(item.conversation);
           }
         }
         if (item.question) listedQuestions.push(item.question);
@@ -1859,7 +1867,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           // A Group the Space's new list no longer names, or one with no card
           // left, keeps no projection at all. A failed Group read names no
           // Group, so it leaves every Card where the attention answer put it.
-          if ((groupsRead && !groupIds.has(id)) || remaining.length === 0) {
+          if (
+            (groupsRead &&
+              !groupIds.has(id) &&
+              !boardCardIds.has(id) &&
+              !isBoardConversation(id)) ||
+            remaining.length === 0
+          ) {
             delete draft.groupApprovals[id];
           } else {
             draft.groupApprovals[id] = remaining;
@@ -2110,6 +2124,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function expireGroupApproval(approval: string, conversation: string) {
     setChatState((draft) => {
       const cards = draft.groupApprovals[conversation] ?? [];
+      if (!isGroupConversation(conversation)) {
+        const remaining = cards.filter((card) => card.approval !== approval);
+        if (remaining.length === 0) delete draft.groupApprovals[conversation];
+        else draft.groupApprovals[conversation] = remaining;
+        return;
+      }
       for (const card of cards) {
         if (card.approval === approval) card.expired = true;
       }
@@ -2154,10 +2174,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (accountId === null) return;
     const muted = (chat: string | null, bot: string | null): boolean => {
       if (notifications.muted({ kind: "space" })) return true;
-      // Chat and Group ids are globally unique, so a mute saved for this
-      // conversation can be consulted without the Group list loaded: a Chat
-      // simply never matches a Group mute.
-      if (chat !== null && notifications.muted({ kind: "group", group: chat })) return true;
+      // Chat, Group, and Board ids are globally unique, so a mute saved for
+      // this conversation can be consulted without every list loaded.
+      if (
+        chat !== null &&
+        (notifications.muted({ kind: "group", group: chat }) ||
+          notifications.muted({ kind: "board", board: chat }))
+      ) {
+        return true;
+      }
       return bot !== null && notifications.muted({ kind: "bot", bot });
     };
     const botName = (bot: string): string =>
@@ -2291,7 +2316,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         event.kind === "neha.group.grant_revoked" ||
         event.kind === "neha.group.member_added" ||
         event.kind === "neha.group.member_removed" ||
-        event.kind === "neha.group.deleted"
+        event.kind === "neha.group.deleted" ||
+        event.kind === "neha.board.grant_set" ||
+        event.kind === "neha.board.grant_revoked" ||
+        event.kind === "neha.board.archived" ||
+        event.kind === "neha.board.deleted"
       ) {
         queueAttentionRefresh();
       }
@@ -2820,6 +2849,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.question.requested") {
       const question = questionRequested(event);
       if (!question) return;
+      if (isBoardConversation(question.chat)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       // A Group Question's request reaches every reader, but only the acting
       // User owns the Run it waits on. Another member shows the Card and asks
       // the Space whether they may answer; it never follows someone else's
@@ -2829,11 +2861,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         queueAttentionRefresh();
         return;
       }
-      // The acting User's own request is answerable now. Only a Group needs
-      // the authoritative read to confirm it for the other readers; a private
-      // Chat request would spend three reads to confirm what the event said.
+      // The acting User's own request is answerable now. Only a Group or Board
+      // needs the authoritative read to confirm it for the other readers; a
+      // private Chat request would spend three reads to confirm what the event said.
       rememberAnswerable("questions", question.question, question.chat);
-      if (isGroupConversation(question.chat)) queueAttentionRefresh();
+      if (isGroupConversation(question.chat) || isBoardConversation(question.chat)) {
+        queueAttentionRefresh();
+      }
       if (!isSubagentRun(question.run) && isBackgroundRun(question.run)) {
         subagentRuns.add(question.run);
       }
@@ -2852,6 +2886,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const id = typeof event.data.question === "string" ? event.data.question : null;
       const decision = questionDecision(event.data.decision);
       if (!id || !decision || !run) return;
+      const target = chat ?? runChats.get(run) ?? chatState.questions[id]?.chat ?? null;
+      if (target !== null && isBoardConversation(target)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       forgetAnswerable("questions", id);
       questionEvents.set(id, { seq: event.seq, decision });
       recordQuestion(setChatState, id, decision, event.seq);
@@ -2864,6 +2902,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.question.expired") {
       const id = typeof event.data.question === "string" ? event.data.question : null;
       if (!id || !run) return;
+      const target = chat ?? runChats.get(run) ?? chatState.questions[id]?.chat ?? null;
+      if (target !== null && isBoardConversation(target)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       forgetAnswerable("questions", id);
       questionEvents.set(id, { seq: event.seq, expired: true });
       expireQuestion(setChatState, id, event.seq);
@@ -2887,20 +2929,40 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // An expired approval no longer holds its Run: the record resumes the Run
       // with the action skipped, so a Subagent's line follows it back to work.
       if (run) setBackgroundStatus(run, "running");
-      const groupChat =
+      const targetChat =
         conversation ??
-        (chat && isGroupConversation(chat) ? chat : run ? runChats.get(run) : undefined);
-      const group = groupChat && isGroupConversation(groupChat) ? groupChat : null;
+        (chat && (isGroupConversation(chat) || isBoardConversation(chat))
+          ? chat
+          : run
+            ? runChats.get(run)
+            : undefined);
+      const group = targetChat && isGroupConversation(targetChat) ? targetChat : null;
+      const board = targetChat && isBoardConversation(targetChat) ? targetChat : null;
       if (group) {
         expireGroupApproval(id, group);
         void refreshGroups();
         if (activeId() === group) queueRefresh();
+      } else if (board) {
+        expireGroupApproval(id, board);
+        setBoardContentEvents((count) => count + 1);
+      } else {
+        for (const [bucket, cards] of Object.entries(chatState.groupApprovals)) {
+          if (cards.some((card) => card.approval === id)) {
+            expireGroupApproval(id, bucket);
+            if (!isGroupConversation(bucket)) setBoardContentEvents((count) => count + 1);
+          }
+        }
       }
       return;
     }
     if (event.kind === "neha.credential.expired") {
       const id = typeof event.data.request === "string" ? event.data.request : null;
       if (!id) return;
+      const target =
+        chat ?? chatState.requests[id]?.chat ?? (run ? runChats.get(run) : undefined) ?? null;
+      if (target !== null && isBoardConversation(target)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       forgetAnswerable("requests", id);
       requestEvents.set(id, { seq: event.seq, expired: true });
       expireRequest(setChatState, id, event.seq);
@@ -2917,15 +2979,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (audience.can_answer === true) {
           rememberAnswerable("approvals", audience.approval, audience.conversation);
         }
-        // The Group's Waiting projection is the Space's, not this page's: read
-        // it again so the roster, the header, and the Thread summaries follow
-        // the audience Card without the acting User's private read.
-        void refreshGroups();
-        if (activeId() === audience.conversation) queueRefresh();
+        if (isBoardConversation(audience.conversation)) {
+          setBoardContentEvents((count) => count + 1);
+        } else {
+          // The Group's Waiting projection is the Space's, not this page's: read
+          // it again so the roster, the header, and the Thread summaries follow
+          // the audience Card without the acting User's private read.
+          void refreshGroups();
+          if (activeId() === audience.conversation) queueRefresh();
+        }
         return;
       }
       const approval = approvalRequested(event);
       if (!approval) return;
+      if (isBoardConversation(approval.chat)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       if (!isSubagentRun(approval.run) && isBackgroundRun(approval.run)) {
         subagentRuns.add(approval.run);
       }
@@ -2970,9 +3039,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       if (approval && conversation && typeof audience?.decided === "boolean") {
         answerGroupApproval(approval, audience.decided);
-        void refreshGroups();
-        if (activeId() === conversation) queueRefresh();
+        if (isBoardConversation(conversation)) {
+          setBoardContentEvents((count) => count + 1);
+        } else {
+          void refreshGroups();
+          if (activeId() === conversation) queueRefresh();
+        }
         return;
+      }
+      const decidedTarget =
+        chat ??
+        (run ? runChats.get(run) : undefined) ??
+        (approval ? chatState.pending[approval]?.chat : undefined) ??
+        null;
+      if (decidedTarget !== null && isBoardConversation(decidedTarget)) {
+        setBoardContentEvents((count) => count + 1);
       }
       const allow = "allow" in event.data ? event.data.allow : null;
       if (approval && run) applyDecision(approval, run, allow === true, event.seq);
@@ -2994,6 +3075,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // not need the screen's own event to clear the Card.
     if (event.kind === "neha.run.resumed") {
       if (!run) return;
+      const owner = runChats.get(run) ?? null;
+      if (owner !== null && isBoardConversation(owner)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       forgetAnswerable("takeovers", run);
       resumeScreenWait(run);
       return;
@@ -3012,6 +3097,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const owner = runChats.get(run) ?? (isFollowing(run) ? activeId() : null);
       if (owner === null) return;
       noteRun(run, owner);
+      if (isBoardConversation(owner)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       const reason =
         event.data.reason === "control"
           ? "control"
@@ -3036,12 +3124,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           : { reason: "takeover", text, answer, request };
       setWait(setChatState, run, wait);
       // The Space's attention list decides whether this takeover request is
-      // answerable; the record event names it now, and a Group's debounced read
-      // confirms or withdraws the identity. A private Chat's event already owns
-      // the answer, so it does not spend a whole calibration on it.
+      // answerable; the record event names it now, and a Group or Board's
+      // debounced read confirms or withdraws the identity. A private Chat's
+      // event already owns the answer, so it does not spend a whole calibration on it.
       if (reason === "takeover") rememberAnswerable("takeovers", run, owner);
       else forgetAnswerable("takeovers", run);
-      if (reason === "takeover" && isGroupConversation(owner)) queueAttentionRefresh();
+      if (reason === "takeover" && (isGroupConversation(owner) || isBoardConversation(owner))) {
+        queueAttentionRefresh();
+      }
       holdChatRun(owner, run, "waiting");
       if (activeId() === owner) {
         const current = chatState.activeChat;
@@ -3076,6 +3166,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.vault.requested") {
       const request = vaultRequested(event);
       if (!request) return;
+      if (isBoardConversation(request.chat)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       if (!isSubagentRun(request.run) && isBackgroundRun(request.run)) {
         subagentRuns.add(request.run);
       }
@@ -3114,6 +3207,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         void refreshVault();
         return;
       }
+      const target =
+        chat ?? chatState.requests[request]?.chat ?? (run ? runChats.get(run) : undefined) ?? null;
+      if (target !== null && isBoardConversation(target)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       forgetAnswerable("requests", request);
       requestEvents.set(request, { seq: event.seq, answer: "saved" });
       applyCredentialAnswer(request, "saved", null, event.seq);
@@ -3125,6 +3223,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A User granted a saved entry instead of filling one. The record event
       // names the request, the Run it releases, and the entry it chose.
       const data = event.data;
+      const target =
+        chat ?? chatState.requests[data.request]?.chat ?? runChats.get(data.run) ?? null;
+      if (target !== null && isBoardConversation(target)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       forgetAnswerable("requests", data.request);
       requestEvents.set(data.request, {
         seq: event.seq,
@@ -3141,14 +3244,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.vault.declined") {
       const request = typeof event.data.request === "string" ? event.data.request : null;
       if (request === null) return;
+      const declinedRun = typeof event.data.run === "string" ? event.data.run : null;
+      const target =
+        chat ??
+        chatState.requests[request]?.chat ??
+        (declinedRun ? runChats.get(declinedRun) : undefined) ??
+        null;
+      if (target !== null && isBoardConversation(target)) {
+        setBoardContentEvents((count) => count + 1);
+      }
       forgetAnswerable("requests", request);
       requestEvents.set(request, { seq: event.seq, answer: "declined" });
-      applyCredentialAnswer(
-        request,
-        "declined",
-        typeof event.data.run === "string" ? event.data.run : null,
-        event.seq,
-      );
+      applyCredentialAnswer(request, "declined", declinedRun, event.seq);
       applyRequestEvents();
       return;
     }
@@ -5054,6 +5161,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // Pages authored by the Bot are gone. Every open Card and viewer re-reads
       // through its access-checked route and settles on the private/closed state.
       setPageEvents((count) => count + 1);
+      // Open standalone Boards refresh to pick up the deleted-Bot tombstone
+      // even when the Bot's Board Grant had already been revoked earlier.
+      setBoardEvents((count) => count + 1);
       // A surviving page may still be reading its Bot. Start its guarded reload
       // now so an older answer cannot publish a stale Primary flag after the list.
       const opened = pageBotId() ?? chatState.pageBot?.id ?? null;

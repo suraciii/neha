@@ -396,6 +396,13 @@ async fn delete_one(
                 .push("chat_id = ")
                 .bind(*chat_id);
             exec.execute(messages).await?;
+            let mut activity = exec.sql();
+            activity
+                .push("DELETE FROM proj_group_bot_activity WHERE ")
+                .where_space()
+                .push("group_id = ")
+                .bind(*chat_id);
+            exec.execute(activity).await?;
         }
         ProjectionMutation::GroupThreadsDelete { group_id } => {
             let mut q = exec.sql();
@@ -411,6 +418,22 @@ async fn delete_one(
                 .where_space()
                 .push("bot_id = ")
                 .bind(*bot_id);
+            exec.execute(q).await?;
+        }
+        ProjectionMutation::ApprovalScopeDelete { chat_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM proj_approvals WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(*chat_id);
+            exec.execute(q).await?;
+        }
+        ProjectionMutation::QuestionScopeDelete { chat_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM proj_questions WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(*chat_id);
             exec.execute(q).await?;
         }
         ProjectionMutation::CompactionBotDelete { bot_id } => {

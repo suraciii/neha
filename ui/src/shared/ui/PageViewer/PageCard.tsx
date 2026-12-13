@@ -7,8 +7,9 @@ import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { Card, Commands, PageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
-import { pageCardReference } from "../model/pages";
 import CardPlaceholder from "./CardPlaceholder";
+import { pageCardReference } from "./pageCard";
+import "./PageViewer.css";
 
 interface PageCardProps {
   card: Card;

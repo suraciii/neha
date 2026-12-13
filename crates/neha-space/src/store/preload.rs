@@ -1210,14 +1210,15 @@ mod tests {
         assert_eq!(batch.complete_file_scopes, HashSet::from([chat_a, chat_b]));
     }
 
-    /// The writer manifest covers the CLI login bridges and Vault secure-form
-    /// DTO fields (`ephemeral_only` and `one_time_code`). Older writers cannot
-    /// certify them, so their snapshots are untrusted and rebuild instead of
-    /// hydrating stale or incompatible rows.
+    /// The writer manifest covers `BoardDto.failed`, `BoardDto.deleted_bots`,
+    /// standalone Board deletion projection cleanup, Vault secure-form DTO
+    /// fields (`ephemeral_only` and `one_time_code`), and CLI login bridges.
+    /// Older writers cannot certify them, so their snapshots are untrusted and
+    /// rebuild instead of hydrating stale or incompatible rows.
     #[test]
-    fn the_writer_manifest_covers_the_cli_login_bridge_field() {
-        assert_eq!(HOT_STATE_MANIFEST_VERSION, "21");
-        for older in ["18", "19", "20"] {
+    fn the_writer_manifest_covers_board_dto_and_delete_cleanup() {
+        assert_eq!(HOT_STATE_MANIFEST_VERSION, "22");
+        for older in ["18", "19", "20", "21"] {
             assert!(
                 projection_snapshot(Some("1"), Some(older)).is_err(),
                 "an older writer's snapshot is untrusted"

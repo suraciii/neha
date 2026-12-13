@@ -1,27 +1,43 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
-import type { BoardView, Bot, CommandArgs, Commands, Group, Message, TaskView } from "@/shared/api";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import type {
+  Account,
+  BoardView,
+  Bot,
+  CommandArgs,
+  Commands,
+  Group,
+  Message,
+  TaskView,
+  ThreadSummary,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   assignableBoardBots,
   assignableBots,
+  canPostBoard,
   taskResultId,
   taskTags,
   taskTitle,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import { plainPreview } from "@/shared/lib/format";
 import DialogShell from "@/shared/ui/DialogShell";
-import Icon from "@/shared/ui/Icon";
 import "./TaskFormSheet.css";
 
 export interface TaskFormResult {
   task: string;
   message: string;
+  board?: string;
 }
 
 interface TaskFormSheetProps {
   mode: "create" | "promote" | "edit";
   // The Group or standalone Board the Task belongs to.
   group: Group | BoardView;
+  account?: Account;
+  // Visible Boards so promotion targets an active standalone Board the User may post to.
+  boards?: BoardView[];
+  onCreateBoard?: () => void;
   task?: TaskView;
   rootMessage?: Message;
   tasks: TaskView[];
@@ -44,21 +60,94 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   const [assignee, setAssignee] = createSignal(() => props.task?.assignee ?? "");
   const [tags, setTags] = createSignal(() => props.task?.tags.join(", ") ?? "");
   const [needs, setNeeds] = createSignal<string[]>(() => props.task?.needs ?? []);
+  const writableBoards = () =>
+    (props.boards ?? []).filter(
+      (known) =>
+        known.standalone !== false &&
+        !known.archived &&
+        (props.account ? canPostBoard(known, props.account) : true),
+    );
+  const [selectedBoardId, setSelectedBoardId] = createSignal(
+    () => writableBoards()[0]?.board ?? "",
+  );
+  const [promoteTasks, setPromoteTasks] = createSignal<TaskView[]>([]);
+  const [promoteTitles, setPromoteTitles] = createSignal<Record<string, string>>({});
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [titleError, setTitleError] = createSignal<string | null>(null);
   let textInput: HTMLTextAreaElement | undefined;
+  let boardSelect: HTMLSelectElement | undefined;
   let tagsInput: HTMLInputElement | undefined;
-  // A create starts on the name; an edit or promotion has no name field, so the
-  // first editable value takes the keyboard instead of losing it.
-  onSettled(() => (textInput ?? tagsInput)?.focus());
+  // A create starts on the name; promotion starts on the target Board; an edit
+  // has no name field, so the first editable value takes the keyboard.
+  onSettled(() => (textInput ?? boardSelect ?? tagsInput)?.focus());
 
   const standalone = () => ("board" in props.group ? props.group : null);
-  const scope = () => standalone()?.board ?? (props.group as Group).id;
+  const selectedBoard = () =>
+    props.mode === "promote"
+      ? (writableBoards().find((known) => known.board === selectedBoardId()) ?? null)
+      : standalone();
+  const scope = () => selectedBoard()?.board ?? (props.group as Group).id;
   const bots = () =>
-    standalone() === null
-      ? assignableBots(props.group as Group, props.bots)
-      : assignableBoardBots(standalone(), props.bots);
+    props.mode === "promote"
+      ? assignableBoardBots(selectedBoard(), props.bots)
+      : standalone() === null
+        ? assignableBots(props.group as Group, props.bots)
+        : assignableBoardBots(standalone(), props.bots);
+  createEffect(
+    () => writableBoards().map((known) => known.board),
+    (ids) => {
+      if (props.mode !== "promote") return;
+      if (ids.length === 0) {
+        setSelectedBoardId("");
+      } else if (!ids.includes(untrack(selectedBoardId))) {
+        setSelectedBoardId(ids[0]!);
+      }
+    },
+  );
+  createEffect(
+    () => bots().map((bot) => bot.id),
+    (ids) => {
+      const current = untrack(assignee);
+      if (current !== "" && !ids.includes(current)) setAssignee("");
+    },
+  );
+  let promoteGeneration = 0;
+  createEffect(
+    () => (props.mode === "promote" ? selectedBoardId() : null),
+    (boardId) => {
+      if (boardId === null) return;
+      const current = ++promoteGeneration;
+      setNeeds([]);
+      if (boardId === "") {
+        setPromoteTasks([]);
+        setPromoteTitles({});
+        return;
+      }
+      setPromoteTasks(untrack(() => props.tasks.filter((task) => task.group === boardId)));
+      setPromoteTitles({});
+      void Promise.all([
+        props.commands.command("task_list", { board: boardId }).catch(() => null),
+        props.commands.command("group_threads_list", { group: boardId }).catch(() => null),
+      ]).then(([list, threads]) => {
+        if (current !== promoteGeneration) return;
+        if (Array.isArray(list)) setPromoteTasks(list);
+        if (Array.isArray(threads)) {
+          setPromoteTitles(
+            Object.fromEntries(
+              threads.map(
+                (summary: ThreadSummary) =>
+                  [summary.thread.id, plainPreview(summary.thread.preview)] as const,
+              ),
+            ),
+          );
+        }
+      });
+    },
+  );
+  onCleanup(() => {
+    promoteGeneration += 1;
+  });
   const rootText = () =>
     props.task ? taskTitle(props.task, props.titles) : (props.rootMessage?.text ?? "");
   const title = () =>
@@ -67,8 +156,9 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       : props.mode === "promote"
         ? t("task.promote")
         : t("task.edit.title");
+  const candidateTasks = () => (props.mode === "promote" ? promoteTasks() : props.tasks);
   const needsTasks = () =>
-    props.tasks.filter((task) => {
+    candidateTasks().filter((task) => {
       if (task.group !== scope() || task.task === props.task?.task) return false;
       return task.state !== "canceled" || needs().includes(task.task);
     });
@@ -90,12 +180,15 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       textInput?.focus();
       return;
     }
+    const targetBoard = selectedBoard();
+    if (props.mode === "promote" && targetBoard === null) return;
     setTitleError(null);
     setBusy(true);
     setError(null);
     try {
       let taskId: string | null = null;
       let messageId = props.task?.root_message ?? props.rootMessage?.id ?? "";
+      let promotedBoard: string | undefined;
       if (props.mode === "create") {
         const result = await props.commands.command("task_create", {
           group: scope(),
@@ -106,15 +199,17 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         });
         taskId = taskResultId(result, "task");
         messageId = taskResultId(result, "message") ?? messageId;
-      } else if (props.mode === "promote" && props.rootMessage) {
+      } else if (props.mode === "promote" && props.rootMessage && targetBoard) {
         const result = await props.commands.command("task_promote", {
           message: props.rootMessage.id,
+          board: targetBoard.board,
           assignee: chosenAssignee,
           tags: chosenTags,
           needs: chosenNeeds,
         });
         taskId = taskResultId(result, "task");
-        messageId = props.rootMessage.id;
+        messageId = taskResultId(result, "message") ?? props.rootMessage.id;
+        promotedBoard = targetBoard.board;
       } else if (props.mode === "edit" && props.task) {
         taskId = props.task.task;
         messageId = props.task.root_message;
@@ -137,7 +232,11 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
           await props.commands.command("task_update", patch);
         }
       }
-      props.onSaved({ task: taskId, message: messageId });
+      props.onSaved({
+        task: taskId,
+        message: messageId,
+        ...(promotedBoard ? { board: promotedBoard } : {}),
+      });
     } catch (reason) {
       setError(messageFor(reason));
       setBusy(false);
@@ -164,7 +263,10 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       onSubmit={(event) => void submit(event)}
       footer={{
         cancel: { label: t("common.cancel"), onClick: props.onClose, disabled: busy() },
-        confirm: { label: confirmLabel(), disabled: busy() },
+        confirm: {
+          label: confirmLabel(),
+          disabled: busy() || (props.mode === "promote" && selectedBoard() === null),
+        },
       }}
     >
       <Show when={props.mode === "create"} fallback={<p class="task-form__root">{rootText()}</p>}>
@@ -196,46 +298,87 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       <Show when={props.mode !== "create"}>
         <p class="field__hint">{t("task.create.rootHint")}</p>
       </Show>
-      <label class="field">
-        <span class="field__label">{t("task.create.assignee")}</span>
-        <select
-          class="input"
-          name="task_assignee"
-          value={assignee()}
-          onChange={(event) => setAssignee(event.currentTarget.value)}
-        >
-          <option value="">{t("task.unassigned")}</option>
-          <For each={bots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-        </select>
-      </label>
-      <label class="field">
-        <span class="field__label">{t("task.tags")}</span>
-        <input
-          class="input"
-          ref={tagsInput}
-          name="task_tags"
-          type="text"
-          value={tags()}
-          placeholder={t("task.create.tagsHint")}
-          onInput={(event) => setTags(event.currentTarget.value)}
-        />
-      </label>
-      <Show when={needsTasks().length > 0}>
-        <fieldset class="task-form__needs">
-          <legend class="field__label">{t("task.needs")}</legend>
-          <For each={needsTasks()}>
-            {(task) => (
-              <label class="check task-form__choice">
-                <input
-                  type="checkbox"
-                  checked={needs().includes(task.task)}
-                  onChange={() => toggleNeed(task.task)}
-                />
-                <span>{taskTitle(task, props.titles)}</span>
-              </label>
-            )}
-          </For>
-        </fieldset>
+      <Show
+        when={props.mode !== "promote" || writableBoards().length > 0}
+        fallback={
+          <div class="task-form__empty" role="status">
+            <p class="task-form__empty-title">{t("task.promote.empty")}</p>
+            <p class="field__hint">{t("task.promote.emptyHint")}</p>
+            <Show when={props.onCreateBoard}>
+              <button
+                class="btn btn--secondary"
+                type="button"
+                onClick={() => {
+                  props.onClose();
+                  props.onCreateBoard?.();
+                }}
+              >
+                {t("boards.new")}
+              </button>
+            </Show>
+          </div>
+        }
+      >
+        <Show when={props.mode === "promote"}>
+          <label class="field">
+            <span class="field__label">{t("task.promote.board")}</span>
+            <select
+              class="input"
+              ref={boardSelect}
+              name="task_board"
+              required
+              value={selectedBoardId()}
+              onChange={(event) => setSelectedBoardId(event.currentTarget.value)}
+            >
+              <For each={writableBoards()}>
+                {(board) => <option value={board.board}>{board.name}</option>}
+              </For>
+            </select>
+          </label>
+        </Show>
+        <label class="field">
+          <span class="field__label">{t("task.create.assignee")}</span>
+          <select
+            class="input"
+            name="task_assignee"
+            value={assignee()}
+            onChange={(event) => setAssignee(event.currentTarget.value)}
+          >
+            <option value="">{t("task.unassigned")}</option>
+            <For each={bots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field__label">{t("task.tags")}</span>
+          <input
+            class="input"
+            ref={tagsInput}
+            name="task_tags"
+            type="text"
+            value={tags()}
+            placeholder={t("task.create.tagsHint")}
+            onInput={(event) => setTags(event.currentTarget.value)}
+          />
+        </label>
+        <Show when={needsTasks().length > 0}>
+          <fieldset class="task-form__needs">
+            <legend class="field__label">{t("task.needs")}</legend>
+            <For each={needsTasks()}>
+              {(task) => (
+                <label class="check task-form__choice">
+                  <input
+                    type="checkbox"
+                    checked={needs().includes(task.task)}
+                    onChange={() => toggleNeed(task.task)}
+                  />
+                  <span>
+                    {taskTitle(task, props.mode === "promote" ? promoteTitles() : props.titles)}
+                  </span>
+                </label>
+              )}
+            </For>
+          </fieldset>
+        </Show>
       </Show>
       <Show when={error()}>
         {(said) => (

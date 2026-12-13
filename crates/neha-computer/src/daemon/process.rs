@@ -218,6 +218,17 @@ async fn serve(
     frame: HostFrame,
     reserved: Option<Result<StartTicket, String>>,
 ) -> Served {
+    // Wake any concurrent `ProcessRead(wait_ms)` holding `answer_lock` and
+    // `read_lock` by signalling the session to end BEFORE waiting in line for
+    // `answer_lock`. Commit and enqueue order remain serialized by `answer_guard`.
+    if let HostFrame::ProcessStop {
+        bot, run, session, ..
+    } = &frame
+    {
+        context
+            .processes
+            .request_stop(ProcessOwner { bot, run }, session);
+    }
     // A read or stop commits its next cursor inside the manager. Hold the
     // session's answer lock from that commit through the queue call, so a
     // slower answer cannot be queued after a newer one.
@@ -921,5 +932,118 @@ mod tests {
             run: "run-1",
         };
         assert_rolled_back(&processes, owner, pid).await;
+    }
+
+    /// A `ProcessStop` arriving while a `ProcessRead(wait_ms = 30_000)` holds
+    /// the session's `answer_lock` must kill the session up front so the read
+    /// wakes immediately and both replies arrive without waiting 30 seconds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_stop_unblocks_waiting_process_read_frame() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let bot = neha::id::Id::new().to_string();
+        let run = neha::id::Id::new().to_string();
+        let processes = Arc::new(ProcessManager::new());
+        let (answers, mut received) = mpsc::channel(8);
+        let (stop, _stop_rx) = watch::channel(false);
+        let tasks = Arc::new(ProcessTasks::default());
+        spawn(
+            context(
+                &workspace,
+                &bot,
+                &processes,
+                answers.clone(),
+                stop.clone(),
+                &tasks,
+            ),
+            HostFrame::ProcessStart {
+                id: 1,
+                bot: bot.clone(),
+                run: run.clone(),
+                command: "exec sleep 30".to_owned(),
+                pty: false,
+                working_dir: None,
+                access: AccessFrame::default(),
+                env: Vec::new(),
+                secret_files: Vec::new(),
+                wait_ms: 0,
+            },
+        );
+        let (text, _) = received.recv().await.expect("start answers");
+        let DeviceFrame::Result { output, .. } =
+            serde_json::from_str::<DeviceFrame>(&text).unwrap()
+        else {
+            panic!("start failed: {text}");
+        };
+        let started: crate::ProcessReply = serde_json::from_str(&output.text).unwrap();
+        let session = started.session;
+
+        // Start a 30-second blocking read holding `answer_lock` and `read_lock`.
+        spawn(
+            context(
+                &workspace,
+                &bot,
+                &processes,
+                answers.clone(),
+                stop.clone(),
+                &tasks,
+            ),
+            HostFrame::ProcessRead {
+                id: 2,
+                bot: bot.clone(),
+                run: run.clone(),
+                session: session.clone(),
+                stdout_cursor: 0,
+                stderr_cursor: 0,
+                wait_ms: 30_000,
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let begin = std::time::Instant::now();
+        spawn(
+            context(
+                &workspace,
+                &bot,
+                &processes,
+                answers.clone(),
+                stop.clone(),
+                &tasks,
+            ),
+            HostFrame::ProcessStop {
+                id: 3,
+                bot: bot.clone(),
+                run: run.clone(),
+                session: session.clone(),
+                stdout_cursor: 0,
+                stderr_cursor: 0,
+            },
+        );
+
+        let (first, _) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("first reply arrives promptly")
+            .expect("channel open");
+        let (second, _) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("second reply arrives promptly")
+            .expect("channel open");
+        assert!(
+            begin.elapsed() < Duration::from_secs(5),
+            "stop stalled behind 30s read: {:?}",
+            begin.elapsed()
+        );
+        let ids: Vec<u64> = [first, second]
+            .into_iter()
+            .map(
+                |raw| match serde_json::from_str::<DeviceFrame>(&raw).unwrap() {
+                    DeviceFrame::Result { id, .. } => id,
+                    other => panic!("unexpected frame: {other:?}"),
+                },
+            )
+            .collect();
+        // Read acquired `answer_lock` first, so commit/enqueue order stays [2, 3].
+        assert_eq!(ids, vec![2, 3]);
+        tasks.join_all().await;
     }
 }

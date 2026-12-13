@@ -35,6 +35,7 @@ import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
+import { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
 import TaskCard from "@/shared/ui/TaskCard";
 import { appContextKey } from "../../model/appContext";
 import { cardFile } from "../../model/cards";
@@ -42,8 +43,6 @@ import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
-import CardPlaceholder from "../CardPlaceholder";
-import PageCard from "../PageCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
@@ -120,7 +119,6 @@ type MessageTimelineProps = Pick<
   threadSummaries?: ThreadSummary[];
   tasks?: TaskView[];
   titles?: Record<string, string>;
-  onCreateTask?: (root: Message) => void;
   onPromoteTask?: (root: Message) => void;
   onEditTask?: (task: TaskView) => void;
   onTaskChanged?: () => void;
@@ -890,13 +888,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             canPostGroup(props.group!, props.account)
                           }
                         >
-                          <button
-                            class="chat__turn-action"
-                            type="button"
-                            onClick={() => props.onCreateTask?.(message)}
-                          >
-                            {t("task.create")}
-                          </button>
                           <button
                             class="chat__turn-action"
                             type="button"

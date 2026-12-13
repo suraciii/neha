@@ -1,6 +1,7 @@
 import { Show } from "solid-js";
 
 import { t } from "@/shared/i18n";
+import "./PageViewer.css";
 
 // The longest kind the placeholder names. A Card of a kind this client does not
 // know still shows the kind when it is a short word the reader can use.

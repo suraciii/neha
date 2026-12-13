@@ -143,64 +143,119 @@ function taskRows(view: View): HTMLElement[] {
 }
 
 describe("App Tasks and Boards", () => {
-  it("creates a Task from root text and promotes an existing root without changing it", async () => {
+  it("promotes a Group root to a chosen Board, filters Bots by Board, and omits Create Task", async () => {
     const root = messageFixture("m1", "Original root text");
-    const view = await openGroup({ messages: [root] });
-    flush(() => fireEvent.click(button(view, "Create Task")));
-    const sheet = taskForm();
-    const text = sheet.querySelector<HTMLTextAreaElement>("textarea")!;
-    expect(text.value).toBe("Original root text");
-    flush(() => fireEvent.input(text, { target: { value: "New task text" } }));
-    flush(() =>
-      fireEvent.input(sheet.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
-        target: { value: "design, launch" },
-      }),
-    );
-    flush(() =>
-      fireEvent.change(sheet.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
-        target: { value: "b1" },
-      }),
-    );
-    fireEvent.submit(sheet.querySelector("form")!);
-    await waitFor(() => expect(space.taskCreates).toHaveLength(1));
-    expect(space.taskCreates[0]).toEqual({
-      group: "g1",
-      text: "New task text",
-      assignee: "b1",
-      tags: ["design", "launch"],
-      needs: [],
+    space.boards = [
+      {
+        board: "board1",
+        owner: "u1",
+        name: "Alpha Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [{ member: { kind: "bot", id: "b1" }, added_by: "u1", role: "post" }],
+        archived: false,
+      },
+      {
+        board: "board2",
+        owner: "u1",
+        name: "Beta Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [{ member: { kind: "bot", id: "b2" }, added_by: "u1", role: "post" }],
+        archived: false,
+      },
+    ];
+    const boardTask = taskFixture("board2-existing-task-uuid", "bm1", "ready", {
+      group: "board2",
+      assignee: "b2",
     });
-    await waitFor(() => expect(element(view, ".task-card").textContent).toContain("New task text"));
-    expect(element(view, ".task-card").textContent).toContain("Ready");
-    expect(element(view, ".task-card").textContent).toContain("Scout");
-    expect(element(view, ".task-card").textContent).toContain("design");
+    const view = await openGroup({ messages: [root], tasks: [boardTask] });
+    space.groupThreads.push(
+      summaryFixture(messageFixture("bm1", "Prepare train schedule", "board2")),
+    );
+    // Group root messages no longer offer legacy Create Task.
+    expect(
+      [...view.container.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "Create Task",
+      ),
+    ).toBe(false);
 
-    flush(() => fireEvent.click(element(view, ".thread-view__back")));
-    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeNull());
-    flush(() => fireEvent.click(button(view, "Promote to Task")));
+    flush(() => fireEvent.click(button(view, "Promote to Board")));
     const promoted = taskForm();
     expect(promoted.querySelector("textarea")).toBeNull();
     expect(promoted.textContent).toContain("Original root text");
+
+    const boardSelect = promoted.querySelector<HTMLSelectElement>('select[name="task_board"]')!;
+    const assigneeSelect = promoted.querySelector<HTMLSelectElement>(
+      'select[name="task_assignee"]',
+    )!;
+    expect(boardSelect.value).toBe("board1");
+    expect([...assigneeSelect.options].map((option) => option.value)).toEqual(["", "b1"]);
+
+    // Switching the target Board refreshes both its Post Bots and its Needs titles.
+    flush(() => fireEvent.change(boardSelect, { target: { value: "board2" } }));
+    await waitFor(() =>
+      expect([...assigneeSelect.options].map((option) => option.value)).toEqual(["", "b2"]),
+    );
+    await waitFor(() => {
+      const needsText = promoted.querySelector(".task-form__needs")?.textContent ?? "";
+      expect(needsText).toContain("Prepare train schedule");
+      expect(needsText).not.toContain("board2-existing-task-uuid");
+    });
     flush(() =>
       fireEvent.input(promoted.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
         target: { value: "promoted" },
       }),
     );
-    flush(() =>
-      fireEvent.change(promoted.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
-        target: { value: "b2" },
-      }),
-    );
+    flush(() => fireEvent.change(assigneeSelect, { target: { value: "b2" } }));
     fireEvent.submit(promoted.querySelector("form")!);
     await waitFor(() =>
       expect(space.taskPromotes).toEqual([
-        { message: "m1", assignee: "b2", tags: ["promoted"], needs: [] },
+        { message: "m1", board: "board2", assignee: "b2", tags: ["promoted"], needs: [] },
       ]),
     );
-    expect(space.taskUpdates.filter((update) => update.task === "t2")).toEqual([]);
+    // Promotion navigates to the target Board's new Task Thread without altering the Group message.
+    await waitFor(() =>
+      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Beta Board"),
+    );
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
     expect(space.groupMessages.find((message) => message.id === "m1")?.text).toBe(
       "Original root text",
     );
+  });
+
+  it("shows an empty state with New Board when promoting without any active writable Board", async () => {
+    const root = messageFixture("m1", "Needs a Board");
+    space.boards = [
+      {
+        board: "board-archived",
+        owner: "u1",
+        name: "Old Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [],
+        archived: true,
+      },
+    ];
+    const view = await openGroup({ messages: [root] });
+    flush(() => fireEvent.click(button(view, "Promote to Board")));
+    const sheet = taskForm();
+    expect(sheet.querySelector('select[name="task_board"]')).toBeNull();
+    expect(sheet.textContent).toContain("No active Board you can post to yet");
+    const confirm = sheet.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(confirm.disabled).toBe(true);
+    const createBtn = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find(
+      (known) => known.textContent?.trim() === "New Board",
+    );
+    expect(createBtn).toBeTruthy();
+    flush(() => fireEvent.click(createBtn!));
+    await waitFor(() => expect(document.querySelector(".board-form")).toBeTruthy());
   });
 
   it("lets a Group manager cancel and the Task owner reopen a completed Task", async () => {

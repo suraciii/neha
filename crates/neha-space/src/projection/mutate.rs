@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use neha::id::Id;
 use neha::record::{
-    ActionFinished, ActionStarted, Author, Compacted, GroupCreated, PageDeleted, PageSaved,
-    RunFinished, StandingOutcome, StandingWorkFired,
+    ActionFinished, ActionStarted, Author, BoardDeleted, Compacted, GroupCreated, PageDeleted,
+    PageSaved, RunFinished, StandingOutcome, StandingWorkFired,
 };
 use neha::seq::Seq;
 use thiserror::Error;
@@ -98,6 +98,18 @@ impl ProjectionPlanner {
             for chat in scope.chats() {
                 output.delete(ProjectionMutation::MessageScopeDelete { chat_id: *chat });
                 output.delete(ProjectionMutation::CompactionScopeDelete { chat_id: *chat });
+            }
+        }
+        for board in &event_rows.deleted_boards {
+            let standalone = base.is_threaded_container(board)
+                || delta.group_threads.groups.iter().any(|(group, change)| {
+                    group == board && matches!(change, GroupChange::Delete { .. })
+                });
+            if standalone {
+                output.delete(ProjectionMutation::MessageScopeDelete { chat_id: *board });
+                output.delete(ProjectionMutation::ApprovalScopeDelete { chat_id: *board });
+                output.delete(ProjectionMutation::QuestionScopeDelete { chat_id: *board });
+                output.delete(ProjectionMutation::CompactionScopeDelete { chat_id: *board });
             }
         }
         collect_approvals_and_questions(delta, &mut output)?;
@@ -198,6 +210,7 @@ struct EventRows {
     fired: BTreeMap<(Id, i64), neha::record::Event>,
     finished_runs: BTreeSet<Id>,
     created_groups: BTreeSet<Id>,
+    deleted_boards: BTreeSet<Id>,
     compactions: Vec<(neha::record::Event, Compacted)>,
 }
 
@@ -228,6 +241,10 @@ impl EventRows {
                 neha::record::EventKind::GroupCreated => {
                     let data: GroupCreated = decode(event)?;
                     rows.created_groups.insert(data.group);
+                }
+                neha::record::EventKind::BoardDeleted => {
+                    let data: BoardDeleted = decode(event)?;
+                    rows.deleted_boards.insert(data.board);
                 }
                 neha::record::EventKind::ChatCompacted => {
                     rows.compactions.push((event.clone(), decode(event)?));

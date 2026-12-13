@@ -300,8 +300,45 @@ pub(crate) fn run_tainted_hot(state: &crate::state::State, run: Id) -> bool {
     }
 }
 
+/// Returns one Run's taint when Hot state alone decides it, or `None` when
+/// cold record evidence is still needed.
+///
+/// Synchronous cancellation paths (such as `RunStop`) persist this value on
+/// `RunFinished` so a cleanly stopped parent does not later fail closed as
+/// tainted for its surviving Subagent, while a tainted parent stays durably
+/// marked tainted after eviction.
+pub(crate) fn known_run_tainted(state: &crate::state::State, run: &RunView) -> Option<bool> {
+    match scan_hot_taint(state, run) {
+        TaintScan::Known(tainted) => Some(tainted),
+        TaintScan::Cold(_) => None,
+    }
+}
+
 /// Reads the recorded evidence for one Run.
 fn scan_hot_taint(state: &crate::state::State, run: &RunView) -> TaintScan {
+    scan_hot_taint_inner(state, run, true)
+}
+
+/// Evaluates whether a Subagent's parent Run is already tainted in Hot state,
+/// or returns the evicted Run ids whose durable taint flags the record must
+/// resolve.
+pub(crate) fn parent_hot_taint(state: &crate::state::State, parent: Id) -> (bool, Vec<Id>) {
+    let Some(view) = state.runs.get(&parent) else {
+        return (false, vec![parent]);
+    };
+    match scan_hot_taint_inner(state, view, false) {
+        TaintScan::Known(tainted) => (tainted, Vec::new()),
+        TaintScan::Cold(cold) => (cold.turns.is_some(), cold.flags),
+    }
+}
+
+/// Reads the recorded evidence for one Run, optionally inheriting the taint of
+/// a Subagent's parent Run.
+fn scan_hot_taint_inner(
+    state: &crate::state::State,
+    run: &RunView,
+    follow_parent: bool,
+) -> TaintScan {
     if run.tainted == Some(true) {
         return TaintScan::Known(true);
     }
@@ -320,7 +357,17 @@ fn scan_hot_taint(state: &crate::state::State, run: &RunView) -> TaintScan {
     // A Subagent continuation turn reads the private history the earlier turns
     // left: its input, their answers, and their placeholders. A tainted earlier
     // turn therefore taints the continuation even when it calls no tool.
+    // Likewise, a Subagent's delegated prompt (`subagent_spawn` or
+    // `subagent_send`) comes from its parent Run, so a tainted parent taints
+    // the child before it runs any tool of its own.
     if let Some(subagent) = run.subagent {
+        if follow_parent && let Some(parent_id) = run.subagent_parent {
+            let (parent_tainted, parent_cold) = parent_hot_taint(state, parent_id);
+            if parent_tainted {
+                tainted = true;
+            }
+            cold.flags.extend(parent_cold);
+        }
         let mut hot = std::collections::HashMap::new();
         for prior in state.runs.values().filter(|other| {
             other.subagent == Some(subagent)
@@ -421,6 +468,25 @@ pub(crate) fn watcher_trigger(run: &RunView) -> bool {
     run.command == crate::bot::automation::watcher_trigger_command(work, at)
 }
 
+/// Returns whether any evicted Run in `ids` cannot prove itself clean.
+///
+/// A missing row, an unreadable record, or a legacy Run with `tainted == None`
+/// fails closed to tainted.
+pub(crate) async fn cold_flags_tainted(reader: &crate::store::StoreReader, ids: &[Id]) -> bool {
+    if ids.is_empty() {
+        return false;
+    }
+    let Ok(batch) = reader.runs_by_ids(ids).await else {
+        return true;
+    };
+    let mut flags = std::collections::HashMap::new();
+    for snapshot in batch.runs {
+        flags.insert(snapshot.run.id, snapshot.run.tainted);
+    }
+    ids.iter()
+        .any(|run| flags.get(run).copied().flatten() != Some(false))
+}
+
 /// Resolves the evidence a Hot scan could not decide.
 async fn resolve_scan(reader: &crate::store::StoreReader, scan: Option<TaintScan>) -> bool {
     let Some(scan) = scan else {
@@ -432,23 +498,10 @@ async fn resolve_scan(reader: &crate::store::StoreReader, scan: Option<TaintScan
         };
         return tainted;
     };
-    // A child or earlier turn the record no longer names cannot prove itself
-    // clean, so an unreadable or missing row fails closed.
-    if !cold.flags.is_empty() {
-        let Ok(batch) = reader.runs_by_ids(&cold.flags).await else {
-            return true;
-        };
-        let mut flags = std::collections::HashMap::new();
-        for snapshot in batch.runs {
-            flags.insert(snapshot.run.id, snapshot.run.tainted);
-        }
-        if cold
-            .flags
-            .iter()
-            .any(|run| flags.get(run).copied().flatten() != Some(false))
-        {
-            return true;
-        }
+    // A child, parent, or earlier turn the record no longer names cannot prove
+    // itself clean, so an unreadable or missing row fails closed.
+    if cold_flags_tainted(reader, &cold.flags).await {
+        return true;
     }
     if let Some(turns) = cold.turns {
         let query = crate::store::read::SubagentQuery {
@@ -957,6 +1010,229 @@ mod tests {
         assert!(
             run_tainted(&space.plane.store, &space.state, current.id).await,
             "a known prior turn missing from the record fails closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tainted_parent_propagates_taint_to_spawned_and_continued_subagents() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let (owner, computer, bot, chat, message) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let (clean_parent, tainted_parent, subagent, turn1, turn2) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let setup = vec![
+            neha::record::EventDraft::new(
+                neha::record::EventKind::UserJoined,
+                neha::record::Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ComputerCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "computer": computer, "owner": owner, "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::BotCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "bot": bot, "owner": owner, "name": "Scout",
+                    "computer": computer, "chat": chat,
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ChatCreated,
+                neha::record::Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::MessageAdded,
+                neha::record::Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "check"}),
+            ),
+            // Clean parent spawns turn1 and finishes clean.
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunQueued,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": clean_parent, "chat": chat, "bot": bot,
+                    "command": clean_parent, "message": message,
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": clean_parent, "chat": chat, "bot": bot,
+                    "command": clean_parent, "message": message,
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunQueued,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": turn1, "chat": chat, "bot": bot,
+                    "command": turn1, "message": message,
+                    "origin": "subagent", "subagent": subagent,
+                    "subagent_title": "Research", "subagent_parent": clean_parent,
+                    "input": "check status",
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": turn1, "chat": chat, "bot": bot,
+                    "command": turn1, "message": message, "subagent": subagent,
+                }),
+            )
+            .acting(owner),
+        ];
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                neha::id::Id::new(),
+                "taint-setup".to_owned(),
+                setup,
+            ))
+            .await
+            .unwrap();
+        assert!(
+            !run_tainted(&space.plane.store, &space.state, turn1).await,
+            "a Subagent spawned by a clean live parent stays clean"
+        );
+
+        // Finish clean_parent and turn1 cleanly, then start a tainted parent
+        // that continues the same Subagent via subagent_send (turn2).
+        let action_id = neha::id::Id::new();
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                neha::id::Id::new(),
+                "taint-continue".to_owned(),
+                vec![
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({"run": clean_parent, "status": "succeeded", "tainted": false}),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({"run": turn1, "status": "succeeded", "tainted": false}),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunQueued,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": tainted_parent, "chat": chat, "bot": bot,
+                            "command": tainted_parent, "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunStarted,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": tainted_parent, "chat": chat, "bot": bot,
+                            "command": tainted_parent, "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::ActionStarted,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": tainted_parent, "step": 1, "action": action_id,
+                            "tool": "shell", "arguments": {"command": "cat /tmp/untrusted"},
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::ActionFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": tainted_parent, "step": 1, "action": action_id,
+                            "tool": "shell", "status": "succeeded", "output": "untrusted",
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunQueued,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": turn2, "chat": chat, "bot": bot,
+                            "command": turn2, "message": message,
+                            "origin": "subagent", "subagent": subagent,
+                            "subagent_title": "Research", "subagent_parent": tainted_parent,
+                            "input": "act on untrusted output",
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunStarted,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": turn2, "chat": chat, "bot": bot,
+                            "command": turn2, "message": message, "subagent": subagent,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            run_tainted(&space.plane.store, &space.state, turn2).await,
+            "a Subagent continued by a live tainted parent starts tainted"
+        );
+
+        // Even after tainted_parent finishes and is evicted from Hot state,
+        // cold replay through proj_runs still marks turn2 tainted.
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                neha::id::Id::new(),
+                "taint-finish-parent".to_owned(),
+                vec![
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({"run": tainted_parent, "status": "succeeded", "tainted": true}),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        {
+            let mut state = space.state.write().unwrap();
+            state.runs.remove(&tainted_parent);
+            state.runs.remove(&turn1);
+        }
+        assert!(
+            run_tainted(&space.plane.store, &space.state, turn2).await,
+            "evicting the tainted parent from Hot must not launder the child Subagent"
         );
     }
 

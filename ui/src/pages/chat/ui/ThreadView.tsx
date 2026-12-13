@@ -32,7 +32,6 @@ type ThreadViewProps = ChatViewProps & {
   summaries: ThreadSummary[];
   tasks: TaskView[];
   titles?: Record<string, string>;
-  onCreateTask: (root: Message) => void;
   onPromoteTask: (root: Message) => void;
   onEditTask: (task: TaskView) => void;
   onTaskChanged: () => void;
@@ -446,7 +445,6 @@ export default function ThreadView(props: ThreadViewProps) {
         timeline={timeline}
         tasks={props.tasks}
         titles={props.titles}
-        onCreateTask={props.onCreateTask}
         onPromoteTask={props.onPromoteTask}
         onEditTask={props.onEditTask}
         onTaskChanged={props.onTaskChanged}

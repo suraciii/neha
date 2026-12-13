@@ -334,10 +334,12 @@ export function createChatSelectors({
         // The bounded projection says whether this member may answer; a full
         // Card is the Acting User's own.
         if (isAudienceApproval(card) ? card.can_answer !== true : card.acting !== mine) continue;
+        const conversationId = approvalConversation(card);
         push({
           kind: "approval",
           approval: card,
-          conversation: conversationOf(approvalConversation(card)),
+          conversation: conversationOf(conversationId),
+          conversationId,
           bot: card.bot ?? null,
           botName: botNameOf(card.bot ?? null),
           detail: actionDetail(card.tool, card.summary ?? "", Boolean(card.server)),
@@ -409,9 +411,12 @@ export function createChatSelectors({
   // request is one Bot waiting, not two requests. An entry the page cannot
   // place in a Conversation still counts once, because a Bot is behind it.
   const waitingBots = createMemo(() => {
-    const bots = new Set<string>();
-    for (const entry of attentionEntries()) if (entry.bot !== null) bots.add(entry.bot);
-    return bots.size;
+    const waiting = new Set<string>();
+    for (const entry of attentionEntries()) {
+      if (entry.bot !== null) waiting.add(`bot:${entry.bot}`);
+      else if (entry.conversationId != null) waiting.add(`conversation:${entry.conversationId}`);
+    }
+    return waiting.size;
   });
 
   const chatStatus = (): ChatStatus => {

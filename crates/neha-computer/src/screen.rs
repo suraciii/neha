@@ -808,6 +808,8 @@ impl Drop for StartGuard {
             unsafe {
                 libc::kill(-(*pid as i32), libc::SIGKILL);
             }
+            #[cfg(not(unix))]
+            let _ = pid;
         }
     }
 }
@@ -1182,6 +1184,8 @@ async fn end(mut children: Vec<Child>) {
                 libc::kill(-(pid as i32), libc::SIGTERM);
             }
         }
+        #[cfg(not(unix))]
+        let _ = child;
     }
     // Give the X server and its clients a moment to remove their sockets
     // themselves before the process groups are killed.
@@ -1249,6 +1253,7 @@ fn one_component(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::sync::Arc;
     use std::time::Duration;
 

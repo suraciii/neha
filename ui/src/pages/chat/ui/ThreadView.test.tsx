@@ -175,7 +175,6 @@ function threadView(
       thread={thread()}
       summaries={[summary("t1", threadBackground()), summary("t2", [])]}
       tasks={[]}
-      onCreateTask={() => {}}
       onPromoteTask={() => {}}
       onEditTask={() => {}}
       onTaskChanged={() => {}}

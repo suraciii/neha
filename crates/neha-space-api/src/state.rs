@@ -747,6 +747,9 @@ pub struct BoardView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub canvas_present: Option<bool>,
+    /// Bots that were deleted after writing in this Board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_bots: Vec<BotTombstone>,
 }
 
 /// A named Markdown document on a Board's Canvas.

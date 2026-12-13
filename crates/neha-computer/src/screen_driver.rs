@@ -252,6 +252,7 @@ pub enum DriverError {
 }
 
 /// One string's keycodes, and the spare keycodes borrowed to type it.
+#[cfg(target_os = "linux")]
 struct Keyboard {
     /// The keycode of each character, in order.
     keycodes: Vec<u8>,
@@ -424,11 +425,13 @@ pub fn keysym(name: &str) -> Option<u32> {
 }
 
 /// The names a refused chord points the Model at.
+#[cfg(target_os = "linux")]
 const KEY_NAMES: &str = "use single characters or names like enter, tab, esc, backspace, \
     delete, arrows, home/end/pageup/pagedown, f1-f12, plus/minus/equal, insert, \
     capslock, print, pause, ctrl, shift, alt";
 
 /// Splits a key chord while keeping a literal plus key unambiguous.
+#[cfg(target_os = "linux")]
 fn key_chord_names(chord: &str) -> Result<Vec<&str>, DriverError> {
     let chord = chord.trim();
     let names: Vec<&str> = if chord == "+" {
@@ -447,6 +450,7 @@ fn key_chord_names(chord: &str) -> Result<Vec<&str>, DriverError> {
 }
 
 /// Resolves every name before a chord touches the keyboard.
+#[cfg(target_os = "linux")]
 fn key_chord_keysyms(chord: &str) -> Result<Vec<u32>, DriverError> {
     key_chord_names(chord)?
         .into_iter()

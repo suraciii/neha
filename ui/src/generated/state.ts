@@ -401,7 +401,11 @@ archived: boolean,
 /**
  * Whether the Board has Canvas documents. Their contents are read separately.
  */
-canvas_present?: boolean, };
+canvas_present?: boolean,
+/**
+ * Bots that were deleted after writing in this Board.
+ */
+deleted_bots?: Array<BotTombstone>, };
 
 /**
  * A deleted Bot whose Group Messages remain readable.

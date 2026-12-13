@@ -370,11 +370,13 @@ fn board_steps(call: &SpaceManagementCall) -> Option<Vec<BoardStep>> {
         }
         SpaceManagementCall::UpdateBoard(arguments) => {
             let mut steps = Vec::new();
+            // Grant Bots before updating fields so adding a Bot and setting it
+            // as a claimant in one call succeeds.
+            steps.extend((0..arguments.grants.len()).map(BoardStep::Grant));
             if arguments.name.is_some() || arguments.claimants.is_some() || arguments.tags.is_some()
             {
                 steps.push(BoardStep::Fields);
             }
-            steps.extend((0..arguments.grants.len()).map(BoardStep::Grant));
             steps.extend((0..arguments.revoke_grants.len()).map(BoardStep::Revoke));
             if arguments.archived.is_some() {
                 steps.push(BoardStep::Archive);
@@ -1638,4 +1640,25 @@ fn manages_group(state: &State, group: Id, acting: Id) -> bool {
     state
         .group_role(group, acting)
         .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_board_schedules_grants_before_fields() {
+        let bot = Id::new();
+        let arguments: UpdateBoardArguments = serde_json::from_value(json!({
+            "board": Id::new(),
+            "claimants": [bot],
+            "grants": [{"principal": {"kind": "bot", "id": bot}, "role": "post"}],
+        }))
+        .unwrap();
+        let call = SpaceManagementCall::UpdateBoard(arguments);
+        assert_eq!(
+            board_steps(&call),
+            Some(vec![BoardStep::Grant(0), BoardStep::Fields])
+        );
+    }
 }

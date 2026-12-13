@@ -304,16 +304,6 @@ fn collect_simple_maps(
             Change::Delete { seq } => output.delete(EntityKindName::Computer, id.to_string(), *seq),
         }
     }
-    for (id, change) in &delta.boards.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::Board(BoardDto::from(&touch.value)),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::Board, id.to_string(), *seq),
-        }
-    }
     for (id, change) in &delta.board_canvas.changes {
         match change {
             Change::Upsert(touch) => output.upsert(
@@ -475,6 +465,7 @@ fn collect_chats(
 
     let mut touched_chats = BTreeMap::<Id, Seq>::new();
     let mut touched_groups = BTreeMap::<Id, Seq>::new();
+    let mut touched_boards = BTreeMap::<Id, Seq>::new();
     for (id, change) in &delta.chats.changes {
         let seq = match change {
             Change::Upsert(touch) => touch.seq,
@@ -488,6 +479,13 @@ fn collect_chats(
             Change::Delete { seq } => *seq,
         };
         touched_groups.insert(*id, seq);
+    }
+    for (id, change) in &delta.boards.changes {
+        let seq = match change {
+            Change::Upsert(touch) => touch.seq,
+            Change::Delete { seq } => *seq,
+        };
+        touched_boards.insert(*id, seq);
     }
     for (id, change) in &delta.chat_runs.changes {
         let seq = match change {
@@ -505,6 +503,14 @@ fn collect_chats(
             || state.groups.contains_key(id)
         {
             touched_groups
+                .entry(*id)
+                .and_modify(|old| *old = (*old).max(seq))
+                .or_insert(seq);
+        } else if changed_value(state.boards.get(id), &delta.boards.changes, id)
+            .is_some_and(|board| board.standalone)
+            || state.boards.get(id).is_some_and(|board| board.standalone)
+        {
+            touched_boards
                 .entry(*id)
                 .and_modify(|old| *old = (*old).max(seq))
                 .or_insert(seq);
@@ -527,6 +533,15 @@ fn collect_chats(
         let mut dto = GroupDto::from(&group);
         dto.failed = failed_for(id);
         output.upsert(&EntityPayload::Group(dto), id.to_string(), seq)?;
+    }
+    for (id, seq) in touched_boards {
+        let Some(board) = changed_value(state.boards.get(&id), &delta.boards.changes, &id) else {
+            output.delete(EntityKindName::Board, id.to_string(), seq);
+            continue;
+        };
+        let mut dto = BoardDto::from(&board);
+        dto.failed = board.standalone && failed_for(id);
+        output.upsert(&EntityPayload::Board(dto), id.to_string(), seq)?;
     }
     Ok(())
 }

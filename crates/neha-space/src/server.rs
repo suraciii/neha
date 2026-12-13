@@ -1070,6 +1070,14 @@ pub mod test_support {
         crate::commands::member_leave::remove_account(&running.server, account, generation).await
     }
 
+    /// Computes one Account's departure impact from live State.
+    pub fn departure_impact(
+        state: &crate::state::State,
+        account: neha::id::Id,
+    ) -> crate::space_backend::DepartureImpact {
+        crate::space_backend::departure_impact_for_state(state, account)
+    }
+
     /// Pauses Member-leave after Bot deletion and before Computer cleanup.
     pub fn pause_member_leave_computers(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         crate::commands::member_leave::pause_member_leave_computers_for_test(account)
@@ -2238,7 +2246,9 @@ pub mod test_support {
     /// Registers one managed session without a Computer behind it.
     ///
     /// A calibration test uses it to show a count the Computer does not really
-    /// run; production registers sessions only from a Computer's answer.
+    /// run; production registers sessions only from a Computer's answer. Also
+    /// marks `run` active in Hot `State` when absent so the finished-run sweep
+    /// leaves the synthetic session alive for calibration and reconnect checks.
     pub fn register_managed_session(
         running: &Running,
         computer: neha::id::Id,
@@ -2246,6 +2256,63 @@ pub mod test_support {
         run: neha::id::Id,
         session: &str,
     ) {
+        {
+            let mut state = running.server.plane.state.write().unwrap();
+            state
+                .runs
+                .entry(run)
+                .or_insert_with(|| crate::state::RunView {
+                    id: run,
+                    chat: neha::id::Id::new(),
+                    bot,
+                    acting: neha::id::Id::new(),
+                    command: neha::id::Id::new(),
+                    settles_command: true,
+                    origin: neha::record::RunOrigin::User,
+                    standing_work: None,
+                    quiet: false,
+                    standing_command: None,
+                    standing_interval: None,
+                    standing_generation: None,
+                    standing_scheduled_at: None,
+                    standing_manual: false,
+                    standing_instruction: None,
+                    session_time_zone: None,
+                    budget_deadline: None,
+                    allow_silent: false,
+                    message: neha::id::Id::new(),
+                    thread_id: None,
+                    seq: neha::seq::Seq::ZERO,
+                    started: None,
+                    started_at: None,
+                    finished_at: None,
+                    status: crate::state::RunStatus::Running,
+                    reply: None,
+                    usage: None,
+                    usage_seq: neha::seq::Seq::ZERO,
+                    error: None,
+                    approval: None,
+                    vault_request: None,
+                    question: None,
+                    cwd: None,
+                    cwd_writable: false,
+                    once_grant: None,
+                    once_read_grant: None,
+                    computer: Some(computer),
+                    access: None,
+                    steps: Vec::new(),
+                    actions: Vec::new(),
+                    plan: Vec::new(),
+                    waiting: None,
+                    result: None,
+                    delivered: false,
+                    tainted: None,
+                    subagent: None,
+                    subagent_title: None,
+                    subagent_parent: None,
+                    input: None,
+                });
+        }
         running.server.process_sessions().opened(
             computer,
             bot,

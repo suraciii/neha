@@ -738,6 +738,7 @@ fn requested_input(input: &str, style: PathStyle) -> Result<String, String> {
 }
 
 /// Returns whether one hidden root is a file rather than a directory.
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
 pub(super) fn hidden_is_file(root: &Path) -> bool {
     std::fs::metadata(root).is_ok_and(|metadata| metadata.is_file())
 }

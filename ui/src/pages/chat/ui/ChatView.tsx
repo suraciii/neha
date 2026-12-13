@@ -64,10 +64,7 @@ type ChatOverlay =
   | { kind: "thread"; thread: string }
   | { kind: "group-action"; action: GroupAction };
 
-type TaskForm =
-  | { mode: "create"; root?: Message }
-  | { mode: "promote"; root: Message }
-  | { mode: "edit"; task: TaskView };
+type TaskForm = { mode: "promote"; root: Message } | { mode: "edit"; task: TaskView };
 
 function recordedOverlay(conversationId: string): ChatOverlay | null {
   const state = history.state as { chat?: unknown; nehaOverlay?: unknown } | null;
@@ -868,7 +865,6 @@ export default function ChatView(props: ChatViewProps) {
         }}
         onReply={composer.replyTo}
         onOpenThread={openThread}
-        onCreateTask={(root) => setTaskForm({ mode: "create", root })}
         onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
         onEditTask={(task) => setTaskForm({ mode: "edit", task })}
         onTaskChanged={() => {
@@ -891,6 +887,10 @@ export default function ChatView(props: ChatViewProps) {
 
   function saveTask(result: TaskFormResult) {
     setTaskForm(null);
+    if (result.board) {
+      props.onOpenBoardTask?.(result.board, result.task);
+      return;
+    }
     if (props.group) {
       void loadTasks(props.group.id);
       void loadThreads(props.group.id);
@@ -1099,7 +1099,6 @@ export default function ChatView(props: ChatViewProps) {
                 summaries={summaries()}
                 tasks={tasks()}
                 titles={taskTitles()}
-                onCreateTask={(root) => setTaskForm({ mode: "create", root })}
                 onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
                 onEditTask={(task) => setTaskForm({ mode: "edit", task })}
                 onTaskChanged={() => {
@@ -1133,14 +1132,15 @@ export default function ChatView(props: ChatViewProps) {
           };
           const rootMessage = () => {
             const current = form();
-            return current.mode === "create" || current.mode === "promote"
-              ? current.root
-              : undefined;
+            return current.mode === "promote" ? current.root : undefined;
           };
           return (
             <TaskFormSheet
               mode={form().mode}
               group={props.group!}
+              account={props.account}
+              boards={props.boards}
+              onCreateBoard={props.onCreateBoard}
               task={task()}
               rootMessage={rootMessage()}
               tasks={tasks()}

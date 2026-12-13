@@ -85,6 +85,8 @@ export interface RecordFeedDeps {
     message?: string | null,
     thread?: string | null,
   ): Promise<void>;
+  /** Opens a standalone Board from a notification or push deep link. */
+  openBoard?: (board: string, thread?: string | null, message?: string | null) => void;
   loadPreviews(conversations: Conversation[]): void;
 }
 
@@ -109,6 +111,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     isMobile,
     remember,
     selectConversation,
+    openBoard,
     loadPreviews,
   } = deps;
 
@@ -310,10 +313,28 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       const hasDefaultModel = models.some((model) => model.is_default);
       const mobileFirstRunOnboarding =
         isMobile() && firstSuccess && !hasDefaultModel && !requested && history.state == null;
-      const target =
-        active ??
-        (requested ? [...chats, ...groups].find((chat) => chat.id === requested) : undefined) ??
-        (!isMobile() || mobileFirstRunOnboarding ? (defaultChat ?? orderedChats[0]) : undefined);
+      const matchedConversation = requested
+        ? [...chats, ...groups].find((chat) => chat.id === requested)
+        : undefined;
+      let openedBoard = false;
+      if (!active && requested && !matchedConversation && openBoard) {
+        try {
+          const shown = await commands.command("board_show", { board: requested });
+          if (generation !== workspaceLoad) return;
+          if (shown && shown.standalone !== false) {
+            openBoard(shown.board, requestedThread, requestedMessage);
+            openedBoard = true;
+            if (selectTarget || (firstSuccess && hasRequest)) workspaceAgainSelect = false;
+          }
+        } catch {
+          // Not a readable standalone Board; fall through to the default Chat.
+        }
+      }
+      const target = openedBoard
+        ? undefined
+        : (active ??
+          matchedConversation ??
+          (!isMobile() || mobileFirstRunOnboarding ? (defaultChat ?? orderedChats[0]) : undefined));
       // The Chat a link or mobile first-run onboarding names is a step of its
       // own the way choosing one is, so the entry it landed on records it
       // before it opens: the restore that follows reads it there rather than

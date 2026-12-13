@@ -220,8 +220,16 @@ describe("a standalone Board", () => {
     expect(tab(view, "Canvas")).toBeTruthy();
     expect(tab(view, "Outputs")).toBeTruthy();
 
-    // The Board's own notification scope is the mute the header writes.
-    flush(() => fireEvent.click(element(view, '.board-view [aria-label="Mute notifications"]')));
+    // The Board's own notification scope is the mute the overflow menu writes on mobile.
+    flush(() =>
+      fireEvent.click(element(view, '.board-view [aria-label="More actions for Launch Board"]')),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const muteItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+      (known) => known.textContent?.includes("Mute notifications"),
+    );
+    expect(muteItem).toBeTruthy();
+    flush(() => fireEvent.click(muteItem!));
     await waitFor(() =>
       expect(space.notificationMutes).toContainEqual({
         scope: { kind: "board", board: "board1" },
@@ -504,10 +512,15 @@ describe("a standalone Board", () => {
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t1", "m1", "ready")];
     const view = renderApp();
-    await waitFor(() => expect(button(view, "Archived")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Archived")));
-    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
-    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    // Progressive disclosure hides the Roster Boards section when there are no
+    // active Boards; archived Boards remain reachable via footer Boards -> Archived.
+    await waitFor(() => expect(button(view, "Boards")).toBeTruthy());
+    expect(view.container.querySelector(".roster__boards-head")).toBeNull();
+    flush(() => fireEvent.click(button(view, "Boards")));
+    await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "#boards-view-archived")));
+    await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".task-list__row")));
     await waitFor(() =>
@@ -867,7 +880,7 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".board-outputs__file.is-focused")).toBeTruthy(),
     );
-    expect(element(view, ".board-view__tabs [aria-pressed=true]").textContent).toBe("Outputs");
+    expect(element(view, ".board-view__tabs [aria-selected=true]").textContent).toBe("Outputs");
     expect(document.querySelector(".search")).toBeNull();
   });
 
@@ -889,10 +902,12 @@ describe("a standalone Board", () => {
     space.boards = [boardFixture({ archived: true })];
     space.extraBots = [space.otherBot];
     const view = renderApp();
-    await waitFor(() => expect(button(view, "Archived")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Archived")));
-    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
-    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(button(view, "Boards")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Boards")));
+    await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "#boards-view-archived")));
+    await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
     expect(element(view, ".board-view__note").textContent).toContain("archived");
     flush(() => fireEvent.click(button(view, "Share")));
@@ -1291,7 +1306,7 @@ describe("a standalone Board", () => {
       ),
     );
     await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
-    expect(element(view, ".board-view__tabs [aria-pressed=true]").textContent).toBe("Canvas");
+    expect(element(view, ".board-view__tabs [aria-selected=true]").textContent).toBe("Canvas");
   });
 
   it("keeps a Board Thread when Settings closes over it", async () => {
@@ -1443,7 +1458,7 @@ describe("a standalone Board", () => {
     );
   });
 
-  it("leaves a Board-name Search result at the Canvas root", async () => {
+  it("opens a Board-name Search result on the Tasks tab", async () => {
     space.boards = [boardFixture({ name: "Launch / 2026" })];
     space.boardCanvases = {
       board1: [
@@ -1491,16 +1506,9 @@ describe("a standalone Board", () => {
         )!,
       ),
     );
-    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
-    expect(view.container.querySelector(".board-canvas__title")).toBeNull();
-    expect(element(view, ".board-view__tabs [aria-pressed=true]").textContent).toBe("Canvas");
-
-    // Leaving and returning to Canvas keeps the root the Search result left.
-    flush(() => fireEvent.click(tab(view, "Tasks")));
-    await waitFor(() => expect(view.container.querySelector(".board-canvas")).toBeNull());
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
-    expect(view.container.querySelector(".board-canvas__title")).toBeNull();
+    await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
+    expect(element(view, ".board-view__tabs [aria-selected=true]").textContent).toBe("Tasks");
+    expect(view.container.querySelector(".board-canvas")).toBeNull();
   });
 
   it("keeps a document the reader chose after a focused Search result", async () => {
@@ -1698,9 +1706,11 @@ describe("a standalone Board", () => {
           more: false,
           results: [
             {
-              id: "board1",
+              id: "board1:Missing",
               place: "board1",
-              title: "Launch Board",
+              title: "Launch Board / Missing",
+              author: { kind: "user", id: "u1" },
+              snippet: "Missing",
               at: "2026-01-01T08:00:00.000Z",
             },
           ],
@@ -1757,9 +1767,11 @@ describe("a standalone Board", () => {
           more: false,
           results: [
             {
-              id: "board1",
+              id: "board1:Missing",
               place: "board1",
-              title: "Launch Board",
+              title: "Launch Board / Missing",
+              author: { kind: "user", id: "u1" },
+              snippet: "Missing",
               at: "2026-01-01T08:00:00.000Z",
             },
           ],
@@ -1817,9 +1829,11 @@ describe("a standalone Board", () => {
           more: false,
           results: [
             {
-              id: "board1",
+              id: "board1:Missing",
               place: "board1",
-              title: "Launch Board",
+              title: "Launch Board / Missing",
+              author: { kind: "user", id: "u1" },
+              snippet: "Missing",
               at: "2026-01-01T08:00:00.000Z",
             },
           ],
@@ -1867,9 +1881,11 @@ describe("a standalone Board", () => {
           more: false,
           results: [
             {
-              id: "board1",
+              id: "board1:Missing",
               place: "board1",
-              title: "Launch Board",
+              title: "Launch Board / Missing",
+              author: { kind: "user", id: "u1" },
+              snippet: "Missing",
               at: "2026-01-01T08:00:00.000Z",
             },
           ],
@@ -1944,5 +1960,457 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(element(view, ".board-canvas__title").textContent).toBe("Second doc"),
     );
+  });
+
+  it("mutually disarms Archive and Delete on desktop and consolidates actions into overflow menu on mobile", async () => {
+    space.boards = [boardFixture()];
+    const view = await openBoard();
+    flush(() => fireEvent.click(button(view, "Archive")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-view__confirm fieldset")).toBeTruthy(),
+    );
+    expect(element(view, ".board-view__confirm").textContent).toContain("Archive Launch Board");
+
+    // Arming Delete disarms Archive so only one confirmation is visible.
+    flush(() => fireEvent.click(button(view, "Delete Board")));
+    await waitFor(() =>
+      expect(element(view, ".board-view__confirm").textContent).toContain("Delete Launch Board"),
+    );
+    expect(view.container.querySelectorAll(".board-view__confirm fieldset")).toHaveLength(1);
+
+    // On mobile, the header uses a single overflow ActionMenu rather than inline buttons.
+    mobile();
+    const mobileView = renderApp();
+    await waitFor(() => expect(rosterRow(mobileView, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(mobileView, "Launch Board")));
+    await waitFor(() => expect(element(mobileView, ".board-view .page__titles h1")).toBeTruthy());
+    expect(mobileView.container.querySelector(".board-view__actions")).toBeNull();
+    expect(
+      mobileView.container.querySelector(
+        '.board-view [aria-label="More actions for Launch Board"]',
+      ),
+    ).toBeTruthy();
+  });
+
+  it("uses TabBar semantics with keyboard navigation on BoardView and BoardsIndex", async () => {
+    space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Old", archived: true })];
+    const view = await openBoard();
+    const tablist = element(view, '.board-view__tabs[role="tablist"]');
+    const tasksTab = element(view, "#board-tab-tasks");
+    expect(tasksTab.getAttribute("aria-selected")).toBe("true");
+    flush(() => fireEvent.keyDown(tablist, { key: "ArrowRight" }));
+    await waitFor(() =>
+      expect(element(view, "#board-tab-canvas").getAttribute("aria-selected")).toBe("true"),
+    );
+    flush(() => fireEvent.keyDown(tablist, { key: "End" }));
+    await waitFor(() =>
+      expect(element(view, "#board-tab-outputs").getAttribute("aria-selected")).toBe("true"),
+    );
+    flush(() => fireEvent.keyDown(tablist, { key: "Home" }));
+    await waitFor(() =>
+      expect(element(view, "#board-tab-tasks").getAttribute("aria-selected")).toBe("true"),
+    );
+
+    // Boards index Active | Archived uses the same TabBar keyboard semantics.
+    flush(() => fireEvent.click(button(view, "Boards")));
+    await waitFor(() => expect(element(view, '.boards-page__views[role="tablist"]')).toBeTruthy());
+    expect(element(view, "#boards-view-active").getAttribute("aria-selected")).toBe("true");
+    flush(() => fireEvent.keyDown(element(view, ".boards-page__views"), { key: "ArrowRight" }));
+    await waitFor(() =>
+      expect(element(view, "#boards-view-archived").getAttribute("aria-selected")).toBe("true"),
+    );
+  });
+
+  it("stops active Task Runs, retries or cancels failed Tasks, and maps StatePill tones in BoardThread", async () => {
+    space.extraBots = [space.otherBot];
+    space.boards = [boardFixture()];
+    space.groupMessages = [
+      messageFixture("m1", "Running work"),
+      messageFixture("m2", "Broken work"),
+      messageFixture("m3", "Blocked work"),
+    ];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.runs.r1 = { status: "running" };
+    space.tasks = [
+      taskFixture("t1", "m1", "claimed", { active_run: "r1", claimed_by: "b2" }),
+      taskFixture("t2", "m2", "failed"),
+      taskFixture("t3", "m3", "blocked", { active_run: "r3", claimed_by: "b2" }),
+    ];
+    const view = await openBoard();
+    // Claimed Task -> connected pill + Stop button calling run_stop.
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+          row.textContent?.includes("Running work"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread .state-pill--connected")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Stop")));
+    await waitFor(() => expect(space.stoppedRuns).toContain("r1"));
+
+    // Blocked Task -> attention pill.
+    flush(() => fireEvent.click(element(view, ".board-thread .page__back")));
+    await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+          row.textContent?.includes("Blocked work"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread .state-pill--attention")).toBeTruthy());
+
+    // Failed Task -> failed pill + Retry (task_reopen) and Cancel Task (task_cancel).
+    flush(() => fireEvent.click(element(view, ".board-thread .page__back")));
+    await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+          row.textContent?.includes("Broken work"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread .state-pill--failed")).toBeTruthy());
+    expect(button(view, "Cancel Task")).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "Retry")));
+    await waitFor(() => expect(space.taskReopens).toContain("t2"));
+  });
+
+  it("opens a standalone Board and Task Thread from URL deep links and desktop notifications", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Deep link task")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+
+    history.replaceState(null, "", "/?chat=board1&thread=m1");
+    const view = renderApp();
+    await waitFor(() =>
+      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+    );
+    await waitFor(() =>
+      expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Deep link task"),
+    );
+
+    // Desktop notification open also lands directly on the standalone Board Thread.
+    let openHandler: ((target: { chat: string; message?: string | null }) => void) | undefined;
+    const previousDesktop = window.nehaDesktop;
+    window.nehaDesktop = {
+      openSpaces: vi.fn(),
+      getSpaceLabel: async () => "Space",
+      hostedRoot: async () => null,
+      openYourSpaces: async () => ({ ok: true }),
+      onSpaceAttention: () => () => {},
+      onNotificationOpen: (callback) => {
+        openHandler = callback;
+        return () => {};
+      },
+    };
+    try {
+      const desktopView = await openChat();
+      await waitFor(() => expect(openHandler).toBeDefined());
+      flush(() => openHandler?.({ chat: "board1", message: "m1" }));
+      await waitFor(() =>
+        expect(element(desktopView, ".board-view .page__titles h1").textContent).toBe(
+          "Launch Board",
+        ),
+      );
+      await waitFor(() =>
+        expect(element(desktopView, ".board-thread .page__titles h1").textContent).toBe(
+          "Deep link task",
+        ),
+      );
+    } finally {
+      window.nehaDesktop = previousDesktop;
+    }
+  });
+
+  it("deduplicates the Board Owner in BoardSettingsSheet, syncs claimants on Bot revoke, and uses a neutral archived banner", async () => {
+    space.extraBots = [space.otherBot];
+    space.boards = [
+      boardFixture({
+        archived: true,
+        claimants: ["b2"],
+        members: [
+          { member: { kind: "user", id: "u1" }, role: "manage" },
+          { member: { kind: "bot", id: "b2" }, added_by: "u1", role: "post" },
+        ],
+      }),
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(button(view, "Boards")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Boards")));
+    await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "#boards-view-archived")));
+    await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".boards-page__row")));
+    await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
+
+    flush(() => fireEvent.click(button(view, "Share")));
+    await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
+    // Archived notice is neutral (banner--info), never red banner--error.
+    const note = document.querySelector(".board-settings__note")!;
+    expect(note.classList.contains("banner--error")).toBe(false);
+    expect(note.classList.contains("banner--info")).toBe(true);
+
+    // Owner u1 appears once (the read-only Board Owner row) with no duplicate Remove row.
+    const ownerRows = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].filter(
+      (row) => row.textContent?.includes("Ada"),
+    );
+    expect(ownerRows).toHaveLength(1);
+    expect(ownerRows[0]?.querySelector(".board-settings__remove")).toBeNull();
+
+    // Revoking Bot b2 immediately unchecks it from local claimants.
+    const claimantBox = [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")]
+      .find((label) => label.textContent?.includes("Quill"))!
+      .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(claimantBox.checked).toBe(true);
+    const botRow = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (row) => row.textContent?.includes("Quill"),
+    )!;
+    flush(() =>
+      fireEvent.click(botRow.querySelector<HTMLButtonElement>(".board-settings__remove")!),
+    );
+    await waitFor(() => expect(claimantBox.checked).toBe(false));
+  });
+
+  it("offers New Board in Roster +, keeps single active highlight, hides unused filter, and shows Board states", async () => {
+    space.boards = [boardFixture({ tags: [] })];
+    space.tasks = [taskFixture("t1", "m1", "claimed")];
+    const scrollIntoView = vi.fn();
+    const originalScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const view = renderApp();
+      await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+      // No archived Boards -> Active | Archived filter is hidden in Roster.
+      expect(view.container.querySelector(".roster__boards-filter")).toBeNull();
+      // Claimed Task -> Board row shows Working state (never literal "Tasks").
+      await waitFor(() =>
+        expect(
+          rosterRow(view, "Launch Board").querySelector('[data-board-working="true"]'),
+        ).toBeTruthy(),
+      );
+      expect(rosterRow(view, "Launch Board").textContent).not.toContain("Tasks");
+
+      // Opening the Board highlights ONLY the Board row, not the footer Boards button.
+      flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+      await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
+      expect(rosterRow(view, "Launch Board").classList.contains("is-active")).toBe(true);
+      expect(rosterRow(view, "Launch Board").getAttribute("aria-current")).toBe("page");
+      const footBoards = [
+        ...view.container.querySelectorAll<HTMLButtonElement>(".roster__foot button"),
+      ].find((known) => known.textContent?.trim() === "Boards")!;
+      expect(footBoards.classList.contains("is-active")).toBe(false);
+      expect(footBoards.getAttribute("aria-current")).toBeNull();
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+
+      // Roster + menu offers New Board and opens BoardFormSheet.
+      flush(() => fireEvent.click(element(view, '.roster__head [aria-label="New"]')));
+      await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+      const newBoardItem = [
+        ...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ].find((known) => known.textContent?.includes("New Board"));
+      expect(newBoardItem).toBeTruthy();
+      flush(() => fireEvent.click(newBoardItem!));
+      await waitFor(() => expect(document.querySelector(".board-form")).toBeTruthy());
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScroll;
+    }
+  });
+
+  it("includes archived Boards in SearchPage and extracts Canvas doc names with slashes", async () => {
+    space.boards = [boardFixture({ name: "Launch / 2026", archived: true })];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Plan / Q1",
+          revision: 1,
+          content: "# Q1",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    space.searchAnswers.plan = {
+      groups: [
+        {
+          kind: "board",
+          more: false,
+          results: [
+            {
+              id: "board1:Plan / Q1",
+              place: "board1",
+              title: "Launch / 2026 / Plan / Q1",
+              author: { kind: "user", id: "u1" },
+              snippet: "Q1",
+              at: "2026-01-01T08:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    flush(() => fireEvent.click(element(view, ".roster__search")));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "plan" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__row")?.textContent).toContain("Plan / Q1"),
+    );
+    flush(() => fireEvent.click(document.querySelector<HTMLButtonElement>(".search__row")!));
+    await waitFor(() =>
+      expect(element(view, ".board-canvas__title").textContent).toBe("Plan / Q1"),
+    );
+    expect(element(view, ".board-view__tabs [aria-selected=true]").textContent).toBe("Canvas");
+  });
+
+  it("renders PageCard and answered QuestionCard in BoardThread without raw IDs and guards fast Task switches", async () => {
+    const page = pageOf({ id: "pg1", title: "Release Brief", current_version: 2 });
+    space.pages = [page];
+    space.boards = [boardFixture()];
+    space.groupMessages = [
+      messageFixture("m1", "Task One", "board1", {
+        card: { kind: "page", input: { page: "pg1", version: 2 } },
+      }),
+      messageFixture("m1-q", "Ship today?", "board1", {
+        reply_to: "m1",
+        thread_id: "m1",
+        card: { kind: "question", question: "q-internal-secret-id" },
+      }),
+      messageFixture("m2", "Task Two", "board1"),
+    ];
+    space.groupThreads = [
+      threadFixture(space.groupMessages[0]!),
+      threadFixture(space.groupMessages[2]!),
+    ];
+    space.tasks = [taskFixture("t1", "m1", "ready"), taskFixture("t2", "m2", "ready")];
+    space.questions = [
+      {
+        question: "q-internal-secret-id",
+        message: "m1-q",
+        run: "r1",
+        chat: "board1",
+        bot: "b2",
+        acting: "u1",
+        step: 1,
+        index: 0,
+        call: "c1",
+        input: { text: "Ship today?" },
+        decision: { kind: "answered", text: "Yes" },
+        answer: "Yes",
+        expired: false,
+        closed: true,
+        expires_at: null,
+        seq: "1",
+      },
+    ];
+    const view = await openBoard();
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+          row.textContent?.includes("Task One"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread .page-card")).toBeTruthy());
+    // Question card renders cleanly without exposing internal question IDs.
+    await waitFor(() => expect(element(view, ".board-thread .question")).toBeTruthy());
+    expect(element(view, ".board-thread").textContent).not.toContain("q-internal-secret-id");
+
+    // Clicking PageCard opens PageViewer and Back returns cleanly to BoardThread.
+    flush(() => fireEvent.click(element(view, ".board-thread .page-card")));
+    await waitFor(() => expect(document.querySelector(".page-viewer")).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(document.querySelector(".page-viewer")).toBeNull());
+    expect(element(view, ".board-thread")).toBeTruthy();
+
+    // Fast Task switch discards stale loadCards() answers from the previous Task.
+    space.approvals = [
+      {
+        approval: "a-stale",
+        seq: "9",
+        chat: "board1",
+        thread: "m1",
+        run: "r-stale",
+        bot: "b2",
+        acting: "u1",
+        tool: "shell",
+        summary: "stale command",
+        reason: "rule",
+      } as Approval,
+    ];
+    let releaseStale!: () => void;
+    space.holds.approval_list = [new Promise<void>((resolve) => (releaseStale = resolve))];
+    flush(() => fireEvent.click(element(view, ".board-thread .page__back")));
+    await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+          row.textContent?.includes("Task One"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    // Switch to Task Two before Task One's approval_list resolves.
+    space.approvals = [];
+    flush(() => fireEvent.click(element(view, ".board-thread .page__back")));
+    await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+          row.textContent?.includes("Task Two"),
+        )!,
+      ),
+    );
+    await waitFor(() =>
+      expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Task Two"),
+    );
+    releaseStale();
+    await drain();
+    expect(view.container.querySelector(".board-thread__requests")).toBeNull();
+  });
+
+  it("filters BoardOutputs by kind and closes its PageViewer on history Back", async () => {
+    const page = pageOf({ id: "pg1", title: "Launch plan", current_version: 2 });
+    const file = fileOf({ id: "f1", name: "plan.html" });
+    space.pages = [page];
+    space.boards = [boardFixture()];
+    space.boardOutputs = { board1: { pages: [{ ...page, shared: false }], files: [file] } };
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Outputs")));
+    await waitFor(() => expect(element(view, ".board-outputs__filters")).toBeTruthy());
+
+    // Filter to Pages only -> Files section disappears.
+    const filterButtons = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".board-outputs__filters button"),
+    ];
+    flush(() =>
+      fireEvent.click(filterButtons.find((known) => known.textContent?.includes("Pages"))!),
+    );
+    await waitFor(() => expect(view.container.querySelector(".board-outputs__files")).toBeNull());
+    expect(view.container.querySelector(".board-outputs__row")).toBeTruthy();
+
+    // Filter to Files only -> Pages section disappears.
+    flush(() =>
+      fireEvent.click(filterButtons.find((known) => known.textContent?.includes("Files"))!),
+    );
+    await waitFor(() => expect(view.container.querySelector(".board-outputs__row")).toBeNull());
+    expect(view.container.querySelector(".board-outputs__files")).toBeTruthy();
+
+    // Back to All -> open PageViewer and close via browser history Back.
+    flush(() =>
+      fireEvent.click(filterButtons.find((known) => known.textContent?.includes("All"))!),
+    );
+    await waitFor(() => expect(element(view, ".board-outputs__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".board-outputs__row")));
+    await waitFor(() => expect(document.querySelector(".page-viewer")).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(document.querySelector(".page-viewer")).toBeNull());
+    // Still on Board Outputs after closing PageViewer via Back.
+    expect(element(view, ".board-outputs")).toBeTruthy();
   });
 });

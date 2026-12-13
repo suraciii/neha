@@ -53,6 +53,7 @@ export interface BoardTaskState {
   }[];
   taskPromotes: {
     message: string;
+    board?: string | null;
     assignee?: string | null;
     tags: string[];
     needs: string[];
@@ -324,6 +325,10 @@ export function boardTaskCommand(
           (member) =>
             member.member.kind !== asked.principal.kind || member.member.id !== asked.principal.id,
         );
+        if (asked.principal.kind === "bot") {
+          const revokedBot = asked.principal.id;
+          known.claimants = known.claimants.filter((id) => id !== revokedBot);
+        }
       }
       emit("neha.board.grant_revoked", { ...asked });
       return { board: known.board } satisfies CommandResultMap["board_grant_revoke"];
@@ -493,6 +498,7 @@ export function boardTaskCommand(
     case "task_promote": {
       const asked = args as {
         message: string;
+        board?: string | null;
         assignee?: string | null;
         tags: string[];
         needs: string[];
@@ -503,12 +509,16 @@ export function boardTaskCommand(
       const group = state.groups.find((known) => known.id === root.chat);
       if (!group) throw refuse("invalid_argument", "a Task belongs to a Group");
       requireGroupPost(group);
+      const targetBoard = asked.board ? requireBoard(asked.board) : null;
+      if (targetBoard) requireBoardPost(targetBoard);
+      const targetId = targetBoard ? targetBoard.board : group.id;
+      const targetMembers = targetBoard ? targetBoard.members : group.members;
       if (asked.assignee) {
-        const member = group.members.find(
+        const member = targetMembers.find(
           (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
         );
         if (member?.role !== "post") {
-          throw refuse("invalid_argument", "the assignee cannot post in the Group");
+          throw refuse("invalid_argument", "the assignee cannot post in the Board");
         }
         if (!canUseBot(botFor(asked.assignee))) {
           throw refuse("invalid_argument", "the User cannot use the assignee");
@@ -516,11 +526,52 @@ export function boardTaskCommand(
       }
       for (const need of asked.needs) {
         const known = state.tasks.find((task) => task.task === need);
-        if (!known || known.group !== group.id || known.state === "canceled") {
+        if (!known || known.group !== targetId || known.state === "canceled") {
           throw refuse("invalid_argument", "a need is a Task in the Group");
         }
       }
       state.taskPromotes.push(asked);
+      if (targetBoard) {
+        const boardRoot = addTaskMessage({ id: targetBoard.board }, root.text);
+        const task: TaskView = {
+          task: nextTaskId(),
+          group: targetBoard.board,
+          root_message: boardRoot.id,
+          thread: boardRoot.id,
+          owner: account.id,
+          assignee: asked.assignee ?? null,
+          tags: [...asked.tags],
+          needs: [...asked.needs],
+          state: asked.needs.every((need) =>
+            state.tasks.some((known) => known.task === need && known.state === "completed"),
+          )
+            ? "ready"
+            : "waiting",
+          active_run: null,
+          claimed_by: null,
+          created: boardRoot.at,
+          changed_seq: boardRoot.seq,
+        };
+        state.tasks = [...state.tasks, task];
+        emit("neha.task.created", {
+          task: task.task,
+          group: task.group,
+          root_message: task.root_message,
+          owner: task.owner,
+          ...(task.assignee ? { assignee: task.assignee } : {}),
+          tags: task.tags,
+          needs: task.needs,
+          state: task.state,
+        });
+        if (task.assignee) {
+          addTaskMessage({ id: targetBoard.board }, "Assigned to the Bot.", boardRoot.id);
+        }
+        return {
+          task: task.task,
+          message: boardRoot.id,
+          state: task.state,
+        } satisfies CommandResultMap["task_promote"];
+      }
       const existing = state.tasks.find((task) => task.root_message === root.id);
       if (existing)
         return JSON.parse(
@@ -667,7 +718,7 @@ export function boardTaskCommand(
       if (!known) throw refuse("not_found", "no such Task");
       requireTaskManager(known);
       requireTaskWritable(known);
-      if (["completed", "failed", "canceled"].includes(known.state)) {
+      if (["completed", "canceled"].includes(known.state)) {
         throw refuse("invalid_argument", "a finished or canceled Task cannot be canceled again");
       }
       state.taskCancels.push(asked.task);

@@ -344,7 +344,7 @@ impl RedactingRuntime<'_> {
         // session the Space never learned a session id for; the Run's end can
         // still end it by (bot, run) when the Computer was named this early.
         if starting {
-            self.process_sessions().opening(target, self.run);
+            self.process_sessions().opening(target, self.bot, self.run);
         }
         // The connection the request travels on. A session's answer is
         // registered under it, so one that arrives after a replacement

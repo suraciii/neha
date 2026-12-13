@@ -47,6 +47,7 @@ const KILL_RETRY: Duration = Duration::from_millis(100);
 
 /// How many consecutive platform errors a polling watch tolerates before it
 /// reaps without a group sweep.
+#[cfg(target_os = "linux")]
 const MAX_WATCH_ERRORS: usize = 50;
 /// Why a start was refused: its leader could not be identified.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -338,6 +339,7 @@ struct Session {
     /// The manager commits the next cursor before the daemon queues the reply;
     /// without this lock two in-flight answers could be queued in the opposite
     /// order, leaving the Space on a boundary the daemon has already passed.
+    #[cfg(feature = "daemon")]
     answer_lock: Arc<tokio::sync::Mutex<()>>,
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]
@@ -1738,6 +1740,7 @@ impl ProcessManager {
             redactor: Mutex::new(spawned.redactor),
             _bridges: spawned.bridges,
             read_lock: tokio::sync::Mutex::new(()),
+            #[cfg(feature = "daemon")]
             answer_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(unix)]
             pid: spawned.pid,
@@ -2056,6 +2059,10 @@ impl ProcessManager {
         cursors: Cursors,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner, session)?;
+        // Signal the process tree before waiting on `read_lock`: a concurrent
+        // `read(wait_ms)` holding `read_lock` wakes immediately once the exit
+        // lands instead of stalling this stop for up to `MAX_WAIT` (30s).
+        session.kill();
         let _read = session.read_lock.lock().await;
         let deadline = tokio::time::Instant::now() + STOP_GRACE;
         let mut ask_again = tokio::time::Instant::now();
@@ -2262,12 +2269,26 @@ impl ProcessManager {
         Ok(Arc::clone(session))
     }
 
+    /// Signals an owned session to end before waiting on `answer_lock`.
+    ///
+    /// A concurrent `ProcessRead(wait_ms)` holds `answer_lock` and `read_lock`
+    /// while waiting for output; triggering `session.kill()` up front wakes
+    /// that read as soon as the process exits so `ProcessStop` does not stall
+    /// behind a 30-second wait while still preserving commit/enqueue order.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn request_stop(&self, owner: Owner<'_>, session: &str) {
+        if let Ok(session) = self.session(owner, session) {
+            session.kill();
+        }
+    }
+
     /// Serializes one session answer from generation through channel enqueue.
     ///
     /// A read or stop commits its next cursor inside the manager; the daemon
     /// then queues the reply. Holding this guard across both keeps the queue
     /// order equal to the commit order, so a stale reply can never overwrite
     /// the Space's newer boundary.
+    #[cfg(feature = "daemon")]
     pub(crate) async fn answer_guard(
         &self,
         owner: Owner<'_>,
@@ -2486,7 +2507,40 @@ fn chunk(
     closed: bool,
     redactor: &super::cli_bridge::Redactor,
 ) -> Result<Chunk, String> {
-    let (start, bytes, lost) = ring.read(cursor, budget)?;
+    let (mut start, mut bytes, mut lost) = ring.read(cursor, budget)?;
+    // When the 512 KiB ring evicted bytes before `start`, the retained prefix
+    // can begin with the trailing `L - 1` bytes of a bridged credential whose
+    // leading bytes were dropped. Probe directly from the ring (even when this
+    // stream's remaining `budget` is small or zero) and advance past any
+    // leading partial suffix (and any full match it straddles) so the tail is
+    // never emitted in plaintext on this or a subsequent read.
+    if lost > 0 && !redactor.is_empty() && !ring.bytes.is_empty() {
+        let max_probe = redactor.max_leading_probe_bytes();
+        let cont = ring
+            .bytes
+            .iter()
+            .take(3)
+            .take_while(|&&byte| (byte & 0xC0) == 0x80)
+            .count();
+        let probe_len = cont.saturating_add(max_probe).min(ring.bytes.len());
+        let probe: Vec<u8> = ring.bytes.iter().take(probe_len).copied().collect();
+        let probe_reaches_last = start + probe.len() as u64 == ring.total;
+        let (probe_decoded, probe_consumed) = decode(&probe[cont..], closed && probe_reaches_last);
+        let leading = redactor.leading_partial_len(&probe_decoded);
+        if leading > 0 {
+            let cut = redactor.trim_point(&probe_decoded, leading);
+            let cut_raw = if cut == probe_decoded.len() {
+                probe_consumed
+            } else {
+                raw_prefix_len(&probe[cont..], cut)
+            };
+            let skip_raw = cont + cut_raw;
+            start += skip_raw as u64;
+            lost += skip_raw as u64;
+            let (_re_start, re_bytes, _re_lost) = ring.read(start, budget)?;
+            bytes = re_bytes;
+        }
+    }
     let reaches_last = start + bytes.len() as u64 == ring.total;
     let at_stream_end = closed && reaches_last;
     let (decoded, consumed) = decode(&bytes, at_stream_end);
@@ -5198,5 +5252,136 @@ mod tests {
         let incomplete = b"\xe4\xb8";
         assert_eq!(super::decode(incomplete, false).0, "");
         assert_eq!(super::raw_prefix_len(incomplete, 0), 0);
+    }
+
+    #[test]
+    fn ring_eviction_never_leaks_the_trailing_suffix_of_a_bridged_token() {
+        let token = "oauth-bridged-secret-token-9876543210";
+        let redactor = super::super::cli_bridge::Redactor::new(vec![token.to_owned()]);
+        let mut ring = super::Ring::default();
+        ring.push(token.as_bytes());
+        // Push `524_288 - L + 1` filler bytes so the first byte of `token` is
+        // evicted and its trailing `L - 1` bytes sit at `retained_start`.
+        let filler_len = super::STREAM_BUFFER_BYTES - token.len() + 1;
+        ring.push(&vec![b'x'; filler_len]);
+        assert_eq!(ring.retained_start(), 1);
+
+        // Normal read from cursor 0 must drop the `L - 1` suffix as lost.
+        let first = super::chunk(&ring, 0, super::MAX_READ_BYTES, true, &redactor).unwrap();
+        let suffix = &token[1..];
+        assert!(
+            !first.text.contains(suffix) && !first.text.contains("bridged-secret"),
+            "evicted token suffix leaked: {:?}",
+            &first.text[..first.text.len().min(64)]
+        );
+        assert_eq!(first.lost_bytes, token.len() as u64);
+        assert!(first.text.bytes().all(|byte| byte == b'x'));
+        assert_eq!(
+            first.next_cursor,
+            first.lost_bytes + first.text.len() as u64
+        );
+
+        // Even when the stream's remaining budget is 0 (e.g. stdout exhausted
+        // the 16 KiB reply budget), the cursor still advances past the `L - 1`
+        // suffix so the next read cannot emit it with `lost == 0`.
+        let zero_budget = super::chunk(&ring, 0, 0, true, &redactor).unwrap();
+        assert_eq!(zero_budget.text, "");
+        assert_eq!(zero_budget.lost_bytes, token.len() as u64);
+        assert_eq!(zero_budget.next_cursor, token.len() as u64);
+        let after_zero = super::chunk(
+            &ring,
+            zero_budget.next_cursor,
+            super::MAX_READ_BYTES,
+            true,
+            &redactor,
+        )
+        .unwrap();
+        assert!(
+            !after_zero.text.contains(suffix) && !after_zero.text.contains("bridged-secret"),
+            "token suffix leaked after zero-budget eviction read"
+        );
+        assert!(after_zero.text.bytes().all(|byte| byte == b'x'));
+
+        // A token whose first and last bytes match (`a...a`) sitting intact at
+        // `retained_start` must not be sliced open by a 1-byte leading cut.
+        let same_ends = "a-same-end-secret-a";
+        let same_redactor = super::super::cli_bridge::Redactor::new(vec![same_ends.to_owned()]);
+        let mut ring2 = super::Ring::default();
+        ring2.push(b"z");
+        ring2.push(same_ends.as_bytes());
+        ring2.push(&vec![b'x'; super::STREAM_BUFFER_BYTES - same_ends.len()]);
+        let chunk2 = super::chunk(&ring2, 0, super::MAX_READ_BYTES, true, &same_redactor).unwrap();
+        assert!(
+            !chunk2.text.contains("-same-end-secret-"),
+            "same-end token leaked remainder after leading trim"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_stop_wakes_a_blocked_long_wait_read_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = LocalRuntime::managed(dir.path().to_path_buf()).unwrap();
+        let manager = std::sync::Arc::new(ProcessManager::new());
+        let owner = Owner {
+            bot: "bot-stop-wake",
+            run: "run-stop-wake",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "exec sleep 30",
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("session starts");
+        let cursors = Cursors {
+            stdout: started.stdout.next_cursor,
+            stderr: started.stderr.next_cursor,
+        };
+        let read_manager = std::sync::Arc::clone(&manager);
+        let read_session = started.session.clone();
+        let reader = tokio::spawn(async move {
+            read_manager
+                .read(
+                    Owner {
+                        bot: "bot-stop-wake",
+                        run: "run-stop-wake",
+                    },
+                    &read_session,
+                    cursors,
+                    Duration::from_secs(30),
+                )
+                .await
+        });
+        // Give the reader a moment to acquire `read_lock` and enter `wait_for_output`.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let begin = std::time::Instant::now();
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.stop(owner, &started.session, cursors),
+        )
+        .await
+        .expect("stop must not block behind a 30s read wait")
+        .expect("stop succeeds");
+        let read_reply = tokio::time::timeout(Duration::from_secs(5), reader)
+            .await
+            .expect("blocked read wakes promptly")
+            .expect("reader task finishes")
+            .expect("read succeeds");
+        assert!(stopped.exited);
+        assert!(read_reply.exited);
+        assert!(
+            begin.elapsed() < Duration::from_secs(5),
+            "stop waited {:?}",
+            begin.elapsed()
+        );
     }
 }

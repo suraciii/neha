@@ -548,6 +548,9 @@ pub(crate) fn stop_run_drafts(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let tainted = run
+        .tainted
+        .or_else(|| crate::bot::run::auto_review::known_run_tainted(state, run));
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
@@ -556,7 +559,7 @@ pub(crate) fn stop_run_drafts(
         None,
         state.run_usage(run.id),
         None,
-        run.tainted,
+        tainted,
         false,
     ));
     drafts

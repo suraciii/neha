@@ -199,9 +199,10 @@ export default function SearchDialog(props: SearchDialogProps) {
     }
     const known = props.bots.find((bot) => bot.id === author.id);
     if (known) return known.name;
-    const deleted = props.groups
-      .flatMap((group) => group.deleted_bots ?? [])
-      .find((bot) => bot.bot === author.id);
+    const deleted = [
+      ...props.groups.flatMap((group) => group.deleted_bots ?? []),
+      ...props.boards.flatMap((board) => board.deleted_bots ?? []),
+    ].find((bot) => bot.bot === author.id);
     return deleted ? t("group.botDeleted", { name: deleted.name }) : null;
   }
 

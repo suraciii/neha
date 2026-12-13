@@ -23,7 +23,7 @@ import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
-import { type BoardSection, BoardsPage, createBoardsStore } from "@/pages/boards";
+import { BoardFormSheet, type BoardSection, BoardsPage, createBoardsStore } from "@/pages/boards";
 import {
   AutomationsPage,
   BotPanel,
@@ -409,6 +409,7 @@ export default function App() {
   const route = createRoute({
     chat: () => chatRuntime,
     chatState,
+    boards: () => [...boards.active(), ...boards.archived()],
     shell: shellState,
     hostedSpaceName: () =>
       hostedSpace()?.name ??
@@ -469,7 +470,29 @@ export default function App() {
     commands,
     ready: () => shellState.workspace === "ready" && shellState.account !== null,
     events: boardEvents,
+    taskEvents,
   });
+  const [newBoardOpen, setNewBoardOpen] = createSignal(false);
+  const allBoards = () => [...boards.active(), ...boards.archived()];
+  const boardSummaries = () => {
+    const summaries: Record<string, { working: boolean; openCount: number }> = {};
+    for (const known of allBoards()) {
+      const runs = chatState.runs[known.board]?.active;
+      const runActive =
+        runs !== undefined &&
+        Object.values(runs).some((step) => step === "queued" || step === "running");
+      summaries[known.board] = { working: runActive, openCount: 0 };
+    }
+    for (const task of boards.tasks()) {
+      const summary = summaries[task.group];
+      if (!summary) continue;
+      if (task.state === "claimed") summary.working = true;
+      if (task.state !== "completed" && task.state !== "canceled" && task.state !== "failed") {
+        summary.openCount += 1;
+      }
+    }
+    return summaries;
+  };
 
   // The reader covers the mounted Chat or Bot panel without taking either out
   // of the tree, so both keep their tab, draft, and scroll while it is open.
@@ -552,8 +575,8 @@ export default function App() {
     // ordinary Chat or Group arriving before the workspace lists; those events
     // keep their normal preview, unread, File, and live Card handling.
     isBoardConversation: (conversation) =>
-      board() === conversation ||
-      [...boards.active(), ...boards.archived()].some((board) => board.board === conversation),
+      board() === conversation || allBoards().some((known) => known.board === conversation),
+    activeBoardId: board,
     account: () => shellState.account,
     providers: () => shellState.providers,
     // The record feed is created just below, once this runtime exists: it owns
@@ -565,7 +588,18 @@ export default function App() {
       });
     },
   });
-  recordFeed = createRecordFeed(chatRuntime.recordHooks);
+  recordFeed = createRecordFeed({
+    ...chatRuntime.recordHooks,
+    openBoard: (boardId, thread, message) => {
+      openBoard(boardId, {
+        focus: thread
+          ? { task: thread, tab: "tasks" }
+          : message
+            ? { message, tab: "tasks" }
+            : { tab: "tasks" },
+      });
+    },
+  });
 
   const {
     activity,
@@ -674,9 +708,35 @@ export default function App() {
       const stop = subscribe((target) => {
         const group = chatState.groups.find((known) => known.id === target.chat);
         const chat = chatState.chats.find((known) => known.id === target.chat);
-        selectView("chats");
-        if (group) void selectGroup(group, null, target.message ?? null);
-        else if (chat) void selectChat(chat, null, target.message ?? null);
+        if (group) {
+          selectView("chats");
+          void selectGroup(group, null, target.message ?? null);
+          return;
+        }
+        if (chat) {
+          selectView("chats");
+          void selectChat(chat, null, target.message ?? null);
+          return;
+        }
+        const knownBoard = allBoards().find((known) => known.board === target.chat);
+        if (knownBoard) {
+          openBoard(knownBoard.board, {
+            focus: target.message ? { message: target.message, tab: "tasks" } : { tab: "tasks" },
+          });
+          return;
+        }
+        void commands
+          .command("board_show", { board: target.chat })
+          .then((shown) => {
+            if (shown && shown.standalone !== false) {
+              openBoard(shown.board, {
+                focus: target.message
+                  ? { message: target.message, tab: "tasks" }
+                  : { tab: "tasks" },
+              });
+            }
+          })
+          .catch(() => {});
       });
       onCleanup(stop);
     },
@@ -696,7 +756,10 @@ export default function App() {
     isMobile,
     restoreScreen,
     resetRoute: () => route.reset(),
-    resetBoards: () => boards.reset(),
+    resetBoards: () => {
+      setNewBoardOpen(false);
+      boards.reset();
+    },
     deviceRouteOwnsScreen: () => readDeviceRoute() !== undefined,
   });
   const {
@@ -1578,8 +1641,10 @@ export default function App() {
                           libraryOpen={libraryView()}
                           boards={boards.active()}
                           archivedBoards={boards.archived()}
-                          activeBoardId={board()}
-                          boardsOpen={view() === "boards" || view() === "board"}
+                          boardSummaries={boardSummaries()}
+                          activeBoardId={view() === "board" ? board() : null}
+                          boardsOpen={view() === "boards"}
+                          onCreateBoard={() => setNewBoardOpen(true)}
                           allTasksOpen={view() === "all-tasks"}
                           automationsOpen={view() === "automations"}
                           computers={chatState.computers}
@@ -1887,6 +1952,11 @@ export default function App() {
                               notificationMuted={notificationMuted}
                               notificationBusy={notificationBusy}
                               onNotificationMute={setNotificationMuted}
+                              onCreateBoard={() => setNewBoardOpen(true)}
+                              onOpenBoardTask={(boardId, taskId) => {
+                                openBoard(boardId);
+                                openBoardTask(taskId);
+                              }}
                               onOpenRun={runDetails.open}
                               onOpenPlugins={() => openPluginsTab("added")}
                               onOpenModelsSettings={openModelsSettings}
@@ -1932,7 +2002,7 @@ export default function App() {
                             account={account}
                             bots={() => chatState.bots}
                             groups={() => chatState.groups}
-                            boards={boards.active}
+                            boards={allBoards}
                             users={() => chatState.users}
                             open={searchOpen}
                             onOpen={(kind, result) => openSearchResult(kind, result)}
@@ -1995,6 +2065,19 @@ export default function App() {
                           />
                         </FaultBoundary>
                       </div>
+                      <Show when={newBoardOpen()}>
+                        <BoardFormSheet
+                          account={account()}
+                          bots={chatState.bots}
+                          users={chatState.users}
+                          commands={commands}
+                          onClose={() => setNewBoardOpen(false)}
+                          onCreated={(createdBoard) => {
+                            setNewBoardOpen(false);
+                            void boards.refresh().then(() => openBoard(createdBoard));
+                          }}
+                        />
+                      </Show>
                       {/* The dialog reads the Bot it was opened with, never the
                         signal that closes it: a keyed Show hands it the value,
                         so clearing the signal swaps the dialog out instead of

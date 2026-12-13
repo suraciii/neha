@@ -8,6 +8,7 @@ use serde_json::json;
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
 use crate::server::SpaceServer;
+use crate::state::HasGrants;
 
 use super::{
     CommandContext, append, append_confirming, append_with_secrets,
@@ -249,9 +250,27 @@ async fn remove_account_inner(
         .await?;
     }
 
+    // Delete strictly private solo Standalone Boards first so their active
+    // Runs stop before we scan and delete private Pages (preventing a shared
+    // Bot running on a solo Board from saving a Board Page mid-leave that
+    // would otherwise be transferred to the Space Owner).
+    let solo_boards: std::collections::BTreeSet<Id> = solo_standalone_boards(&context, account.id)?
+        .into_iter()
+        .collect();
+    for board in &solo_boards {
+        super::board::board_delete(
+            &context,
+            account,
+            command("board", account.id, *board, generation),
+            fingerprint("board", account.id, *board, generation),
+            *board,
+        )
+        .await?;
+    }
+
     // Pages move before their author Bot is deleted: Bot deletion removes its
     // editable Pages, while a transferred read-only archive survives.
-    for page in private_pages(&context, account.id)? {
+    for page in private_pages(&context, account.id, &solo_boards)? {
         page_delete(
             &context,
             account,
@@ -268,15 +287,21 @@ async fn remove_account_inner(
         #[cfg(feature = "test-support")]
         pause_page_transfer(account.id).await;
         let _library = context.locks.library().await;
-        for page in shared_pages(&context, account.id)? {
-            let access = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?
-                .page_acl(page)
-                .map(|acl| acl.access.clone())
-                .ok_or_else(|| ApiError::internal("a Page vanished during leave"))?;
-            if access == PageAccess::OwnerOnly {
+        for page in shared_pages(&context, account.id, &solo_boards)? {
+            let (access, private) = {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                let acl = state
+                    .page_acl(page)
+                    .ok_or_else(|| ApiError::internal("a Page vanished during leave"))?;
+                (
+                    acl.access.clone(),
+                    is_private_page_for_departure(&state, acl, account.id, &solo_boards),
+                )
+            };
+            if private {
                 continue;
             }
             let draft = EventDraft::new(
@@ -553,7 +578,45 @@ fn personal_providers(context: &CommandContext<'_>, account: Id) -> Result<Vec<I
     Ok(providers)
 }
 
-fn private_pages(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
+fn is_solo_standalone_board(state: &crate::state::State, board: Id, account: Id) -> bool {
+    state
+        .boards
+        .get(&board)
+        .is_some_and(|view| view.standalone && view.owner == account && !view.grants().is_shared())
+}
+
+fn is_private_page_for_departure(
+    state: &crate::state::State,
+    acl: &crate::state::PageAcl,
+    account: Id,
+    deleted_solo_boards: &std::collections::BTreeSet<Id>,
+) -> bool {
+    acl.owner == account
+        && (acl.access == PageAccess::OwnerOnly
+            || (acl.access == PageAccess::Board
+                && (deleted_solo_boards.contains(&acl.source_chat)
+                    || is_solo_standalone_board(state, acl.source_chat, account))))
+}
+
+fn solo_standalone_boards(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
+    let mut boards: Vec<Id> = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .boards
+        .values()
+        .filter(|board| board.standalone && board.owner == account && !board.grants().is_shared())
+        .map(|board| board.board)
+        .collect();
+    boards.sort_unstable();
+    Ok(boards)
+}
+
+fn private_pages(
+    context: &CommandContext<'_>,
+    account: Id,
+    deleted_solo_boards: &std::collections::BTreeSet<Id>,
+) -> Result<Vec<Id>, ApiError> {
     let state = context
         .state
         .read()
@@ -562,13 +625,17 @@ fn private_pages(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, A
         .page_acls
         .iter()
         .filter_map(|(id, acl)| {
-            (acl.owner == account && acl.access == PageAccess::OwnerOnly).then_some(*id)
+            is_private_page_for_departure(&state, acl, account, deleted_solo_boards).then_some(*id)
         })
         .collect::<Vec<_>>();
     Ok(pages)
 }
 
-fn shared_pages(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
+fn shared_pages(
+    context: &CommandContext<'_>,
+    account: Id,
+    deleted_solo_boards: &std::collections::BTreeSet<Id>,
+) -> Result<Vec<Id>, ApiError> {
     let state = context
         .state
         .read()
@@ -577,7 +644,9 @@ fn shared_pages(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, Ap
         .page_acls
         .iter()
         .filter_map(|(id, acl)| {
-            (acl.owner == account && acl.access != PageAccess::OwnerOnly && !acl.read_only)
+            (acl.owner == account
+                && !is_private_page_for_departure(&state, acl, account, deleted_solo_boards)
+                && !acl.read_only)
                 .then_some(*id)
         })
         .collect::<Vec<_>>();

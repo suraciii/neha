@@ -5,6 +5,15 @@
     gap: var(--sp-5);
   }
 
+  .board-outputs__filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
   .board-outputs__group {
     display: grid;
     gap: var(--sp-2);

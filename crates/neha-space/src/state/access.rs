@@ -1548,7 +1548,7 @@ define_state_access! {
     } |key: &Id| ReadEntity::VaultRequest(*key);
     hmap questions : Questions, Id => super::QuestionView {
         get question; mut question_mut; iter questions; entries question_entries;
-        insert insert_question; update_where update_questions_where;
+        insert insert_question; retain retain_questions; update_where update_questions_where;
     } |key: &Id| ReadEntity::Question(*key);
     hmap standing_firings : StandingFirings, Id => Vec<StandingWorkFireView> {
         get standing_firing; mut standing_firing_mut; entry standing_firing_entry;
@@ -1558,6 +1558,7 @@ define_state_access! {
     } |key: &(Id, Option<Id>, Id)| ReadEntity::Compaction(*key);
     btree tasks : Tasks, Id => super::TaskView {
         get task; mut task_mut; iter tasks; entries task_entries; insert insert_task;
+        retain retain_tasks;
     };
     btree boards : Boards, Id => super::BoardView {
         get board; mut board_mut; iter boards; entries board_entries;

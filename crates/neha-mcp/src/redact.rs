@@ -184,6 +184,7 @@ impl SecretSetBuilder {
             long_matches_redacted,
             has_long_space,
             prefixes: PatternPrefixes::new(&text_patterns),
+            suffixes: PatternSuffixes::new(&text_patterns),
         }
     }
 }
@@ -264,6 +265,110 @@ impl PatternPrefixes {
     }
 }
 
+/// The proper suffixes of every pattern one set matches.
+///
+/// When a managed session's ring buffer evicts earlier output (`lost_bytes > 0`),
+/// the first surviving bytes may be the trailing suffix of a secret whose start
+/// was dropped. Every pattern's proper suffixes are kept as left-to-right
+/// rolling hashes so the Space can strip any leading partial suffix in
+/// `O(min(text.len(), longest))` time.
+#[derive(Default)]
+struct PatternSuffixes {
+    /// One left-to-right polynomial hash per proper suffix, across every pattern.
+    hashes: HashSet<u64>,
+    /// The proper-suffix byte slices (`pattern[1..]`) used only while a stream
+    /// is right after an eviction gap to detect short leading slices that could
+    /// still grow into a proper suffix.
+    tails: Vec<Vec<u8>>,
+    /// The longest proper suffix, in bytes.
+    longest: usize,
+}
+
+impl PatternSuffixes {
+    /// Builds the suffix index for every pattern a set matches.
+    ///
+    /// Indexes both exact and ASCII-uppercased forms (matching [`PatternPrefixes`])
+    /// so lowercase `%xx` percent-encoded suffixes are caught as well.
+    fn new(patterns: &[String]) -> Self {
+        let mut suffixes = Self::default();
+        for pattern in patterns {
+            let bytes = pattern.as_bytes();
+            if bytes.len() <= 1 {
+                continue;
+            }
+            suffixes.longest = suffixes.longest.max(bytes.len() - 1);
+            suffixes.tails.push(bytes[1..].to_vec());
+            let mut exact = 0u64;
+            let mut upper = 0u64;
+            let mut power = 1u64;
+            for (index, byte) in bytes[1..].iter().rev().enumerate() {
+                if index > 0 {
+                    power = power.wrapping_mul(PREFIX_BASE);
+                }
+                exact = u64::from(*byte).wrapping_mul(power).wrapping_add(exact);
+                upper = u64::from(byte.to_ascii_uppercase())
+                    .wrapping_mul(power)
+                    .wrapping_add(upper);
+                suffixes.hashes.insert(exact);
+                suffixes.hashes.insert(upper);
+            }
+        }
+        suffixes
+    }
+
+    /// Returns whether `text` is a proper prefix of any proper suffix of a
+    /// pattern (matching ASCII case-insensitively so lowercase `%xx` slices are
+    /// held too).
+    fn is_proper_prefix_of_any(&self, text: &str) -> bool {
+        let needle = text.as_bytes();
+        if needle.is_empty() || needle.len() >= self.longest {
+            return false;
+        }
+        self.tails.iter().any(|tail| {
+            // A proper prefix of some suffix `tail[i..]` requires at least one
+            // byte of `tail` to follow the match (`tail.len() > needle.len()`).
+            tail.len() > needle.len()
+                && tail[..tail.len() - 1]
+                    .windows(needle.len())
+                    .any(|window| window.eq_ignore_ascii_case(needle))
+        })
+    }
+
+    /// Returns the longest prefix of `text` that is a proper suffix of a
+    /// pattern, in bytes on a UTF-8 character boundary.
+    fn prefix_len(&self, text: &str) -> usize {
+        if self.longest == 0 || text.is_empty() {
+            return 0;
+        }
+        let bytes = text.as_bytes();
+        let end = bytes.len().min(self.longest);
+        let head = &bytes[..end];
+        let mut longest = scan_prefix(&self.hashes, text, head);
+        if head.iter().any(u8::is_ascii_lowercase) {
+            let upper: Vec<u8> = head.to_ascii_uppercase();
+            longest = longest.max(scan_prefix(&self.hashes, text, &upper));
+        }
+        longest
+    }
+}
+
+/// Returns the longest prefix of `bytes` whose left-to-right hash is in
+/// `hashes` and whose length falls on a UTF-8 character boundary of `text`.
+fn scan_prefix(hashes: &HashSet<u64>, text: &str, bytes: &[u8]) -> usize {
+    let mut hash = 0u64;
+    let mut longest = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        hash = hash
+            .wrapping_mul(PREFIX_BASE)
+            .wrapping_add(u64::from(*byte));
+        let len = index + 1;
+        if hashes.contains(&hash) && text.is_char_boundary(len) {
+            longest = len;
+        }
+    }
+    longest
+}
+
 /// The multiplier of the rolling prefix hash.
 const PREFIX_BASE: u64 = 0x0000_0100_0000_01b3;
 
@@ -308,6 +413,9 @@ pub struct SecretSet {
     /// The proper prefixes of every pattern, for a tail that may still grow
     /// into a match.
     prefixes: PatternPrefixes,
+    /// The proper suffixes of every pattern, for a leading prefix immediately
+    /// after evicted output that may complete a dropped secret.
+    suffixes: PatternSuffixes,
 }
 
 impl Default for SecretSet {
@@ -327,6 +435,7 @@ impl SecretSet {
             long_matches_redacted: false,
             has_long_space: false,
             prefixes: PatternPrefixes::default(),
+            suffixes: PatternSuffixes::default(),
         }
     }
 
@@ -607,6 +716,58 @@ impl SecretSet {
     /// answer longer, never shorter.
     pub fn partial_suffix_len(&self, text: &str) -> usize {
         self.prefixes.suffix_len(text)
+    }
+
+    /// Returns the longest prefix of `text` that is a non-empty proper suffix
+    /// of any pattern this set matches, on a UTF-8 character boundary.
+    ///
+    /// When earlier output was dropped (`lost_bytes > 0`), stripping this
+    /// leading prefix ensures the trailing `L - 1` bytes of a cut secret are
+    /// never emitted in plaintext.
+    pub fn leading_partial_len(&self, text: &str) -> usize {
+        self.suffixes.prefix_len(text)
+    }
+
+    /// Returns whether a streaming window immediately after an eviction gap
+    /// (`lost_bytes > 0`) still needs more bytes before resolving its leading
+    /// partial suffix.
+    ///
+    /// Returns `false` immediately when no secrets are configured or when `text`
+    /// cannot be extended into a proper suffix (or into a full match straddling
+    /// one), so ordinary short output after a gap answers without stalling.
+    pub fn needs_more_post_gap(&self, text: &str) -> bool {
+        if self.suffixes.longest == 0 {
+            return false;
+        }
+        let mut rest = text;
+        loop {
+            if rest.is_empty() || self.suffixes.is_proper_prefix_of_any(rest) {
+                return true;
+            }
+            let leading = self.leading_partial_len(rest);
+            if leading == 0 {
+                return false;
+            }
+            let mut cut = leading;
+            for (start, end) in self.match_spans(rest) {
+                if end <= cut {
+                    continue;
+                }
+                if start >= cut {
+                    break;
+                }
+                cut = end;
+            }
+            if self.partial_suffix_len(rest) > rest.len().saturating_sub(cut) {
+                return true;
+            }
+            // Draining `..cut` creates a fresh cut boundary; re-check the
+            // surviving tail in case `cut` severed an overlapping secret.
+            rest = &rest[cut..];
+            if rest.is_empty() {
+                return false;
+            }
+        }
     }
 
     /// Returns the merged, ordered, disjoint byte spans of every match in `text`.
@@ -1141,6 +1302,47 @@ mod tests {
             set.partial_suffix_len(&lower[..lower.len() - 1]),
             lower.len() - 1,
             "a lowercase percent form is withheld too"
+        );
+    }
+
+    #[test]
+    fn a_leading_partial_is_measured_against_every_matched_form() {
+        use super::distinct_forms;
+
+        let set = SecretSet::single("supersecretvalue");
+        assert_eq!(set.leading_partial_len("xxxx"), 0);
+        assert_eq!(
+            set.leading_partial_len("upersecretvalue rest"),
+            15,
+            "a leading prefix that is a proper suffix of the secret is stripped"
+        );
+        assert_eq!(
+            set.leading_partial_len("secretvalue!"),
+            11,
+            "a shorter proper suffix is stripped"
+        );
+        assert_eq!(
+            set.leading_partial_len("supersecretvalue"),
+            0,
+            "a complete match is not a proper suffix"
+        );
+
+        let value = "sk/live+secret=1";
+        let set = SecretSet::single(value);
+        let forms = distinct_forms(&[value.to_owned()]);
+        assert!(forms.len() > 1, "the value has encoded forms");
+        for form in &forms {
+            let head = &form[1..];
+            assert!(
+                set.leading_partial_len(&format!("{head} trailing")) >= head.len(),
+                "the proper suffix of {form:?} must be recognised"
+            );
+        }
+        let lower = super::percent_encoded(value).to_ascii_lowercase();
+        let lower_suffix = &lower[1..];
+        assert!(
+            set.leading_partial_len(&format!("{lower_suffix} trailing")) >= lower_suffix.len(),
+            "a lowercase percent-encoded suffix is recognised too"
         );
     }
 

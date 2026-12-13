@@ -13,7 +13,7 @@ use crate::conversation::drafts::MessageDraft;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::server::{control_change_draft, notify_control_change};
-use crate::state::TakeoverRefusal;
+use crate::state::{StateAccess, TakeoverRefusal};
 
 /// Answers one run's takeover request.
 ///
@@ -44,7 +44,7 @@ pub(crate) async fn takeover_decide(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.runs.get(&run).cloned().map(|first| {
-            let group = state.groups.contains_key(&first.chat);
+            let group = state.is_threaded_container(first.chat);
             (first, group)
         })
     };
@@ -64,11 +64,11 @@ pub(crate) async fn takeover_decide(
                 .map_err(|_| ApiError::internal("state lock"))?;
             if !state.bots.contains_key(&projected.bot)
                 || (!state.chats.contains_key(&projected.chat)
-                    && !state.groups.contains_key(&projected.chat))
+                    && !state.is_threaded_container(projected.chat))
             {
                 return Err(ApiError::not_found("no such run"));
             }
-            let group = state.groups.contains_key(&projected.chat);
+            let group = state.is_threaded_container(projected.chat);
             (projected, group)
         }
     };
@@ -109,7 +109,7 @@ pub(crate) async fn takeover_decide(
             && machine.kind == "local"
             && (machine.owner != account.id
                 || state.owned_bot(first.bot, account.id).is_none()
-                || state.groups.contains_key(&first.chat)
+                || state.is_threaded_container(first.chat)
                 || !context.links.supports_local_control(computer))
         {
             return Err(ApiError::invalid_argument("this Local screen is read-only"));
@@ -566,4 +566,185 @@ async fn release_unclaimed_takeover(
         queued: vec![bot],
         events: appended.events,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::fixtures::TestSpace;
+    use neha::record::RunWaitReason;
+
+    #[tokio::test]
+    async fn standalone_board_takeover_keeps_local_read_only_and_supports_cold_run() {
+        let space = TestSpace::open().await;
+        let (owner, computer, bot, chat, board, root, run, request) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "takeover-board-setup".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer, "owner": owner, "kind": "local",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot, "owner": owner, "name": "Scout",
+                            "computer": computer, "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardCreated,
+                        Author::User(owner),
+                        json!({
+                            "board": board, "owner": owner, "name": "Ops",
+                            "standalone": true, "claimants": [], "tags": [],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "board": board,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": board, "text": "check screen"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run, "chat": board, "bot": bot,
+                            "command": run, "message": root,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run, "chat": board, "bot": bot,
+                            "command": run, "message": root,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "reason": RunWaitReason::Takeover,
+                            "text": "Please sign in.",
+                            "request": request,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let owner_account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            role: neha::role::Role::Owner,
+            is_admin: true,
+        };
+        // Even for the Local Computer's owner, a Standalone Board Run's Local
+        // screen is read-only and refuses Take control.
+        let Err(refused) = takeover_decide(
+            &space.context(),
+            &owner_account,
+            Id::new(),
+            "take-control-board".to_owned(),
+            run,
+            request,
+            true,
+        )
+        .await
+        else {
+            panic!("Local screen takeover on a Standalone Board must be refused");
+        };
+        assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(
+            refused.message().contains("read-only"),
+            "unexpected error: {refused:?}"
+        );
+
+        // Declining while active succeeds, and after the Run finishes and leaves
+        // Hot `state.runs`, a late takeover decision still resolves the cold
+        // Standalone Board Run via SQL (`stale_request`) instead of NotFound.
+        let declined = takeover_decide(
+            &space.context(),
+            &owner_account,
+            Id::new(),
+            "not-now-live-board".to_owned(),
+            run,
+            request,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(declined.result["status"], json!("declined"));
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "takeover-board-finish".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run, "status": "succeeded", "tainted": false}),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            !space.state.read().unwrap().runs.contains_key(&run),
+            "terminal Run is evicted from Hot state"
+        );
+        let stale = takeover_decide(
+            &space.context(),
+            &owner_account,
+            Id::new(),
+            "not-now-cold-board".to_owned(),
+            run,
+            request,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale.result["status"], json!("stale_request"));
+    }
 }
