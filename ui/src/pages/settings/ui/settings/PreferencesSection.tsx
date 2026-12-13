@@ -1,4 +1,5 @@
-import { createSignal, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import type { ApprovalMode, InFlightMode } from "@/shared/api";
 import {
   type Locale,
@@ -10,33 +11,30 @@ import {
 } from "@/shared/i18n";
 import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
-import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import CheckRow from "@/shared/ui/CheckRow";
 import DetailRow from "@/shared/ui/DetailRow";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import "./SettingsGroup.css";
 
-const SENDING_CHOICES: {
-  value: InFlightMode;
-  label: MessageKey;
-  hint: MessageKey;
-  icon: IconName;
-}[] = [
-  {
-    value: "steer",
+const SENDING_CHOICES: Record<
+  InFlightMode,
+  { label: MessageKey; hint: MessageKey; icon: IconName }
+> = {
+  steer: {
     label: "settings.sending.steer",
     hint: "settings.sending.steer.hint",
     icon: "message",
   },
-  {
-    value: "queue",
+  queue: {
     label: "settings.sending.queue",
     hint: "settings.sending.queue.hint",
     icon: "clock",
   },
-];
+};
+const SENDING_ORDER: InFlightMode[] = ["steer", "queue"];
 
 const THEME_CHOICES: {
   value: ThemePreference;
@@ -48,31 +46,77 @@ const THEME_CHOICES: {
   { value: "dark", label: "settings.appearance.dark", icon: "moon" },
 ];
 
-const APPROVAL_CHOICES: {
-  value: ApprovalMode;
-  label: MessageKey;
-  hint: MessageKey;
-  icon: IconName;
-}[] = [
+const APPROVAL_CHOICES: Record<
+  ApprovalMode,
   {
-    value: "standard",
+    label: MessageKey;
+    /** One line that answers "what happens now" while the choice is folded. */
+    summary: MessageKey;
+    hint: MessageKey;
+    icon: IconName;
+  }
+> = {
+  standard: {
     label: "settings.approvals.standard",
+    summary: "settings.approvals.standard.summary",
     hint: "settings.approvals.standard.hint",
     icon: "shield",
   },
-  {
-    value: "never_ask",
+  never_ask: {
     label: "settings.approvals.neverAsk",
+    summary: "settings.approvals.neverAsk.summary",
     hint: "settings.approvals.neverAsk.hint",
     icon: "pause",
   },
-  {
-    value: "auto",
+  auto: {
     label: "settings.approvals.auto",
+    summary: "settings.approvals.auto.summary",
     hint: "settings.approvals.auto.hint",
     icon: "eye",
   },
-];
+};
+const APPROVAL_ORDER: ApprovalMode[] = ["standard", "never_ask", "auto"];
+
+// A choice with consequences stays collapsed to its confirmed value. The
+// summary is a real button so the whole row opens with a pointer or a keyboard,
+// and the options themselves are removed from the page until asked for.
+function Fold(props: {
+  label: string;
+  note?: string;
+  value: string;
+  open: boolean;
+  onToggle: () => void;
+  children: JSX.Element;
+}) {
+  const id = createUniqueId();
+  return (
+    <div class={`settings-fold${props.open ? " settings-fold--open" : ""}`}>
+      <button
+        class="settings-fold__summary"
+        type="button"
+        aria-expanded={props.open ? "true" : "false"}
+        aria-controls={id}
+        onClick={props.onToggle}
+      >
+        <span class="settings-fold__text">
+          <span class="settings-fold__label">{props.label}</span>
+          <Show when={props.note}>
+            {(note) => <span class="settings-fold__note">{note()}</span>}
+          </Show>
+        </span>
+        <span class="settings-fold__value">
+          <span>{props.value}</span>
+          <Icon name="chevron-down" size="sm" />
+        </span>
+      </button>
+      <Show when={props.open}>
+        <div class="settings-fold__body" id={id}>
+          {props.children}
+        </div>
+      </Show>
+    </div>
+  );
+}
 
 export default function PreferencesSection(props: {
   shown: boolean;
@@ -86,8 +130,32 @@ export default function PreferencesSection(props: {
 }) {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [approvalError, setApprovalError] = createSignal<MessageKey | null>(null);
+  const [sendingOpen, setSendingOpen] = createSignal(false);
+  const [approvalsOpen, setApprovalsOpen] = createSignal(false);
+  createEffect(
+    () => props.shown,
+    (shown) => {
+      if (!shown) {
+        setSendingOpen(false);
+        setApprovalsOpen(false);
+      }
+    },
+  );
 
   let approvalGroup: HTMLDivElement | undefined;
+
+  const sendingChoice = () => SENDING_CHOICES[props.inFlightMode];
+  const approvalChoice = () => APPROVAL_CHOICES[props.approvalMode];
+  // Auto review has no review model in this Space yet; the folded summary and
+  // the option itself say what runs instead, before the User can choose it.
+  const autoUnavailable = () =>
+    props.approvalMode === "auto" && props.autoReviewAvailable === false;
+  const approvalSummary = () =>
+    autoUnavailable() ? t("settings.approvals.unavailable") : t(approvalChoice().summary);
+  const hintOf = (mode: ApprovalMode) =>
+    mode === "auto" && props.autoReviewAvailable === false
+      ? t("settings.approvals.unavailable")
+      : t(APPROVAL_CHOICES[mode].hint);
 
   async function chooseInFlightMode(mode: InFlightMode) {
     const saved = await props.onInFlightMode(mode);
@@ -113,7 +181,8 @@ export default function PreferencesSection(props: {
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.preferences")}</h2>
 
-        <div class="settings-preferences__group">
+        <div class="settings-group">
+          <h3 class="settings-group__title">{t("settings.preferences.browser")}</h3>
           <div class="rows">
             <DetailRow label={t("settings.appearance.choices")} class="detail-row--inline">
               <SegmentedControl<ThemePreference>
@@ -146,7 +215,6 @@ export default function PreferencesSection(props: {
             </DetailRow>
             <CheckRow
               label={t("settings.runDetails.label")}
-              note={t("settings.runDetails.note")}
               name="run_details"
               checked={runDetailsEnabled()}
               status={
@@ -159,74 +227,76 @@ export default function PreferencesSection(props: {
           </div>
         </div>
 
-        <div class="settings-preferences__group">
-          <div class="settings-preferences__group-head">
-            <h3 class="panel__subtitle">{t("settings.sending.choices")}</h3>
-            <Badge tone="subtle">{t("settings.preferences.synced")}</Badge>
-          </div>
-          <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
-            <For each={SENDING_CHOICES}>
-              {(choice) => (
-                <Radio
-                  class="row settings-choice"
-                  name="in_flight_mode"
-                  value={choice.value}
-                  checked={props.inFlightMode === choice.value}
-                  disabled={props.busy}
-                  onChange={() => void chooseInFlightMode(choice.value)}
-                >
-                  <span class="settings-choice__icon">
-                    <Icon name={choice.icon} size="sm" />
-                  </span>
-                  <span class="row__text">
-                    <span class="row__name">{t(choice.label)}</span>
-                    <span class="row__meta">{t(choice.hint)}</span>
-                  </span>
-                </Radio>
-              )}
-            </For>
-          </div>
-          <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
-        </div>
+        <div class="settings-group">
+          <h3 class="settings-group__title">{t("settings.preferences.synced")}</h3>
 
-        <div class="settings-preferences__group">
-          <div class="settings-preferences__group-head">
-            <h3 class="panel__subtitle">{t("settings.approvals.choices")}</h3>
-            <Badge tone="subtle">{t("settings.preferences.synced")}</Badge>
-          </div>
-          <div
-            ref={approvalGroup}
-            class="rows"
-            role="radiogroup"
-            aria-label={t("settings.approvals.choices")}
+          <Fold
+            label={t("settings.sending.choices")}
+            value={t(sendingChoice().label)}
+            open={sendingOpen()}
+            onToggle={() => setSendingOpen(!sendingOpen())}
           >
-            <For each={APPROVAL_CHOICES}>
-              {(choice) => (
-                <Radio
-                  class="row settings-choice"
-                  name="approval_mode"
-                  value={choice.value}
-                  checked={props.approvalMode === choice.value}
-                  disabled={props.busy}
-                  onChange={() => void chooseApprovalMode(choice.value)}
-                >
-                  <span class="settings-choice__icon">
-                    <Icon name={choice.icon} size="sm" />
-                  </span>
-                  <span class="row__text">
-                    <span class="row__name">{t(choice.label)}</span>
-                    <span class="row__meta">{t(choice.hint)}</span>
-                  </span>
-                </Radio>
-              )}
-            </For>
-          </div>
-          <Show when={approvalError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
-          <Show when={props.approvalMode === "auto" && props.autoReviewAvailable === false}>
-            <p class="panel__note" role="status">
-              {t("settings.approvals.unavailable")}
-            </p>
-          </Show>
+            <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
+              <For each={SENDING_ORDER}>
+                {(mode) => (
+                  <Radio
+                    class="row settings-choice"
+                    name="in_flight_mode"
+                    value={mode}
+                    checked={props.inFlightMode === mode}
+                    disabled={props.busy}
+                    onChange={() => void chooseInFlightMode(mode)}
+                  >
+                    <span class="settings-choice__icon">
+                      <Icon name={SENDING_CHOICES[mode].icon} size="sm" />
+                    </span>
+                    <span class="row__text">
+                      <span class="row__name">{t(SENDING_CHOICES[mode].label)}</span>
+                      <span class="row__meta">{t(SENDING_CHOICES[mode].hint)}</span>
+                    </span>
+                  </Radio>
+                )}
+              </For>
+            </div>
+            <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
+          </Fold>
+
+          <Fold
+            label={t("settings.approvals.choices")}
+            note={approvalsOpen() ? undefined : approvalSummary()}
+            value={t(approvalChoice().label)}
+            open={approvalsOpen()}
+            onToggle={() => setApprovalsOpen(!approvalsOpen())}
+          >
+            <div
+              ref={approvalGroup}
+              class="rows"
+              role="radiogroup"
+              aria-label={t("settings.approvals.choices")}
+            >
+              <For each={APPROVAL_ORDER}>
+                {(mode) => (
+                  <Radio
+                    class="row settings-choice"
+                    name="approval_mode"
+                    value={mode}
+                    checked={props.approvalMode === mode}
+                    disabled={props.busy}
+                    onChange={() => void chooseApprovalMode(mode)}
+                  >
+                    <span class="settings-choice__icon">
+                      <Icon name={APPROVAL_CHOICES[mode].icon} size="sm" />
+                    </span>
+                    <span class="row__text">
+                      <span class="row__name">{t(APPROVAL_CHOICES[mode].label)}</span>
+                      <span class="row__meta">{hintOf(mode)}</span>
+                    </span>
+                  </Radio>
+                )}
+              </For>
+            </div>
+            <Show when={approvalError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
+          </Fold>
         </div>
       </section>
     </Show>

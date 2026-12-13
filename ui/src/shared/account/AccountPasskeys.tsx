@@ -31,6 +31,7 @@ export default function AccountPasskeys(props: {
   let loadRequest = 0;
   onCleanup(() => {
     loadRequest += 1;
+    setArmedPasskeyRemove(null);
   });
 
   const supported = () => passkeySupported();
@@ -222,36 +223,36 @@ export default function AccountPasskeys(props: {
   }
 
   return (
-    <div class="panel__form settings-account__block">
-      <h3 class="panel__subtitle">{t("settings.account.passkeys")}</h3>
-      <form
-        class="settings-inline-add"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void add();
-        }}
-      >
-        <label class="field">
-          <span class="field__label">{t("settings.account.passkeys.nameLabel")}</span>
-          <input
-            class="input"
-            name="passkey_name"
-            type="text"
-            autocomplete="off"
-            placeholder={t("settings.account.passkeys.namePlaceholder")}
-            disabled={busy() || !supported()}
-            value={newName()}
-            onInput={(event) => setNewName(event.currentTarget.value)}
-          />
-        </label>
-        <button class="btn btn--quiet" type="submit" disabled={busy() || !supported()}>
-          <Icon name="plus" size="sm" />
-          {t("settings.account.passkeys.add")}
-        </button>
-      </form>
-      <p class="panel__note">{t("settings.account.passkeys.note")}</p>
-      <Show when={!supported()}>
-        <p class="panel__note">{t("settings.account.passkeys.unsupported")}</p>
+    <div class="panel__form">
+      {/* A browser that cannot run the ceremony can neither add a passkey nor
+          manage nothing: the list and its row actions stay reachable so a
+          passkey added elsewhere is still removable here. */}
+      <Show when={supported()}>
+        <form
+          class="settings-inline-add"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void add();
+          }}
+        >
+          <label class="field">
+            <span class="field__label">{t("settings.account.passkeys.nameLabel")}</span>
+            <input
+              class="input"
+              name="passkey_name"
+              type="text"
+              autocomplete="off"
+              placeholder={t("settings.account.passkeys.namePlaceholder")}
+              disabled={busy()}
+              value={newName()}
+              onInput={(event) => setNewName(event.currentTarget.value)}
+            />
+          </label>
+          <button class="btn btn--quiet" type="submit" disabled={busy()}>
+            <Icon name="plus" size="sm" />
+            {t("settings.account.passkeys.add")}
+          </button>
+        </form>
       </Show>
       <Show when={status()}>
         {(text) => (

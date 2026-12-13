@@ -41,7 +41,7 @@ form or a Remove confirmation returns to the list first.
 ## Connect with a QR code
 
 An Android browser can connect without typing the Space's address. Scan the QR
-code that Settings → Personal → Account → Connect phone shows, or open the
+code that Settings → Personal → Account & security → Connect phone shows, or open the
 external `https://` address and choose **Request a connection to this device**.
 The page shows an eight-character code; approve it on the computer.
 

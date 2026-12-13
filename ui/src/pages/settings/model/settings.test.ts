@@ -190,6 +190,26 @@ describe("Usage reads", () => {
     // wire: an older Space denies the unknown field.
     expect(seen.at(-1)).toEqual({ scope: "space", period: "month" });
   });
+
+  it("never relabels the previous bill when a new period or family fails", async () => {
+    const { settings, state, command } = harness();
+    command.mockResolvedValueOnce(usageSummary("me")).mockResolvedValueOnce(usageSummary("space"));
+    await settings.refreshMyUsage("month");
+    await settings.refreshSpaceUsage("month");
+    expect(state.myUsage?.scope).toBe("me");
+    expect(state.spaceUsage?.scope).toBe("space");
+
+    command.mockRejectedValue(new Error("offline"));
+    await settings.refreshMyUsage();
+    expect(state.myUsageStatus).toBe("error");
+    expect(state.myUsage?.period).toBe("month");
+    await settings.refreshMyUsage("month", "compute");
+    await settings.refreshSpaceUsage("days7");
+    expect(state.myUsageStatus).toBe("error");
+    expect(state.myUsage).toBeNull();
+    expect(state.spaceUsageStatus).toBe("error");
+    expect(state.spaceUsage).toBeNull();
+  });
 });
 
 describe("Space Settings requests", () => {

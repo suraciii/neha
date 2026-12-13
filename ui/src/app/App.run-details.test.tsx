@@ -79,13 +79,13 @@ describe("App Run details", () => {
     const view = await openChat();
     await openSettingsSection(view, "Preferences", "preferences");
     const input = element<HTMLInputElement>(view, 'input[name="run_details"]');
-    const group = input.closest(".settings-preferences__group");
+    const group = input.closest(".settings-group");
     const language = view.baseElement
       .querySelector('select[name="language"]')
-      ?.closest(".settings-preferences__group");
+      ?.closest(".settings-group");
     const sending = view.baseElement
-      .querySelector('[name="in_flight_mode"]')
-      ?.closest(".settings-preferences__group");
+      .querySelector(".settings-fold__summary")
+      ?.closest(".settings-group");
     expect(group).toBeTruthy();
     expect(group).toBe(language);
     expect(sending).toBeTruthy();

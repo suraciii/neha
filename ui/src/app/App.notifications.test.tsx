@@ -207,7 +207,7 @@ describe("notification mutes", () => {
     const toggle = element<HTMLInputElement>(view, '[name="space_notifications"]');
     await waitFor(() => expect(toggle.checked).toBe(false));
     expect(panelText(view, "Notifications")).toContain(
-      "Receive notifications from every Bot, Group, and Board in this Space on all your devices.",
+      "All Bots, Groups, and Boards in this Space, on every device.",
     );
 
     record("neha.notification.muted", {
@@ -267,7 +267,7 @@ describe("notification mutes", () => {
     flush(() => fireEvent.click(settingsSection(view, "Notifications")));
     await waitFor(() => expect(element(view, ".settings-notifications__device")).toBeTruthy());
     const device = element(view, ".settings-notifications__device");
-    expect(device.textContent).toContain("This device");
+    expect(device.textContent).toContain("Push on this device");
     // The test browser serves an http origin, so the panel names the public
     // HTTPS address notifications need instead of offering an enable control.
     expect(device.textContent).toContain("Notifications need the Space's public HTTPS address.");
@@ -275,7 +275,9 @@ describe("notification mutes", () => {
     expect(element(view, '[name="space_notifications"]')).toBeTruthy();
 
     const notifications = panelText(view, "Notifications");
-    expect(notifications).toContain("While you actively use a desktop client");
+    // The two switches and the device reason are the whole section; no help
+    // prose repeats them.
+    expect(notifications).not.toContain("Not receiving notifications?");
     expect(notifications).not.toContain("Use the Notifications control in the roster");
   });
 });

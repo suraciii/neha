@@ -1,0 +1,542 @@
+@layer pages {
+  /* Space Usage & Limits reads as a bill: one cost, then the limits that
+     enforce it. Its classes are its own so the personal Usage section can
+     change without moving this layout. */
+
+  .space-usage {
+    display: grid;
+    gap: var(--sp-5);
+  }
+
+  .space-usage__summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-2) var(--sp-4);
+    padding-bottom: var(--sp-4);
+  }
+
+  .space-usage__summary-copy {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+    max-width: 52ch;
+  }
+
+  .space-usage__summary-label {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .space-usage__summary-hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .space-usage__amount-block {
+    display: grid;
+    flex: none;
+    gap: var(--sp-1);
+    margin-inline-start: auto;
+    text-align: end;
+  }
+
+  .space-usage__amount {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-display);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+  }
+
+  .space-usage__amount-note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__read-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--danger-line);
+    border-radius: var(--r-md);
+    background: var(--danger-soft);
+  }
+
+  .space-usage__read-error .panel__note {
+    flex: 1 1 220px;
+    margin: 0;
+    color: var(--danger);
+  }
+
+  .space-usage__error {
+    margin: 0;
+    color: var(--danger);
+  }
+
+  .space-usage__warning {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2) var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+  }
+
+  .space-usage__warning .panel__note {
+    flex: 1 1 240px;
+    margin: 0;
+  }
+
+  .space-usage__credit {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+  }
+
+  .space-usage__credit-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-1) var(--sp-3);
+  }
+
+  .space-usage__credit-title {
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .space-usage__meta {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__meter {
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--sunken);
+    overflow: hidden;
+  }
+
+  .space-usage__meter-fill {
+    height: 100%;
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    transition: width 140ms var(--ease-soft);
+  }
+
+  .space-usage__meter-fill--danger {
+    background: var(--danger);
+  }
+
+  .space-usage__details {
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .space-usage__details-title {
+    display: flex;
+    min-height: var(--h-ctl-md);
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .space-usage__details-title::-webkit-details-marker {
+    display: none;
+  }
+
+  .space-usage__details-icon {
+    flex: none;
+    color: var(--ink-3);
+    transition: transform 140ms var(--ease-soft);
+  }
+
+  .space-usage__details[open] .space-usage__details-icon {
+    transform: rotate(180deg);
+  }
+
+  .space-usage__detail-body {
+    display: grid;
+    gap: var(--sp-4);
+    padding-top: var(--sp-3);
+  }
+
+  .space-usage__facts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-2) var(--sp-4);
+    margin: 0;
+  }
+
+  .space-usage__facts dt {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .space-usage__facts dd {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__scope {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__block {
+    display: grid;
+    gap: var(--sp-3);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .space-usage__block-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-1) var(--sp-3);
+  }
+
+  .space-usage__title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .space-usage__limit-value {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-title);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__form {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .space-usage__field {
+    display: grid;
+    gap: 6px;
+    max-width: 280px;
+  }
+
+  .space-usage__field-label {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .space-usage__input {
+    width: 100%;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .space-usage__remove {
+    padding-top: var(--sp-1);
+  }
+
+  .space-usage__table-wrap {
+    overflow-x: auto;
+  }
+
+  .space-usage__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+  }
+
+  .space-usage__table th,
+  .space-usage__table td {
+    padding: var(--sp-2);
+    border-bottom: 1px solid var(--line-soft);
+    text-align: start;
+    vertical-align: middle;
+  }
+
+  .space-usage__table th {
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
+  .space-usage__table .space-usage__num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .space-usage__num .caption {
+    display: block;
+    color: var(--ink-4);
+  }
+
+  .space-usage__member {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .space-usage__member-sub {
+    display: block;
+    margin-top: 2px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__limit-cell {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__editor {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    font-weight: 400;
+  }
+
+  .space-usage__editor .space-usage__input {
+    width: 124px;
+  }
+
+  .space-usage__row-actions {
+    white-space: nowrap;
+  }
+
+  .space-usage__confirm-cell {
+    padding-top: 0;
+  }
+
+  .space-usage__subtitle {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .space-usage__table-block {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .space-usage__history {
+    margin: 0;
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .space-usage__history > div,
+  .space-usage__history dd {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--sp-1) var(--sp-4);
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .space-usage__history > div {
+    padding-block: var(--sp-2);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .space-usage__history strong {
+    margin-inline-start: auto;
+    font-weight: 500;
+  }
+
+  .space-usage__sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  @media (max-width: 900px) {
+    .space-usage__facts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 560px) {
+    /* The Member's name, month spend, and limit become one stacked card, so a
+       320px viewport never hides the price behind a horizontal scroll. */
+    .space-usage__table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .space-usage__table,
+    .space-usage__table tbody {
+      display: block;
+    }
+
+    .space-usage__table tr {
+      display: block;
+      padding: var(--sp-3) 0;
+      border-bottom: 1px solid var(--line-soft);
+    }
+
+    .space-usage__table td {
+      display: grid;
+      grid-template-columns: minmax(72px, 1fr) minmax(0, 2fr);
+      align-items: center;
+      gap: var(--sp-2);
+      padding: 3px 0;
+      border: 0;
+      text-align: end;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+
+    .space-usage__table td[data-label]::before {
+      content: attr(data-label);
+      text-align: start;
+      color: var(--ink-3);
+      font-size: var(--text-sm);
+    }
+
+    .space-usage__table td[data-label] > * {
+      grid-column: 2;
+      justify-self: end;
+    }
+
+    .space-usage__table td.space-usage__num {
+      white-space: normal;
+    }
+
+    .space-usage__table--members td.space-usage__member-cell,
+    .space-usage__table--members td.space-usage__row-actions,
+    .space-usage__table--members td.space-usage__confirm-cell {
+      display: block;
+    }
+
+    /* The Edit action sits on the Member's name line, at the card's trailing
+       edge, so it never takes a line of its own on a phone. */
+    .space-usage__table--members tr {
+      position: relative;
+    }
+
+    .space-usage__table--members tr[hidden] {
+      display: none;
+    }
+
+    .space-usage__table--members td.space-usage__member-cell {
+      min-height: var(--h-ctl-lg);
+      padding-inline-end: 64px;
+      text-align: start;
+    }
+
+    .space-usage__table--members td.space-usage__row-actions {
+      position: absolute;
+      inset-block-start: var(--sp-3);
+      inset-inline-end: 0;
+      margin: 0;
+    }
+
+    .space-usage__table--members td.space-usage__row-actions--editing {
+      position: static;
+      margin-top: var(--sp-2);
+    }
+
+    .space-usage__table--members td.space-usage__num {
+      text-align: end;
+    }
+
+    .space-usage__table--members td[data-label] > .space-usage__editor {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-column: 1 / -1;
+      width: 100%;
+      justify-content: flex-start;
+    }
+
+    .space-usage__table--members td .space-usage__editor .input {
+      width: 100%;
+      min-height: var(--h-ctl-lg);
+      font-size: 16px;
+    }
+
+    .space-usage__table--members td.space-usage__confirm-cell .inline-confirm {
+      margin-top: var(--sp-2);
+      width: 100%;
+    }
+
+    .space-usage__facts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .space-usage .btn--sm {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .space-usage .space-usage__field {
+      max-width: none;
+    }
+
+    .space-usage .space-usage__input {
+      min-height: var(--h-ctl-lg);
+      font-size: 16px;
+    }
+  }
+}

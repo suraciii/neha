@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type {
   CatalogPreview,
   CatalogVendor,
@@ -9,7 +9,6 @@ import type {
   ProviderPreviewResult,
   ProviderProtocol,
   ProviderTestResult,
-  ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelEnabled } from "@/shared/lib/modelPresentation";
@@ -22,6 +21,7 @@ import ProviderConnectForm, {
 } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsReadStatus } from "../../model/store";
 import ConnectedProviderCards from "./ConnectedProviderCards";
+import SettingsAction from "./SettingsAction";
 
 // The Personal Models section: the Providers this User connected for their own
 // private Bots. It uses the same Provider card as the Space list, so a reader
@@ -89,6 +89,21 @@ export default function PersonalModelsSection(props: {
     setOpenProvider(provider);
   };
   const [note, setNote] = createSignal<string | null>(null);
+  let addTrigger: HTMLButtonElement | undefined;
+  let addForm: HTMLDivElement | undefined;
+
+  // The Add action sits in the dialog head on a phone; opening the form brings
+  // it into view, and Cancel gives the keyboard back to that action.
+  createEffect(
+    () => adding(),
+    (open) => {
+      if (!open) return;
+      queueMicrotask(() => {
+        addForm?.scrollIntoView?.({ block: "nearest" });
+        addForm?.focus({ preventScroll: true });
+      });
+    },
+  );
 
   const personalProviders = createMemo(() =>
     props.providers.filter((provider) => provider.scope === "personal"),
@@ -114,27 +129,26 @@ export default function PersonalModelsSection(props: {
     }
   }
 
+  function closeAdd() {
+    setAdding(false);
+    queueMicrotask(() => addTrigger?.focus());
+  }
+
   const content = () => (
     <>
       <Show when={!props.embedded}>
         <div class="model-head">
           <h2 class="settings-section__title">{t("settings.section.personal-models")}</h2>
         </div>
+        <p class="settings-section__meta">{t("settings.personalModels.hint")}</p>
       </Show>
-      <p class="settings-section__meta">{t("settings.personalModels.hint")}</p>
 
       <Show when={!props.allowPersonalProviders}>
         <p class="panel__note">{t("settings.personalModels.disabled")}</p>
       </Show>
 
-      <Show when={note()}>
-        <p class="panel__note settings-models__note" role="status">
-          {note()}
-        </p>
-      </Show>
-
       <Show when={props.providersStatus === "error"}>
-        <div class="panel__foot panel__foot--end">
+        <div class="settings-error-bar">
           <p class="panel__note">{t("settings.read.error")}</p>
           <button
             class="btn btn--quiet"
@@ -146,11 +160,53 @@ export default function PersonalModelsSection(props: {
           </button>
         </div>
       </Show>
+      <Show when={props.providersStatus === "idle" || props.providersStatus === "loading"}>
+        <p class="rows__empty" role="status">
+          {t("common.loading")}
+        </p>
+      </Show>
+
+      <Show when={note()}>
+        <p class="panel__note settings-models__note" role="status">
+          {note()}
+        </p>
+      </Show>
+
+      {/* The same shape as the Space list: what is connected first, and one
+          deliberate Add action. In the dialog that action sits beside the pane
+          title, so the everyday list carries no extra button. */}
+      <Show when={props.allowPersonalProviders || personalProviders().length > 0}>
+        <div class="model-list-head">
+          <Show when={personalProviders().length > 0}>
+            <h3 class="model-list-head__title">
+              {t("settings.models.connected.count", { count: personalProviders().length })}
+            </h3>
+          </Show>
+          <Show when={props.allowPersonalProviders && !adding()}>
+            <SettingsAction>
+              <Button
+                ref={(element) => {
+                  addTrigger = element;
+                }}
+                variant="quiet"
+                disabled={props.busy || props.providersStatus === "loading"}
+                onClick={() => {
+                  setNote(null);
+                  setAdding(true);
+                }}
+              >
+                <Icon name="plus" size="sm" />
+                {t("settings.providers.add")}
+              </Button>
+            </SettingsAction>
+          </Show>
+        </div>
+      </Show>
 
       <Show
         when={personalProviders().length > 0}
         fallback={
-          <Show when={props.providersStatus === "ready"}>
+          <Show when={!adding() && props.providersStatus === "ready"}>
             <p class="rows__empty">{t("settings.personalModels.empty")}</p>
           </Show>
         }
@@ -185,22 +241,14 @@ export default function PersonalModelsSection(props: {
       </Show>
 
       <Show when={props.allowPersonalProviders}>
-        <Show
-          when={adding()}
-          fallback={
-            <Button
-              variant="quiet"
-              onClick={() => {
-                setNote(null);
-                setAdding(true);
-              }}
-            >
-              <Icon name="plus" size="sm" />
-              {t("settings.personalModels.add")}
-            </Button>
-          }
-        >
-          <div class="model-add">
+        <Show when={adding()}>
+          <div
+            class="model-add"
+            ref={(element) => {
+              addForm = element;
+            }}
+            tabindex={-1}
+          >
             <span class="model-add__title">{t("settings.personalModels.add")}</span>
             <ProviderConnectForm
               vendors={props.vendors}
@@ -229,7 +277,7 @@ export default function PersonalModelsSection(props: {
               onPreviewCatalog={props.onPreviewCatalog}
               onPreviewProvider={props.onPreviewProvider}
               onTestProvider={props.onTestProvider}
-              onCancel={() => setAdding(false)}
+              onCancel={closeAdd}
               submitLabel={t("setup.connect")}
             />
           </div>

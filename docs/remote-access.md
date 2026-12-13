@@ -125,7 +125,7 @@ The external origin never replaces the loopback origin. Keep the computer's own 
 ## Connect a phone with a QR code
 
 1. Sign in on the computer at the loopback address.
-2. Open Settings → Personal → Account and choose **Connect phone**, or run `neha connect-qr` in a terminal.
+2. Open Settings → Personal → Account & security and choose **Connect phone**, or run `neha connect-qr` in a terminal.
 3. Scan the QR code with the phone's camera. The phone opens `https://<host>/connect?pair=<nonce>`.
 4. Choose **Request a connection to this device** on the phone. The phone shows an eight-character code.
 5. The computer shows the phone's name and the same code. Compare them, then choose **Approve**.

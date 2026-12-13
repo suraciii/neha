@@ -2147,28 +2147,24 @@ describe("App management", () => {
     expect(rows[0]?.textContent).toContain("Awake");
     expect(rows[1]?.querySelector(".row__name")?.textContent).toBe("Workstation");
     expect(rows[1]?.textContent).toContain("Local Computer");
-    expect(rows[1]?.textContent).toContain("Shared");
+    expect(rows[1]?.textContent).toContain("My Bots share it");
     expect(rows[1]?.textContent).toContain("Online");
-    expect(rows[1]?.textContent).toContain("/w");
     // A Computer's Bots and what each may write are on its row.
-    expect(rows[1]?.textContent).toContain("Scout");
-    expect(rows[1]?.textContent).toContain("Only its Workspace");
-    expect(rows[2]?.textContent).toContain("No Bot works here");
-    // The Space Computer is explained, and the create form still stands.
-    expect(view.baseElement.textContent).toContain(
-      "Bots run on your Default Computer unless you choose another.",
-    );
-    expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
+    const home = rows[1]?.querySelector(".computer-bot");
+    expect(home?.textContent).toContain("Scout");
+    expect(home?.textContent).toContain("Only its Workspace");
+    expect(rows[2]?.textContent).toContain("No Bot runs here");
+    expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
 
     // A Computer names its Bots and what each may write. The dialog is not a
     // way into a Bot's details: that panel opens from a Chat's header alone.
-    expect(anyPanelText(view, "Personal Computers")).toContain("Scout · Only its Workspace");
     expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
     // The personal list never reads or shows the Space's Admin inventory,
     // even when the signed-in User is an Admin.
     expect(space.asked).not.toContain("computer_admin_inventory");
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
-    expect(view.baseElement.textContent).not.toContain("Hosted Computer quotas");
+    expect(view.baseElement.textContent).not.toContain("Hosted Computer limits");
   });
 
   it("says when one Provider offers no Models", async () => {

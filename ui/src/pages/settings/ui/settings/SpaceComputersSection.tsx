@@ -1,11 +1,12 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { adminHostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import { formatHourlyRate } from "@/shared/lib/usage";
+import DetailRow from "@/shared/ui/DetailRow";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminComputer, DesktopCapability, SettingsReadStatus } from "../../model/store";
 import type { createSpaceComputersSectionState } from "./sectionState";
+import "./SpaceComputersSection.css";
 
 const MAX_QUOTA = 4_294_967_295;
 
@@ -17,6 +18,12 @@ function parseQuota(draft: string): number | null {
 
 function rowActionLabel(action: string, name: string): string {
   return t("settings.rowAction", { action, name });
+}
+
+function quotaCount(count: number): string {
+  return count === 1
+    ? t("settings.computers.quotas.count.one", { count })
+    : t("settings.computers.quotas.count", { count });
 }
 
 export default function SpaceComputersSection(props: {
@@ -190,19 +197,22 @@ export default function SpaceComputersSection(props: {
   }
 
   function adminComputerState(computer: AdminComputer): string {
-    return hostedWorkerStateLabel(adminHostedWorkerState(computer));
+    if (computer.starting) return t("computer.state.starting");
+    if (computer.asleep) return t("computer.state.asleep");
+    return t("computer.state.awake");
   }
 
-  // The rate a Hosted Computer's running time is billed at. A paused deployment
-  // says so first; a Free rate says Free rather than `$0.00`.
-  function computeLabel(): string | null {
+  // The rate a Hosted Computer's running time is billed at. The device-count
+  // limits above never change this money rate; a paused deployment says so
+  // first, and a Free rate says Free rather than `$0.00`.
+  function computeValue(): string | null {
     if (props.isLocalDeployment) return null;
     if (!computerComputeSupported(props.capability)) return null;
-    if (props.capability.compute_paused === true) return t("settings.computers.compute.paused");
+    if (props.capability.compute_paused === true) {
+      return t("settings.computers.quotas.compute.paused");
+    }
     const rate = props.capability.compute_rate_micro_usd_per_hour ?? 0;
-    return rate > 0
-      ? t("settings.computers.compute.rate", { rate: formatHourlyRate(rate) })
-      : t("settings.computers.compute.free");
+    return rate > 0 ? formatHourlyRate(rate) : t("settings.computers.quotas.compute.free");
   }
 
   async function stopAdminComputer(computer: string) {
@@ -216,23 +226,13 @@ export default function SpaceComputersSection(props: {
 
   return (
     <section
-      class="settings-section"
+      class="settings-section settings-space-computers"
       aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
     >
       <h2 class="settings-section__title">{t("settings.section.space-computers")}</h2>
-      <Show when={computeLabel()}>
-        <p class="settings-section__meta">{computeLabel()}</p>
-      </Show>
-      <Show when={props.status === "idle" || props.status === "loading"}>
-        <p class="rows__empty" role="status">
-          {t("common.loading")}
-        </p>
-      </Show>
       <Show when={props.status === "error"}>
         <div class="settings-error-bar">
-          <p class="panel__note" role="alert">
-            {t("settings.read.error")}
-          </p>
+          <p class="panel__note">{t("settings.read.error")}</p>
           <button
             class="btn btn--quiet"
             type="button"
@@ -243,116 +243,144 @@ export default function SpaceComputersSection(props: {
           </button>
         </div>
       </Show>
+      <Show when={props.status === "idle" || props.status === "loading"}>
+        <p class="rows__empty" role="status">
+          {t("common.loading")}
+        </p>
+      </Show>
       <Show
         when={props.capability.desktops}
         fallback={<p class="panel__note">{t("settings.computers.desktop.unavailable")}</p>}
       >
         <fieldset
-          style={{ margin: 0, padding: 0, border: 0, "min-width": 0, width: "100%" }}
+          class="settings-space-computers__group settings-space-computers__limits"
           aria-label={t("settings.computers.quotas.title")}
           ref={(element) => {
             quotaForm = element;
           }}
           onKeyDown={onQuotaEditorKey}
         >
-          <div class="panel__form">
-            <h3 class="panel__subtitle">{t("settings.computers.quotas.title")}</h3>
-            <Show
-              when={editingQuotas()}
-              fallback={
-                <>
-                  <p class="panel__note">
-                    {t("settings.computers.quotas.summary", {
-                      per_user: props.capability.limit,
-                      per_space: props.capability.space_limit,
-                    })}
-                  </p>
-                  <div class="panel__foot panel__foot--end">
-                    <button
-                      ref={quotaTrigger}
-                      class="btn btn--quiet"
-                      type="button"
-                      onClick={beginQuotas}
-                    >
-                      {t("settings.computers.quotas.change")}
-                    </button>
-                  </div>
-                </>
-              }
-            >
-              <div class="field-row">
-                <label class="field">
-                  <span class="field__label">{t("settings.computers.quotas.perUser")}</span>
-                  <input
-                    ref={setQuotaInput}
-                    class="input"
-                    type="number"
-                    min={1}
-                    max={MAX_QUOTA}
-                    step={1}
-                    name="desktop_quotas_per_user"
-                    value={quotaUserDraft()}
-                    aria-invalid={perUserQuota() === null || relationInvalid() ? "true" : "false"}
-                    aria-describedby={quotaUserDescribedBy()}
-                    onInput={(event) => setQuotaUserDraft(event.currentTarget.value)}
-                    onKeyDown={onQuotaInputKey}
-                  />
-                  <Show when={perUserQuota() === null}>
-                    <span class="field__error" id={quotaUserErrorId} role="alert">
-                      {t("settings.computers.quotas.range")}
-                    </span>
-                  </Show>
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("settings.computers.quotas.perSpace")}</span>
-                  <input
-                    class="input"
-                    type="number"
-                    min={1}
-                    max={MAX_QUOTA}
-                    step={1}
-                    name="desktop_quotas_per_space"
-                    value={quotaSpaceDraft()}
-                    aria-invalid={perSpaceQuota() === null || relationInvalid() ? "true" : "false"}
-                    aria-describedby={quotaSpaceDescribedBy()}
-                    onInput={(event) => setQuotaSpaceDraft(event.currentTarget.value)}
-                    onKeyDown={onQuotaInputKey}
-                  />
-                  <Show when={perSpaceQuota() === null}>
-                    <span class="field__error" id={quotaSpaceErrorId} role="alert">
-                      {t("settings.computers.quotas.range")}
-                    </span>
-                  </Show>
-                </label>
-              </div>
-              <Show when={relationInvalid()}>
-                <p class="field__error" id={quotaRelationErrorId} role="alert">
-                  {t("settings.computers.quotas.relation")}
-                </p>
-              </Show>
-              <div class="panel__foot panel__foot--end">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={props.busy || savingQuotas()}
-                  onClick={cancelQuotas}
-                >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  class="btn btn--primary"
-                  type="button"
-                  disabled={props.busy || savingQuotas() || !quotasValid()}
-                  onClick={() => void saveQuotas()}
-                >
-                  {props.busy || savingQuotas() ? t("common.working") : t("common.save")}
-                </button>
-              </div>
+          <div class="settings-space-computers__head">
+            <div class="settings-space-computers__head-text">
+              <h3 class="panel__subtitle">{t("settings.computers.quotas.title")}</h3>
+            </div>
+            <Show when={!editingQuotas()}>
+              <button ref={quotaTrigger} class="btn btn--quiet" type="button" onClick={beginQuotas}>
+                {t("settings.computers.quotas.change")}
+              </button>
             </Show>
           </div>
+          <Show
+            when={editingQuotas()}
+            fallback={
+              <div class="detail-list">
+                <DetailRow
+                  label={t("settings.computers.quotas.perUser")}
+                  class="detail-row--inline"
+                >
+                  <span class="settings-space-computers__value">
+                    {quotaCount(props.capability.limit)}
+                  </span>
+                </DetailRow>
+                <DetailRow
+                  label={t("settings.computers.quotas.perSpace")}
+                  class="detail-row--inline"
+                >
+                  <span class="settings-space-computers__value">
+                    {quotaCount(props.capability.space_limit)}
+                  </span>
+                </DetailRow>
+              </div>
+            }
+          >
+            <div class="field-row">
+              <label class="field">
+                <span class="field__label">{t("settings.computers.quotas.perUser")}</span>
+                <input
+                  ref={setQuotaInput}
+                  class="input"
+                  type="number"
+                  min={1}
+                  max={MAX_QUOTA}
+                  step={1}
+                  name="desktop_quotas_per_user"
+                  value={quotaUserDraft()}
+                  aria-invalid={perUserQuota() === null || relationInvalid() ? "true" : "false"}
+                  aria-describedby={quotaUserDescribedBy()}
+                  onInput={(event) => setQuotaUserDraft(event.currentTarget.value)}
+                  onKeyDown={onQuotaInputKey}
+                />
+                <Show when={perUserQuota() === null}>
+                  <span class="field__hint field__hint--warn" id={quotaUserErrorId}>
+                    {t("settings.computers.quotas.range")}
+                  </span>
+                </Show>
+              </label>
+              <label class="field">
+                <span class="field__label">{t("settings.computers.quotas.perSpace")}</span>
+                <input
+                  class="input"
+                  type="number"
+                  min={1}
+                  max={MAX_QUOTA}
+                  step={1}
+                  name="desktop_quotas_per_space"
+                  value={quotaSpaceDraft()}
+                  aria-invalid={perSpaceQuota() === null || relationInvalid() ? "true" : "false"}
+                  aria-describedby={quotaSpaceDescribedBy()}
+                  onInput={(event) => setQuotaSpaceDraft(event.currentTarget.value)}
+                  onKeyDown={onQuotaInputKey}
+                />
+                <Show when={perSpaceQuota() === null}>
+                  <span class="field__hint field__hint--warn" id={quotaSpaceErrorId}>
+                    {t("settings.computers.quotas.range")}
+                  </span>
+                </Show>
+              </label>
+            </div>
+            <Show when={relationInvalid()}>
+              <span class="field__hint field__hint--warn" id={quotaRelationErrorId}>
+                {t("settings.computers.quotas.relation")}
+              </span>
+            </Show>
+            <div class="panel__foot panel__foot--end">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy || savingQuotas()}
+                onClick={cancelQuotas}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                class="btn btn--primary"
+                type="button"
+                disabled={props.busy || savingQuotas() || !quotasValid()}
+                onClick={() => void saveQuotas()}
+              >
+                {props.busy ? t("common.working") : t("common.save")}
+              </button>
+            </div>
+          </Show>
         </fieldset>
 
-        <div class="panel__form admin-computers">
+        <Show when={computeValue()}>
+          {(value) => (
+            <div class="settings-space-computers__group settings-space-computers__compute">
+              <h3 class="panel__subtitle">{t("settings.computers.quotas.compute.title")}</h3>
+              <div class="detail-list">
+                <DetailRow
+                  label={t("settings.computers.quotas.compute.rate")}
+                  class="detail-row--inline"
+                >
+                  <span class="settings-space-computers__value">{value()}</span>
+                </DetailRow>
+              </div>
+            </div>
+          )}
+        </Show>
+
+        <div class="settings-space-computers__group admin-computers">
           <h3 class="panel__subtitle">{t("settings.computers.admin.title")}</h3>
           <p class="panel__note">{t("settings.computers.admin.hint")}</p>
           <Show

@@ -10,7 +10,10 @@
 ## How to get to it (user POV)
 
 - Open Settings from the roster footer; each section loads from `ui/src/pages/settings/model/settings.ts` (`SettingsSection`). Legacy mobile history names (`appearance`, `sending`, `catalog`, `invitations`, `devices`) normalize automatically via `normalizeSettingsSection`.
-- **Models** (`section: "models"`) hosts both Space and Personal Provider scopes; **Computers** (`computers` / `space-computers`) hosts pairing and Worker controls.
+- **Models** (`section: "models"`) hosts both Space and Personal Provider scopes. Verify the connected list and the add action, including an empty scope. From personal **Usage**, the personal Model shortcut must honor the same policy and provider visibility as **Models**.
+- **Personal Computers** (`computers`) shows the machine status and each Bot's file access. Use **Add a computer** to reach pairing or SSH. Check the page with no grant candidates and with a Bot on another machine. Only a confirmed match may be labeled as this device. **Space Computers** (`space-computers`) manages Worker counts, not dollar limits.
+- **Usage** and **Usage & Limits** share a period selector. Switch periods and verify that a loading or failed read never relabels the old bill. Compare a Run with its Model calls, check unpriced coverage, and verify narrow-screen amounts without horizontal scrolling. In a shared Space, confirm that clearing a default limit requires a separate confirmation and that regular Members cannot edit limits.
+- **Members & invites** lets an Admin start an invitation. Check the one-time link survives Back, and cancel a role change before confirming one as the Owner. **Account & security** groups sign-in controls separately from sessions and device connections.
 - CLI entry points:
   - `neha provider add --base-url <url> [--model <name> | --discover] [--personal]`
   - `neha provider preview [--vendor <id> | --base-url <url> (--model <name> | --discover)]`

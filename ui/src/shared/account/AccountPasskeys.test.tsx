@@ -4,12 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAccountSectionState } from "@/shared/account";
 import { ApiError, api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { createPasskey } from "@/shared/lib/webauthn";
+import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import AccountPasskeys from "./AccountPasskeys";
 
 vi.mock("@/shared/lib/webauthn", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/lib/webauthn")>();
-  return { ...actual, passkeySupported: () => true, createPasskey: vi.fn() };
+  return { ...actual, passkeySupported: vi.fn(() => true), createPasskey: vi.fn() };
 });
 
 const key = { id: "pk1", createdAt: 1_700_000_000_000 };
@@ -18,6 +18,7 @@ const unreadable = new ApiError(500, "internal", "read failed");
 beforeEach(() => {
   setLocale("en-US");
   vi.mocked(createPasskey).mockReset().mockResolvedValue({ id: "credential" });
+  vi.mocked(passkeySupported).mockReturnValue(true);
 });
 
 afterEach(() => {
@@ -45,6 +46,20 @@ function renameField(view: ReturnType<typeof render>): HTMLInputElement {
 }
 
 describe("AccountPasskeys reads", () => {
+  it("keeps existing passkeys manageable when this browser cannot add one", async () => {
+    vi.mocked(passkeySupported).mockReturnValue(false);
+    vi.spyOn(api, "passkeys").mockResolvedValue([{ ...key, name: "Work laptop" }]);
+    const view = renderPasskeys();
+
+    await waitFor(() => expect(view.getByText("Work laptop")).toBeTruthy());
+    // Creation needs the browser ceremony; removing and renaming do not.
+    expect(view.queryByRole("button", { name: "Add a passkey" })).toBeNull();
+    expect(view.getByRole("button", { name: "Rename Work laptop" })).toBeTruthy();
+    expect(
+      within(passkeyRow(view, "Work laptop")).getByRole("button", { name: "Remove" }),
+    ).toBeTruthy();
+  });
+
   it("offers Add a passkey with a leading plus icon", async () => {
     vi.spyOn(api, "passkeys").mockResolvedValue([]);
     const view = renderPasskeys();

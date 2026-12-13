@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Computer, ComputerSshProbe, SshProbeResult } from "@/shared/api";
-import { setLocale, t } from "@/shared/i18n";
+import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
 import type { DesktopCapability } from "../../model/store";
@@ -152,6 +152,40 @@ function menuItem(_view: { container: HTMLElement }, name: string) {
   const menu = document.querySelector<HTMLElement>(".action-menu");
   if (!menu) throw new Error("no action menu");
   return within(menu).getByRole<HTMLButtonElement>("menuitem", { name });
+}
+
+// Adding a Computer is one page inside the section: the header action opens
+// the choice, and the choice opens only the form it needs.
+type SectionQueries = Pick<ReturnType<typeof renderSection>, "getByRole">;
+
+function openAdd(view: SectionQueries) {
+  press(view.getByRole("button", { name: "Add a computer" }));
+}
+
+function chooseAdd(view: SectionQueries, name: string) {
+  openAdd(view);
+  press(view.getByRole("button", { name }));
+}
+
+function openHostedAdd(view: SectionQueries) {
+  chooseAdd(view, "Create a Hosted Computer");
+}
+
+function openPairAdd(view: SectionQueries) {
+  chooseAdd(view, "Pair another computer");
+}
+
+function openSshAdd(view: SectionQueries) {
+  chooseAdd(view, "Connect over SSH");
+}
+
+function beginRename(view: { container: HTMLElement }, name: string) {
+  rowMenu(view, name);
+  press(menuItem(view, `Rename ${name}`));
+}
+
+function expandBot(view: SectionQueries, name: string) {
+  press(view.getByRole("button", { name: `Show what ${name} can access` }));
 }
 
 function deferred<T>() {
@@ -413,15 +447,18 @@ describe("ComputersSection confirmations", () => {
     const row = view.container.querySelector(".computer-rows .row");
     expect(row?.textContent).toContain("Online");
     expect(row?.textContent).not.toContain("Asleep");
+    expect(row?.textContent).toContain("Some permissions denied");
+    // The platform permissions stay behind the disclosure; the summary names
+    // the state without pretending it decided file access.
+    press(within(row as HTMLElement).getByRole("button", { name: /Device permissions/ }));
+    expect(row?.textContent).toContain("Accessibility · Unknown");
+    expect(row?.textContent).toContain("Screen Recording · Denied");
     expect(row?.textContent).toContain("App control · Available · Owner only");
     expect(
       within(row as HTMLElement).queryByRole("button", { name: "Open Hosted Computer Scout" }),
     ).toBeNull();
     expect(within(row as HTMLElement).queryByRole("button", { name: "Wake Local" })).toBeNull();
     expect(within(row as HTMLElement).queryByRole("button", { name: "Stop Local" })).toBeNull();
-    expect(row?.textContent).toContain(
-      "Permissions · Accessibility Unknown · Screen Recording Denied",
-    );
     expect(onOpenDesktop).not.toHaveBeenCalled();
   });
 
@@ -445,6 +482,7 @@ describe("ComputersSection confirmations", () => {
       ],
     });
     const row = view.container.querySelector(".computer-rows .row");
+    expandBot(view, "Scout");
     expect(row?.textContent).toContain("Read & write: /data/project");
     expect(row?.textContent).toContain("Read-only: /data/reference");
   });
@@ -477,6 +515,7 @@ describe("ComputersSection confirmations", () => {
       state,
       computersCapability: { ...capability, used: 1, limit: 3, space_used: 4, space_limit: 5 },
     });
+    openHostedAdd(view);
 
     expect(view.getByText("1 of 3 Hosted Computers used")).toBeTruthy();
     expect(view.queryByText(/4 of 5/)).toBeNull();
@@ -493,6 +532,7 @@ describe("ComputersSection confirmations", () => {
       state,
       computersCapability: { ...capability, used: 3, limit: 3, space_used: 4, space_limit: 5 },
     });
+    openHostedAdd(view);
 
     expect(view.getByText("3 of 3 Hosted Computers used")).toBeTruthy();
     expect(view.getByText("You have reached your Hosted Computer limit.")).toBeTruthy();
@@ -511,6 +551,7 @@ describe("ComputersSection confirmations", () => {
       onCreate,
       computersCapability: { ...capability, used: 1, limit: 3, space_used: 5, space_limit: 5 },
     });
+    openHostedAdd(view);
 
     expect(view.getByText("1 of 3 Hosted Computers used")).toBeTruthy();
     expect(view.getByText("This Space has reached its Hosted Computer limit.")).toBeTruthy();
@@ -551,17 +592,6 @@ describe("ComputersSection confirmations", () => {
     );
   });
 
-  it("shows the Reset guidance only when a resettable Computer is listed", () => {
-    const local = renderSection({ computers: [makeComputer({ kind: "local" })] });
-    // A Local Computer belongs to its machine, so the Workspace reset has
-    // nothing to describe here.
-    expect(local.queryByText(t("bot.computer.reset.hint"))).toBeNull();
-    cleanup();
-
-    const hosted = renderSection({ computers: [makeComputer()] });
-    expect(hosted.getByText(t("bot.computer.reset.hint"))).toBeTruthy();
-  });
-
   it("does not focus a Delete trigger whose row was removed", async () => {
     const [computers, setComputers] = createSignal([makeComputer()]);
     const onDelete = vi.fn(async () => {
@@ -586,41 +616,36 @@ describe("ComputersSection confirmations", () => {
   it("focuses the Rename field and returns focus on Cancel, Escape, and success", async () => {
     const onRename = vi.fn(async () => true);
     const view = renderSection({ computers: [makeComputer()], onRename });
-    const trigger = view.getByRole("button", { name: "Rename Work" });
+    const menuTrigger = () =>
+      view.container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
 
-    press(trigger);
+    beginRename(view, "Work");
     await waitFor(() =>
       expect(document.activeElement).toBe(view.container.querySelector('[name="computer_rename"]')),
     );
     press(view.getByRole("button", { name: "Cancel" }));
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Rename Work" })),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(menuTrigger()));
 
-    press(view.getByRole("button", { name: "Rename Work" }));
+    beginRename(view, "Work");
     const escaped = view.container.querySelector('[name="computer_rename"]');
     if (!escaped) throw new Error("no Rename field");
     fireEvent.keyDown(escaped, { key: "Escape" });
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Rename Work" })),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(menuTrigger()));
 
-    press(view.getByRole("button", { name: "Rename Work" }));
+    beginRename(view, "Work");
     const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
     if (!input) throw new Error("no Rename field");
     flush(() => fireEvent.input(input, { target: { value: "Renamed" } }));
     press(view.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onRename).toHaveBeenCalledWith("c1", "Renamed"));
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Rename Work" })),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(menuTrigger()));
   });
 
   it.each(["Cancel", "Save"])(
     "keeps Escape inside the Rename editor after Tab reaches %s",
     (name) => {
       const view = renderSection({ computers: [makeComputer()] });
-      press(view.getByRole("button", { name: "Rename Work" }));
+      beginRename(view, "Work");
       const control = view.getByRole("button", { name });
       control.focus();
       const parent = vi.fn();
@@ -631,7 +656,8 @@ describe("ComputersSection confirmations", () => {
       flush();
       expect(parent).not.toHaveBeenCalled();
       expect(view.container.querySelector('[name="computer_rename"]')).toBeNull();
-      expect(view.getByRole("button", { name: "Rename Work" })).toBeTruthy();
+      rowMenu(view, "Work");
+      expect(menuItem(view, "Rename Work")).toBeTruthy();
     },
   );
 
@@ -639,7 +665,7 @@ describe("ComputersSection confirmations", () => {
     const pending = deferred<boolean>();
     const onRename = vi.fn(() => pending.promise);
     const view = renderSection({ computers: [makeComputer()], onRename });
-    press(view.getByRole("button", { name: "Rename Work" }));
+    beginRename(view, "Work");
     const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
     if (!input) throw new Error("no Rename field");
     flush(() => fireEvent.input(input, { target: { value: "Submitted" } }));
@@ -667,7 +693,7 @@ describe("ComputersSection confirmations", () => {
       const pending = deferred<boolean>();
       const onRename = vi.fn(() => pending.promise);
       const view = renderSection({ computers: [makeComputer()], onRename });
-      press(view.getByRole("button", { name: "Rename Work" }));
+      beginRename(view, "Work");
       const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
       if (!input) throw new Error("no Rename field");
       flush(() => fireEvent.input(input, { target: { value: "Submitted" } }));
@@ -694,7 +720,7 @@ describe("ComputersSection confirmations", () => {
   it("keeps a refused Rename draft and returns focus to its field", async () => {
     const onRename = vi.fn(async () => false);
     const view = renderSection({ computers: [makeComputer()], onRename });
-    press(view.getByRole("button", { name: "Rename Work" }));
+    beginRename(view, "Work");
     const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
     if (!input) throw new Error("no Rename field");
     flush(() => fireEvent.input(input, { target: { value: "Draft" } }));
@@ -731,8 +757,9 @@ describe("ComputersSection confirmations", () => {
 
   it("uses the common working label while a Computer write is busy", () => {
     const view = renderSection({ busy: true });
+    openHostedAdd(view);
 
-    expect(view.getAllByRole("button", { name: "Working…" })).toHaveLength(2);
+    expect(view.getAllByRole("button", { name: "Working…" })).toHaveLength(1);
   });
 
   it("shows and copies the pairing command for this Space", async () => {
@@ -742,6 +769,7 @@ describe("ComputersSection confirmations", () => {
       value: { writeText },
     });
     const view = renderSection();
+    openPairAdd(view);
     const command = `neha computer pair --space ${location.origin}`;
 
     expect(view.container.querySelector(".command-snippet__code")?.textContent).toBe(command);
@@ -763,14 +791,16 @@ describe("ComputersSection confirmations", () => {
     press(view.getByRole("button", { name: /Connect this computer/ }));
     await waitFor(() => expect(onAdd).toHaveBeenCalledWith("ABCD2345"));
     expect(view.getByRole("button", { name: /Connecting/ })).toBeTruthy();
-    expect(view.queryByRole("button", { name: /Connected/ })).toBeNull();
+    expect(view.queryByText("This computer is connected")).toBeNull();
 
     const notifyConnected = bridge.states[0];
     if (!notifyConnected) throw new Error("the section did not subscribe to shell state");
     notifyConnected({ phase: "connected" });
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done"));
-    expect(view.getByRole<HTMLButtonElement>("button", { name: /Connected/ }).disabled).toBe(true);
-    expect(view.getByRole("status").textContent).toBe("This computer is connected");
+    await waitFor(() =>
+      expect(view.getByRole("status").textContent).toBe("This computer is connected"),
+    );
+    expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
   });
 
   it("keeps a failed shell transaction retryable after the server approval", async () => {
@@ -788,7 +818,7 @@ describe("ComputersSection confirmations", () => {
     if (!notifyFailed) throw new Error("the section did not subscribe to shell state");
     notifyFailed({ phase: "failed" });
     await waitFor(() => expect(view.queryByRole("alert")).not.toBeNull());
-    expect(view.queryByRole("button", { name: /Connected/ })).toBeNull();
+    expect(view.queryByText("This computer is connected")).toBeNull();
     expect(
       view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
     ).toBe(false);
@@ -797,6 +827,7 @@ describe("ComputersSection confirmations", () => {
   it("keeps the command fallback when no desktop shell is present", () => {
     const view = renderSection();
     expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
+    openPairAdd(view);
     expect(view.container.querySelector(".command-snippet__code")).toBeTruthy();
   });
 
@@ -809,6 +840,7 @@ describe("ComputersSection confirmations", () => {
     const view = renderSection();
 
     expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
+    openPairAdd(view);
     expect(view.container.querySelector(".command-snippet__code")).toBeTruthy();
   });
 
@@ -838,8 +870,10 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() =>
       expect(view.getByRole("button", { name: /Reconnect this computer/ })).toBeTruthy(),
     );
-    expect(view.queryByRole("button", { name: /Connected/ })).toBeNull();
-    expect(localComputerId).not.toHaveBeenCalled();
+    expect(view.queryByText("This computer is connected")).toBeNull();
+    // The id identifies the machine; it is not connectivity. The status below
+    // the name stays Paired until the shell reports Online.
+    expect(view.getByText("Offline · Paired")).toBeTruthy();
     await waitFor(() =>
       expect(view.getByRole("alert").textContent).toContain("The Local Computer could not start."),
     );
@@ -867,11 +901,9 @@ describe("ComputersSection confirmations", () => {
     const view = renderSection();
 
     await waitFor(() =>
-      expect(view.getByRole<HTMLButtonElement>("button", { name: /Connected/ }).disabled).toBe(
-        true,
-      ),
+      expect(view.getByRole("status").textContent).toBe("This computer is connected"),
     );
-    expect(localComputerId).not.toHaveBeenCalled();
+    expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
   });
 
   it("retries the Local Computer from the Local Space without a pairing code", async () => {
@@ -899,7 +931,9 @@ describe("ComputersSection confirmations", () => {
     if (!notifyConnected) throw new Error("the section did not subscribe to shell state");
     notifyConnected({ phase: "connected" });
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done"));
-    expect(view.getByRole<HTMLButtonElement>("button", { name: /Connected/ }).disabled).toBe(true);
+    await waitFor(() =>
+      expect(view.getByRole("status").textContent).toBe("This computer is connected"),
+    );
   });
 
   it("shows why the Local Computer retry failed and keeps the retry available", async () => {
@@ -943,14 +977,176 @@ describe("ComputersSection confirmations", () => {
     ).toBe(false);
   });
 
-  it("shows an already paired computer as connected", async () => {
+  it("keeps a saved pairing paired but not online without the shell's status", async () => {
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: desktopBridge({ localComputerId: async () => "p1" }),
     });
     const view = renderSection();
-    await waitFor(() => expect(view.queryByRole("button", { name: /Connected/ })).not.toBeNull());
-    expect(view.getByRole<HTMLButtonElement>("button", { name: /Connected/ }).disabled).toBe(true);
+    await waitFor(() => expect(view.getByText("Offline · Paired")).toBeTruthy());
+    expect(view.queryByText("This computer is connected")).toBeNull();
+    expect(view.getByRole("button", { name: /Reconnect this computer/ })).toBeTruthy();
+  });
+
+  it("reconnects a listed this-computer after the Space reports it offline", async () => {
+    desktopPage.local = true;
+    const retryLocalComputer = vi.fn(async () => ({ ok: true }));
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({
+        localComputerId: async () => "p1",
+        localComputerStatus: async () => ({
+          paired: true,
+          online: true,
+          phase: "online",
+          message: null,
+        }),
+        retryLocalComputer,
+      }),
+    });
+    const online = makeComputer({ id: "p1", kind: "local", name: "This machine", online: true });
+    const [computers, setComputers] = createSignal<Computer[]>([online]);
+    const props = defaults();
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const row = () => view.container.querySelector(".computer-rows .row");
+    await waitFor(() => expect(row()?.textContent).toContain("Online"));
+
+    // The Space now says the same machine is offline. The card offers the one
+    // retry, and the earlier shell success must not swallow its click.
+    setComputers([{ ...online, online: false }]);
+    flush();
+    const reconnect = within(row() as HTMLElement).getByRole("button", {
+      name: "Reconnect This machine",
+    });
+    press(reconnect);
+    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
+  });
+
+  it("forgets the shell's connected state when the listed Computer is revoked", async () => {
+    desktopPage.local = true;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({
+        localComputerId: async () => "p1",
+        localComputerStatus: async () => ({
+          paired: true,
+          online: true,
+          phase: "online",
+          message: null,
+        }),
+      }),
+    });
+    const machine = makeComputer({ id: "p1", kind: "local", name: "This machine", online: true });
+    const [computers, setComputers] = createSignal<Computer[]>([machine]);
+    const onRevoke = vi.fn(async () => {
+      setComputers([]);
+      return true;
+    });
+    const props = defaults({ onRevoke });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".computer-rows .row")?.textContent).toContain("Online"),
+    );
+
+    rowMenu(view, "This machine");
+    press(menuItem(view, "Revoke access This machine"));
+    press(view.getByRole("button", { name: "Revoke This machine?" }));
+    await waitFor(() => expect(onRevoke).toHaveBeenCalledWith("p1"));
+
+    // With the record gone the machine is no longer connected: the setup row
+    // offers a fresh pairing instead of carrying the old success forward.
+    await waitFor(() => expect(view.getByText("Use this computer")).toBeTruthy());
+    expect(view.queryByText("This computer is connected")).toBeNull();
+    expect(view.getByRole("button", { name: /Connect this computer/ })).toBeTruthy();
+  });
+
+  it("keeps this machine's identity when another Computer is revoked", async () => {
+    desktopPage.local = true;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({
+        localComputerId: async () => "p1",
+        localComputerStatus: async () => ({
+          paired: true,
+          online: true,
+          phase: "online",
+          message: null,
+        }),
+      }),
+    });
+    const mine = makeComputer({ id: "p1", kind: "local", name: "Mine", online: true });
+    const other = makeComputer({ id: "p9", kind: "local", name: "Other", online: true });
+    const [computers, setComputers] = createSignal<Computer[]>([mine, other]);
+    const onRevoke = vi.fn(async (id: string) => {
+      setComputers((current) => current.filter((known) => known.id !== id));
+      return true;
+    });
+    const props = defaults({ onRevoke });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".computer-rows")?.textContent).toContain("Mine"),
+    );
+
+    rowMenu(view, "Other");
+    press(menuItem(view, "Revoke access Other"));
+    press(view.getByRole("button", { name: "Revoke Other?" }));
+    await waitFor(() => expect(onRevoke).toHaveBeenCalledWith("p9"));
+
+    // The revoked Computer was not this machine: Mine keeps its id, its badge,
+    // and its online state, and no first-time setup row appears.
+    const mineRow = () =>
+      [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")].find((row) =>
+        row.textContent?.includes("Mine"),
+      );
+    await waitFor(() => expect(mineRow()).toBeTruthy());
+    expect(mineRow()?.textContent).toContain("This computer");
+    expect(mineRow()?.textContent).toContain("Online");
+    expect(view.queryByText("Use this computer")).toBeNull();
+    expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
+  });
+
+  it("shows the remote account's read-only flag as an SSH Bot's access", () => {
+    const view = renderSection({
+      computers: [
+        sshComputer({
+          home_bots: ["b1"],
+          ssh: {
+            host: "build.example.com",
+            port: 2222,
+            username: "deploy",
+            host_key_fingerprint: "SHA256:recorded",
+            auth_kind: "private_key",
+            read_only: true,
+          },
+        }),
+      ],
+      bots: [{ ...bot, computer: "c1" }],
+    });
+    const row = view.container.querySelector<HTMLElement>(".computer-rows .row");
+    if (!row) throw new Error("no SSH Computer row");
+    expect(row.textContent).toContain("Read-only");
+    expect(row.textContent).not.toContain("machine user");
+  });
+
+  it("states an unknown isolation boundary without promising one", () => {
+    const view = renderSection({
+      computers: [makeComputer({ kind: "local", sandboxed: null })],
+    });
+    const row = view.container.querySelector<HTMLElement>(".computer-rows .row");
+    if (!row) throw new Error("no Computer row");
+    press(within(row).getByRole("button", { name: /Device permissions/ }));
+    expect(row.textContent).toContain("This Computer has not reported how it isolates Bots yet.");
+    expect(row.textContent).not.toContain("A granted Local Computer lets each Bot");
+  });
+
+  it("keeps Details for a named Workspace and hides it when there is none", () => {
+    const named = renderSection({ computers: [makeComputer({ kind: "local", workspace: "/w" })] });
+    expect(named.getByText("Details")).toBeTruthy();
+    expect(named.getByText("/w")).toBeTruthy();
+    cleanup();
+
+    const quiet = renderSection({ computers: [makeComputer({ kind: "local", workspace: "" })] });
+    expect(quiet.queryByText("Details")).toBeNull();
   });
 
   it("reports a declined or failed Local Computer pairing and stays retryable", async () => {
@@ -1071,7 +1267,7 @@ describe("ComputersSection Computer Grants", () => {
   const studio = (overrides: Partial<Computer> = {}) =>
     makeComputer({ kind: "local", name: "Studio", screen: false, ...overrides });
 
-  it("splits Runs here from Granted access and revokes a granted Bot", async () => {
+  it("splits the Bots running here from the Bots allowed in, and revokes one", async () => {
     const [computers, setComputers] = createSignal<Computer[]>([
       studio({ home_bots: ["b1"], granted_bots: ["b2"] }),
     ]);
@@ -1085,11 +1281,12 @@ describe("ComputersSection Computer Grants", () => {
     const row = view.container.querySelector<HTMLElement>(".computer-rows .row");
     if (!row) throw new Error("no Computer row");
 
-    expect(row.textContent).toContain("Runs here");
+    expect(row.textContent).toContain("Bots running here");
     expect(row.textContent).toContain("Scout");
-    expect(row.textContent).toContain("Granted access");
+    expect(row.textContent).toContain("Also allowed here");
     expect(row.textContent).toContain("Nova");
 
+    expandBot(view, "Nova");
     press(within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }));
     expect(onRevokeBotGrant).not.toHaveBeenCalled();
     press(within(row).getByRole("button", { name: "Revoke access" }));
@@ -1097,7 +1294,7 @@ describe("ComputersSection Computer Grants", () => {
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settingsGrants.revoke.done"));
     await waitFor(() => {
       const fresh = view.container.querySelector<HTMLElement>(".computer-rows .row");
-      expect(fresh?.textContent).not.toContain("Granted access");
+      expect(fresh?.textContent).not.toContain("Also allowed here");
       expect(fresh?.textContent).not.toContain("Nova");
       expect(fresh?.textContent).toContain("Scout");
     });
@@ -1114,45 +1311,63 @@ describe("ComputersSection Computer Grants", () => {
     });
 
     // No grant exists yet, so the card keeps one roster line, not an empty one.
-    expect(view.queryByText("Granted access")).toBeNull();
-    press(view.getByRole("button", { name: "Grant Bot" }));
+    expect(view.queryByText("Also allowed here")).toBeNull();
+    press(view.getByRole("button", { name: "Allow another Bot" }));
 
     // Only the owner's Bot that neither runs there nor holds a grant is offered.
-    const candidate = view.getByRole("button", { name: "Grant Nova access to Studio" });
-    expect(view.queryByRole("button", { name: "Grant Scout access to Studio" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Grant Maple access to Studio" })).toBeNull();
+    const candidate = view.getByRole("button", { name: "Allow Nova to use Studio" });
+    expect(view.queryByRole("button", { name: "Allow Scout to use Studio" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Allow Maple to use Studio" })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(candidate));
     press(candidate);
 
     await waitFor(() => expect(onGrantBot).toHaveBeenCalledWith("c1", "b2"));
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settingsGrants.grant.done"));
-    expect(view.queryByRole("button", { name: "Grant Nova access to Studio" })).toBeNull();
-    expect(view.getByRole("button", { name: "Grant Bot" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Allow Nova to use Studio" })).toBeNull();
+    expect(view.getByRole("button", { name: "Allow another Bot" })).toBeTruthy();
   });
 
-  it("disables Grant Bot and names why no Bot can be added", () => {
+  it("shows no grant action when no Bot can be added", () => {
     const shared = renderSection({
       computers: [studio({ sharing: "shared", home_bots: ["b1"] })],
       bots: [scout],
     });
-    expect(shared.getByRole<HTMLButtonElement>("button", { name: "Grant Bot" }).disabled).toBe(
-      true,
-    );
-    expect(
-      shared.getByText("Every Bot you own already runs on this Computer or has access."),
-    ).toBeTruthy();
+    expect(shared.queryByRole("button", { name: "Allow another Bot" })).toBeNull();
+    expect(shared.queryByText(/already runs on this Computer/)).toBeNull();
     cleanup();
 
     const exclusive = renderSection({
       computers: [studio({ home_bots: ["b1"] })],
       bots: [scout, nova],
     });
-    expect(exclusive.getByRole<HTMLButtonElement>("button", { name: "Grant Bot" }).disabled).toBe(
-      true,
-    );
-    expect(
-      exclusive.getByText("This Computer is exclusive, so only its current Bot can use it."),
-    ).toBeTruthy();
+    // An exclusive Computer cannot take a second Bot; the menu's "Share with my
+    // Bots" is the one path that opens it, so no disabled Grant button stands
+    // here with a reason instead.
+    expect(exclusive.queryByRole("button", { name: "Allow another Bot" })).toBeNull();
+    expect(exclusive.queryByText(/exclusive, so only/)).toBeNull();
+  });
+
+  it("reads a granted Bot's access for this Computer, never its home grants", () => {
+    const granted: Bot = {
+      ...nova,
+      grants: ["/home/secret"],
+      computer_access: {
+        c1: { full_access: false, grants: ["/data/shared"], read_grants: ["/data/read"] },
+      },
+    };
+    const view = renderSection({
+      computers: [studio({ sharing: "shared", home_bots: [], granted_bots: ["b2"] })],
+      bots: [granted],
+    });
+    const row = view.container.querySelector<HTMLElement>(".computer-rows .row");
+    if (!row) throw new Error("no Computer row");
+    expect(row.textContent).toContain("1 granted folder · 1 read-only folder");
+    expect(row.textContent).not.toContain("/home/secret");
+
+    expandBot(view, "Nova");
+    expect(row.textContent).toContain("Read & write: /data/shared");
+    expect(row.textContent).toContain("Read-only: /data/read");
+    expect(row.textContent).not.toContain("/home/secret");
   });
 
   it("moves focus into the picker and back to its opener on Cancel", async () => {
@@ -1160,17 +1375,45 @@ describe("ComputersSection Computer Grants", () => {
       computers: [studio({ sharing: "shared", home_bots: ["b1"] })],
       bots: [scout, nova],
     });
-    const opener = view.getByRole("button", { name: "Grant Bot" });
+    const opener = view.getByRole("button", { name: "Allow another Bot" });
     press(opener);
 
-    const candidate = view.getByRole("button", { name: "Grant Nova access to Studio" });
+    const candidate = view.getByRole("button", { name: "Allow Nova to use Studio" });
     await waitFor(() => expect(document.activeElement).toBe(candidate));
     press(view.getByRole("button", { name: "Cancel" }));
     // The opener is a fresh element once the picker closes, so the keyboard
     // lands on the button the card renders now.
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Grant Bot" })),
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Allow another Bot" })),
     );
+  });
+
+  it("arms Revoke in place, focuses Cancel, and returns on Escape", async () => {
+    const onRevokeBotGrant = vi.fn(async () => true);
+    const view = renderSection({
+      computers: [studio({ sharing: "shared", home_bots: [], granted_bots: ["b2"] })],
+      bots: [nova],
+      onRevokeBotGrant,
+    });
+    const row = view.container.querySelector<HTMLElement>(".computer-rows .row");
+    if (!row) throw new Error("no Computer row");
+    expandBot(view, "Nova");
+    press(within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }));
+    expect(onRevokeBotGrant).not.toHaveBeenCalled();
+
+    const cancel = within(row).getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    fireEvent.keyDown(cancel, { key: "Escape" });
+
+    // Escape cancels the confirmation in place; it never reaches Settings and
+    // the keyboard lands back on the Revoke trigger.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }),
+      ),
+    );
+    expect(onRevokeBotGrant).not.toHaveBeenCalled();
+    expect(view.container.querySelector(".computers")).toBeTruthy();
   });
 });
 
@@ -1180,7 +1423,7 @@ describe("ComputersSection Computer Grants", () => {
 describe("ComputersSection SSH Computers", () => {
   it("says a hosted Space reaches only public SSH hosts", () => {
     const view = renderSection({ publicHostsOnly: true });
-    press(view.getByRole("button", { name: "Connect a machine over SSH" }));
+    openSshAdd(view);
     expect(
       view.getByText(
         "This hosted Space reaches public SSH hosts only. For an internal server, use a Local Computer that dials out.",
@@ -1203,15 +1446,22 @@ describe("ComputersSection SSH Computers", () => {
     });
     const rows = [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")];
     const meta = (index: number) => rows[index]?.querySelector(".row__meta")?.textContent;
-    expect(meta(0)).toBe("SSH Computer · Exclusive · Ready");
+    const state = (index: number) =>
+      rows[index]?.querySelector(".computer-state")?.textContent?.trim();
+    expect(meta(0)).toBe("SSH Computer · One Bot only");
+    expect(state(0)).toBe("Ready");
     expect(rows[0]?.textContent).toContain("deploy@build.example.com:2222");
     expect(rows[0]?.textContent).toContain("Read-write");
-    expect(meta(1)).toBe("SSH Computer · Exclusive · Connected");
-    expect(meta(2)).toBe("SSH Computer · Exclusive · Unreachable · connection refused");
-    expect(meta(3)).toBe("SSH Computer · Exclusive · State unknown");
-    // An SSH Computer with no default directory shows a dash rather than a
-    // blank line, and offers no Hosted Workspace reset.
-    expect(rows[3]?.querySelector(".row__meta.mono")?.textContent).toBe("—");
+    expect(meta(1)).toBe("SSH Computer · One Bot only");
+    expect(state(1)).toBe("Connected");
+    expect(meta(2)).toBe("SSH Computer · One Bot only");
+    expect(state(2)).toBe("Unreachable · connection refused");
+    expect(meta(3)).toBe("SSH Computer · One Bot only");
+    expect(state(3)).toBe("State unknown");
+    // The default directory is a detail, not a first-screen line, and a
+    // Computer without one shows no blank Workspace row.
+    expect(rows[0]?.textContent).toContain("/srv/app");
+    expect(rows[3]?.textContent).not.toContain("Workspace");
     expect(view.queryByRole("button", { name: "Reset Workspace Quiet" })).toBeNull();
   });
 
@@ -1222,7 +1472,7 @@ describe("ComputersSection SSH Computers", () => {
     rowMenu(view, "Build");
     const menu = document.querySelector<HTMLElement>(".action-menu");
     if (!menu) throw new Error("no SSH actions menu");
-    expect(within(menu).getByRole("menuitem", { name: "Edit Build" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Edit connection Build" })).toBeTruthy();
     expect(within(menu).queryByRole("menuitem", { name: "Reset Workspace Build" })).toBeNull();
 
     press(menuItem(view, "Delete Build"));
@@ -1247,7 +1497,7 @@ describe("ComputersSection SSH Computers", () => {
       onNote,
     });
     rowMenu(view, "Build");
-    press(menuItem(view, "Edit Build"));
+    press(menuItem(view, "Edit connection Build"));
 
     const workspace = view.container.querySelector<HTMLInputElement>('[name="ssh_workspace"]');
     if (!workspace) throw new Error("no workspace field");
@@ -1281,7 +1531,7 @@ describe("ComputersSection SSH Computers", () => {
       onNote,
     });
     rowMenu(view, "Build");
-    press(menuItem(view, "Edit Build"));
+    press(menuItem(view, "Edit connection Build"));
     press(view.getByRole("button", { name: "Test sign-in" }));
     await waitFor(() =>
       expect(onProbeSsh).toHaveBeenCalledWith({
@@ -1326,7 +1576,7 @@ describe("ComputersSection SSH Computers", () => {
   it("requires a new credential after an SSH endpoint or account change", async () => {
     const view = renderSection({ computers: [sshComputer()], onProbeSsh: vi.fn(async () => null) });
     rowMenu(view, "Build");
-    press(menuItem(view, "Edit Build"));
+    press(menuItem(view, "Edit connection Build"));
     const username = view.container.querySelector<HTMLInputElement>('[name="ssh_username"]');
     if (!username) throw new Error("no username field");
     flush(() => fireEvent.input(username, { target: { value: "root" } }));
@@ -1364,7 +1614,7 @@ describe("ComputersSection SSH Computers", () => {
     const onNote = vi.fn();
     const view = renderSection({ onProbeSsh, onCreateSsh, onNote });
 
-    press(view.getByRole("button", { name: "Connect a machine over SSH" }));
+    openSshAdd(view);
     const field = (name: string) => {
       const input = view.container.querySelector<HTMLInputElement>(`[name="${name}"]`);
       if (!input) throw new Error(`no ${name} field`);
@@ -1440,7 +1690,7 @@ describe("ComputersSection SSH Computers", () => {
       onRename,
       onUpdateSsh,
     });
-    press(view.getByRole("button", { name: "Rename Build" }));
+    beginRename(view, "Build");
     const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
     if (!input) throw new Error("no Rename field");
     flush(() => fireEvent.input(input, { target: { value: "Builder" } }));
@@ -1455,7 +1705,7 @@ describe("ComputersSection SSH Computers", () => {
       onUpdateSsh,
     });
     rowMenu(shared, "Build");
-    press(menuItem(shared, "Make shared Build"));
+    press(menuItem(shared, "Share with my Bots Build"));
     await waitFor(() =>
       expect(onUpdateSsh).toHaveBeenCalledWith({ computer: "s1", sharing: "shared" }),
     );
@@ -1475,7 +1725,7 @@ describe("ComputersSection SSH Computers", () => {
     );
     const computers = [sshComputer({ id: "s1", name: "Build" })];
     const first = renderSection({ state, computers, onProbeSsh });
-    press(first.getByRole("button", { name: "Connect a machine over SSH" }));
+    openSshAdd(first);
     const field = (view: ReturnType<typeof renderSection>, name: string) => {
       const input = view.container.querySelector<HTMLInputElement>(`[name="${name}"]`);
       if (!input) throw new Error(`no ${name} field`);

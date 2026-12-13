@@ -68,6 +68,15 @@ function sessionRows(view: View): HTMLElement[] {
   return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row"));
 }
 
+// Opens the collapsed Sessions other than this client. The current client and
+// the sign-out actions stay visible; the rest wait behind their count.
+function showOtherSessions(view: View) {
+  const more = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => /other session/.test(known.textContent ?? ""),
+  );
+  if (more) flush(() => fireEvent.click(more));
+}
+
 // The row the test names, found by the client it shows.
 function sessionRow(view: View, label: string): HTMLElement {
   const row = sessionRows(view).find((known) =>
@@ -80,9 +89,9 @@ function sessionRow(view: View, label: string): HTMLElement {
 // The Sessions block, without the passkeys or terminal form beside it.
 function sessionsPanel(view: View): HTMLElement {
   const heading = Array.from(view.baseElement.querySelectorAll<HTMLElement>("h3")).find(
-    (known) => known.textContent === "Sessions",
+    (known) => known.textContent === "Signed-in devices",
   );
-  const panel = heading?.closest<HTMLElement>(".panel__form");
+  const panel = heading?.closest<HTMLElement>(".settings-account__group");
   if (!panel) throw new Error("no Sessions panel in the view");
   return panel;
 }
@@ -114,12 +123,20 @@ function type(view: View, name: string, value: string) {
 
 // Fills the change-password form and submits it.
 function changePassword(view: View, current: string, next: string, again = next) {
+  if (!view.baseElement.querySelector('[name="current_password"]')) {
+    flush(() => fireEvent.click(button(view, "Change password")));
+  }
   type(view, "current_password", current);
   type(view, "new_password", next);
   type(view, "new_password_again", again);
   const form = field(view, "current_password").closest("form");
   if (!form) throw new Error("no password form");
   flush(() => fireEvent.submit(form));
+}
+
+// Opens the passkey manager from its own row in the Account pane.
+function openPasskeys(view: View) {
+  flush(() => fireEvent.click(button(view, "Manage passkeys")));
 }
 
 describe("Settings Account", () => {
@@ -181,6 +198,10 @@ describe("Settings Account", () => {
     // The panel names the signed-in account and its role.
     const panel = panelText(view, "Account");
     expect(panel).toContain("Ada · Owner");
+    // This client stays in view; the others wait behind their count.
+    expect(sessionRows(view)).toHaveLength(1);
+    expect(panelText(view, "Account")).toContain("1 other session");
+    showOtherSessions(view);
     // Both clients are listed with the kind and the name each gave itself.
     expect(sessionRows(view)).toHaveLength(2);
     const browser = sessionRow(view, "browser (Firefox)");
@@ -207,6 +228,8 @@ describe("Settings Account", () => {
     expect(sessionRows(view)).toHaveLength(0);
 
     release();
+    await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
+    showOtherSessions(view);
     await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
     expect(sessionsPanel(view).textContent).not.toContain("Loading sessions…");
   });
@@ -217,6 +240,16 @@ describe("Settings Account", () => {
 
     await waitFor(() => expect(sessionsPanel(view).textContent).toContain("No other sessions."));
     expect(sessionRows(view)).toHaveLength(0);
+  });
+
+  it("keeps every session visible when the Space does not mark this one", async () => {
+    // Without the current-session mark the page cannot tell which client is
+    // this one, so it must not guess and fold the others behind it.
+    space.sessionId = null;
+    const view = await openAccount();
+
+    expect(sessionRows(view)).toHaveLength(2);
+    expect(panelText(view, "Account")).not.toContain("other session");
   });
 
   it("keeps a failed Sessions read recoverable with Retry", async () => {
@@ -232,6 +265,8 @@ describe("Settings Account", () => {
 
     space.refuse.session_list = undefined;
     fireEvent.click(retry);
+    await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
+    showOtherSessions(view);
     await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
     expect(sessionsPanel(view).textContent).not.toContain("Sessions could not be read.");
     expect(view.baseElement.querySelector(".banner--error")).toBeNull();
@@ -264,6 +299,7 @@ describe("Settings Account", () => {
   it("signs another session out and drops it from the list", async () => {
     const view = await openAccount();
 
+    showOtherSessions(view);
     fireEvent.click(rowButton(sessionRow(view, "cli (laptop)"), "Sign out"));
     await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
     expect(space.sessionRevokes).toEqual(["s1"]);
@@ -277,10 +313,12 @@ describe("Settings Account", () => {
   it("removes a passkey only after confirmation and reads the list again", async () => {
     vi.spyOn(api, "passkeys")
       .mockResolvedValueOnce([{ id: "pk1", createdAt: 1_700_000_000_000 }])
+      .mockResolvedValueOnce([{ id: "pk1", createdAt: 1_700_000_000_000 }])
       .mockResolvedValue([]);
     const removePasskey = vi.spyOn(api, "removePasskey").mockResolvedValue(undefined);
     const view = await openAccount();
 
+    openPasskeys(view);
     await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
     press(view, "Remove");
     await waitFor(() => expect(button(view, "Remove passkey?")).toBeTruthy());
@@ -289,6 +327,13 @@ describe("Settings Account", () => {
     );
     expect(removePasskey).not.toHaveBeenCalled();
 
+    // Folding the manager cancels a destructive choice, even when the same
+    // key is still present after a fresh read.
+    flush(() => press(view, "Manage passkeys"));
+    openPasskeys(view);
+    await waitFor(() => expect(button(view, "Rename").disabled).toBe(false));
+    expect(() => button(view, "Remove passkey?")).toThrow();
+    flush(() => press(view, "Remove"));
     press(view, "Remove passkey?");
     await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
     await waitFor(() => expect(panelText(view, "Account")).toContain("No passkey yet."));
@@ -303,6 +348,7 @@ describe("Settings Account", () => {
     ]);
     const renamePasskey = vi.spyOn(api, "renamePasskey").mockResolvedValue(undefined);
     const view = await openAccount();
+    openPasskeys(view);
     await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
 
     press(view, "Rename");
@@ -322,6 +368,7 @@ describe("Settings Account", () => {
       { id: "pk1", createdAt: 1_700_000_000_000, name: "Old name" },
     ]);
     const view = await openAccount();
+    openPasskeys(view);
     await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
 
     press(view, "Rename");
@@ -355,6 +402,7 @@ describe("Settings Account", () => {
       .spyOn(api, "removePasskey")
       .mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
     const view = await openAccount();
+    openPasskeys(view);
     await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
 
     press(view, "Remove");
@@ -379,6 +427,7 @@ describe("Settings Account", () => {
     ]);
     const removePasskey = vi.spyOn(api, "removePasskey").mockResolvedValue(undefined);
     const view = await openAccount();
+    openPasskeys(view);
     await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
 
     press(view, "Remove");
@@ -396,6 +445,7 @@ describe("Settings Account", () => {
     vi.spyOn(api, "passkeys").mockResolvedValue([{ id: "pk1", createdAt }]);
     const view = await openAccount();
 
+    openPasskeys(view);
     await waitFor(() => expect(panelText(view, "Account")).toContain(`Added ${stamp(createdAt)}`));
     flush(() => setLocale("zh-CN"));
     expect(panelText(view, "账号")).toContain(`添加于 ${stamp(createdAt)}`);
@@ -511,6 +561,8 @@ describe("Settings Account", () => {
     const view = renderApp();
     await openSettingsSection(view, "Account");
 
+    await waitFor(() => expect(button(view, "Manage passkeys").disabled).toBe(false));
+    openPasskeys(view);
     await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     expect(view.baseElement.querySelector(".settings")).toBeNull();
     expect(api.logout).not.toHaveBeenCalled();

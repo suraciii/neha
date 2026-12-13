@@ -4,6 +4,8 @@ import type { SettingsState } from "../store";
 export interface PreferencesSectionDeps {
   commands: Commands;
   patch: (values: Partial<SettingsState>) => void;
+  beginWrite: () => (reason: unknown) => void;
+  capturePane: () => () => boolean;
   state: SettingsState;
   readInFlightMode: () => Promise<void>;
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
@@ -18,6 +20,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
   // through the dialog banner so the reader can reopen and retry instead of
   // trusting a default the server never confirmed.
   async function refreshPreferences(): Promise<void> {
+    const current = deps.capturePane();
     const [sending, approvals] = await Promise.allSettled([
       deps.readInFlightMode(),
       deps.readApprovalMode(),
@@ -25,37 +28,37 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     const failed = [sending, approvals].find(
       (result): result is PromiseRejectedResult => result.status === "rejected",
     );
-    if (failed) patch({ manageError: failed.reason });
+    if (failed && current()) patch({ manageError: failed.reason });
   }
 
   async function setInFlightMode(mode: InFlightMode): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       // The shell arbitrates the answer: a newer streamed change wins.
       await deps.writeInFlightMode(mode);
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function setApprovalMode(mode: ApprovalMode): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       // The shell arbitrates the answer: a newer streamed change wins.
       await deps.writeApprovalMode(mode);
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function setStandingWorkPaused(value: boolean): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       const answer = await commands.command("space_update", {
         welcome_bot: state.welcomeBot,
@@ -69,13 +72,13 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
       });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function setAllowPersonalProviders(value: boolean): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       const answer = await commands.command("space_update", {
         welcome_bot: state.welcomeBot,
@@ -90,7 +93,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
       });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }

@@ -295,6 +295,8 @@ describe("In-chat Primary Bot onboarding", () => {
     await openSettingsSection(view, "Models");
 
     // Pick OpenAI inside Settings → Models and connect while the dialog stays open.
+    await waitFor(() => expect(button(view, "Add Provider").disabled).toBe(false));
+    flush(() => fireEvent.click(button(view, "Add Provider")));
     const openaiCard = await waitFor(() => {
       const btn = Array.from(
         document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),

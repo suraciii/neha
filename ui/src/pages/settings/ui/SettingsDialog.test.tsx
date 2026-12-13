@@ -396,7 +396,9 @@ describe("SettingsDialog section boundaries", () => {
 
     fireEvent.click(field(view.baseElement, "welcome_bot"));
     await waitFor(() => expect(onWelcomeBot).toHaveBeenCalledWith(false));
-    fireEvent.click(field(view.baseElement, "automations_running"));
+    flush(() => fireEvent.click(field(view.baseElement, "automations_running")));
+    expect(onStandingWorkPaused).not.toHaveBeenCalled();
+    fireEvent.click(button(view.baseElement, "Pause Automations"));
     await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
   });
 
@@ -648,6 +650,7 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
+    flush(() => fireEvent.click(button(view.baseElement, "Invite member")));
     const input = view.baseElement.querySelector<HTMLInputElement>(
       '.settings-invite-form input[type="text"]',
     );
@@ -677,16 +680,31 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
     const view = renderDialog("computers", { state: { adminComputers: [adminComputer] } });
+    const add = () =>
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Add a computer" })));
+    const select = (label: RegExp) =>
+      flush(() => fireEvent.click(screen.getByRole("button", { name: label })));
+    const previous = () =>
+      flush(() => fireEvent.click(view.baseElement.querySelector(".computers-add__back")!));
+    add();
+    select(/Hosted Computer/);
     type(field(view.baseElement, "computer_name"), "Personal Desktop");
+    previous();
+    select(/pair/i);
     type(field(view.baseElement, "pairing_code"), "ABCD-2345");
-    fireEvent.click(button(view.baseElement, "Reset Workspace"));
+    previous();
+    previous();
+    flush(() =>
+      fireEvent.click(view.baseElement.querySelector('.computer-device [aria-haspopup="menu"]')!),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /Reset Workspace/ }));
     flush();
     expect(button(view.baseElement, "Reset Nova's Computer?")).toBeTruthy();
 
     view.open("space-computers");
     expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
-    fireEvent.click(button(view.baseElement, "Change quotas"));
+    fireEvent.click(button(view.baseElement, "Change limits"));
     flush();
     type(field(view.baseElement, "desktop_quotas_per_user"), "4");
     type(field(view.baseElement, "desktop_quotas_per_space"), "8");
@@ -695,10 +713,13 @@ describe("SettingsDialog section boundaries", () => {
     expect(button(view.baseElement, "Stop this Hosted Computer?")).toBeTruthy();
 
     view.open("computers");
+    expect(view.baseElement.querySelector(".inline-confirm")).toBeNull();
+    add();
+    select(/Hosted Computer/);
     expect(field(view.baseElement, "computer_name").value).toBe("Personal Desktop");
+    previous();
+    select(/pair/i);
     expect(field(view.baseElement, "pairing_code").value).toBe("ABCD-2345");
-    expect(button(view.baseElement, "Reset Workspace")).toBeTruthy();
-    expect(() => button(view.baseElement, "Reset Nova's Computer?")).toThrow();
     expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
 
     view.open("space-computers");
@@ -723,7 +744,7 @@ describe("SettingsDialog section boundaries", () => {
       <SettingsDialog {...props} state={state} section={section()} onSection={setSection} />
     ));
 
-    fireEvent.click(button(view.baseElement, "Change quotas"));
+    fireEvent.click(button(view.baseElement, "Change limits"));
     flush();
     type(field(view.baseElement, "desktop_quotas_per_user"), "4");
     type(field(view.baseElement, "desktop_quotas_per_space"), "8");
@@ -765,6 +786,7 @@ describe("SettingsDialog section boundaries", () => {
     // it, so a save in Models never reads as an Account message.
     view.open("account");
     expect(view.baseElement.querySelector(".dialog__note")).toBeNull();
+    flush(() => fireEvent.click(button(view.baseElement, "Change password")));
     const form = field(view.baseElement, "current_password").closest("form");
     if (!form) throw new Error("no password form");
     fireEvent.submit(form);
@@ -813,6 +835,7 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
+    flush(() => fireEvent.click(button(view.baseElement, "Invite member")));
     fireEvent.click(button(view.baseElement, "Create invitation"));
     await waitFor(() =>
       expect(view.baseElement.querySelector(".invite__link")?.textContent).toContain(
@@ -834,6 +857,7 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps a phone's Account drafts after Back", () => {
     const view = renderDialog("account", { mobile: true });
+    flush(() => fireEvent.click(button(view.baseElement, "Change password")));
     type(field(view.baseElement, "current_password"), "current");
     type(field(view.baseElement, "new_password"), "next");
     type(field(view.baseElement, "new_password_again"), "next");
@@ -842,6 +866,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
 
     view.open("account");
+    flush(() => fireEvent.click(button(view.baseElement, "Change password")));
     expect(field(view.baseElement, "current_password").value).toBe("current");
     expect(field(view.baseElement, "new_password").value).toBe("next");
     expect(field(view.baseElement, "new_password_again").value).toBe("next");
@@ -928,7 +953,7 @@ describe("SettingsDialog section boundaries", () => {
     flush(() => fireEvent.click(personal));
     expect(personal.getAttribute("aria-pressed")).toBe("true");
     expect(view.baseElement.textContent).toContain(
-      "Personal Providers are visible only to you, work only on your private Bots",
+      "Only your private Bots use these, and they do not count toward Space limits.",
     );
   });
 
@@ -942,11 +967,11 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector('[data-section="personal-models"]')).toBeNull();
   });
 
-  it("draws one Models section and keeps Add Provider beside the card head", () => {
+  it("draws one Models section and keeps Add Provider beside its title", () => {
     const view = renderDialog("models", { state: { users, allowPersonalProviders: true } });
     expect(view.baseElement.querySelectorAll('section[aria-label="Models"]').length).toBe(1);
-    const head = view.baseElement.querySelector<HTMLElement>(".model-list-head");
-    if (!head) throw new Error("no connected Models head");
+    const head = view.baseElement.querySelector<HTMLElement>(".dialog__head");
+    if (!head) throw new Error("no Settings head");
     expect(within(head).getByRole("button", { name: "Add Provider" })).toBeTruthy();
   });
 
@@ -1110,6 +1135,8 @@ describe("SettingsDialog section boundaries", () => {
     expect(adminLink?.getAttribute("href")).toBe("https://neha.test/admin");
     expect(adminLink?.getAttribute("target")).toBe("_blank");
 
+    expect(screen.getByText("Core Space")).toBeTruthy();
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Edit" })));
     const nameInput = field(ownerView.baseElement, "space_name");
     type(nameInput, "Platform Space");
     fireEvent.submit(nameInput.closest("form") as HTMLFormElement);
@@ -1225,7 +1252,21 @@ describe("SettingsDialog section boundaries", () => {
     }
   });
 
-  it("supports Arrow, Home, and End navigation in the section list and hides duplicate mobile heading", () => {
+  it("keeps the current action in the fixed head and starts a different section at the top", async () => {
+    const onRefreshMyUsage = vi.fn(async () => {});
+    const view = renderDialog("usage", { actions: { onRefreshMyUsage } });
+    const period = await screen.findByRole("combobox", { name: "Usage period" });
+    expect(period.closest(".dialog__head")).not.toBeNull();
+    fireEvent.change(period, { target: { value: "days7" } });
+    expect(onRefreshMyUsage).toHaveBeenCalledWith("days7");
+    const pane = screen.getByRole("region", { name: "Usage" });
+    pane.scrollTop = 195;
+    view.open("preferences");
+    expect(screen.getByRole("region", { name: "Preferences" }).scrollTop).toBe(0);
+    expect(screen.queryByRole("combobox", { name: "Usage period" })).toBeNull();
+  });
+
+  it("supports Arrow, Home, and End navigation in the section list", () => {
     const desktopView = renderDialog("preferences");
     const items = Array.from(
       desktopView.baseElement.querySelectorAll<HTMLButtonElement>(".settings__item"),
@@ -1237,11 +1278,5 @@ describe("SettingsDialog section boundaries", () => {
     expect(document.activeElement).toBe(items.at(-1));
     fireEvent.keyDown(items.at(-1) as HTMLButtonElement, { key: "Home" });
     expect(document.activeElement).toBe(items[0]);
-    desktopView.unmount();
-
-    const mobileView = renderDialog("members", { mobile: true });
-    expect(
-      mobileView.baseElement.querySelector(".settings-section__title")?.getAttribute("aria-hidden"),
-    ).toBe("true");
   });
 });

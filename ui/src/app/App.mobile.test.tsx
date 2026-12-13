@@ -1,6 +1,6 @@
 // The client at a phone width: the roster is the page until a Chat or a
 // surface opens, and the system Back walks the same steps the page's Back does.
-import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -193,17 +193,10 @@ describe("the mobile client", () => {
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
-    await waitFor(() =>
-      expect(
-        view.baseElement.querySelector('button[aria-label="Open Hosted Computer Scout"]'),
-      ).toBeTruthy(),
-    );
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const chip = view.baseElement.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open Hosted Computer Scout"]',
-    );
-    if (chip === null) throw new Error("no Open Hosted Computer Scout button");
-    fireEvent.click(chip);
+    const settings = within(element<HTMLElement>(view, ".settings"));
+    flush(() => fireEvent.click(settings.getByRole("button", { name: /Scout/ })));
+    fireEvent.click(settings.getByRole("button", { name: "Open Scout's screen" }));
 
     // The Settings entry became the Chat entry, so the system Back leaves the
     // Chat for the screen before Settings rather than reopening the dialog.
@@ -470,6 +463,10 @@ describe("the mobile client", () => {
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
     expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
     expect(history.state?.section).toBe("computers");
+    expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
+    const settings = within(element<HTMLElement>(view, ".settings"));
+    flush(() => fireEvent.click(settings.getByRole("button", { name: "Add a computer" })));
+    flush(() => fireEvent.click(settings.getByRole("button", { name: /pair/i })));
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
     expect(history.length).toBe(before);
@@ -501,7 +498,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     expect(element(view, ".dialog__title").textContent).toBe("Space Computers");
     expect(history.state?.section).toBe("space-computers");
-    expect(panelText(view, "Space Computers")).toContain("Hosted Computer quotas");
+    expect(panelText(view, "Space Computers")).toContain("Hosted Computer limits");
     expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
     expect(space.asked).toContain("computer_admin_inventory");
     expect(history.length).toBe(before);

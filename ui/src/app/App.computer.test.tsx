@@ -268,7 +268,7 @@ describe("the Chat's Computer panel", () => {
         row.textContent?.includes("Workstation"),
       );
     expect(personalRow()).toBeTruthy();
-    expect(personalRow()?.textContent).not.toContain("Permissions");
+    expect(personalRow()?.textContent).not.toContain("Accessibility");
 
     space.computer.screen = true;
     space.computer.supports_local_viewing = true;
@@ -283,9 +283,8 @@ describe("the Chat's Computer panel", () => {
     await waitFor(() =>
       expect(element(view, ".computer__permissions").textContent).toContain("Accessibility"),
     );
-    await waitFor(() =>
-      expect(personalRow()?.textContent).toContain("Permissions · Accessibility Granted"),
-    );
+    flush(() => fireEvent.click(personalRow()!.querySelector(".computer-device__permission")!));
+    await waitFor(() => expect(personalRow()?.textContent).toContain("Accessibility · Granted"));
     expect(element(view, ".chat__screen").textContent).toContain("Watch");
     expect(element(view, ".chat__screen").getAttribute("aria-label")).toBe(
       "Watch Scout's screen read-only",
@@ -301,7 +300,7 @@ describe("the Chat's Computer panel", () => {
     );
     expect(view.baseElement.querySelector(".computer__permissions")).toBeNull();
     expect(view.baseElement.querySelector(".chat__screen")).toBeNull();
-    expect(personalRow()?.textContent).not.toContain("Permissions");
+    expect(personalRow()?.textContent).not.toContain("Accessibility · Granted");
   });
 
   it("drops a stale BotShow when a Computer changes during Chat open", async () => {
@@ -345,7 +344,8 @@ describe("the Chat's Computer panel", () => {
       [...view.baseElement.querySelectorAll<HTMLElement>(".computer-rows .row")].find((row) =>
         row.textContent?.includes("Workstation"),
       );
-    expect(personalRow()?.textContent).toContain("Permissions · Accessibility Granted");
+    flush(() => fireEvent.click(personalRow()!.querySelector(".computer-device__permission")!));
+    expect(personalRow()?.textContent).toContain("Accessibility · Granted");
 
     // The browser was offline while the daemon disconnected and its permission
     // observation changed. No ephemeral notice reached this page.
@@ -355,7 +355,9 @@ describe("the Chat's Computer panel", () => {
 
     await waitFor(() => expect(fact(view, "Screen")).toBe("The local screen is unavailable."));
     expect(view.baseElement.querySelector(".computer__permissions")).toBeNull();
-    await waitFor(() => expect(personalRow()?.textContent).not.toContain("Permissions"));
+    await waitFor(() =>
+      expect(personalRow()?.textContent).not.toContain("Accessibility · Granted"),
+    );
   });
 
   it("says a Hosted Computer without a screen runs commands and files only", async () => {

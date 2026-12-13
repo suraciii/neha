@@ -153,7 +153,7 @@ To pair this Computer, sign in to https://neha.example.com and enter code 7K3M-9
 Waiting for approval...
 ```
 
-Sign in to the Space on any client and enter the code. Settings → Personal → Personal Computers shows a copyable pairing command for the current Space and offers the code field; the CLI does it with `neha computer add <code>`. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
+Sign in to the Space on any client. In **Settings → Personal → Personal Computers**, choose **Add a computer** and the pairing option. That view holds the copyable pairing command and the code field. You can also enter the code with `neha computer add <code>`. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
 
 ```text
 Paired Computer <computer-id> with https://neha.example.com.
@@ -288,7 +288,7 @@ The host must be reachable from the Space. Where the Deployment refuses private 
 
 A Deployment that delegates tenant egress to an HTTP proxy refuses SSH Computers, because an SSH connection cannot use that proxy.
 
-Connect one in Settings → Personal → Computers, in the advanced SSH form:
+In **Settings → Personal → Personal Computers**, choose **Add a computer**, then the SSH option:
 
 1. Enter a name for the Computer, then the host, port, and sign-in user, and choose **Check host**. The form shows the host key's SHA-256 fingerprint and the sign-in methods the host offers. The browser form starts the new Computer exclusive to one Bot; `neha computer ssh add` starts it shared.
 2. Compare the fingerprint with the host's own key, then confirm it. No credential is sent before this step.
@@ -300,7 +300,7 @@ Editing an SSH Computer keeps the stored credential when the new credential is b
 
 Mark the Computer read-only to refuse `shell`, `write_file`, `run_skill_script`, and a write by `transfer_file` before any card. A read-only SSH Computer still reads and lists files. [Approvals](approvals.md#when-a-bot-asks) covers the card a writable one shows.
 
-Settings → Personal → Computers lists the Computer; its row offers Rename, Make shared while it is exclusive, and Delete when no Bot lives there. The Space refuses Delete while a Grant or a Run still uses the Computer, and the confirmation says the stored credential goes with it.
+Settings → Personal → Personal Computers lists the Computer; its row offers Rename, Make shared while it is exclusive, and Delete when no Bot lives there. The Space refuses Delete while a Grant or a Run still uses the Computer, and the confirmation says the stored credential goes with it.
 
 The CLI creates and changes the same Computer:
 
@@ -569,7 +569,7 @@ In the app, open the Bot's settings, expand **Advanced settings**, and choose **
 
 An SSH Computer has no folders and no full access; its machine decides what it allows. It also offers no Screen and no app control, because the Space reaches it over SSH alone.
 
-The same rosters appear under **Settings → Personal → Computers**: a machine's **Home Bots** run there, and its **Granted Bots** may reach it from their own Home.
+In **Settings → Personal → Personal Computers**, each machine lists the Bots that run there separately from Bots granted access from another Home. Check a Bot's file access on its row. A machine's system permissions are separate: they do not give every Bot full access. The grant action appears only when another Bot you own can be granted access.
 
 `neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine. A grant works only when you own both the Bot and the Computer, and only in your own private Chat with that Bot: a Group, a Board Task, an Automation, or a Subagent cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
 

@@ -1,0 +1,51 @@
+@layer pages {
+  /* Space Computers separates two questions a reader must not merge: how many
+     Hosted Computers a member or the Space may have, and what running one
+     costs. Each group answers one of them; the inventory stays read-only. */
+
+  .settings-space-computers__group {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin-top: var(--sp-6);
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-space-computers__group:first-of-type {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .settings-space-computers__limits {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .settings-space-computers__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    flex-wrap: wrap;
+  }
+
+  .settings-space-computers__head-text {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+    flex: 1;
+  }
+
+  .settings-space-computers__head-text .panel__note {
+    margin: 0;
+  }
+
+  .settings-space-computers__value {
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+  }
+}

@@ -300,13 +300,11 @@ describe("the WeChat channel section", () => {
       ).toBe(false),
     );
 
-    const only = view.getByRole<HTMLButtonElement>("button", { name: "WeChat only" });
+    const only = view.getByRole<HTMLInputElement>("radio", { name: /WeChat only/ });
     fireEvent.click(only);
     await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { sync_mode: "wechat_only" }));
     await waitFor(() =>
-      expect(view.getByRole("button", { name: "WeChat only" }).getAttribute("aria-pressed")).toBe(
-        "true",
-      ),
+      expect(view.getByRole<HTMLInputElement>("radio", { name: /WeChat only/ }).checked).toBe(true),
     );
   });
 
@@ -427,23 +425,27 @@ describe("the WeChat channel section", () => {
     expect(view.container.textContent).not.toContain("Proactive push is asleep");
   });
 
-  it("explains the chosen sync mode in plain words", async () => {
+  it("shows what each sync mode sends before the choice is made", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
-    vi.spyOn(api, "patchChannel").mockImplementation(async (_kind, values) => connected(values));
+    const patch = vi
+      .spyOn(api, "patchChannel")
+      .mockImplementation(async (_kind, values) => connected(values));
     const view = renderSection();
 
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "Messages you send in WeChat always get an answer.",
+        "Replies in WeChat, and sends scheduled work, waiting cards, and long computer runs when you are away.",
       ),
     );
-    expect(view.container.textContent).toContain("ordinary desktop chats do not flood it");
-
-    fireEvent.click(view.getByRole("button", { name: "WeChat only" }));
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Replies only to messages you send in WeChat."),
+    // Both consequences and the trip through Tencent's servers are visible
+    // before the User switches anything.
+    expect(view.container.textContent).toContain("Only replies in WeChat. Nothing else is sent.");
+    expect(view.container.textContent).toContain(
+      "Messages and files go through WeChat servers; Vault keys never do.",
     );
-    expect(view.container.textContent).not.toContain("ordinary desktop chats do not flood it");
+
+    fireEvent.click(view.getByRole("radio", { name: /WeChat only/ }));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { sync_mode: "wechat_only" }));
   });
 
   it("names the last error the Space recorded", async () => {

@@ -10,7 +10,6 @@ import type {
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { Textarea } from "@/shared/ui/Field";
-import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { createComputersSectionState } from "./sectionState";
 
@@ -88,6 +87,8 @@ export interface SshComputerFormProps {
   onNote: (note: MessageKey | null) => void;
   /** A Hosted Space that permits only public SSH endpoints. */
   publicHostsOnly?: boolean;
+  /** Leaves the Add page after a save or an explicit Cancel. */
+  onClose?: () => void;
 }
 
 /**
@@ -97,8 +98,6 @@ export interface SshComputerFormProps {
  */
 export default function SshComputerForm(props: SshComputerFormProps) {
   const {
-    sshOpen,
-    setSshOpen,
     sshEditing,
     sshName,
     setSshName,
@@ -418,9 +417,18 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         props.onNote("settings.computers.ssh.updated");
       }
       resetSshForm(props.state);
+      props.onClose?.();
     } finally {
       setSaving(false);
     }
+  }
+
+  // Cancel (and the parent's Back) is a real exit: the draft is discarded only
+  // when the User asks for it, never because Settings swapped a section.
+  function cancel() {
+    if (saving()) return;
+    resetSshForm(props.state);
+    props.onClose?.();
   }
 
   return (
@@ -429,365 +437,345 @@ export default function SshComputerForm(props: SshComputerFormProps) {
       aria-busy={props.busy || pending() ? "true" : "false"}
       onSubmit={(event) => void submit(event)}
     >
-      <button
-        class="link-btn"
-        type="button"
-        aria-expanded={sshOpen() ? "true" : "false"}
-        onClick={() => setSshOpen(!sshOpen())}
-      >
-        <Icon name={sshOpen() ? "chevron-up" : "chevron-down"} size="sm" />
-        {t("settings.computers.ssh.title")}
-      </button>
-      <Show when={sshOpen()}>
-        <p class="panel__note">{t("settings.computers.ssh.hint")}</p>
-        <Show when={props.publicHostsOnly}>
-          <p class="panel__note">{t("settings.computers.ssh.publicOnly")}</p>
-        </Show>
-        <div class="field-row">
-          <label class="field">
-            <span class="field__label">{t("settings.computers.create.name")}</span>
-            <input
-              class="input"
-              disabled={pending()}
-              name="ssh_name"
-              maxlength={64}
-              value={sshName()}
-              onInput={(event) => setSshName(event.currentTarget.value)}
-            />
-          </label>
-          <div class="field">
-            <span class="field__label">{t("settings.computers.create.sharing")}</span>
-            <SegmentedControl<Computer["sharing"]>
-              label={t("settings.computers.create.sharing")}
-              value={sshSharing()}
-              items={[
-                { value: "shared", label: t("computer.sharing.shared") },
-                { value: "exclusive", label: t("computer.sharing.exclusive") },
-              ]}
-              disabled={props.busy || pending()}
-              onChange={setSshSharing}
-            />
-          </div>
-        </div>
-        <div class="field-row">
-          <label class="field">
-            <span class="field__label">{t("settings.computers.ssh.host")}</span>
-            <input
-              class="input mono"
-              disabled={pending()}
-              name="ssh_host"
-              autocomplete="off"
-              spellcheck={false}
-              value={sshHost()}
-              aria-invalid={showErrors() && hostMissing() ? "true" : undefined}
-              aria-describedby={showErrors() && hostMissing() ? "ssh-host-error" : undefined}
-              onInput={(event) => {
-                setSshHost(event.currentTarget.value);
-                forgetEndpoint();
-              }}
-            />
-            <Show when={showErrors() && hostMissing()}>
-              <span class="field__error" id="ssh-host-error" role="alert">
-                {t("settings.computers.ssh.error.host")}
-              </span>
-            </Show>
-          </label>
-          <label class="field">
-            <span class="field__label">{t("settings.computers.ssh.port")}</span>
-            <input
-              class="input mono"
-              disabled={pending()}
-              name="ssh_port"
-              inputmode="numeric"
-              maxlength={5}
-              value={sshPort()}
-              aria-invalid={showErrors() && !portValid() ? "true" : undefined}
-              aria-describedby={showErrors() && !portValid() ? "ssh-port-error" : undefined}
-              onInput={(event) => {
-                setSshPort(event.currentTarget.value);
-                forgetEndpoint();
-              }}
-            />
-            <Show when={showErrors() && !portValid()}>
-              <span class="field__error" id="ssh-port-error" role="alert">
-                {t("settings.computers.ssh.error.port")}
-              </span>
-            </Show>
-          </label>
-        </div>
+      <p class="panel__note">{t("settings.computers.ssh.hint")}</p>
+      <Show when={props.publicHostsOnly}>
+        <p class="panel__note">{t("settings.computers.ssh.publicOnly")}</p>
+      </Show>
+      <div class="field-row">
         <label class="field">
-          <span class="field__label">{t("settings.computers.ssh.username")}</span>
+          <span class="field__label">{t("settings.computers.create.name")}</span>
+          <input
+            class="input"
+            disabled={pending()}
+            name="ssh_name"
+            maxlength={64}
+            value={sshName()}
+            onInput={(event) => setSshName(event.currentTarget.value)}
+          />
+        </label>
+        <div class="field">
+          <span class="field__label">{t("settings.computers.create.sharing")}</span>
+          <SegmentedControl<Computer["sharing"]>
+            label={t("settings.computers.create.sharing")}
+            value={sshSharing()}
+            items={[
+              { value: "shared", label: t("computer.sharing.shared") },
+              { value: "exclusive", label: t("computer.sharing.exclusive") },
+            ]}
+            disabled={props.busy || pending()}
+            onChange={setSshSharing}
+          />
+        </div>
+      </div>
+      <div class="field-row">
+        <label class="field">
+          <span class="field__label">{t("settings.computers.ssh.host")}</span>
           <input
             class="input mono"
             disabled={pending()}
-            name="ssh_username"
+            name="ssh_host"
             autocomplete="off"
             spellcheck={false}
-            value={sshUsername()}
-            aria-invalid={showErrors() && usernameMissing() ? "true" : undefined}
-            aria-describedby={showErrors() && usernameMissing() ? "ssh-username-error" : undefined}
-            aria-required="true"
+            value={sshHost()}
+            aria-invalid={showErrors() && hostMissing() ? "true" : undefined}
+            aria-describedby={showErrors() && hostMissing() ? "ssh-host-error" : undefined}
             onInput={(event) => {
-              setSshUsername(event.currentTarget.value);
-              forgetTest();
+              setSshHost(event.currentTarget.value);
+              forgetEndpoint();
             }}
           />
-          <Show when={showErrors() && usernameMissing()}>
-            <span class="field__error" id="ssh-username-error" role="alert">
-              {t("settings.computers.ssh.error.username")}
+          <Show when={showErrors() && hostMissing()}>
+            <span class="field__error" id="ssh-host-error" role="alert">
+              {t("settings.computers.ssh.error.host")}
             </span>
           </Show>
         </label>
-
-        <Show when={confirmationNeeded()}>
-          <div class="panel__foot panel__foot--end">
-            <button
-              class={fingerprintShown() ? "btn btn--quiet" : "btn btn--primary"}
-              type="button"
-              disabled={props.busy || pending()}
-              onClick={() => void checkHost()}
-            >
-              {checking()
-                ? t("settings.computers.ssh.checking")
-                : t("settings.computers.ssh.check")}
-            </button>
-          </div>
-        </Show>
-
-        <Show when={fingerprintShown()}>
-          <div class="field">
-            <span class="field__label">{t("settings.computers.ssh.fingerprint")}</span>
-            <span class="mono">{fingerprint()}</span>
-            <Show when={sshProbe()?.key_type}>
-              {(keyType) => <span class="field__hint mono">{keyType()}</span>}
-            </Show>
-          </div>
-          <Show when={(sshProbe()?.methods.length ?? 0) > 0}>
-            <span class="field__hint">
-              {t("settings.computers.ssh.methods", {
-                methods: (sshProbe()?.methods ?? []).join(", "),
-              })}
+        <label class="field">
+          <span class="field__label">{t("settings.computers.ssh.port")}</span>
+          <input
+            class="input mono"
+            disabled={pending()}
+            name="ssh_port"
+            inputmode="numeric"
+            maxlength={5}
+            value={sshPort()}
+            aria-invalid={showErrors() && !portValid() ? "true" : undefined}
+            aria-describedby={showErrors() && !portValid() ? "ssh-port-error" : undefined}
+            onInput={(event) => {
+              setSshPort(event.currentTarget.value);
+              forgetEndpoint();
+            }}
+          />
+          <Show when={showErrors() && !portValid()}>
+            <span class="field__error" id="ssh-port-error" role="alert">
+              {t("settings.computers.ssh.error.port")}
             </span>
           </Show>
-          <span class="field__hint">{t("settings.computers.ssh.fingerprint.hint")}</span>
-          <label class="check">
-            <input
-              type="checkbox"
-              checked={sshFingerprintConfirmed()}
-              onChange={(event) => {
-                setSshFingerprintConfirmed(event.currentTarget.checked);
-                if (!event.currentTarget.checked) setSshTested(false);
-              }}
-            />
-            <span>{t("settings.computers.ssh.fingerprint.confirm")}</span>
-          </label>
+        </label>
+      </div>
+      <label class="field">
+        <span class="field__label">{t("settings.computers.ssh.username")}</span>
+        <input
+          class="input mono"
+          disabled={pending()}
+          name="ssh_username"
+          autocomplete="off"
+          spellcheck={false}
+          value={sshUsername()}
+          aria-invalid={showErrors() && usernameMissing() ? "true" : undefined}
+          aria-describedby={showErrors() && usernameMissing() ? "ssh-username-error" : undefined}
+          aria-required="true"
+          onInput={(event) => {
+            setSshUsername(event.currentTarget.value);
+            forgetTest();
+          }}
+        />
+        <Show when={showErrors() && usernameMissing()}>
+          <span class="field__error" id="ssh-username-error" role="alert">
+            {t("settings.computers.ssh.error.username")}
+          </span>
         </Show>
+      </label>
 
-        <Show when={trusted()}>
-          <div class="field">
-            <span class="field__label">{t("settings.computers.ssh.auth")}</span>
-            <SegmentedControl<SshAuthKind>
-              label={t("settings.computers.ssh.auth")}
-              value={sshAuthKind()}
-              items={[
-                { value: "private_key", label: t("settings.computers.ssh.auth.key") },
-                { value: "password", label: t("settings.computers.ssh.auth.password") },
-              ]}
-              disabled={props.busy || pending()}
-              onChange={(kind) => {
-                setSshAuthKind(kind);
-                forgetTest();
-              }}
-            />
-          </div>
-          <Show
-            when={sshAuthKind() === "private_key"}
-            fallback={
-              <label class="field">
-                <span class="field__label">{t("settings.computers.ssh.password")}</span>
-                <input
-                  class="input"
-                  disabled={pending()}
-                  name="ssh_password"
-                  type="password"
-                  autocomplete="off"
-                  value={sshPassword()}
-                  aria-invalid={showErrors() && credentialMissing() ? "true" : undefined}
-                  aria-describedby={
-                    showErrors() && credentialMissing() ? "ssh-password-error" : undefined
-                  }
-                  onInput={(event) => {
-                    setSshPassword(event.currentTarget.value);
-                    forgetTest();
-                  }}
-                />
-                <Show when={showErrors() && credentialMissing()}>
-                  <span class="field__error" id="ssh-password-error" role="alert">
-                    {t("settings.computers.ssh.error.password")}
-                  </span>
-                </Show>
-              </label>
-            }
+      <Show when={confirmationNeeded()}>
+        <div class="panel__foot panel__foot--end">
+          <button
+            class={fingerprintShown() ? "btn btn--quiet" : "btn btn--primary"}
+            type="button"
+            disabled={props.busy || pending()}
+            onClick={() => void checkHost()}
           >
-            <label class="field" for="ssh-private-key">
-              <span class="field__label">{t("settings.computers.ssh.key")}</span>
-              <Textarea
-                id="ssh-private-key"
-                class="mono"
-                disabled={pending()}
-                name="ssh_private_key"
-                rows={6}
-                spellcheck={false}
-                autocomplete="off"
-                value={sshPrivateKey()}
-                ariaInvalid={showErrors() && credentialMissing()}
-                ariaDescribedBy={
-                  showErrors() && credentialMissing() ? "ssh-key-error" : "ssh-key-hint"
-                }
-                ariaRequired={sshEditing() === null}
-                onInput={(event) => {
-                  setSshPrivateKey(event.currentTarget.value);
-                  forgetTest();
-                }}
-              />
-              <span class="field__hint" id="ssh-key-hint">
-                {t("settings.computers.ssh.key.hint")}
-              </span>
-              <Show when={showErrors() && credentialMissing()}>
-                <span class="field__error" id="ssh-key-error" role="alert">
-                  {t("settings.computers.ssh.error.key")}
-                </span>
-              </Show>
-            </label>
+            {checking() ? t("settings.computers.ssh.checking") : t("settings.computers.ssh.check")}
+          </button>
+        </div>
+      </Show>
+
+      <Show when={fingerprintShown()}>
+        <div class="field">
+          <span class="field__label">{t("settings.computers.ssh.fingerprint")}</span>
+          <span class="mono">{fingerprint()}</span>
+          <Show when={sshProbe()?.key_type}>
+            {(keyType) => <span class="field__hint mono">{keyType()}</span>}
+          </Show>
+        </div>
+        <Show when={(sshProbe()?.methods.length ?? 0) > 0}>
+          <span class="field__hint">
+            {t("settings.computers.ssh.methods", {
+              methods: (sshProbe()?.methods ?? []).join(", "),
+            })}
+          </span>
+        </Show>
+        <span class="field__hint">{t("settings.computers.ssh.fingerprint.hint")}</span>
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={sshFingerprintConfirmed()}
+            onChange={(event) => {
+              setSshFingerprintConfirmed(event.currentTarget.checked);
+              if (!event.currentTarget.checked) setSshTested(false);
+            }}
+          />
+          <span>{t("settings.computers.ssh.fingerprint.confirm")}</span>
+        </label>
+      </Show>
+
+      <Show when={trusted()}>
+        <div class="field">
+          <span class="field__label">{t("settings.computers.ssh.auth")}</span>
+          <SegmentedControl<SshAuthKind>
+            label={t("settings.computers.ssh.auth")}
+            value={sshAuthKind()}
+            items={[
+              { value: "private_key", label: t("settings.computers.ssh.auth.key") },
+              { value: "password", label: t("settings.computers.ssh.auth.password") },
+            ]}
+            disabled={props.busy || pending()}
+            onChange={(kind) => {
+              setSshAuthKind(kind);
+              forgetTest();
+            }}
+          />
+        </div>
+        <Show
+          when={sshAuthKind() === "private_key"}
+          fallback={
             <label class="field">
-              <span class="field__label">{t("settings.computers.ssh.passphrase")}</span>
+              <span class="field__label">{t("settings.computers.ssh.password")}</span>
               <input
                 class="input"
                 disabled={pending()}
-                name="ssh_passphrase"
+                name="ssh_password"
                 type="password"
                 autocomplete="off"
-                value={sshPassphrase()}
+                value={sshPassword()}
+                aria-invalid={showErrors() && credentialMissing() ? "true" : undefined}
+                aria-describedby={
+                  showErrors() && credentialMissing() ? "ssh-password-error" : undefined
+                }
                 onInput={(event) => {
-                  setSshPassphrase(event.currentTarget.value);
+                  setSshPassword(event.currentTarget.value);
                   forgetTest();
                 }}
               />
+              <Show when={showErrors() && credentialMissing()}>
+                <span class="field__error" id="ssh-password-error" role="alert">
+                  {t("settings.computers.ssh.error.password")}
+                </span>
+              </Show>
             </label>
-          </Show>
-
-          <Show when={sshTested()}>
-            <span class="field__hint" role="status">
-              {t("settings.computers.ssh.reached")}
-            </span>
-            <Show when={sshProbe()?.default_cwd}>
-              {(cwd) => <span class="field__hint mono">{cwd()}</span>}
-            </Show>
-          </Show>
-
-          <label class="field">
-            <span class="field__label">{t("settings.computers.ssh.workspace")}</span>
-            <input
-              class="input mono"
+          }
+        >
+          <label class="field" for="ssh-private-key">
+            <span class="field__label">{t("settings.computers.ssh.key")}</span>
+            <Textarea
+              id="ssh-private-key"
+              class="mono"
               disabled={pending()}
-              name="ssh_workspace"
-              autocomplete="off"
+              name="ssh_private_key"
+              rows={6}
               spellcheck={false}
-              value={sshWorkspace()}
-              aria-invalid={showErrors() && workspaceInvalid() ? "true" : undefined}
-              aria-describedby="ssh-workspace-hint"
-              onInput={(event) => setSshWorkspace(event.currentTarget.value)}
+              autocomplete="off"
+              value={sshPrivateKey()}
+              ariaInvalid={showErrors() && credentialMissing()}
+              ariaDescribedBy={
+                showErrors() && credentialMissing() ? "ssh-key-error" : "ssh-key-hint"
+              }
+              ariaRequired={sshEditing() === null}
+              onInput={(event) => {
+                setSshPrivateKey(event.currentTarget.value);
+                forgetTest();
+              }}
             />
-            <span
-              class={showErrors() && workspaceInvalid() ? "field__error" : "field__hint"}
-              id="ssh-workspace-hint"
-              role={showErrors() && workspaceInvalid() ? "alert" : undefined}
-            >
-              {showErrors() && workspaceInvalid()
-                ? t("settings.computers.ssh.error.workspace")
-                : t("settings.computers.ssh.workspace.hint")}
+            <span class="field__hint" id="ssh-key-hint">
+              {t("settings.computers.ssh.key.hint")}
             </span>
-          </label>
-
-          <label class="check">
-            <input
-              type="checkbox"
-              checked={sshReadOnly()}
-              disabled={pending()}
-              onChange={(event) => setSshReadOnly(event.currentTarget.checked)}
-            />
-            <span>{t("settings.computers.ssh.readOnly")}</span>
-          </label>
-          <span class="field__hint">{t("settings.computers.ssh.readOnly.hint")}</span>
-
-          <div class="panel__foot panel__foot--end">
-            <Show when={sshEditing() !== null}>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={saving()}
-                onClick={() => resetSshForm(props.state)}
-              >
-                {t("common.cancel")}
-              </button>
-            </Show>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.busy || pending() || credentialBlocked()}
-              onClick={() => void testSignIn()}
-            >
-              {testing() ? t("settings.computers.ssh.testing") : t("settings.computers.ssh.test")}
-            </button>
-            <Show when={credentialBlocked()}>
-              <span class="field__error" role="alert">
-                {t("settings.computers.ssh.test.credentialRequired")}
+            <Show when={showErrors() && credentialMissing()}>
+              <span class="field__error" id="ssh-key-error" role="alert">
+                {t("settings.computers.ssh.error.key")}
               </span>
             </Show>
-            <button class="btn btn--primary" type="submit" disabled={!canSubmit()}>
-              {sshEditing() === null
-                ? saving()
-                  ? t("settings.computers.ssh.creating")
-                  : t("settings.computers.ssh.create")
-                : saving()
-                  ? t("common.working")
-                  : t("common.save")}
-            </button>
-          </div>
-          <Show when={sshEditing() === null}>
-            <span class="field__hint">
-              {t("settings.computers.ssh.limit", {
-                used: sshUsed(),
-                limit: SSH_COMPUTER_LIMIT,
-              })}
-            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">{t("settings.computers.ssh.passphrase")}</span>
+            <input
+              class="input"
+              disabled={pending()}
+              name="ssh_passphrase"
+              type="password"
+              autocomplete="off"
+              value={sshPassphrase()}
+              onInput={(event) => {
+                setSshPassphrase(event.currentTarget.value);
+                forgetTest();
+              }}
+            />
+          </label>
+        </Show>
+
+        <Show when={sshTested()}>
+          <span class="field__hint" role="status">
+            {t("settings.computers.ssh.reached")}
+          </span>
+          <Show when={sshProbe()?.default_cwd}>
+            {(cwd) => <span class="field__hint mono">{cwd()}</span>}
           </Show>
         </Show>
 
-        <Show when={blockedReason()}>
-          {(reason) => <span class="field__hint">{reason()}</span>}
-        </Show>
+        <label class="field">
+          <span class="field__label">{t("settings.computers.ssh.workspace")}</span>
+          <input
+            class="input mono"
+            disabled={pending()}
+            name="ssh_workspace"
+            autocomplete="off"
+            spellcheck={false}
+            value={sshWorkspace()}
+            aria-invalid={showErrors() && workspaceInvalid() ? "true" : undefined}
+            aria-describedby="ssh-workspace-hint"
+            onInput={(event) => setSshWorkspace(event.currentTarget.value)}
+          />
+          <span
+            class={showErrors() && workspaceInvalid() ? "field__error" : "field__hint"}
+            id="ssh-workspace-hint"
+            role={showErrors() && workspaceInvalid() ? "alert" : undefined}
+          >
+            {showErrors() && workspaceInvalid()
+              ? t("settings.computers.ssh.error.workspace")
+              : t("settings.computers.ssh.workspace.hint")}
+          </span>
+        </label>
 
-        <Show when={sshEditing() !== null && !trusted()}>
-          <div class="panel__foot panel__foot--end">
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={sshReadOnly()}
+            disabled={pending()}
+            onChange={(event) => setSshReadOnly(event.currentTarget.checked)}
+          />
+          <span>{t("settings.computers.ssh.readOnly")}</span>
+        </label>
+        <span class="field__hint">{t("settings.computers.ssh.readOnly.hint")}</span>
+
+        <div class="panel__foot panel__foot--end">
+          <Show when={props.onClose !== undefined}>
             <button
               class="btn btn--quiet"
               type="button"
               disabled={saving()}
-              onClick={() => resetSshForm(props.state)}
+              onClick={() => cancel()}
             >
               {t("common.cancel")}
             </button>
-          </div>
+          </Show>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={props.busy || pending() || credentialBlocked()}
+            onClick={() => void testSignIn()}
+          >
+            {testing() ? t("settings.computers.ssh.testing") : t("settings.computers.ssh.test")}
+          </button>
+          <Show when={credentialBlocked()}>
+            <span class="field__error" role="alert">
+              {t("settings.computers.ssh.test.credentialRequired")}
+            </span>
+          </Show>
+          <button class="btn btn--primary" type="submit" disabled={!canSubmit()}>
+            {sshEditing() === null
+              ? saving()
+                ? t("settings.computers.ssh.creating")
+                : t("settings.computers.ssh.create")
+              : saving()
+                ? t("common.working")
+                : t("common.save")}
+          </button>
+        </div>
+        <Show when={sshEditing() === null}>
+          <span class="field__hint">
+            {t("settings.computers.ssh.limit", {
+              used: sshUsed(),
+              limit: SSH_COMPUTER_LIMIT,
+            })}
+          </span>
         </Show>
+      </Show>
 
-        <Show when={sshError()}>
-          {(message) => (
-            <p class="field__error" role="alert">
-              {message()}
-            </p>
-          )}
-        </Show>
+      <Show when={blockedReason()}>{(reason) => <span class="field__hint">{reason()}</span>}</Show>
+
+      <Show when={sshEditing() !== null && !trusted()}>
+        <div class="panel__foot panel__foot--end">
+          <button class="btn btn--quiet" type="button" disabled={saving()} onClick={() => cancel()}>
+            {t("common.cancel")}
+          </button>
+        </div>
+      </Show>
+
+      <Show when={sshError()}>
+        {(message) => (
+          <p class="field__error" role="alert">
+            {message()}
+          </p>
+        )}
       </Show>
     </form>
   );

@@ -126,6 +126,15 @@ export default function ProviderCard(props: {
   const name = () => providerDisplayName(props.provider, props.vendors);
   const enabled = () => providerEnabled(props.provider);
   const custom = () => props.provider.vendor === null;
+  // A catalog connection may override its endpoint or protocol. Only collapse
+  // an exact catalog match; never hide a gateway behind the vendor's name.
+  const matchesCatalog = () =>
+    props.vendors.some(
+      (vendor) =>
+        vendor.id === props.provider.vendor &&
+        vendor.api === props.provider.base_url &&
+        vendor.protocol === props.provider.protocol,
+    );
   const total = () => props.total ?? props.models.length;
   const enabledCount = () =>
     props.enabledCount ?? props.models.filter((model) => modelEnabled(model)).length;
@@ -404,10 +413,14 @@ export default function ProviderCard(props: {
                   })}
             </span>
           </p>
-          <p class="provider-card__meta provider-card__address">
-            <span class="mono">{props.provider.base_url}</span>
-            <Badge>{protocolLabel(props.provider.protocol)}</Badge>
-          </p>
+          <Show when={props.open || !matchesCatalog()}>
+            <p class="provider-card__meta provider-card__address">
+              <span class="mono" title={props.provider.base_url}>
+                {props.provider.base_url}
+              </span>
+              <Badge>{protocolLabel(props.provider.protocol)}</Badge>
+            </p>
+          </Show>
         </div>
         <div class="provider-card__actions">
           <button

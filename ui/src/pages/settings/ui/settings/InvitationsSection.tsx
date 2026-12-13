@@ -9,7 +9,9 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { reachesOnlyLocally } from "../../model/reach";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SectionProps } from "./SectionProps";
+import SettingsAction from "./SettingsAction";
 import type { createInvitationsSectionState } from "./sectionState";
+import "./MembersSection.css";
 
 const statusKeys = {
   pending: "settings.invitations.status.pending",
@@ -33,6 +35,8 @@ export default function InvitationsSection(
   const {
     created,
     setCreated,
+    composing,
+    setComposing,
     inviteLabel,
     setInviteLabel,
     maxUses,
@@ -41,6 +45,7 @@ export default function InvitationsSection(
     setArmedRevoke,
   } = props.state;
   let inviteCode: HTMLElement | undefined;
+  let labelInput: HTMLInputElement | undefined;
   const copyFeedback = createCopyFeedback({
     resetOnFail: false,
     fallbackElement: () => inviteCode,
@@ -56,6 +61,16 @@ export default function InvitationsSection(
     },
   );
 
+  // The form opens from the header action; the first keystroke belongs to the
+  // invitee's name, so focus lands there without an extra click.
+  createEffect(
+    () => composing(),
+    (open) => {
+      if (!open) return;
+      queueMicrotask(() => labelInput?.focus());
+    },
+  );
+
   const createdLink = () => {
     const answer = created();
     if (answer === null || typeof answer.url !== "string" || answer.url === "") return null;
@@ -66,12 +81,6 @@ export default function InvitationsSection(
     )
       return null;
     return answer.url;
-  };
-  const createdMemberNote = () => {
-    const cap = created()?.invitation.max_uses ?? 1;
-    if (cap === 0) return t("settings.people.invite.memberUnlimited");
-    if (cap > 1) return t("settings.people.invite.memberMulti", { max: cap });
-    return t("settings.people.invite.member");
   };
   const localReach = () => reachesOnlyLocally(location.hostname);
   const expiry = (invitation: SpaceInvitation) => {
@@ -119,16 +128,37 @@ export default function InvitationsSection(
   return (
     <Show when={props.shown}>
       <section
-        class={props.embedded ? "settings-section__block" : "settings-section"}
+        class={[
+          props.embedded ? "settings-section__block" : "settings-section",
+          "settings-invites",
+        ].join(" ")}
         aria-label={t("settings.section.invitations")}
       >
+        <SettingsAction>
+          <button
+            class={composing() ? "btn btn--quiet" : "btn btn--primary"}
+            type="button"
+            aria-label={
+              composing() ? t("settings.people.invite.cancel") : t("settings.people.invite.action")
+            }
+            onClick={() => setComposing(!composing())}
+          >
+            <Icon name={composing() ? "x" : "plus"} size="sm" />
+            <span class="settings-invites__action-label">
+              {composing()
+                ? t("settings.people.invite.cancel")
+                : t("settings.people.invite.action")}
+            </span>
+          </button>
+        </SettingsAction>
         <Show
           when={props.embedded}
           fallback={<h2 class="settings-section__title">{t("settings.section.invitations")}</h2>}
         >
-          <h3 class="panel__subtitle">{t("settings.section.invitations")}</h3>
+          <h3 class="panel__subtitle settings-invites__heading">
+            {t("settings.section.invitations")}
+          </h3>
         </Show>
-        <p class="panel__note">{t("settings.invitations.hint")}</p>
         <Show when={props.status === "error"}>
           <div class="settings-error-bar">
             <p class="panel__note">{t("settings.read.error")}</p>
@@ -147,6 +177,89 @@ export default function InvitationsSection(
             {t("common.loading")}
           </p>
         </Show>
+
+        <Show when={composing()}>
+          <form
+            class="settings-invite-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void invite();
+            }}
+          >
+            <label class="field">
+              <span class="field__label">{t("settings.people.invite.for")}</span>
+              <input
+                ref={labelInput}
+                class="input"
+                type="text"
+                value={inviteLabel()}
+                placeholder={t("settings.people.invite.placeholder")}
+                onInput={(event) => setInviteLabel(event.currentTarget.value)}
+              />
+            </label>
+            <label class="field">
+              <span class="field__label">{t("settings.people.invite.maxUses")}</span>
+              <select
+                class="input"
+                value={String(maxUses())}
+                disabled={props.busy}
+                onChange={(event) => setMaxUses(Number(event.currentTarget.value))}
+              >
+                <option value="1">{t("settings.people.invite.maxUses.one")}</option>
+                <option value="10">{t("settings.people.invite.maxUses.ten")}</option>
+                <option value="50">{t("settings.people.invite.maxUses.fifty")}</option>
+                <option value="0">{t("settings.people.invite.maxUses.unlimited")}</option>
+              </select>
+            </label>
+            <button class="btn btn--primary" type="submit" disabled={props.busy}>
+              <Icon name="plus" size="sm" />
+              {props.busy ? t("common.working") : t("settings.people.invite")}
+            </button>
+            <span class="field__hint settings-invite-form__hint">
+              {t("settings.people.invite.hint")}
+            </span>
+          </form>
+        </Show>
+
+        <Show when={createdLink()}>
+          {(link) => (
+            <section class="invite" aria-label={t("settings.people.invite.link")}>
+              <div class="invite__details">
+                <div class="field">
+                  <span class="field__label">{t("settings.people.invite.link")}</span>
+                  <code
+                    ref={(element) => {
+                      inviteCode = element;
+                    }}
+                    class="invite__link mono"
+                    tabindex="0"
+                  >
+                    {link()}
+                  </code>
+                </div>
+                <p class="panel__note">{t("settings.people.invite.once")}</p>
+                <div class="invite__actions">
+                  <button
+                    class="btn btn--primary"
+                    type="button"
+                    disabled={copyFeedback.state() === "working"}
+                    onClick={() => void copy()}
+                  >
+                    <Icon name={copyFeedback.state() === "copied" ? "check" : "copy"} size="sm" />
+                    {copyFeedback.state() === "copied"
+                      ? t("settings.people.copied")
+                      : t("settings.people.copy")}
+                  </button>
+                  <span class="sr-only" role="status" aria-live="polite">
+                    {copyFeedback.state() === "copied" ? t("settings.people.copied") : ""}
+                  </span>
+                </div>
+              </div>
+              <QrCode value={link()} label={t("settings.people.qr")} />
+            </section>
+          )}
+        </Show>
+
         <Show when={props.invitations.length > 0}>
           <div class="rows">
             <For each={props.invitations}>
@@ -193,87 +306,7 @@ export default function InvitationsSection(
           <p class="rows__empty">{t("settings.invitations.empty")}</p>
         </Show>
 
-        <Show when={createdLink()}>
-          {(link) => (
-            <section class="invite" aria-label={t("settings.people.invite.link")}>
-              <div class="invite__details">
-                <div class="field">
-                  <span class="field__label">{t("settings.people.invite.link")}</span>
-                  <code
-                    ref={(element) => {
-                      inviteCode = element;
-                    }}
-                    class="invite__link mono"
-                    tabindex="0"
-                  >
-                    {link()}
-                  </code>
-                </div>
-                <p class="panel__note">{t("settings.people.invite.once")}</p>
-                <p class="panel__note">{createdMemberNote()}</p>
-                <div class="invite__actions">
-                  <button
-                    class="btn btn--primary"
-                    type="button"
-                    disabled={copyFeedback.state() === "working"}
-                    onClick={() => void copy()}
-                  >
-                    <Icon name={copyFeedback.state() === "copied" ? "check" : "copy"} size="sm" />
-                    {copyFeedback.state() === "copied"
-                      ? t("settings.people.copied")
-                      : t("settings.people.copy")}
-                  </button>
-                  <span class="sr-only" role="status" aria-live="polite">
-                    {copyFeedback.state() === "copied" ? t("settings.people.copied") : ""}
-                  </span>
-                </div>
-              </div>
-              <QrCode value={link()} label={t("settings.people.qr")} />
-            </section>
-          )}
-        </Show>
-
-        <form
-          class="settings-invite-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void invite();
-          }}
-        >
-          <label class="field">
-            <span class="field__label">{t("settings.people.invite.for")}</span>
-            <input
-              class="input"
-              type="text"
-              value={inviteLabel()}
-              placeholder={t("settings.people.invite.placeholder")}
-              onInput={(event) => setInviteLabel(event.currentTarget.value)}
-            />
-          </label>
-          <label class="field">
-            <span class="field__label">{t("settings.people.invite.maxUses")}</span>
-            <select
-              class="input"
-              value={String(maxUses())}
-              disabled={props.busy}
-              onChange={(event) => setMaxUses(Number(event.currentTarget.value))}
-            >
-              <option value="1">{t("settings.people.invite.maxUses.one")}</option>
-              <option value="10">{t("settings.people.invite.maxUses.ten")}</option>
-              <option value="50">{t("settings.people.invite.maxUses.fifty")}</option>
-              <option value="0">{t("settings.people.invite.maxUses.unlimited")}</option>
-            </select>
-          </label>
-          <button class="btn btn--primary" type="submit" disabled={props.busy}>
-            <Icon name="plus" size="sm" />
-            {props.busy ? t("common.working") : t("settings.people.invite")}
-          </button>
-          <span class="field__hint settings-invite-form__hint">
-            {t("settings.people.invite.for.hint")}
-          </span>
-        </form>
-        <p class="panel__note">{t("settings.people.invite.hint")}</p>
-        <Show when={localReach()}>
+        <Show when={localReach() && (composing() || createdLink() !== null)}>
           <p class="panel__note">{t("settings.people.invite.local")}</p>
         </Show>
       </section>

@@ -4,6 +4,8 @@ import CheckRow from "@/shared/ui/CheckRow";
 import type { DevicePushSettingController } from "./DevicePushSetting";
 import DevicePushSetting from "./DevicePushSetting";
 import type { createNotificationsSectionState } from "./sectionState";
+import "./SettingsGroup.css";
+import "./NotificationsSection.css";
 
 export default function NotificationsSection(props: {
   state: ReturnType<typeof createNotificationsSectionState>;
@@ -14,11 +16,11 @@ export default function NotificationsSection(props: {
 }) {
   const { busy, setBusy, error, setError } = props.state;
 
-  async function toggleSpaceMute() {
+  async function toggleSpaceMute(enabled: boolean) {
     if (busy()) return;
     setBusy(true);
     setError(false);
-    const saved = await props.onSpaceMuted(!props.spaceMuted);
+    const saved = await props.onSpaceMuted(!enabled);
     setBusy(false);
     if (!saved) setError(true);
   }
@@ -33,9 +35,9 @@ export default function NotificationsSection(props: {
             note={t("notify.space.note")}
             name="space_notifications"
             checked={!props.spaceMuted}
-            status={props.spaceMuted ? t("notify.scope.muted") : t("notify.scope.on")}
+            status=""
             disabled={busy()}
-            onChange={() => void toggleSpaceMute()}
+            onChange={(enabled) => void toggleSpaceMute(enabled)}
           />
         </div>
         <Show when={error()}>
@@ -43,11 +45,8 @@ export default function NotificationsSection(props: {
             {t("notify.error")}
           </p>
         </Show>
-        <div class="settings-notifications__notes">
-          <p class="panel__note">{t("settings.notifications.active.text")}</p>
-        </div>
+        <DevicePushSetting controller={props.devicePush} spaceMuted={props.spaceMuted} />
       </section>
-      <DevicePushSetting controller={props.devicePush} />
     </Show>
   );
 }

@@ -54,12 +54,97 @@
     color: var(--ink);
   }
 
-  /* The list of sections beside the chosen one: quiet labels on the sheet's own
-   white surface, divided from the pane by one hairline. */
+  /* One fixed head for both columns. Section actions sit next to the active
+     title rather than repeating the heading in the scrollable content. */
+
+  .settings {
+    --settings-nav: 220px;
+    --settings-inset: var(--sp-7);
+  }
+
+  .settings > .dialog__head {
+    justify-content: flex-start;
+    gap: 0;
+    min-height: 68px;
+    padding: 0 var(--sp-5) 0 0;
+  }
+
+  .settings > .dialog__head > .dialog__title {
+    display: flex;
+    align-items: center;
+    align-self: stretch;
+    flex: 0 0 var(--settings-nav);
+    padding-inline: var(--sp-6);
+    border-right: 1px solid var(--line);
+    background: var(--sidebar);
+    font-size: var(--text-title);
+  }
+
+  .settings__heading {
+    flex: 1;
+    min-width: 0;
+    margin-inline: var(--settings-inset) var(--sp-3);
+    font-size: var(--text-title);
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .settings__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    max-width: 55%;
+  }
+
+  .settings__actions:empty,
+  .settings__pane .settings-section__title {
+    display: none;
+  }
+
+  .settings > .dialog__head .dialog__close {
+    margin-inline-start: var(--sp-4);
+  }
+
+  /* Let the native picker own the entire touch target. The displayed value
+     fits the current choice, not the width of the longest localized option. */
+  .usage-period.btn {
+    position: relative;
+    cursor: pointer;
+    min-height: var(--h-ctl-md);
+  }
+
+  .usage-period__zone {
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .usage-period > select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: inherit;
+    font-size: var(--text-lg);
+  }
+
+  .usage-period:has(:focus-visible) {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  .usage-period:has(:disabled) {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  /* The title and the list use the same track, even when either side scrolls. */
 
   .settings__body {
     display: grid;
-    grid-template-columns: 224px minmax(0, 1fr);
+    grid-template-columns: var(--settings-nav) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     flex: 1;
     min-width: 0;
     min-height: 0;
@@ -74,14 +159,15 @@
     overscroll-behavior: contain;
     padding: var(--sp-3);
     border-right: 1px solid var(--line);
-    background: var(--raised);
+    background: var(--sidebar);
   }
 
   .settings__item {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 9px 10px;
+    gap: var(--sp-3);
+    min-height: var(--h-ctl-md);
+    padding: 6px var(--sp-3);
     border-radius: var(--r-sm);
     color: var(--ink-2);
     font-size: var(--text-md);
@@ -100,6 +186,7 @@
   .settings__item.is-active {
     background: var(--accent-soft);
     color: var(--ink);
+    font-weight: 550;
   }
 
   .settings__item:active {
@@ -159,71 +246,50 @@
     color: var(--ink-4);
   }
 
-  .settings-general__name-row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
-  .settings-general__name-row .input {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
   .settings__group-title {
-    padding: var(--sp-2) 10px var(--sp-1);
+    padding: var(--sp-1) var(--sp-3);
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-weight: 500;
   }
 
+  .settings__content {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  .settings__content > :is(.dialog__error, .dialog__note) {
+    margin: var(--sp-3) var(--settings-inset) 0;
+    overflow-wrap: anywhere;
+  }
+
   .settings__pane {
+    flex: 1;
+    min-height: 0;
     min-width: 0;
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-5) var(--sp-6) var(--sp-8);
+    padding: var(--sp-6) var(--settings-inset) var(--sp-8);
   }
 
   .settings__pane > * {
-    max-width: var(--measure-read);
+    min-width: 0;
   }
 
-  /* The transfer footer pairs one select with its action: on a wide pane the
-   action's bottom edge meets the select's, and a phone stacks them. */
-
-  .settings-members__transfer {
-    align-items: flex-end;
+  .settings__pane .settings-section {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  /* A member's removal impact takes a line of its own under the row. */
-
-  .settings-members__impact {
-    flex-basis: 100%;
+  .settings__pane .settings-section__title:first-child + .settings-section__meta {
+    margin-top: 0;
+    padding-bottom: 0;
+    border-bottom: 0;
   }
 
-  .settings-preferences__group {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .settings-preferences__group + .settings-preferences__group {
-    margin-top: var(--sp-5);
-    padding-top: var(--sp-5);
-    border-top: 1px solid var(--line);
-  }
-
-  .settings-preferences__group-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-  }
-
-  /* The Model section: one screen for the Space's Models. The section's head
-   states the default; each Provider is a hairline row that opens in place; the
-   add action is one quiet button under the list. */
+  /* The Model section: the current default followed by connected Providers. */
 
   .model-head {
     display: flex;
@@ -234,16 +300,15 @@
     border-bottom: 1px solid var(--line);
   }
 
-  /* The Space's default Model is one summary card: the value is a real
-     trigger with a border of its own, never a line of text that happens to
-     answer a press. */
+  .settings__pane .model-head:not(:has(button)) {
+    display: none;
+  }
+
+  /* The selected Model is the control, not a second box around that control. */
 
   .model-default-card {
     display: block;
-    padding: var(--sp-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
+    padding-block: var(--sp-2);
   }
 
   .model-default-card__text {
@@ -257,7 +322,8 @@
      from working: its card carries the warning surface, not a quiet line. */
 
   .model-default-card--empty {
-    border-color: var(--attention-line);
+    padding: var(--sp-4);
+    border-radius: var(--r-md);
     background: var(--attention-soft);
   }
 
@@ -507,9 +573,7 @@
   }
 
   .provider-card {
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
+    border-top: 1px solid var(--line-soft);
   }
 
   .provider-card__head {
@@ -517,7 +581,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4);
+    padding: var(--sp-3) 0;
   }
 
   .provider-card__identity {
@@ -553,6 +617,15 @@
      Provider address sizes the whole column to its max-content width. */
   .settings-models {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-models > .segmented {
+    justify-self: start;
+    max-width: 100%;
+  }
+
+  .model-list-head:empty {
+    display: none;
   }
 
   /* The workbench owns the section frame; the Space or Personal pane it swaps
@@ -671,85 +744,6 @@
     gap: 2px;
   }
 
-  /* Adding a Provider starts from a grid of names, not a select of ids. */
-
-  .model-quick {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    margin-top: var(--sp-5);
-  }
-
-  .model-quick__label {
-    margin: 4px 0 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .model-quick__grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    gap: var(--sp-2);
-  }
-
-  .vendor-card {
-    display: grid;
-    grid-template-columns: 32px minmax(0, 1fr);
-    column-gap: 10px;
-    row-gap: 1px;
-    align-items: center;
-    min-height: 56px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--raised);
-    text-align: start;
-    transition:
-      border-color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft);
-  }
-
-  .vendor-card:hover {
-    border-color: var(--control-line);
-    background: var(--ink-hover-soft);
-  }
-
-  .vendor-card--custom {
-    grid-template-rows: auto auto;
-  }
-
-  .vendor-card--custom .vendor-card__mark {
-    grid-row: 1 / span 2;
-  }
-
-  .vendor-card__mark {
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--ink-3);
-  }
-
-  .vendor-card__name {
-    overflow: hidden;
-    color: var(--ink);
-    font-size: var(--text-md);
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .vendor-card__meta {
-    overflow: hidden;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   /* The catalog is one quiet line at the foot of the section; its details open
      on request. */
 
@@ -844,277 +838,58 @@
     color: var(--ink);
   }
 
-  .settings-notifications__notes {
-    display: grid;
-    gap: var(--sp-2);
-    margin-top: var(--sp-3);
-  }
-
-  .usage-section {
-    display: grid;
-    gap: var(--sp-4);
-  }
-
-  .usage-section > .segmented {
-    justify-self: start;
-  }
-
-  .usage-kpis {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--sp-3);
-  }
-
-  .usage-kpi {
-    display: grid;
-    align-content: start;
-    gap: var(--sp-1);
-    padding: var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
-  }
-
-  /* Hosted Compute is one more fact, not a fifth column: it takes a full row
-     so the four spend counters keep their reading rhythm. */
-  .usage-kpi--wide {
-    grid-column: 1 / -1;
-  }
-
-  .usage-kpi__label {
-    font-size: var(--text-sm);
-    color: var(--ink-3);
-  }
-
-  .usage-kpi__value {
-    font-size: var(--text-title);
-    font-weight: 600;
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .usage-kpi__sub {
-    font-size: var(--text-sm);
-    color: var(--ink-4);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .usage-quota {
-    display: grid;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
-  }
-
-  .usage-quota__head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-2);
-  }
-
-  .usage-quota__title {
-    font-size: var(--text-md);
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .usage-quota__meta {
-    font-size: var(--text-sm);
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .usage-quota__warn {
-    color: var(--danger);
-  }
-
-  .usage-meter {
-    height: 8px;
-    border-radius: var(--r-pill);
-    background: var(--sunken);
-    overflow: hidden;
-  }
-
-  .usage-meter__fill {
-    height: 100%;
-    border-radius: var(--r-pill);
-    background: var(--ink);
-    transition: width 140ms var(--ease-soft);
-  }
-
-  .usage-meter__fill--danger {
-    background: var(--danger);
-  }
-
-  .usage-warning {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-lg);
-    background: var(--sunken);
-  }
-
-  .usage-block {
-    display: grid;
-    gap: var(--sp-2);
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .usage-block__head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-  }
-
-  .usage-block__title {
-    margin: 0;
-    font-size: var(--text-md);
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .usage-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-3);
-    font-size: var(--text-sm);
-    color: var(--ink-3);
-  }
-
-  .usage-legend__item {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .usage-swatch {
-    width: 10px;
-    height: 10px;
-    border-radius: 2px;
-  }
-
-  .usage-swatch--deployment,
-  .usage-chart__seg--deployment {
-    background: var(--ink);
-  }
-
-  .usage-swatch--space,
-  .usage-chart__seg--space {
-    background: var(--ink-3);
-  }
-
-  .usage-swatch--personal,
-  .usage-chart__seg--personal {
-    background: var(--line-strong);
-  }
-
-  .usage-swatch--compute,
-  .usage-chart__seg--compute {
-    /* A mid-gray a reader can tell from Deployment ink in both themes. The
-       near-ink accent sat too close to the Deployment segment. */
-    background: var(--control-line);
-  }
-
-  .usage-chart {
-    display: grid;
-    gap: 6px;
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-
-  .usage-chart__row {
-    display: grid;
-    grid-template-columns: 52px minmax(0, 1fr) 72px;
-    align-items: center;
-    gap: var(--sp-2);
-    font-size: var(--text-sm);
-  }
-
-  .usage-chart__day {
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .usage-chart__track {
-    display: flex;
-    height: 10px;
-    border-radius: var(--r-pill);
-    background: var(--sunken);
-    overflow: hidden;
-  }
-
-  .usage-chart__seg {
-    height: 100%;
-  }
-
-  .usage-chart__val {
-    text-align: right;
-    color: var(--ink-2);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .usage-table-wrap {
-    overflow-x: auto;
-  }
-
-  .usage-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: var(--text-sm);
-  }
-
-  .usage-table th,
-  .usage-table td {
-    padding: var(--sp-2) var(--sp-2);
-    text-align: left;
-    border-bottom: 1px solid var(--line-soft);
-    vertical-align: middle;
-  }
-
-  .usage-table th {
-    color: var(--ink-3);
-    font-weight: 500;
-  }
-
-  .usage-table .usage-num {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
-  /* A second quiet line inside a numeric cell (a runtime under its cost). */
-  .usage-cell__sub {
-    display: block;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .usage-inline-form {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
-  .usage-usd-input {
-    width: 120px;
-    font-variant-numeric: tabular-nums;
-  }
-
   @media (max-width: 900px) {
+    .settings {
+      --settings-inset: var(--sp-4);
+    }
+
+    .settings > .dialog__head {
+      min-height: 60px;
+      padding: var(--sp-2);
+      border-bottom: 1px solid var(--line);
+      gap: var(--sp-1);
+    }
+
+    .settings > .dialog__head > .dialog__title {
+      flex: 1;
+      height: auto;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      overflow-wrap: anywhere;
+      white-space: normal;
+      line-height: 1.25;
+      background: transparent;
+    }
+
+    .settings > .dialog__head > .dialog__title:first-child {
+      padding-inline-start: var(--sp-4);
+    }
+
+    .settings > .dialog__head :is(.dialog__close, .settings__back) {
+      margin-inline-start: 0;
+      border: 0;
+      border-radius: var(--r-sm);
+    }
+
+    .settings__actions {
+      max-width: 45%;
+    }
+
+    .usage-period > .icon:first-child,
+    .usage-period__zone {
+      display: none;
+    }
+
+    .settings__actions > .btn {
+      min-height: var(--h-ctl-md);
+      padding-inline: var(--sp-2);
+      font-size: var(--text-sm);
+      white-space: normal;
+      line-height: 1.3;
+      text-align: center;
+    }
+
     .settings__body {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
@@ -1131,40 +906,24 @@
     .settings__pane {
       padding: var(--sp-3) var(--sp-4) var(--sp-8);
     }
-    .settings-members__transfer {
-      align-items: stretch;
-    }
     /* A row's words take their own line before its action: side by side, a long
      Computer line and its button crowd each other on a phone. */
-    .settings .row:not(.settings-choice) {
+    .settings .row:not(.settings-choice, .settings-member) {
       align-items: flex-start;
     }
-    .settings .row__text {
+    .settings .row:not(.settings-member) > .row__text {
       flex-basis: 100%;
+    }
+
+    .settings .settings-member {
+      flex-wrap: nowrap;
+      gap: var(--sp-2);
     }
     .settings .row .mono {
       overflow-wrap: anywhere;
     }
     .settings__group-title {
       padding-inline: var(--sp-3);
-    }
-    .model-head,
-    .settings-section > .settings-section__title:first-child,
-    .settings-section > .settings-section__title:first-child + .settings-section__meta {
-      margin-top: 0;
-      padding-bottom: 0;
-      border-bottom: 0;
-    }
-    .settings-section__title {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      margin: -1px;
-      padding: 0;
-      overflow: hidden;
-      clip: rect(0 0 0 0);
-      white-space: nowrap;
-      border: 0;
     }
     .settings .model-default {
       min-height: var(--h-ctl-lg);
@@ -1185,12 +944,26 @@
     .model-catalog__summary {
       white-space: normal;
     }
-    .usage-kpis {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
   }
 
   @media (max-width: 560px) {
+    .model-default-card__label,
+    .model-default__value,
+    .model-default__value .model-caps {
+      flex-wrap: wrap;
+      row-gap: var(--sp-1);
+    }
+
+    .model-default__name {
+      flex-basis: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .model-default-card__vendor {
+      overflow-wrap: anywhere;
+    }
+
     .settings-invite-form {
       grid-template-columns: minmax(0, 1fr);
       align-items: stretch;
@@ -1227,7 +1000,7 @@
     .provider-card__head {
       align-items: flex-start;
       gap: 10px;
-      padding: 10px 12px;
+      padding: var(--sp-3) 0;
     }
     .provider-card__actions {
       gap: 2px;
@@ -1240,6 +1013,17 @@
     .provider-card__meta {
       flex-wrap: wrap;
       row-gap: 2px;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .settings__actions > .btn:has(.settings-invites__action-label) {
+      width: var(--h-ctl-md);
+      padding: 0;
+    }
+
+    .settings-invites__action-label {
+      display: none;
     }
   }
 }
@@ -1257,6 +1041,11 @@
     overflow: hidden;
     max-width: 100%;
     text-overflow: ellipsis;
+  }
+
+  .provider-card.is-open .provider-card__address .mono {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .provider-card__filters {

@@ -447,7 +447,7 @@ neha computer pair --space https://neha.local --pairing-code
 
 `--pairing-code` forces the Pairing code flow for a loopback or local name. A containerized Space sees the request arrive through Caddy and the Docker bridge, never from the host's loopback address, so the Local ticket flow answers `403`.
 
-Approve the code in the browser: sign in to the Space as the Owner, open **Settings → Personal → Personal Computers**, and add the computer with the code the CLI prints. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
+Approve the code in the browser: sign in to the Space as the Owner, open **Settings → Personal → Personal Computers**, choose **Add a computer** and enter the pairing code the CLI prints. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
 
 Start the channel in the foreground, or under your process supervisor:
 

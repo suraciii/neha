@@ -88,7 +88,7 @@ function renderSection(
 
 // The change-email panel, whether it shows its closed form or its fields.
 function emailPanel(view: ReturnType<typeof renderSection>): HTMLElement {
-  const heading = Array.from(view.container.querySelectorAll<HTMLElement>("h3")).find(
+  const heading = Array.from(view.container.querySelectorAll<HTMLElement>("h3, h4")).find(
     (known) => known.textContent === "Change email",
   );
   const panel = heading?.closest<HTMLElement>(".panel__form");
@@ -722,13 +722,14 @@ describe("AccountSection password sign-in policy", () => {
   it("hides the password form when the Deployment turns password sign-in off", async () => {
     hostMe.mockResolvedValue({ ...identity, has_password: true });
     const on = renderSection();
-    await waitFor(() => expect(on.getByRole("heading", { name: "Change password" })).toBeTruthy());
+    await waitFor(() => expect(on.getByRole("button", { name: "Change password" })).toBeTruthy());
     cleanup();
 
     const off = renderSection({ password_login: false });
     await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
-    expect(off.queryByRole("heading", { name: "Change password" })).toBeNull();
-    expect(off.queryByRole("heading", { name: "Set a password" })).toBeNull();
+    expect(off.queryByRole("button", { name: "Change password" })).toBeNull();
+    expect(off.queryByRole("button", { name: "Set password" })).toBeNull();
+    expect(off.queryByText("Password")).toBeNull();
     expect(off.container.querySelector('input[name="current_password"]')).toBeNull();
   });
 });
@@ -752,8 +753,10 @@ describe("AccountSection host-root surface", () => {
 
     await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
     // Host-root renders inline account security and suppresses subdomain redirect links.
-    expect(view.getByText("Sessions")).toBeTruthy();
-    expect(view.getByRole("button", { name: "Add a passkey" })).toBeTruthy();
+    expect(view.getByText("Signed-in devices")).toBeTruthy();
+    // Passkeys are managed on request: the row opens the list and its actions.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage passkeys" })));
+    await waitFor(() => expect(view.getByText("No passkey yet.")).toBeTruthy());
     expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
     expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
     // Because deployment.address_mode stays "subdomain" (never spoofed to
@@ -784,7 +787,7 @@ describe("AccountSection Local loopback mode", () => {
     expect(loopback.queryByRole("button", { name: "Add a passkey" })).toBeNull();
     expect(loopback.queryByRole("heading", { name: "Authenticator" })).toBeNull();
     expect(loopback.queryByRole("heading", { name: "Change password" })).toBeNull();
-    expect(loopback.getByText("Sessions")).toBeTruthy();
+    expect(loopback.getByText("Signed-in devices")).toBeTruthy();
     expect(loopback.getByText(/Remote access is off/)).toBeTruthy();
     cleanup();
 
@@ -798,7 +801,8 @@ describe("AccountSection Local loopback mode", () => {
     );
     await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
     expect(remote.queryByText("Operator")).toBeNull();
-    expect(remote.getByRole("button", { name: "Add a passkey" })).toBeTruthy();
-    expect(remote.getByRole("heading", { name: "Change password" })).toBeTruthy();
+    flush(() => fireEvent.click(remote.getByRole("button", { name: "Manage passkeys" })));
+    await waitFor(() => expect(remote.getByText("No passkey yet.")).toBeTruthy());
+    expect(remote.getByRole("button", { name: "Change password" })).toBeTruthy();
   });
 });

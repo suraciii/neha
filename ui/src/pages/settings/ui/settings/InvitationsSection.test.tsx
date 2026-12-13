@@ -40,7 +40,36 @@ function renderSection(overrides: Partial<Parameters<typeof InvitationsSection>[
   ));
 }
 
+function openForm(view: ReturnType<typeof renderSection>) {
+  flush(() => fireEvent.click(view.getByRole("button", { name: "Invite member" })));
+}
+
 describe("InvitationsSection", () => {
+  it("opens the creation form from the header action and keeps drafts for the next visit", () => {
+    const state = createInvitationsSectionState();
+    let view = renderSection({ state });
+    expect(view.queryByRole("textbox")).toBeNull();
+
+    openForm(view);
+    const input = view.getByRole("textbox", { name: /For \(optional\)/ });
+    flush(() => fireEvent.input(input, { target: { value: "Grace" } }));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Cancel invitation" })));
+    expect(view.queryByRole("textbox")).toBeNull();
+
+    openForm(view);
+    expect(
+      (view.getByRole("textbox", { name: /For \(optional\)/ }) as HTMLInputElement).value,
+    ).toBe("Grace");
+
+    // A phone's Back unmounts the pane; the dialog's state keeps the draft.
+    cleanup();
+    view = renderSection({ state });
+    expect(
+      (view.getByRole("textbox", { name: /For \(optional\)/ }) as HTMLInputElement).value,
+    ).toBe("Grace");
+  });
+
   it("shows the one-time link only from the live create answer", async () => {
     const created: CreatedSpaceInvitation = {
       url: "http://neha.test/space-invite#one-time-secret",
@@ -50,6 +79,7 @@ describe("InvitationsSection", () => {
     const view = renderSection({ onInvite });
 
     expect(view.queryByText(created.url ?? "")).toBeNull();
+    openForm(view);
     flush(() =>
       fireEvent.input(view.getByRole("textbox", { name: /For \(optional\)/ }), {
         target: { value: "Grace" },
@@ -59,6 +89,23 @@ describe("InvitationsSection", () => {
 
     await waitFor(() => expect(view.getByText(created.url ?? "")).toBeTruthy());
     expect(onInvite).toHaveBeenCalledWith("Grace", 1);
+    expect(view.getByRole("img", { name: "Invitation QR code" })).toBeTruthy();
+  });
+
+  it("keeps the one-time link visible after moving away and back", async () => {
+    const state = createInvitationsSectionState();
+    const created: CreatedSpaceInvitation = {
+      url: "http://neha.test/space-invite#keep-me",
+      invitation,
+    };
+    let view = renderSection({ state, onInvite: async () => created });
+    openForm(view);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
+    await waitFor(() => expect(view.getByText(created.url ?? "")).toBeTruthy());
+
+    cleanup();
+    view = renderSection({ state });
+    expect(view.getByText(created.url ?? "")).toBeTruthy();
     expect(view.getByRole("img", { name: "Invitation QR code" })).toBeTruthy();
   });
 
@@ -75,6 +122,7 @@ describe("InvitationsSection", () => {
     const onInvite = vi.fn(async () => ({ url: null, invitation }));
     const view = renderSection({ onInvite, onNote });
 
+    openForm(view);
     flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
 
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.people.invite.again"));
@@ -121,6 +169,7 @@ describe("InvitationsSection", () => {
     expect(view.getByText("2 / 10 used")).toBeTruthy();
     expect(view.getByText("3 used · Unlimited")).toBeTruthy();
 
+    openForm(view);
     flush(() =>
       fireEvent.change(view.getByLabelText("Uses"), {
         target: { value: "10" },
@@ -134,6 +183,7 @@ describe("InvitationsSection", () => {
   it("submits the invitation form on Enter", async () => {
     const onInvite = vi.fn(async () => ({ url: null, invitation }));
     const view = renderSection({ onInvite });
+    openForm(view);
     const input = view.getByRole("textbox", { name: /For \(optional\)/ });
     flush(() => fireEvent.input(input, { target: { value: "Design" } }));
     flush(() => fireEvent.submit(input.closest("form") as HTMLFormElement));
