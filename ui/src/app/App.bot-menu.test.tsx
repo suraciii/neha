@@ -3,17 +3,18 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
 import {
-  button,
   drain,
   element,
   mobile,
   openChat,
+  openPlugins,
   record,
   renderApp,
   rosterRow,
   setViewWidth,
   useView,
 } from "@/test/view";
+import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -355,10 +356,7 @@ describe("the Bot row menu", () => {
     space.chats = [space.chat, space.otherChat];
     space.primaryBot = space.bot.id;
     const view = await openChat();
-    flush(() => fireEvent.click(button(view, "Plugins")));
-    await waitFor(() =>
-      expect(element(view, '.roster__plugins[aria-current="page"]')).toBeTruthy(),
-    );
+    await openPlugins(view);
     const release = space.holdCommand("bot_list");
     expect(space.holds.bot_list).toHaveLength(1);
     space.chats = space.chats.filter((chat) => chat.bot !== "b1");
@@ -366,7 +364,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
     release();
     await drain();
-    expect(element(view, '.roster__plugins[aria-current="page"]')).toBeTruthy();
+    expect(element(view, ".library")).toBeTruthy();
     expect(view.container.querySelector(".chat__name-text")).toBeNull();
   });
 
@@ -380,10 +378,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Plugins")));
-    await waitFor(() =>
-      expect(element(view, '.roster__plugins[aria-current="page"]')).toBeTruthy(),
-    );
+    await openPlugins(view);
     const release = space.holdCommand("bot_list");
     expect(space.holds.bot_list).toHaveLength(1);
     space.chats = space.chats.filter((chat) => chat.bot !== "b1");
@@ -391,7 +386,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
     release();
     await drain();
-    expect(element(view, '.roster__plugins[aria-current="page"]')).toBeTruthy();
+    expect(element(view, ".library")).toBeTruthy();
     openChatsSurface();
     await waitFor(() => expect(view.container.querySelector(".chat, .select-chat")).toBeTruthy());
     expect(view.container.querySelector(".bot-panel")).toBeNull();
@@ -406,10 +401,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    flush(() => fireEvent.click(button(view, "Plugins")));
-    await waitFor(() =>
-      expect(element(view, '.roster__plugins[aria-current="page"]')).toBeTruthy(),
-    );
+    await openPlugins(view);
     const release = space.holdCommand("bot_list");
     expect(space.holds.bot_list).toHaveLength(1);
     space.chats = space.chats.filter((chat) => chat.bot !== "b1");
@@ -417,7 +409,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
     release();
     await drain();
-    expect(element(view, '.roster__plugins[aria-current="page"]')).toBeTruthy();
+    expect(element(view, ".library")).toBeTruthy();
     openChatsSurface();
     await waitFor(() => expect(view.container.querySelector(".chat, .select-chat")).toBeTruthy());
     expect(view.container.querySelector(".chat__name-text")?.textContent).not.toBe("Scout");
@@ -432,13 +424,11 @@ describe("the Bot row menu", () => {
     space.chats = space.chats.filter((chat) => chat.bot !== "b1");
     record("neha.bot.deleted", { bot: "b1", deleted_by: "u1", groups: [] });
     await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
-    flush(() => fireEvent.click(button(view, "Boards")));
-    await waitFor(() =>
-      expect(element(view, '.roster__work[aria-current="page"]').textContent).toContain("Boards"),
-    );
+    await chooseWorkspace(view, "Boards");
+    await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
     release();
     await drain();
-    expect(element(view, '.roster__work[aria-current="page"]').textContent).toContain("Boards");
+    expect(element(view, ".boards-page")).toBeTruthy();
     expect(view.container.querySelector(".chat__name-text")).toBeNull();
   });
 

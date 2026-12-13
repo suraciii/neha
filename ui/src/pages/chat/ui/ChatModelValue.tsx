@@ -5,6 +5,7 @@
 import { createMemo, createSignal, createTrackedEffect, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
 import { accepted, inUse, nearestLevel } from "../model/botPanel";
 import BotModelPicker from "./BotModelPicker";
 
@@ -117,6 +118,20 @@ export default function ChatModelValue(props: {
     return nearestLevel(accepted(model), wanted) ?? wanted;
   };
 
+  // The reader can still inspect the full inherited pair without a write control.
+  const compactReadOnly = () =>
+    current().model === "" &&
+    current().thinking === "" &&
+    props.models.some((known) => known.is_default) &&
+    currentAvailability() === null;
+
+  const readOnlyHint = () =>
+    currentAvailability() === "paused"
+      ? t("bot.model.paused.hint")
+      : currentAvailability() === "disabled"
+        ? t("bot.model.disabled.hint")
+        : t("bot.model.ownerOnly");
+
   function value(): string {
     if (gone()) return props.bot.model_name ?? t("bot.model.unavailable");
     const model =
@@ -190,16 +205,13 @@ export default function ChatModelValue(props: {
         when={owner()}
         fallback={
           <span
-            class="chat-model__value chat-model__value--readonly"
-            title={
-              currentAvailability() === "paused"
-                ? t("bot.model.paused.hint")
-                : currentAvailability() === "disabled"
-                  ? t("bot.model.disabled.hint")
-                  : t("bot.model.ownerOnly")
-            }
+            class={`chat-model__value chat-model__value--readonly${compactReadOnly() ? " chat-model__value--compact" : ""}`}
+            title={compactReadOnly() ? `${value()} — ${readOnlyHint()}` : readOnlyHint()}
           >
-            {value()}
+            <Show when={compactReadOnly()} fallback={value()}>
+              <Icon name="cpu" size="sm" />
+              <span class="sr-only">{value()}</span>
+            </Show>
             <Show when={currentAvailability()}>
               {(mark) => (
                 <span class="chat-model__mark">

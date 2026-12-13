@@ -105,7 +105,7 @@ describe("the Chat shell", () => {
     expect(shellClass(view)).toBe("app app--detail app--chat");
 
     const pane = element(view, ".chat-pane");
-    const trigger = element<HTMLButtonElement>(view, ".roster__plugins");
+    const trigger = element<HTMLButtonElement>(view, ".roster__apps");
     trigger.focus();
     await openPlugins(view);
     expect(pane.isConnected).toBe(true);

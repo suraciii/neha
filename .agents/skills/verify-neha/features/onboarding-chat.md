@@ -13,7 +13,8 @@
 - First launch prints `Setup: http://127.0.0.1:<port>/setup#<token>` and `Open in a browser: http://127.0.0.1:<port>` (or `Local browser:` in dual-origin mode).
 - Submitting `input[name="identifier"]` and `input[name="password"]` lands in the Provider connection flow (**Custom endpoint** opens `input[name="base_url"]`, `input[name="api_key"]`, **Test connection**, and **Fetch available models**).
 - Once a Provider and default Model exist, the roster's **New** -> **New Bot** (`input[name="bot_name"]` -> **Create Bot**) opens the Bot's Chat with `textarea[name="message"]` and `button[aria-label="Send Message"]`.
-- At 1440px, leave a draft in Chat, select **Library**, open **Bot settings**, edit **Working instructions**, blur, then **Undo**. Back must restore the selected Library and the draft. Resize the two vertical separators; reload to check their widths, then double-click each to reset. At 390px, open the overview from the Bot's name; Back from settings must return through the overview to the Chat.
+- At 1440px in a fresh browser, confirm the overview starts closed. Leave a draft in Chat, select the Bot's name, choose **Library**, open **Bot settings**, edit **Working instructions**, blur, then **Undo**. Back must restore the selected Library and the draft. Resize the two vertical separators; reload to check their widths, then double-click each to reset. Close the overview and reload to verify it stays closed. At 390px, open the overview from the Bot's name; Back from settings must return through the overview to the Chat.
+- With a management-enabled Bot and a Provider that calls `space_create_bot`, check that the reply links to the newly created Bot even with Run details off. Follow **Open Chat**, choose an example without sending it, and preview the Primary Bot without leaving the draft.
 - CLI entry points: `neha bot create <name>`, `neha chat list`, `neha chat send --bot <name> "<text>" --follow`.
 
 ## Driving it with control-neha

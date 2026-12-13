@@ -21,6 +21,7 @@ import {
   dayLabel,
   durationLabel,
   escapeControls,
+  isToday,
   plainPreview,
   timeOfDay,
 } from "@/shared/lib/format";
@@ -50,6 +51,7 @@ import { canPostGroup } from "../../model/groupAuthority";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
+import CreatedBotCard from "./CreatedBotCard";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
@@ -94,6 +96,7 @@ type MessageTimelineProps = Pick<
   | "onAllowAll"
   | "onSend"
   | "draft"
+  | "onCreatedBot"
   | "onOpenRun"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
@@ -566,7 +569,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 : null
             }
             fallback={
-              <div class="chat__empty">
+              <div
+                class={`chat__empty${props.bot && !props.group && !unavailable() ? " chat__empty--bot" : ""}`}
+              >
                 <Show
                   when={props.group}
                   fallback={
@@ -597,7 +602,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       : props.justConnected
                         ? t("chat.onboarding.ready")
                         : props.bot
-                          ? t("chat.new.title", { name: status.title() })
+                          ? status.title()
                           : t("chat.opening")}
                   </h2>
                 </Show>
@@ -610,17 +615,24 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     props.draft === ""
                   }
                 >
-                  <div class="chips">
-                    <For each={suggestions}>
+                  <div class="chat__suggestions">
+                    <For
+                      each={
+                        props.bot?.manage_bots && props.bot.owner === props.account.id
+                          ? managerSuggestions
+                          : suggestions
+                      }
+                    >
                       {(suggestion) => {
                         const text = () => t(suggestion);
                         return (
                           <button
-                            class="chip chip--button"
+                            class="chat__suggestion"
                             type="button"
                             onClick={() => props.onSuggest?.(text())}
                           >
                             {text()}
+                            <Icon name="arrow-up-right" size="sm" />
                           </button>
                         );
                       }}
@@ -673,6 +685,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               return !before || startsTimeGroup(before, message, locale());
             };
             const isBot = () => message.author.kind === "bot";
+            const createdBots = () =>
+              isBot() && props.onCreatedBot ? message.run_summary?.created_bots : undefined;
             const isRoot = () => !message.thread_id || message.thread_id === message.id;
             // A Question Card carries the Message's own words, so the stream
             // draws the Card as that Message instead of repeating the text in a
@@ -718,7 +732,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 "chat-row",
                 isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user",
               ];
-              if (message.card || message.file || rootTask()) parts.push("chat-row--card");
+              if (message.card || message.file || rootTask() || createdBots()?.length)
+                parts.push("chat-row--card");
               if (props.group && startsRun()) parts.push("chat-row--author-change");
               if (props.group && summaries().has(message.id)) parts.push("chat-row--root");
               if (hidden()) parts.push("chat-row--closing");
@@ -731,8 +746,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   <Show when={newDay()}>
                     <div class="chat__day">
                       <time datetime={message.at}>
-                        {dayLabel(message.at, locale())}
-                        {" · "}
+                        <Show when={previous() || !isToday(new Date(message.at))}>
+                          {dayLabel(message.at, locale())}
+                          {" · "}
+                        </Show>
                         {timeOfDay(message.at)}
                       </time>
                     </div>
@@ -850,6 +867,21 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           </Show>
                         </div>
                       </Show>
+                      <For each={createdBots()}>
+                        {(result) => (
+                          <Show when={identity.botOf(result.bot)}>
+                            {(bot) => (
+                              <CreatedBotCard
+                                bot={bot()}
+                                instructionsFailed={
+                                  result.instructions_failed && !bot().instructions
+                                }
+                                onOpen={(destination) => props.onCreatedBot?.(bot(), destination)}
+                              />
+                            )}
+                          </Show>
+                        )}
+                      </For>
                       <Show when={message.file}>
                         {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
                       </Show>
@@ -1262,6 +1294,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 const suggestions = [
   "chat.suggestion.hello",
   "chat.suggestion.work",
+  "chat.suggestion.plan",
+] as const;
+const managerSuggestions = [
+  "chat.suggestion.hello",
   "chat.suggestion.plan",
   "chat.suggestion.delegate",
 ] as const;

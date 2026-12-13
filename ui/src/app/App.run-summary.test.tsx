@@ -34,6 +34,65 @@ function botMessage(overrides: Partial<Message> = {}): Message {
 }
 
 describe("the finished Run's folded line and Automation mark", () => {
+  it("opens a created Bot by its current identity without a trace, even with no external calls", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.messages.push(
+      botMessage({
+        text: "Created the original name.",
+        run: "r1",
+        run_summary: {
+          run: "r1",
+          action_count: 0,
+          has_reasoning: false,
+          has_details: false,
+          created_bots: [
+            { bot: "no-longer-visible", instructions_failed: false },
+            { bot: space.otherBot.id, instructions_failed: false },
+          ],
+        },
+      }),
+    );
+    const view = await openChat();
+    const link = await view.findByRole("button", { name: "Open Chat with Quill" });
+    expect(view.container.querySelectorAll(".created-bot")).toHaveLength(1);
+    expect(view.container.querySelector(".chat__run-summary-line")).toBeNull();
+    flush(() => fireEvent.click(link));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__name-text")?.textContent).toBe("Quill"),
+    );
+    expect(space.frames.some(({ name }) => name === "run_trace" || name === "bot_create")).toBe(
+      false,
+    );
+  });
+
+  it("offers instruction recovery on the created Bot without repeating creation or writing settings", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.messages.push(
+      botMessage({
+        run: "r2",
+        run_summary: {
+          run: "r2",
+          action_count: 0,
+          has_reasoning: false,
+          has_details: false,
+          created_bots: [{ bot: space.otherBot.id, instructions_failed: true }],
+        },
+      }),
+    );
+    const view = await openChat();
+    const setup = await view.findByRole("button", { name: "Set working instructions for Quill" });
+    expect(view.getByRole("button", { name: "Open Chat with Quill" })).toBeTruthy();
+    flush(() => fireEvent.click(setup));
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector<HTMLInputElement>('.bot-panel [name="bot_name"]')?.value,
+      ).toBe("Quill"),
+    );
+    expect(space.frames.some(({ name }) => name === "bot_update" || name === "bot_create")).toBe(
+      false,
+    );
+  });
+
   it("folds a finished Run's calls under its reply and opens them", async () => {
     space.messages.push(
       botMessage({

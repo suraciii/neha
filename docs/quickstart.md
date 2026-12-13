@@ -241,9 +241,11 @@ The Bot works in its own directory on the machine, `~/.neha/computer-workspaces/
 
 ## Manage a Bot in the browser
 
-Choose **Search** or **+** at the top of the roster to find a conversation or create a Bot. Your name at the bottom opens the account menu and **Settings**.
+Choose **Search** or **+** at the top of the roster to find a conversation or create a Bot, Group, or Board. Your name at the bottom opens the account menu and **Settings**. The grid button beside it opens **Workspace navigation**: **Boards**, **All Tasks**, **Automations**, and **Plugins**.
 
-Choose a Bot to open its Chat. On a wide screen, the Bot's overview opens beside the Chat. Select the Bot's name in the header to hide or show it. On a narrow screen, the name opens the overview as its own layer. Close the overview to return to the Chat; closing it keeps your draft. **Activity** shows the current work when there is any, the Bot's Automations or a shortcut to create one, and its Computer; the Computer card shows its name and online state, and **Details** below it shows its kind, sharing, and Workspace. **Library** lists the Pages and Files you can read, grouped by date, with pinned items first.
+Choose a Bot to open its Chat. The star marks your Primary Bot. While you’re in a different Chat on a computer, hover over the Primary Bot or focus it with the keyboard to preview its latest message without switching Chats. Press Escape to dismiss the preview.
+
+Select the Bot's name in the Chat header to open its overview. On wide screens it starts closed; this browser remembers whether you leave it open or closed. On narrower screens the overview opens as a separate layer. Closing it keeps your draft. **Activity** shows current work, Automations, and the Computer's status. Expand **Details** for the Computer's kind, sharing, and Workspace. **Library** lists the Pages and Files you can read, grouped by date, with pinned items first.
 
 Drag a divider beside the roster or the overview to resize the columns; double-click a divider to restore its width, and this browser remembers the widths.
 
@@ -251,7 +253,9 @@ Settings → Personal → Preferences → Appearance offers System, Light, and D
 
 The roster offers New Bot. Name the Bot there, choose its shape and color if you want more than the name's picture, and pick its Computer: the choice defaults to your Default Computer and lists the Local Computers you paired; one that is offline cannot be picked.
 
-The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
+**New Bot** opens the new Chat right away. If you ask a Bot to create another Bot in a Chat, you stay in that conversation. Choose **Open Chat** under the reply to start working with the new Bot. If its working instructions could not be saved, choose **Set instructions** to finish setup without creating another Bot. In a new Chat, choosing a suggested prompt puts it in the message box for you to edit before sending.
+
+To create a Bot from the CLI:
 
 ```bash
 target/debug/neha bot create "Scout Two"
@@ -260,7 +264,7 @@ target/debug/neha bot create Runner --computer local
 
 The gear in the Chat header, the gear at the top of the overview, and **Bot settings** in the Bot's roster menu open the Bot's settings. The page shows the Bot's name and picture, and the owner changes either one there. The common items come first: **Working instructions**, **Memory**, **Model**, **Notifications**, and **Who can use it**. **Advanced settings** holds **Computer & permissions**, **Tools & credentials**, **Usage & runs**, and **Automations**. The owner also gets an **Approval rules** page. Back returns one page at a time, to the Chat or the overview it came from.
 
-Choose another Model or thinking level in **Model**. Without one the Bot uses the Space's default, and clearing one puts it back on that default. A Model that is no longer available stays named and marked, and you choose another there. Move the Bot to another Computer you own from **Advanced settings → Computer & permissions**.
+Choose another Model or thinking level in **Model** or from the Model control beside the message box. When the Bot follows the Space's default, hover over the control to see the Model and thinking level. Choosing a Model changes the Bot, not just the next Message. A Model that is no longer available stays named and marked. Move the Bot to another Computer you own from **Advanced settings → Computer & permissions**.
 
 For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the folders the Bot may read or write and whether it has full access. Grant a folder there, or turn full access on. Turning full access on states the risk and asks you to confirm before it changes. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules, and you can add and remove them there.
 

@@ -57,6 +57,7 @@
      Messages, activity rows and full-screen viewers stay on their own ground. */
   .approval,
   .task-card,
+  .created-bot,
   .file-card,
   .page-card,
   .card-placeholder,

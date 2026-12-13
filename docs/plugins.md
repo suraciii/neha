@@ -261,7 +261,8 @@ base is named once.
 
 ## In the browser client
 
-Plugins opens from the roster. On a computer it opens over the workspace as a
+Choose **Workspace navigation → Plugins** beside your name in the roster.
+On a computer it opens over the workspace as a
 centered dialog. Expand it to work in the main area beside the roster, or
 collapse it back to the dialog; either way you keep your place. On a phone it
 fills the screen.

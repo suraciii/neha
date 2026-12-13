@@ -2,7 +2,7 @@
 
 A Bot on a worker-backed Hosted Computer has a Screen of its own: a graphical environment and a browser, with that Bot's own browser profile. The Chat shows that Screen in a panel, so you can see what the Bot is doing and take control when it needs you.
 
-In the Chat overview, choose **Activity** to check the Computer without opening its Screen. A wide screen shows the overview beside the Chat; on a narrow screen, select the Bot's name in the header to open it. Expand **Details** for the Workspace and the permissions a Local Computer reports. An `unknown` permission means Neha has not checked its state.
+Select the Bot's name in the Chat header and choose **Activity** to check the Computer without opening its Screen. The overview opens beside the Chat on a wide screen or as a separate layer on a narrow screen. Expand **Details** for the Workspace and the permissions a Local Computer reports. An `unknown` permission means Neha has not checked its state.
 
 A Hosted Computer the Space runs inside its own process has no Screen: it has no Worker container to run a graphical session in.
 

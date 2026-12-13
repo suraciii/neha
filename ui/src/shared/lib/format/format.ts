@@ -55,14 +55,14 @@ export function timeOfDay(value: string): string {
   return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
+export function isToday(date: Date): boolean {
+  return date.toDateString() === new Date().toDateString();
+}
+
 export function dayLabel(value: string, language: Locale = "en-US"): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  const today = new Date();
-  const sameDay =
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate();
+  const sameDay = isToday(date);
   if (language === "zh-CN") {
     const dateText = `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
     if (sameDay) return `${t("format.today", undefined, language)} · ${dateText}`;

@@ -75,7 +75,11 @@ describe("the Chat's Model value", () => {
     ));
     await waitFor(() => expect(view.container.textContent).toContain("GPT-5 · Medium"));
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const trigger = view.getByRole("button", { name: /Model GPT-5 · Medium/ });
+    // A Model the reader chose keeps its short name and level in the capsule;
+    // only the inherited default collapses to its glyph.
+    expect(trigger.classList.contains("bot-model__trigger--compact")).toBe(false);
+    flush(() => fireEvent.click(trigger));
     const picker = document.querySelector<HTMLElement>(".bot-model__picker");
     if (!picker) throw new Error("picker did not open");
     const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
@@ -275,7 +279,7 @@ describe("the Chat's Model value", () => {
     );
   });
 
-  it("names the level a following Bot runs at", () => {
+  it("keeps a following Bot's Model and level accessible while the capsule stays compact", () => {
     const following = { ...bot("u1"), model: null, thinking: null } as Bot;
     const view = render(() => (
       <ChatModelValue
@@ -290,7 +294,8 @@ describe("the Chat's Model value", () => {
       />
     ));
     const trigger = view.getByRole("button", { name: /Follow default · GPT-4o · Low/ });
-    expect(trigger.textContent).toBe("GPT-4o · Low");
+    expect(trigger.classList.contains("bot-model__trigger--compact")).toBe(true);
+    expect(trigger.getAttribute("title")).toBe("Follow default · GPT-4o · Low");
   });
 
   it("puts the Bot's value back when the Space refuses the choice", async () => {
@@ -333,7 +338,11 @@ describe("the Chat's Model value", () => {
       />
     ));
     const value = view.container.querySelector(".chat-model__value--readonly");
+    expect(value?.classList.contains("chat-model__value--compact")).toBe(true);
     expect(value?.textContent).toBe("Follow default · GPT-4o · Low");
+    expect(value?.getAttribute("title")).toBe(
+      "Follow default · GPT-4o · Low — Only the Bot owner can change its Model.",
+    );
   });
 
   it("shows a shared Bot's value without a control that would refuse the write", () => {
@@ -350,6 +359,7 @@ describe("the Chat's Model value", () => {
     ));
     const value = view.container.querySelector(".chat-model__value--readonly");
     if (!value) throw new Error("no read-only value");
+    expect(value.classList.contains("chat-model__value--compact")).toBe(false);
     expect(value.textContent).toContain("GPT-5 · Medium");
     expect(value.getAttribute("title")).toBe("Only the Bot owner can change its Model.");
     expect(view.queryByRole("button")).toBeNull();

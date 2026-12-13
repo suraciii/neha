@@ -11,6 +11,7 @@ import {
   desktop,
   element,
   mobile,
+  openPlugins,
   openSettingsSurface,
   panelText,
   renderApp,
@@ -19,6 +20,7 @@ import {
   setViewWidth,
   useView,
 } from "@/test/view";
+import { workspaceTrigger } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -66,22 +68,16 @@ describe("the mobile client", () => {
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     expect(view.baseElement.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.baseElement.querySelector(".roster .notify")).toBeNull();
-    expect(
-      [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
-        known.textContent?.trim(),
-      ),
-    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
+    expect(workspaceTrigger(view).getAttribute("aria-expanded")).toBe("false");
+    expect(element(view, ".roster__foot").querySelectorAll("button")).toHaveLength(2);
 
     // The wide roster keeps the same reduced footer.
     setViewWidth(1024);
     flush();
     expect(view.baseElement.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.baseElement.querySelector(".roster .notify")).toBeNull();
-    expect(
-      [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
-        known.textContent?.trim(),
-      ),
-    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
+    expect(workspaceTrigger(view).getAttribute("aria-expanded")).toBe("false");
+    expect(element(view, ".roster__foot").querySelectorAll("button")).toHaveLength(2);
   });
 
   it("opens the New Bot keyboard shortcut as a sheet from a narrow Chat", async () => {
@@ -779,9 +775,7 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.baseElement.querySelector(".roster__plugins")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".roster__plugins")));
-    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+    await openPlugins(view);
     expect(history.state?.view).toBe("plugins");
     expect(history.state?.pluginsTab).toBe("discover");
 
@@ -798,7 +792,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".library")).toBeNull());
     expect(rosterRow(view, "Scout")).toBeTruthy();
 
-    flush(() => fireEvent.click(element(view, ".roster__plugins")));
+    await openPlugins(view);
     await waitFor(() => expect(history.state?.view).toBe("plugins"));
     expect(view.baseElement.querySelector("[data-plugins-resize]")).toBeNull();
     flush(() => fireEvent.click(element(view, "[data-plugins-back]")));

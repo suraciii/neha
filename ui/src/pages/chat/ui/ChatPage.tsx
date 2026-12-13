@@ -51,6 +51,28 @@ import ChatView from "./ChatView";
 import ComputerPanel from "./ComputerPanel";
 import { SubagentList } from "./chat/ChatHeader";
 
+// The reader's explicit choice to show the Bot overview beside a wide Chat.
+// The third column is closed by default, so a Chat opens as two columns; an
+// explicit open or close is remembered in this browser and restored after a
+// reload. A browser that refuses storage still keeps the choice this visit.
+const OVERVIEW_STORAGE_KEY = "neha.chat.overview.v1";
+
+function storedOverviewOpen(): boolean {
+  try {
+    return localStorage.getItem(OVERVIEW_STORAGE_KEY) === "open";
+  } catch {
+    return false;
+  }
+}
+
+function storeOverviewOpen(open: boolean): void {
+  try {
+    localStorage.setItem(OVERVIEW_STORAGE_KEY, open ? "open" : "closed");
+  } catch {
+    // The current page still honors the reader's choice.
+  }
+}
+
 export interface ChatPageProps {
   // The signed-in account.
   account: Accessor<Account>;
@@ -174,6 +196,9 @@ export interface ChatPageProps {
   clearTakeoverIntent: () => void;
   closeChat: () => void;
   openBotPanel: (bot: Bot, tab?: BotPanelEntry) => void;
+  // A Card's New Bot action hands the Bot it made back to the shell, which
+  // decides where the reader goes next.
+  onCreatedBot: (bot: Bot, destination: "chat" | "settings") => void;
   overview: boolean;
   onOpenOverview: () => void;
   onCloseOverview: (focus?: "title" | "composer") => void;
@@ -234,9 +259,11 @@ export default function ChatPage(props: ChatPageProps) {
   // row as active.
   const [groupRecent, setGroupRecent] = createSignal<SubagentListItem[]>([]);
   const [groupRevision, setGroupRevision] = createSignal(0);
-  // Wide Chats share the reader's choice to use a third column. A compact
-  // overview is a navigation step instead, so Back can unwind it on phones.
-  const [collapsed, setCollapsed] = createSignal(false);
+  // Wide Chats share the reader's choice to use a third column: two columns
+  // until the reader explicitly opens the overview, and the remembered choice
+  // after that. A compact overview is a navigation step instead, so Back can
+  // unwind it on phones.
+  const [collapsed, setCollapsed] = createSignal(!storedOverviewOpen());
   const [libraryBot, setLibraryBot] = createSignal<string | null>(null);
   const sidebarBot = () => {
     const { activeChat, activeBot, activeGroup } = props.chat;
@@ -269,15 +296,20 @@ export default function ChatPage(props: ChatPageProps) {
   }
 
   function closeSidebar() {
-    if (props.isWide()) setCollapsed(true);
+    if (props.isWide()) {
+      setCollapsed(true);
+      storeOverviewOpen(false);
+    }
     if (props.overview) props.onCloseOverview();
     else queueMicrotask(() => focusChat(".chat__name"));
   }
 
   function toggleSidebar() {
     if (sidebarBot()) return closeSidebar();
-    if (props.isWide()) setCollapsed(false);
-    else props.onOpenOverview();
+    if (props.isWide()) {
+      setCollapsed(false);
+      storeOverviewOpen(true);
+    } else props.onOpenOverview();
     queueMicrotask(() => document.querySelector<HTMLElement>(".computer__close")?.focus());
   }
 
@@ -605,6 +637,7 @@ export default function ChatPage(props: ChatPageProps) {
                 taskEvents={props.taskEvents}
                 threadRequest={props.threadRequest}
                 onCreateBoard={props.onCreateBoard}
+                onCreatedBot={props.onCreatedBot}
                 onOpenBoardTask={props.onOpenBoardTask}
                 onOpenRun={props.onOpenRun}
                 onOpenPlugins={props.onOpenPlugins}

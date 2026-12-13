@@ -27,6 +27,7 @@ import {
   useView,
   type View,
 } from "@/test/view";
+import { chooseWorkspace, openWorkspace, workspaceItem, workspaceTrigger } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -155,15 +156,21 @@ describe("App roster", () => {
   it("keeps language and device push controls out of the roster", async () => {
     const view = await openChat();
     const foot = element(view, ".roster__foot");
-    expect([...foot.querySelectorAll("button")].map((known) => known.textContent?.trim())).toEqual([
-      "Boards",
-      "All Tasks",
-      "Automations",
-      "Plugins",
-    ]);
     expect(view.baseElement.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.baseElement.querySelector(".roster .notify")).toBeNull();
     expect(foot.querySelector('button[aria-label="Notifications"]')).toBeNull();
+    // The footer is the account and one Workspace entry, not a row of views.
+    expect(foot.querySelector(".roster__account")).toBeTruthy();
+    expect(foot.querySelectorAll("button").length).toBe(2);
+    expect(workspaceTrigger(view).getAttribute("aria-label")).toBe("Workspace navigation");
+    expect(workspaceTrigger(view).querySelector(".badge")).toBeNull();
+
+    await openWorkspace(view);
+    expect(
+      [...element(view, ".roster__launcher").querySelectorAll("[role='menuitem']")].map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
   });
 
   it("lists every Bot in record order, with its picture and its latest Message", async () => {
@@ -747,9 +754,10 @@ describe("App roster", () => {
 
   it("opens the unified Plugins page on Discover and reaches Added", async () => {
     const view = await openChat();
-    expect(element(view, ".roster__plugins").textContent).toBe("Plugins");
-    fireEvent.click(element(view, ".roster__plugins"));
+    await chooseWorkspace(view, "Plugins");
     await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+    // The closed launcher hands its selected mark to the Workspace entry.
+    expect(workspaceTrigger(view).getAttribute("aria-current")).toBe("page");
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
     );
@@ -794,37 +802,170 @@ describe("App roster", () => {
     expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBe("page");
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
 
-    // Plugins owns the main area: the Chat row goes quiet and the foot entry
-    // carries the one selected mark.
-    flush(() => fireEvent.click(element(view, ".roster__plugins")));
+    // Plugins owns the main area: the Chat row goes quiet and the account row's
+    // one Workspace entry carries the selected mark.
+    await chooseWorkspace(view, "Plugins");
     await waitFor(() => expect(element(view, ".library")).toBeTruthy());
     expect(selected()).toHaveLength(1);
-    expect(element(view, ".roster__plugins").getAttribute("aria-current")).toBe("page");
+    expect(workspaceTrigger(view).getAttribute("aria-current")).toBe("page");
+    expect(workspaceTrigger(view).classList.contains("is-active")).toBe(true);
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
     expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(false);
     expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBeNull();
+
+    // Re-opening the launcher shows the current view selected.
+    await openWorkspace(view);
+    expect(workspaceItem(view, "Plugins").getAttribute("aria-current")).toBe("page");
+    flush(() => fireEvent.keyDown(workspaceItem(view, "Plugins"), { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
 
     // Choosing the Chat again restores its row, then Boards takes the mark.
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
-    flush(() => fireEvent.click(button(view, "Boards")));
+    await chooseWorkspace(view, "Boards");
     await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
     expect(selected()).toHaveLength(1);
-    expect(element(view, ".roster__work.is-active").textContent).toContain("Boards");
+    expect(workspaceTrigger(view).getAttribute("aria-current")).toBe("page");
+    await openWorkspace(view);
+    expect(workspaceItem(view, "Boards").classList.contains("is-active")).toBe(true);
+    flush(() => fireEvent.keyDown(workspaceItem(view, "Boards"), { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
 
     // All Tasks follows the same rule.
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    flush(() => fireEvent.click(button(view, "All Tasks")));
+    await chooseWorkspace(view, "All Tasks");
     await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
     expect(selected()).toHaveLength(1);
-    expect(element(view, ".roster__work.is-active").textContent).toContain("All Tasks");
+    expect(workspaceTrigger(view).getAttribute("aria-current")).toBe("page");
+    await openWorkspace(view);
+    expect(workspaceItem(view, "All Tasks").classList.contains("is-active")).toBe(true);
+    flush(() => fireEvent.keyDown(workspaceItem(view, "All Tasks"), { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
 
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page"));
+    await drain();
+  });
+
+  it("moves through the Workspace launcher with the keyboard and returns its focus", async () => {
+    const view = await openChat();
+    const trigger = workspaceTrigger(view);
+    await openWorkspace(view);
+    const first = workspaceItem(view, "Boards");
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    // The 2×2 grid moves by one cell left and right and by one row up and down.
+    flush(() => fireEvent.keyDown(first, { key: "ArrowRight" }));
+    expect(document.activeElement).toBe(workspaceItem(view, "All Tasks"));
+    flush(() => fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(workspaceItem(view, "Plugins"));
+    flush(() => fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowUp" }));
+    expect(document.activeElement).toBe(workspaceItem(view, "All Tasks"));
+
+    // Escape closes the launcher and gives the trigger the keyboard back.
+    flush(() => fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("previews the Primary Bot beside its card without leaving the Chat", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.primaryBot = space.otherBot.id;
+    space.otherMessages.push({
+      id: "m2",
+      chat: "h2",
+      author: { kind: "bot", id: "b2" },
+      acting: "u1",
+      text: "The report is ready.",
+      at: "2026-01-01T09:30:00.000Z",
+      seq: "2",
+      run: null,
+      file: null,
+    });
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
+
+    // Another Chat is on screen, so the Primary Bot's latest Message has more
+    // room beside its 96px card.
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    const primary = view.container.querySelector<HTMLElement>(
+      `[data-bot-item="${space.otherBot.id}"]`,
+    );
+    const primaryRow = primary?.querySelector<HTMLButtonElement>(".roster__row--primary");
+    if (!primary || !primaryRow) throw new Error("no Primary Bot card");
+
+    // Reverse Tab can reach More before the main button. It stays mounted.
+    const more = element<HTMLButtonElement>(view, ".roster__item--primary .roster__row-more");
+    flush(() => more.focus());
+    expect(document.activeElement).toBe(more);
+    expect(view.baseElement.querySelector(".roster__peek")).toBeNull();
+
+    // A keyboard focus reveals the preview at once.
+    flush(() => primaryRow.focus());
+    await waitFor(() => expect(element(view, ".roster__peek")).toBeTruthy());
+    const peek = element(view, ".roster__peek");
+    expect(peek.textContent).toContain("Quill");
+    expect(peek.textContent).toContain("The report is ready.");
+    // The preview is a look, not a switch: the Chat behind it stays put.
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
+    expect(rosterRow(view, "Quill").getAttribute("aria-current")).toBeNull();
+
+    // Escape from inside the preview restores the anchor, not the document body.
+    const previewButton = element<HTMLButtonElement>(view, ".roster__peek-body");
+    flush(() => previewButton.focus());
+    flush(() => fireEvent.keyDown(previewButton, { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__peek")).toBeNull());
+    expect(document.activeElement).toBe(primaryRow);
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
+
+    // Scrolling the roster closes it too.
+    primaryRow.blur();
+    flush(() => primaryRow.focus());
+    await waitFor(() => expect(element(view, ".roster__peek")).toBeTruthy());
+    flush(() => fireEvent.scroll(element(view, ".roster__list")));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__peek")).toBeNull());
+
+    // Hover waits for a settle before it shows.
+    primaryRow.blur();
+    flush(() => fireEvent.pointerEnter(primary, { pointerType: "mouse" }));
+    expect(view.baseElement.querySelector(".roster__peek")).toBeNull();
+    await waitFor(() => expect(element(view, ".roster__peek")).toBeTruthy());
+
+    // The preview body opens the Primary Bot's Chat.
+    flush(() => fireEvent.click(element(view, ".roster__peek-body")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
+
+    // The Primary Bot's own Chat is on screen: no preview repeats what the
+    // reader already sees.
+    primaryRow.blur();
+    flush(() => primaryRow.focus());
+    await drain();
+    expect(view.baseElement.querySelector(".roster__peek")).toBeNull();
+    await drain();
+  });
+
+  it("keeps a waiting Primary Bot's state visible under its name", async () => {
+    space.primaryBot = space.bot.id;
+    waitingIn("h1", "r1", "shell", "printf hi > a.txt");
+    const view = await openChat();
+    const card = rosterRow(view, "Scout");
+    expect(card.classList.contains("roster__row--primary")).toBe(true);
+    const state = await waitFor(() => {
+      const found = card.querySelector(".roster__state");
+      if (!found) throw new Error("the Primary Bot card names no state");
+      return found;
+    });
+    expect(state.textContent).toContain("Waiting");
+    // The state is the card's visible second line, never a screen-reader-only
+    // note that a sighted reader would have to hover to discover.
+    expect(state.classList.contains("roster__sr")).toBe(false);
+    expect(card.querySelector(".roster__preview")).toBeNull();
     await drain();
   });
 });

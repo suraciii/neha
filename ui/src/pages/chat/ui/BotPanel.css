@@ -908,8 +908,31 @@
     height: 12px;
   }
 
+  /* A Bot still on an available Space default wears only the Model glyph: the
+     inherited pair is readable in the trigger's name and title, and the same
+     glyph opens the chooser. It keeps the control's 36px (40px on a phone)
+     square so the composer's other round controls stay on one line. */
+
+  .bot-model__trigger--compact {
+    justify-content: center;
+    gap: 0;
+    width: var(--h-ctl-md);
+    padding: 0;
+  }
+
+  .bot-model__trigger--compact > span,
+  .bot-model__trigger--compact > .icon:last-child {
+    display: none;
+  }
+
   .bot-model__compact-icon {
     display: none;
+  }
+
+  .bot-model__trigger--compact .bot-model__compact-icon {
+    display: block;
+    width: 18px;
+    height: 18px;
   }
 
   /* The chooser is one portaled popover under the value that opened it: the

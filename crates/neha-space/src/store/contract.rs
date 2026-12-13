@@ -5088,6 +5088,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     let non_string_shell_act = Id::new();
     let mcp_shell_act = Id::new();
     let skill_script_act = Id::new();
+    let update_act = Id::new();
     let mcp_server = Id::new();
     let skill_id = Id::new();
     fixture
@@ -5172,6 +5173,20 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
                         json!({"run": summary_run, "step": 1, "action": skill_script_act, "tool": "run_skill_script", "status": "succeeded", "output": "ok"}),
                     )
                     .acting(owner),
+                    // Rust JSON strings can contain an escaped NUL. A failed
+                    // management action must not make the whole page unreadable.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 2, "action": update_act, "tool": "space_update_bot", "arguments": {"bot": bot, "instructions": "one\0two"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 2, "action": update_act, "tool": "space_update_bot", "status": "failed", "output": ""}),
+                    )
+                    .acting(owner),
                     EventDraft::new(
                         EventKind::RunFinished,
                         Author::Bot(bot),
@@ -5187,7 +5202,8 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     fixture.store.rebuild_projections().await.unwrap();
     let summary_by_id = reader.runs_by_ids(&[summary_run]).await.unwrap();
     let summary_tools = &summary_by_id.runs[0].action_tools;
-    assert_eq!(summary_tools.len(), 4);
+    assert_eq!(summary_tools.len(), 5);
+    assert_eq!(summary_tools[4].instructions_bot, Some(bot));
     assert_eq!(summary_tools[0].status, neha::record::ActionStatus::Failed);
     assert_eq!(summary_tools[0].command.as_deref(), Some("echo 沧州天气"));
     assert_eq!(summary_tools[0].exit_code, Some(2));

@@ -118,10 +118,15 @@ describe("Local Computer screen viewing", () => {
     const view = await openChat();
     openComputerPanel(view);
 
-    await waitFor(() =>
-      expect(element(view, ".computer__screen").textContent).toContain(
-        "This computer's screen stays on this device.",
-      ),
+    // This machine's own screen is status-only and its Chat is idle: one quiet
+    // line, with the reason kept in the details.
+    await waitFor(() => {
+      const machine = element(view, ".computer__screen");
+      expect(machine.className).toContain("computer__screen--quiet");
+      expect(machine.textContent).toContain("Workstation");
+    });
+    expect(element(view, ".computer__facts").textContent).toContain(
+      "This computer's screen stays on this device.",
     );
     expect(element(view, ".computer__viewers").textContent).toBe("Being watched by 2 people");
     expect(bridge.localComputerId).toHaveBeenCalledWith(space.computer.id);
@@ -276,10 +281,13 @@ describe("Local Computer screen viewing", () => {
     const websocket = vi.spyOn(globalThis, "WebSocket");
     const view = await openChat();
     openComputerPanel(view);
-    await waitFor(() =>
-      expect(element(view, ".computer__screen").textContent).toContain(
-        "This computer's screen stays on this device.",
-      ),
+    await waitFor(() => {
+      const machine = element(view, ".computer__screen");
+      expect(machine.className).toContain("computer__screen--quiet");
+      expect(machine.textContent).toContain("Workstation");
+    });
+    expect(element(view, ".computer__facts").textContent).toContain(
+      "This computer's screen stays on this device.",
     );
     expect(bridge.localComputerId).toHaveBeenCalledWith(space.computer.id);
     expect(view.container.querySelector(".computer__watch")).toBeNull();

@@ -146,8 +146,12 @@ describe("the roster's Space chip", () => {
     await waitFor(() => expect(chip(view).textContent).toContain("Acme"));
     // The mark carries the label's first letter, in the upper case.
     expect(chip(view).querySelector(".spacemark")?.textContent).toBe("A");
+    // The desktop shell's Space is a compact icon; its name stays readable to
+    // assistive technology and as the tooltip, not as a second line.
+    expect(chip(view).classList.contains("spacechip--compact")).toBe(true);
     // A reader hears the count in the bridge's one sentence.
     expect(chip(view).getAttribute("aria-label")).toBe("Spaces: Acme, 0 waiting in other Spaces");
+    expect(chip(view).getAttribute("title")).toBe("Spaces: Acme, 0 waiting in other Spaces");
     expect(chip(view).getAttribute("aria-haspopup")).toBe("menu");
     expect(chip(view).querySelector(".spacechip__count")).toBeNull();
 
@@ -157,6 +161,7 @@ describe("the roster's Space chip", () => {
       expect(chip(view).querySelector(".spacechip__count")?.textContent).toBe("3"),
     );
     expect(chip(view).getAttribute("aria-label")).toBe("Spaces: Acme, 3 waiting in other Spaces");
+    expect(chip(view).getAttribute("title")).toBe("Spaces: Acme, 3 waiting in other Spaces");
   });
 
   it("takes a rename from the shell's attention channel", async () => {
@@ -215,6 +220,9 @@ describe("the roster's Hosted Space chip", () => {
     const view = render(() => hostedRoster());
     expect(hostedChip(view).textContent).toContain("Work");
     expect(hostedChip(view).querySelector(".spacemark")?.textContent).toBe("W");
+    // A Hosted Space keeps its named entry: the compact shell chip is the
+    // desktop shell's alone.
+    expect(hostedChip(view).classList.contains("spacechip--compact")).toBe(false);
     expect(hostedChip(view).getAttribute("aria-haspopup")).toBe("menu");
     expect(hostedChip(view).getAttribute("aria-label")).toBe("Work, Space menu");
 

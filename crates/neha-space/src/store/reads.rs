@@ -1525,7 +1525,10 @@ async fn load_run_actions(
             .json_string_field("arguments_json", "command")
             .push(", 1, 512) ELSE NULL END AS shell_command, CASE WHEN server_id IS NULL AND tool = 'shell' AND shell_json IS NOT NULL AND shell_json <> '' THEN CAST(")
             .json_text_field("shell_json", "exit_code")
-            .push(" AS TEXT) ELSE NULL END AS shell_exit_code, CASE WHEN server_id IS NULL AND tool = 'run_skill_script' THEN script ELSE NULL END AS skill_script, CASE WHEN error IS NOT NULL THEN SUBSTR(error, 1, 512) ELSE NULL END AS action_error FROM proj_run_actions WHERE ")
+            .push(" AS TEXT) ELSE NULL END AS shell_exit_code, CASE WHEN server_id IS NULL AND tool = 'run_skill_script' THEN script ELSE NULL END AS skill_script, CASE WHEN error IS NOT NULL THEN SUBSTR(error, 1, 512) ELSE NULL END AS action_error, \
+                   CASE WHEN server_id IS NULL AND tool = 'space_create_bot' AND status = 'succeeded' AND truncated = 0 THEN output END AS create_result, \
+                   CASE WHEN server_id IS NULL AND tool = 'space_update_bot' THEN arguments_json END AS bot_update \
+                   FROM proj_run_actions WHERE ")
             .where_space()
             .push("run_id ")
             .in_strings(&run_ids)
@@ -1539,6 +1542,18 @@ async fn load_run_actions(
             let exit_code = row
                 .get_opt_str("shell_exit_code")?
                 .and_then(|value| value.parse::<i32>().ok());
+            // Decode these two text fields tolerantly. Older results may not
+            // be JSON, and even valid tool arguments can contain escapes such
+            // as \u0000 that PostgreSQL's jsonb cannot represent.
+            let created_bot = row.get_opt_str("create_result")?.and_then(|text| {
+                let result = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+                result.pointer("/bot/id")?.as_str()?.parse().ok()
+            });
+            let instructions_bot = row.get_opt_str("bot_update")?.and_then(|text| {
+                let args = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+                args.get("instructions")?.as_str()?;
+                args.get("bot")?.as_str()?.parse().ok()
+            });
             actions.entry(run).or_default().push(RunActionTool {
                 tool: row.get_str("tool")?,
                 server: optional_id(row.get_opt_str("server_id")?)?,
@@ -1547,6 +1562,8 @@ async fn load_run_actions(
                 command: row.get_opt_str("shell_command")?,
                 exit_code,
                 script: row.get_opt_str("skill_script")?,
+                created_bot,
+                instructions_bot,
                 error: row.get_opt_str("action_error")?,
             });
         }

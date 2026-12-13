@@ -27,6 +27,7 @@ import {
   useView,
   type View,
 } from "@/test/view";
+import { chooseWorkspace, workspaceTrigger } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -183,14 +184,6 @@ async function openBoard(name = "Launch Board"): Promise<View> {
   flush(() => fireEvent.click(rosterRow(view, name)));
   await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
   return view;
-}
-
-function foot(view: View, label: string): HTMLButtonElement {
-  const found = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__work")].find(
-    (known) => known.textContent?.trim() === label,
-  );
-  if (!found) throw new Error(`no ${label} roster foot`);
-  return found;
 }
 
 function tab(view: View, label: string): HTMLButtonElement {
@@ -513,10 +506,10 @@ describe("a standalone Board", () => {
     space.tasks = [taskFixture("t1", "m1", "ready")];
     const view = renderApp();
     // Progressive disclosure hides the Roster Boards section when there are no
-    // active Boards; archived Boards remain reachable via footer Boards -> Archived.
-    await waitFor(() => expect(button(view, "Boards")).toBeTruthy());
+    // active Boards; archived Boards remain reachable via the Workspace menu.
+    await waitFor(() => expect(workspaceTrigger(view)).toBeTruthy());
     expect(view.container.querySelector(".roster__boards-head")).toBeNull();
-    flush(() => fireEvent.click(button(view, "Boards")));
+    await chooseWorkspace(view, "Boards");
     await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
     flush(() => fireEvent.click(element(view, "#boards-view-archived")));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
@@ -902,8 +895,7 @@ describe("a standalone Board", () => {
     space.boards = [boardFixture({ archived: true })];
     space.extraBots = [space.otherBot];
     const view = renderApp();
-    await waitFor(() => expect(button(view, "Boards")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Boards")));
+    await chooseWorkspace(view, "Boards");
     await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
     flush(() => fireEvent.click(element(view, "#boards-view-archived")));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
@@ -977,7 +969,7 @@ describe("a standalone Board", () => {
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t1", "m1", "ready")];
     const view = await openChat();
-    flush(() => fireEvent.click(button(view, "All Tasks")));
+    await chooseWorkspace(view, "All Tasks");
     await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".task-list__row")));
     await waitFor(() =>
@@ -1052,8 +1044,7 @@ describe("a standalone Board", () => {
   it("creates, renames, and deletes a Board from the Boards surface", async () => {
     space.extraBots = [space.otherBot];
     const view = renderApp();
-    await waitFor(() => expect(foot(view, "Boards")).toBeTruthy());
-    flush(() => fireEvent.click(foot(view, "Boards")));
+    await chooseWorkspace(view, "Boards");
     await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "New Board")));
     const form = view.baseElement.querySelector<HTMLFormElement>(".board-form form")!;
@@ -1092,8 +1083,7 @@ describe("a standalone Board", () => {
     space.boards = [boardFixture()];
     space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
     const view = renderApp();
-    await waitFor(() => expect(foot(view, "Boards")).toBeTruthy());
-    flush(() => fireEvent.click(foot(view, "Boards")));
+    await chooseWorkspace(view, "Boards");
     await waitFor(() =>
       expect(
         view.container.querySelector(".boards-page__empty[role=alert]")?.textContent,
@@ -1107,8 +1097,7 @@ describe("a standalone Board", () => {
   it("removes a Bot's claim when the create form unchecks it", async () => {
     space.extraBots = [space.otherBot];
     const view = renderApp();
-    await waitFor(() => expect(foot(view, "Boards")).toBeTruthy());
-    flush(() => fireEvent.click(foot(view, "Boards")));
+    await chooseWorkspace(view, "Boards");
     await waitFor(() => expect(button(view, "New Board")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "New Board")));
     const form = view.baseElement.querySelector<HTMLFormElement>(".board-form form")!;
@@ -1391,8 +1380,7 @@ describe("a standalone Board", () => {
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t1", "m1", "ready")];
     const view = renderApp();
-    await waitFor(() => expect(foot(view, "All Tasks")).toBeTruthy());
-    flush(() => fireEvent.click(foot(view, "All Tasks")));
+    await chooseWorkspace(view, "All Tasks");
     await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".task-list__row")));
     await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
@@ -2012,7 +2000,7 @@ describe("a standalone Board", () => {
     );
 
     // Boards index Active | Archived uses the same TabBar keyboard semantics.
-    flush(() => fireEvent.click(button(view, "Boards")));
+    await chooseWorkspace(view, "Boards");
     await waitFor(() => expect(element(view, '.boards-page__views[role="tablist"]')).toBeTruthy());
     expect(element(view, "#boards-view-active").getAttribute("aria-selected")).toBe("true");
     flush(() => fireEvent.keyDown(element(view, ".boards-page__views"), { key: "ArrowRight" }));
@@ -2138,8 +2126,7 @@ describe("a standalone Board", () => {
       }),
     ];
     const view = renderApp();
-    await waitFor(() => expect(button(view, "Boards")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Boards")));
+    await chooseWorkspace(view, "Boards");
     await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
     flush(() => fireEvent.click(element(view, "#boards-view-archived")));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
@@ -2193,16 +2180,13 @@ describe("a standalone Board", () => {
       );
       expect(rosterRow(view, "Launch Board").textContent).not.toContain("Tasks");
 
-      // Opening the Board highlights ONLY the Board row, not the footer Boards button.
+      // A specific Board owns its selected mark, not the Workspace launcher.
       flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
       await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
       expect(rosterRow(view, "Launch Board").classList.contains("is-active")).toBe(true);
       expect(rosterRow(view, "Launch Board").getAttribute("aria-current")).toBe("page");
-      const footBoards = [
-        ...view.container.querySelectorAll<HTMLButtonElement>(".roster__foot button"),
-      ].find((known) => known.textContent?.trim() === "Boards")!;
-      expect(footBoards.classList.contains("is-active")).toBe(false);
-      expect(footBoards.getAttribute("aria-current")).toBeNull();
+      expect(workspaceTrigger(view).classList.contains("is-active")).toBe(false);
+      expect(workspaceTrigger(view).getAttribute("aria-current")).toBeNull();
       await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
 
       // Roster + menu offers New Board and opens BoardFormSheet.

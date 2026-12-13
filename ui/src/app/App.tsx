@@ -1965,6 +1965,10 @@ export default function App() {
                               clearTakeoverIntent={clearTakeoverIntent}
                               closeChat={closeChat}
                               openBotPanel={openBotPanel}
+                              onCreatedBot={(bot, destination) => {
+                                if (destination === "settings") void openBotDetails(bot);
+                                else void openBotChat(bot);
+                              }}
                               overview={view() === "bot-overview"}
                               onOpenOverview={route.openBotOverview}
                               onCloseOverview={route.closeBotOverview}

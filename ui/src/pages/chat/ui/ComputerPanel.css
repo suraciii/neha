@@ -375,6 +375,33 @@
     color: var(--ink-2);
   }
 
+  /* A normal, idle machine the reader can neither watch nor work on is one
+   quiet line: its name and state, with no card surface to draw the eye. The
+   details below keep the record and the reason its screen stays out. */
+
+  .computer__screen--quiet {
+    padding: 2px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .computer__screen--quiet .computer__screen-meta {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+
+  .computer__screen--quiet .computer__screen-title {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .computer__screen--quiet .computer__screen-state {
+    flex: none;
+  }
+
   .computer__screen-text {
     color: var(--ink-4);
     font-size: var(--text-sm);
