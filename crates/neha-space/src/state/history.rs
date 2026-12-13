@@ -329,7 +329,6 @@ impl<T: HistoryEntity> HistoryCollection<T> {
     }
 
     /// Removes one entity by identifier.
-    #[cfg(test)]
     pub(crate) fn remove(&mut self, key: &T::Key) -> Option<T> {
         self.remove_value(key)
     }
@@ -611,6 +610,31 @@ impl<'a, T: HistoryEntity, H: EntityKind> HistoryOverlay<'a, T, H> {
             None => HistoryChange::Upsert(value),
         };
         self.changes.insert(key, change);
+    }
+
+    /// Removes one entity by its composite key and records its projection tombstone.
+    pub(crate) fn remove_key(&mut self, key: &T::Key, seq: Seq) -> bool {
+        let id = match self.changes.get(key) {
+            Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
+                Some(value.history_id())
+            }
+            Some(HistoryChange::Delete) => None,
+            None => self
+                .base
+                .by_key
+                .get(key)
+                .map(|entry| entry.value.history_id()),
+        };
+        let Some(id) = id else {
+            return false;
+        };
+        self.record_projection(id, seq, None);
+        if self.base.by_key.contains_key(key) {
+            self.changes.insert(*key, HistoryChange::Delete);
+        } else {
+            self.changes.remove(key);
+        }
+        true
     }
 
     /// Removes only the indexed identifiers in the named scopes. Every scope is

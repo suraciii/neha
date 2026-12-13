@@ -31,14 +31,14 @@ import TaskFormSheet from "@/shared/ui/TaskFormSheet";
 import TaskList from "@/shared/ui/TaskList";
 import { boardCommandError } from "../model/errors";
 import BoardCanvas from "./BoardCanvas";
-import BoardOutputs from "./BoardOutputs";
+import BoardLibrary from "./BoardLibrary";
 import BoardSettingsSheet from "./BoardSettingsSheet";
 import BoardThread from "./BoardThread";
 import "./BoardsPage.css";
 
-type BoardTab = "tasks" | "canvas" | "outputs";
+type BoardTab = "tasks" | "canvas" | "library";
 
-const BOARD_TABS: BoardTab[] = ["tasks", "canvas", "outputs"];
+const BOARD_TABS: BoardTab[] = ["tasks", "canvas", "library"];
 
 interface BoardViewProps {
   boardId: string;
@@ -49,7 +49,7 @@ interface BoardViewProps {
   // Where a Search result lands inside this Board, once.
   focus: BoardFocusRequest | null;
   account: Account;
-  // Every readable Board, so a Page in Outputs names its Board.
+  // Every readable Board, so a Page in Library names its Board.
   boards: Board[];
   users: User[];
   bots: Bot[];
@@ -73,7 +73,7 @@ interface BoardViewProps {
   onBack: () => void;
 }
 
-// One standalone Board: its Tasks, Canvas, and Outputs. The Board is a
+// One standalone Board: its Tasks, Canvas, and Library. The Board is a
 // container of its own; a Task's Thread opens inside it, never as a Chat or
 // Group, and an archived Board stays readable with every write withheld.
 export default function BoardView(props: BoardViewProps) {
@@ -89,30 +89,8 @@ export default function BoardView(props: BoardViewProps) {
   const [threadSnapshot, setThreadSnapshot] = createSignal<TaskView | null>(null);
   const [taskFormOpen, setTaskFormOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
-  // The File or Canvas document a Search result landed on.
-  const [outputFocus, setOutputFocus] = createSignal<string | null>(null);
-  const [canvasFocus, setCanvasFocus] = createSignal<{
-    doc: string;
-    request: number;
-  } | null>(null);
-  // The selected Canvas document lives above the Canvas tab, so switching to
-  // Tasks and back keeps the reader's document.
-  const [canvasDoc, setCanvasDoc] = createSignal<string | null>(null);
-  // Every selection change (Some→None, None→Some, Some(a)→Some(b)) and every
-  // new Search focus advances this epoch. A Canvas write that started under an
-  // older epoch is stale, whatever its target says.
-  const [canvasEpoch, setCanvasEpoch] = createSignal(0);
-  const chooseCanvasDoc = (doc: string | null): void => {
-    if (doc === canvasDoc()) return;
-    setCanvasDoc(doc);
-    setCanvasEpoch((epoch) => epoch + 1);
-  };
-  const bumpCanvasEpoch = (): void => {
-    setCanvasEpoch((epoch) => epoch + 1);
-  };
-  // A Search target that matched no document leaves the Canvas at its root;
-  // that state lives here too, so a tab round trip does not select document 1.
-  const [canvasFocusMissed, setCanvasFocusMissed] = createSignal(false);
+  // The File a Search result landed on in Library.
+  const [libraryFocus, setLibraryFocus] = createSignal<string | null>(null);
   let appliedFocus = 0;
   const [archiveArmed, setArchiveArmed] = createSignal(false);
   const [deleteArmed, setDeleteArmed] = createSignal(false);
@@ -216,30 +194,24 @@ export default function BoardView(props: BoardViewProps) {
     }
   }
 
-  // Opens the place a Search result named: a File in Outputs, a Task by id, or
-  // the Task whose Thread carries a searched Message. A Message may be a reply,
-  // so the Board's messages name its Thread when the Task list alone cannot.
+  // Opens the place a Search result named: a File in Library, the Board Canvas,
+  // a Task by id, or the Task whose Thread carries a searched Message. A
+  // Message may be a reply, so the Board's messages name its Thread when the
+  // Task list alone cannot.
   function applyFocus(rows: TaskView[]): void {
     const focus = props.focus;
     if (focus === null || focus.request === appliedFocus) return;
     appliedFocus = focus.request;
 
     // Reveal on a later task, not inside the effect that read the Task list.
-    // The components this opens (a Thread, Outputs) then own their own data
+    // The components this opens (a Thread, Library) then own their own data
     // reads; mounting them inside a computation would block their writes.
     window.setTimeout(() => {
       if (props.focus?.request !== focus.request) return;
       if (focus.tab !== undefined) setTab(focus.tab);
       if (focus.file !== null && focus.file !== undefined) {
-        setTab("outputs");
-        setOutputFocus(focus.file);
-      }
-      if (focus.doc !== null && focus.doc !== undefined) {
-        setTab("canvas");
-        // A new Search focus is a selection intent even when it misses and the
-        // document stays null.
-        bumpCanvasEpoch();
-        setCanvasFocus({ doc: focus.doc, request: focus.request });
+        setTab("library");
+        setLibraryFocus(focus.file);
       }
       if (focus.task !== null && focus.task !== undefined) {
         setTab("tasks");
@@ -299,11 +271,7 @@ export default function BoardView(props: BoardViewProps) {
         setDeleteArmed(false);
         setTaskFormOpen(false);
         setActionBusy(false);
-        setOutputFocus(null);
-        setCanvasFocus(null);
-        setCanvasDoc(null);
-        setCanvasFocusMissed(false);
-        bumpCanvasEpoch();
+        setLibraryFocus(null);
         appliedFocus = 0;
       }
       void loadBoard();
@@ -677,7 +645,7 @@ export default function BoardView(props: BoardViewProps) {
             >
               {tabButton("tasks", t("boards.tab.tasks"))}
               {tabButton("canvas", t("boards.tab.canvas"))}
-              {tabButton("outputs", t("boards.tab.outputs"))}
+              {tabButton("library", t("boards.tab.library"))}
             </TabBar>
             <div
               class="board-view__body"
@@ -745,23 +713,21 @@ export default function BoardView(props: BoardViewProps) {
               <Show when={tab() === "canvas"}>
                 <BoardCanvas
                   board={current()}
-                  focusDoc={canvasFocus()?.doc ?? null}
-                  focusRequest={canvasFocus()?.request ?? null}
-                  onFocusConsumed={() => setCanvasFocus(null)}
-                  selectedDoc={canvasDoc()}
-                  selectionEpoch={canvasEpoch()}
-                  onSelectDoc={chooseCanvasDoc}
-                  focusMissed={canvasFocusMissed()}
-                  onFocusMissed={setCanvasFocusMissed}
                   account={props.account}
                   users={props.users}
                   bots={props.bots}
                   commands={props.commands}
-                  events={props.events()}
+                  onCanvasSaved={(saved) => {
+                    setBoard((shown) =>
+                      shown && shown.board === current().board
+                        ? { ...shown, canvas: saved, canvas_present: saved.content.trim() !== "" }
+                        : shown,
+                    );
+                  }}
                 />
               </Show>
-              <Show when={tab() === "outputs"}>
-                <BoardOutputs
+              <Show when={tab() === "library"}>
+                <BoardLibrary
                   board={current()}
                   boards={props.boards}
                   account={props.account}
@@ -769,7 +735,7 @@ export default function BoardView(props: BoardViewProps) {
                   commands={props.commands}
                   events={props.events}
                   pageEvents={props.pageEvents}
-                  focusFile={outputFocus()}
+                  focusFile={libraryFocus()}
                 />
               </Show>
             </div>

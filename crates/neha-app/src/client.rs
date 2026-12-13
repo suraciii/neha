@@ -997,6 +997,52 @@ impl BotSession {
 
         Ok((name, bytes.to_vec()))
     }
+
+    /// Lists readable Pages and Files in the token's Conversation or Board Library.
+    pub async fn library(&self) -> Result<neha_space::commands::responses::BoardLibraryResult> {
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}/api/bot/library", self.url),
+            )
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe a Library")
+    }
+
+    /// Downloads one Page of the token's Conversation or Board Library.
+    pub async fn download_page(&self, page: Id) -> Result<(Option<String>, Vec<u8>)> {
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}/api/bot/pages/{page}", self.url),
+            )
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        let name = response
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(disposition_name)
+            .or_else(|| Some(format!("{page}.html")));
+        let bytes = response
+            .bytes()
+            .await
+            .context("the Space's answer was cut short")?;
+
+        Ok((name, bytes.to_vec()))
+    }
 }
 
 /// Uploads one File to a Chat and returns what the Space recorded.

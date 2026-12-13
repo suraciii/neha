@@ -3100,7 +3100,7 @@ async fn archiving_a_board_before_dispatch_keeps_its_existing_ready_task_unclaim
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn board_outputs_and_page_access_follow_the_live_board_grants() {
+async fn board_library_and_page_access_follow_the_live_board_grants() {
     let fixture = Fixture::sqlite().await;
     let base = base(&fixture).await;
     let owner = base.owner.account.id;
@@ -3140,11 +3140,11 @@ async fn board_outputs_and_page_access_follow_the_live_board_grants() {
         b"report",
     )
     .await;
-    let outputs = fixture
-        .command_ok(&base.member, CommandCall::BoardOutputs { board })
+    let library = fixture
+        .command_ok(&base.member, CommandCall::BoardLibrary { board })
         .await;
-    assert_eq!(outputs["pages"][0]["id"], json!(page));
-    assert_eq!(outputs["files"][0]["id"], json!(file));
+    assert_eq!(library["pages"][0]["id"], json!(page));
+    assert_eq!(library["files"][0]["id"], json!(file));
     let shown = fixture
         .command_ok(&base.member, CommandCall::PageShow { page })
         .await;
@@ -3205,7 +3205,7 @@ async fn board_outputs_and_page_access_follow_the_live_board_grants() {
         .await;
     assert!(
         fixture
-            .command(&base.member, CommandCall::BoardOutputs { board })
+            .command(&base.member, CommandCall::BoardLibrary { board })
             .await
             .is_err()
     );

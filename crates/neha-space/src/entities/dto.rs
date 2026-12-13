@@ -526,15 +526,9 @@ copy_dto!(BoardDto, BoardView {
     members: Vec<crate::state::GroupMemberView> = "Default::default",
     everyone: Option<GroupRole> = "Default::default",
     archived: bool = "Default::default",
+    canvas: Option<crate::state::CanvasView> = "Default::default",
     deleted_bots: Vec<crate::state::BotTombstone> = "Default::default",
 } + failed: bool ; canvas_present);
-
-/// One entity per Board. The Board ID also identifies the storage row.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct BoardCanvasDto {
-    pub(crate) board: Id,
-    pub(crate) docs: Vec<crate::state::BoardCanvasDoc>,
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AccessDto {
@@ -1142,7 +1136,6 @@ pub(crate) enum EntityKindName {
     VaultEntry,
     Memory,
     Board,
-    BoardCanvas,
     ActiveRun,
     RunReply,
     RunSteer,
@@ -1175,7 +1168,7 @@ pub(crate) enum EntityKindName {
 
 impl EntityKindName {
     #[allow(dead_code)]
-    pub(crate) const ALL: [Self; 44] = [
+    pub(crate) const ALL: [Self; 43] = [
         Self::SpaceSettings,
         Self::User,
         Self::Bot,
@@ -1191,7 +1184,6 @@ impl EntityKindName {
         Self::VaultEntry,
         Self::Memory,
         Self::Board,
-        Self::BoardCanvas,
         Self::ActiveRun,
         Self::RunReply,
         Self::RunSteer,
@@ -1239,7 +1231,6 @@ impl EntityKindName {
             Self::VaultEntry => "vault_entry",
             Self::Memory => "memory",
             Self::Board => "board",
-            Self::BoardCanvas => "board_canvas",
             Self::ActiveRun => "active_run",
             Self::RunReply => "run_reply",
             Self::RunSteer => "run_steer",
@@ -1297,7 +1288,6 @@ pub(crate) enum EntityPayload {
     VaultEntry(VaultEntryDto),
     Memory(MemoryDto),
     Board(BoardDto),
-    BoardCanvas(BoardCanvasDto),
     ActiveRun(Box<ActiveRunDto>),
     RunReply(RunReplyDto),
     RunSteer(RunSteerDto),
@@ -1346,7 +1336,6 @@ impl EntityPayload {
             Self::VaultEntry(_) => EntityKindName::VaultEntry,
             Self::Memory(_) => EntityKindName::Memory,
             Self::Board(_) => EntityKindName::Board,
-            Self::BoardCanvas(_) => EntityKindName::BoardCanvas,
             Self::ActiveRun(_) => EntityKindName::ActiveRun,
             Self::RunReply(_) => EntityKindName::RunReply,
             Self::RunSteer(_) => EntityKindName::RunSteer,
@@ -1423,9 +1412,6 @@ impl EntityPayload {
             }
             EntityKindName::Memory => Self::Memory(decode_json(kind, entity_id, data_json)?),
             EntityKindName::Board => Self::Board(decode_json(kind, entity_id, data_json)?),
-            EntityKindName::BoardCanvas => {
-                Self::BoardCanvas(decode_json(kind, entity_id, data_json)?)
-            }
             EntityKindName::ActiveRun => Self::ActiveRun(decode_json(kind, entity_id, data_json)?),
             EntityKindName::RunReply => Self::RunReply(decode_json(kind, entity_id, data_json)?),
             EntityKindName::RunSteer => Self::RunSteer(decode_json(kind, entity_id, data_json)?),
@@ -1556,7 +1542,6 @@ impl EntityPayload {
             Self::VaultEntry(dto) => check_id(kind, entity_id, dto.entry)?,
             Self::Memory(dto) => check_id(kind, entity_id, dto.memory)?,
             Self::Board(dto) => check_id(kind, entity_id, dto.board)?,
-            Self::BoardCanvas(dto) => check_id(kind, entity_id, dto.board)?,
             Self::ActiveRun(dto) => check_id(kind, entity_id, dto.id)?,
             Self::RunReply(dto) => {
                 let tuple = tuple(entity_id, 2)?;

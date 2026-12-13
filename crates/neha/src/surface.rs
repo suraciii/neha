@@ -23,19 +23,20 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 31;
+pub const PROTOCOL_VERSION: u16 = 32;
 
 /// The oldest protocol version this build still accepts.
 ///
 /// It names the oldest reader whose decoder accepts everything this build
 /// sends. A release advances it when it removes a field, changes one's
 /// meaning, or adds a closed-enum value an earlier reader cannot decode;
-/// version 31 adds standalone Board commands and closed Board event and
-/// view variants. This build serves `31..=31`.
+/// version 32 unifies Board Canvas into a single shared Canvas, upgrades Board
+/// Outputs into Board Library, and adds `neha.file.deleted`. This build serves
+/// `32..=32`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
-pub const MIN_PROTOCOL_VERSION: u16 = 31;
+pub const MIN_PROTOCOL_VERSION: u16 = 32;
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///
@@ -737,29 +738,30 @@ pub enum CommandCall {
         /// True to archive, false to restore.
         archived: bool,
     },
-    /// Lists documents or reads one document on a Board's Canvas.
-    BoardCanvasRead {
-        /// The Board.
-        board: Id,
-        /// The document name. Omit for metadata only.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        doc: Option<String>,
-    },
-    /// Saves one named Canvas document.
+    /// Saves a Board's shared Markdown Canvas.
+    ///
+    /// `expected_revision` is the caller's optimistic lock: it names the
+    /// revision the caller read, `0` when no Canvas exists. A save that lost
+    /// the race is refused, so concurrent writers never overwrite each other.
     BoardCanvasSave {
         /// The Board.
         board: Id,
-        /// The document name.
-        doc: String,
-        /// The revision the caller read, or zero for a new document.
+        /// The revision the caller read, or zero when no Canvas exists.
         expected_revision: u64,
         /// The new Markdown.
         content: String,
     },
-    /// Lists readable Pages and Files produced in a Board.
-    BoardOutputs {
+    /// Lists readable Pages and Files in a Board's Library.
+    BoardLibrary {
         /// The Board.
         board: Id,
+    },
+    /// Removes a File from a Board's Library.
+    BoardFileDelete {
+        /// The Board.
+        board: Id,
+        /// The File to remove.
+        file: Id,
     },
     /// Changes a Board.
     BoardUpdate {

@@ -666,18 +666,14 @@ fn fit_canvas_hit(answer: String, canvas: CanvasHit) -> Result<String, LoopError
 /// One Canvas match beside a Group or Board search's Message matches.
 #[derive(Serialize)]
 struct CanvasHit {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    doc: Option<String>,
     revision: u64,
     updated_at: Timestamp,
     updated_by: Author,
     snippet: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    other_docs: Vec<String>,
 }
 
 /// Returns the Canvas hit for a Group or standalone Board search, when every
-/// word appears in a Canvas document.
+/// word appears in the shared Canvas.
 fn canvas_hit(
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
@@ -691,41 +687,25 @@ fn canvas_hit(
         .iter()
         .map(|word| crate::search::fold_search_text(word))
         .collect();
-    if let Some(canvas) = state
+    let canvas = state
         .groups
         .get(&scope.chat)
         .and_then(|group| group.canvas.as_ref())
-    {
-        let folded = crate::search::fold_search_text(&canvas.content);
-        if !terms.iter().all(|term| folded.contains(term)) {
-            return None;
-        }
-        return Some(CanvasHit {
-            doc: None,
-            revision: canvas.revision,
-            updated_at: canvas.updated_at,
-            updated_by: canvas.updated_by,
-            snippet: canvas_snippet(&canvas.content, &terms),
-            other_docs: Vec::new(),
-        });
+        .or_else(|| {
+            state
+                .boards
+                .get(&scope.chat)
+                .and_then(|board| board.canvas.as_ref())
+        })?;
+    let folded = crate::search::fold_search_text(&canvas.content);
+    if !terms.iter().all(|term| folded.contains(term)) {
+        return None;
     }
-    let board_canvas = state.board_canvas(scope.chat)?;
-    let mut matches = board_canvas.docs.iter().filter(|doc| {
-        let folded_content = crate::search::fold_search_text(&doc.content);
-        let folded_name = crate::search::fold_search_text(&doc.doc);
-        terms
-            .iter()
-            .all(|term| folded_content.contains(term) || folded_name.contains(term))
-    });
-    let first = matches.next()?;
-    let other_docs = matches.map(|doc| doc.doc.clone()).collect();
     Some(CanvasHit {
-        doc: Some(first.doc.clone()),
-        revision: first.revision,
-        updated_at: first.updated_at,
-        updated_by: first.updated_by,
-        snippet: canvas_snippet(&first.content, &terms),
-        other_docs,
+        revision: canvas.revision,
+        updated_at: canvas.updated_at,
+        updated_by: canvas.updated_by,
+        snippet: canvas_snippet(&canvas.content, &terms),
     })
 }
 
@@ -2681,12 +2661,10 @@ mod group_tests {
         })
         .to_string();
         let canvas = CanvasHit {
-            doc: None,
             revision: 3,
             updated_at: Timestamp::UNIX_EPOCH,
             updated_by: Author::User(Id::new()),
             snippet: "あ".repeat(100),
-            other_docs: Vec::new(),
         };
 
         let fitted = fit_canvas_hit(answer, canvas).unwrap();
@@ -2972,7 +2950,6 @@ mod group_tests {
                         Author::User(space.owner),
                         json!({
                             "board": board,
-                            "doc": "Runbook",
                             "revision": 1,
                             "content": "Deploy checklist: canary rollback protocol",
                         }),
@@ -2993,7 +2970,6 @@ mod group_tests {
             }),
         )
         .await;
-        assert_eq!(searched["canvas"]["doc"], "Runbook");
         assert_eq!(searched["canvas"]["revision"], 1);
         assert!(
             searched["canvas"]["snippet"]

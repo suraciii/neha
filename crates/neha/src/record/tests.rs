@@ -172,25 +172,36 @@ fn a_board_mute_accepts_only_its_tagged_scope() {
 }
 
 #[test]
-fn board_canvas_saves_bound_the_revision_name_and_utf8_content() {
-    use super::{MAX_BOARD_CANVAS_BYTES, MAX_BOARD_CANVAS_DOC_NAME_BYTES};
+fn board_canvas_saves_bound_the_revision_and_utf8_content() {
+    use super::MAX_BOARD_CANVAS_BYTES;
     use serde_json::json;
 
     let kind = EventKind::BoardCanvasSaved;
     assert_eq!(kind.class(), EventClass::Authority);
     let board = Id::new();
-    let save = |doc: &str, revision: u64, content: &str| {
-        kind.decode(&json!({"board": board, "doc": doc, "revision": revision, "content": content}))
+    let save = |revision: u64, content: &str| {
+        kind.decode(&json!({"board": board, "revision": revision, "content": content}))
     };
-    let name = "a".repeat(MAX_BOARD_CANVAS_DOC_NAME_BYTES);
     let content = "é".repeat(MAX_BOARD_CANVAS_BYTES / 2);
-    assert!(save(&format!(" {name} "), 1, &content).is_ok());
-    assert!(save(&name, 1, &format!("{content}x")).is_err());
-    assert!(save("overview", 1, "text\0").is_err());
-    assert!(save("overview", 0, "").is_err());
-    for invalid in ["", "  ", "\tNotes", "a\0b", "a\nb", &format!("{name}é")] {
-        assert!(save(invalid, 1, "").is_err());
-    }
+    assert!(save(1, &content).is_ok());
+    assert!(save(1, &format!("{content}x")).is_err());
+    assert!(save(1, "text\0").is_err());
+    assert!(save(0, "").is_err());
+    // Legacy events carrying a bounded `doc` name still decode for Record replay.
+    assert!(
+        kind.decode(&json!({"board": board, "doc": "Overview", "revision": 1, "content": "hi"}))
+            .is_ok()
+    );
+    assert!(
+        kind.decode(&json!({"board": board, "doc": "  ", "revision": 1, "content": "hi"}))
+            .is_err()
+    );
+    assert_eq!(EventKind::FileDeleted.class(), EventClass::Authority);
+    assert!(
+        EventKind::FileDeleted
+            .decode(&json!({"file": Id::new(), "chat": board}))
+            .is_ok()
+    );
 }
 
 #[test]

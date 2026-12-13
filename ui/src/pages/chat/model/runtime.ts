@@ -2296,16 +2296,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const chat =
       "chat" in event.data && typeof event.data.chat === "string" ? event.data.chat : null;
     // A Board's Messages and Files are read by the Board's own Thread and
-    // Outputs, never by a private Chat projection. One Board event re-reads
+    // Library, never by a private Chat projection. One Board event re-reads
     // the lists, the open Board, and the Thread it shows.
     if (
-      (event.kind === "neha.message.added" || event.kind === "neha.file.added") &&
+      (event.kind === "neha.message.added" ||
+        event.kind === "neha.file.added" ||
+        event.kind === "neha.file.deleted") &&
       chat !== null &&
       isBoardConversation(chat)
     ) {
       // The Board's own surfaces re-read what the Message or File changed; the
-      // Board lists themselves did not change.
+      // Board lists themselves did not change. Bot Library also lists Board
+      // Files authored by a Bot, so bump `fileEvents` on File changes too.
       setBoardContentEvents((count) => count + 1);
+      if (event.kind === "neha.file.added" || event.kind === "neha.file.deleted") {
+        setFileEvents((count) => count + 1);
+      }
       return;
     }
     if (applyGroupBoardEvent(groupEvents, event)) {
@@ -2513,9 +2519,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind.startsWith("neha.vault.")) setVaultEvents((count) => count + 1);
-    // A File arrived. The event still refreshes the open Chat below; the count
+    // A File changed. The event still refreshes the open Chat below; the count
     // is what tells a Bot's Library that its Files changed.
-    if (event.kind === "neha.file.added") setFileEvents((count) => count + 1);
+    if (event.kind === "neha.file.added" || event.kind === "neha.file.deleted") {
+      setFileEvents((count) => count + 1);
+    }
     // An event that changed what a library holds or who may use it: the views
     // read the lists it touched again. Every other event leaves them alone.
     if (isLibraryEvent(event.kind)) setLibraryEvents((count) => count + 1);

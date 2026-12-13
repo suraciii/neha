@@ -11,16 +11,17 @@ Work in four phases. Do not skip one because the User seems to be in a hurry; th
 
 ## 1. Align before coding
 
-1. Open a Question Card for every decision the request does not settle: the target platform, the one primary workflow, what counts as done, and what is explicitly out of scope. Keep the card to the few questions whose answers change the build.
-2. Record the agreed result in the Board Canvas as a `Spec` entry and a `Verification Checklist` entry. The Spec says what the User gets; the Checklist names the commands, screens, and interactions that prove it.
-3. If the request already answers a question, restate the answer in the Spec instead of asking again. Ask only what is still open.
+1. Inspect the Board Canvas and the Board Library (`neha library list`, `neha file get`, `neha page get`) for any uploaded specs, mockups, or prior Pages before asking questions.
+2. Open a Question Card for every decision the request and references do not settle: the target platform, the one primary workflow, what counts as done, and what is explicitly out of scope. Keep the card to the few questions whose answers change the build.
+3. Record the agreed result in the Board Canvas under `## Spec` and `## Verification Checklist` headings. The Spec says what the User gets; the Checklist names the commands, screens, and interactions that prove it.
+4. If the request already answers a question, restate the answer in the Spec instead of asking again. Ask only what is still open.
 
 Do not start the coding agent before the Spec and the Checklist exist.
 
 ## 2. Isolate the work
 
 1. Create one `git worktree` and one branch for this Board Task. Keep the worktree inside the repository so it stays inside the Bot's writable folder: `mkdir -p worktrees && git worktree add worktrees/<task-slug> -b task/<task-slug>` and add `worktrees/` to `.git/info/exclude`. Never let two parallel Tasks or Subagents share a worktree: they overwrite each other's files and their tests lie about which branch ran.
-2. Keep the Bot's Workspace for notes and Outputs, and let the coding agent change files only inside the worktree.
+2. Keep the Bot's Workspace for notes and deliverables, and let the coding agent change files only inside the worktree.
 3. A second independent Task gets its own worktree. When a Task delegates a long research or build step to a Subagent, the Subagent gets its own worktree too.
 
 ## 3. Drive the CLI as a process
@@ -36,6 +37,6 @@ Do not start the coding agent before the Spec and the Checklist exist.
 2. Start the real application and use it the way the User would: open the page or window in a browser, take a screenshot, click the primary workflow, and compare the result with the Spec.
 3. Check the Checklist item by item, with the evidence the item names. Use the Screen or browser for visual behavior and the shell for command behavior.
 4. When something fails, iterate: read the error, fix it, and rerun the same check. Report the failure only if you cannot fix it after a real attempt, and say what you tried.
-5. Deliver the evidence to the Board Outputs: the screenshot, the demo Page, the preview address, or the live Screen. Then reply in the User's language: what the app does, what you checked, and any limit you found. Use plain words, not tool names.
+5. Deliver the evidence to the Board Library: the screenshot, the demo Page, the preview address, or the live Screen. Then reply in the User's language: what the app does, what you checked, and any limit you found. Use plain words, not tool names.
 
 Stop when the Checklist passes or when a question needs the User. Never claim a result you did not run.

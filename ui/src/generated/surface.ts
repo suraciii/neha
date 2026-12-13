@@ -697,35 +697,31 @@ board: string,
 /**
  * True to archive, false to restore.
  */
-archived: boolean, } } | { "name": "board_canvas_read", "args": {
+archived: boolean, } } | { "name": "board_canvas_save", "args": {
 /**
  * The Board.
  */
 board: string,
 /**
- * The document name. Omit for metadata only.
- */
-doc?: string | null, } } | { "name": "board_canvas_save", "args": {
-/**
- * The Board.
- */
-board: string,
-/**
- * The document name.
- */
-doc: string,
-/**
- * The revision the caller read, or zero for a new document.
+ * The revision the caller read, or zero when no Canvas exists.
  */
 expected_revision: number,
 /**
  * The new Markdown.
  */
-content: string, } } | { "name": "board_outputs", "args": {
+content: string, } } | { "name": "board_library", "args": {
 /**
  * The Board.
  */
-board: string, } } | { "name": "board_update", "args": {
+board: string, } } | { "name": "board_file_delete", "args": {
+/**
+ * The Board.
+ */
+board: string,
+/**
+ * The File to remove.
+ */
+file: string, } } | { "name": "board_update", "args": {
 /**
  * The Board.
  */
@@ -3470,4 +3466,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 31;
+export const PROTOCOL_VERSION = 32;

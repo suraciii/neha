@@ -321,40 +321,6 @@ expired?: boolean,
 seq: string, };
 
 /**
- * A named Markdown document on a Board's Canvas.
- */
-export type BoardCanvasDoc = {
-/**
- * The name as spelled on the first save.
- */
-doc: string,
-/**
- * The document's revision, starting at one.
- */
-revision: number,
-/**
- * The most recently saved Markdown.
- */
-content: string,
-/**
- * When the document was saved.
- */
-updated_at: string,
-/**
- * Who saved the document.
- */
-updated_by: Author, };
-
-/**
- * The documents on one Board's Canvas, in creation order.
- */
-export type BoardCanvasView = {
-/**
- * Each document keeps its own revision history cursor.
- */
-docs: Array<BoardCanvasDoc>, };
-
-/**
  * One Board's projected state.
  */
 export type BoardView = {
@@ -399,7 +365,11 @@ everyone?: GroupRole,
  */
 archived: boolean,
 /**
- * Whether the Board has Canvas documents. Their contents are read separately.
+ * The Board's shared Markdown Canvas, once one was saved.
+ */
+canvas?: CanvasView,
+/**
+ * Whether the Board has a Canvas. List views omit the body and set this.
  */
 canvas_present?: boolean,
 /**

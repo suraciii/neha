@@ -7,15 +7,15 @@
 use neha::id::Id;
 use neha::record::{
     Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
-    BoardGrantSet, BoardUpdated, EventDraft, EventKind, GroupMemberRef, GroupPrincipal, GroupRole,
-    MAX_BOARD_CANVAS_DOCS, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
+    BoardGrantSet, BoardUpdated, EventDraft, EventKind, FileDeleted, GroupMemberRef,
+    GroupPrincipal, GroupRole, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
 };
 use serde_json::json;
 use std::collections::HashSet;
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{BoardCanvasDoc, BoardView, HasGrants, State, StateAccess, TaskView};
+use crate::state::{BoardView, CanvasView, HasGrants, State, StateAccess, TaskView};
 
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, json_error, read, recorded_outcome,
@@ -1591,41 +1591,9 @@ pub(crate) async fn board_archive(
     Ok(outcome)
 }
 
-pub(super) fn board_canvas_read(
-    context: &CommandContext<'_>,
-    account: &Account,
-    board: Id,
-    doc: Option<String>,
-) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        state
-            .reads_board(board, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        let canvas = state.board_canvas(board);
-        if let Some(doc) = doc {
-            let doc = canvas
-                .and_then(|view| view.document_index(&doc).map(|i| &view.docs[i]))
-                .ok_or_else(|| ApiError::not_found("no such Canvas document"))?;
-            return Ok(json!(doc));
-        }
-        let docs = canvas
-            .into_iter()
-            .flat_map(|view| &view.docs)
-            .map(|doc| super::responses::BoardCanvasSummary {
-                doc: doc.doc.clone(),
-                revision: doc.revision,
-                updated_at: doc.updated_at,
-                updated_by: doc.updated_by,
-            })
-            .collect::<Vec<_>>();
-        Ok(json!(docs))
-    })
-}
-
 pub(crate) async fn board_canvas_save(
     command: CommandEnvelope<'_>,
     board: Id,
-    doc: String,
     expected_revision: u64,
     content: String,
 ) -> Result<Outcome, ApiError> {
@@ -1641,9 +1609,9 @@ pub(crate) async fn board_canvas_save(
     {
         return Ok(outcome);
     }
-    let mut save = BoardCanvasSaved {
+    let save = BoardCanvasSaved {
         board,
-        doc,
+        doc: None,
         revision: expected_revision
             .checked_add(1)
             .ok_or_else(|| ApiError::conflict("the Canvas revision is exhausted"))?,
@@ -1663,21 +1631,12 @@ pub(crate) async fn board_canvas_save(
         if !state.can_save_board_canvas(board, Author::User(command.account.id), None) {
             return Err(ApiError::forbidden("only a writer saves the Board Canvas"));
         }
-        let canvas = state.board_canvas(board);
-        let current = canvas.and_then(|view| view.document_index(&save.doc).map(|i| &view.docs[i]));
-        let revision = current.map_or(0, |doc| doc.revision);
+        let revision = view.canvas.as_ref().map_or(0, |canvas| canvas.revision);
         if revision != expected_revision {
             return Err(ApiError::conflict(format!(
-                "the Canvas document is at revision {revision}, expected {expected_revision}"
+                "the Canvas is at revision {revision}, expected {expected_revision}"
             )));
         }
-        if current.is_none() && canvas.is_some_and(|view| view.docs.len() >= MAX_BOARD_CANVAS_DOCS)
-        {
-            return Err(ApiError::invalid_argument(
-                "the Board has reached its document limit",
-            ));
-        }
-        save.doc = current.map_or_else(|| save.doc.trim().to_owned(), |doc| doc.doc.clone());
     }
     let at = context.expiry.clock().now();
     let author = Author::User(command.account.id);
@@ -1686,14 +1645,75 @@ pub(crate) async fn board_canvas_save(
         author,
         serde_json::to_value(&save).map_err(json_error)?,
     );
-    let result = json!(BoardCanvasDoc {
-        doc: save.doc,
-        revision: save.revision,
-        content: save.content,
-        updated_at: at,
-        updated_by: author
+    let result = json!(super::responses::GroupCanvasSaveResult {
+        canvas: CanvasView {
+            revision: save.revision,
+            content: save.content,
+            updated_at: at,
+            updated_by: author,
+        },
+        user: command.account.id,
     });
     append_board_change(command, vec![draft], result, Some(at)).await
+}
+
+pub(crate) async fn board_file_delete(
+    command: CommandEnvelope<'_>,
+    board: Id,
+    file: Id,
+) -> Result<Outcome, ApiError> {
+    let context = command.context;
+    let _group = context.locks.groups().lock_many(&[board]).await;
+    if let Some(outcome) = replay_owned(
+        context.store,
+        command.command_id,
+        &command.fingerprint,
+        command.account,
+    )
+    .await?
+    {
+        return Ok(outcome);
+    }
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .reads_board(board, command.account.id)
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        require_writable(view)?;
+    }
+    let existing = context
+        .store
+        .reader()
+        .files_in_scope(board, vec![file])
+        .await
+        .map_err(store_error)?
+        .remove(&file)
+        .ok_or_else(|| ApiError::not_found("no such File"))?;
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .reads_board(board, command.account.id)
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        require_writable(view)?;
+        if !state.can_delete_board_file(board, existing.author, command.account.id) {
+            return Err(ApiError::forbidden(
+                "only the uploader or a Board manager removes a Library File",
+            ));
+        }
+    }
+    let draft = EventDraft::new(
+        EventKind::FileDeleted,
+        Author::User(command.account.id),
+        serde_json::to_value(FileDeleted { file, chat: board }).map_err(json_error)?,
+    );
+    let result = json!(super::responses::BoardFileDeleteResult { board, file });
+    append_board_change(command, vec![draft], result, None).await
 }
 
 pub(crate) async fn board_update(
@@ -1887,6 +1907,20 @@ pub(crate) async fn board_delete(
     .await
 }
 
+/// Strips the Board's Canvas body for list responses while setting `canvas_present`.
+pub(crate) fn listed_board(mut board: BoardView) -> BoardView {
+    if board.standalone {
+        board.canvas_present = Some(
+            board
+                .canvas
+                .as_ref()
+                .is_some_and(|canvas| !canvas.content.trim().is_empty()),
+        );
+    }
+    board.canvas = None;
+    board
+}
+
 pub(super) fn board_list(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1899,6 +1933,7 @@ pub(super) fn board_list(
             .filter(|board| board.archived == archived)
             .filter(|board| crate::board::readable(state, board, account.id, account.administers()))
             .cloned()
+            .map(listed_board)
             .collect::<Vec<_>>();
         boards.sort_by_key(|board| (board.created, board.board));
         Ok(json!(boards))
@@ -1911,13 +1946,21 @@ pub(super) fn board_show(
     board: Id,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        let board = state
+        let mut board = state
             .boards
             .get(&board)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
         if !crate::board::readable(state, &board, account.id, account.administers()) {
             return Err(ApiError::not_found("no such Board"));
+        }
+        if board.standalone {
+            board.canvas_present = Some(
+                board
+                    .canvas
+                    .as_ref()
+                    .is_some_and(|canvas| !canvas.content.trim().is_empty()),
+            );
         }
         Ok(json!(board))
     })

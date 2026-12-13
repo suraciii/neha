@@ -1,11 +1,11 @@
-//! The three Bot CLI commands a Hosted Worker's shell runs.
+//! The Bot CLI commands a Hosted Worker's shell runs.
 //!
 //! A Bot's shell has no sign-in: it carries a short-lived run token and the
 //! Space address in `NEHA_BOT_TOKEN` and `NEHA_SPACE_URL`, and acts only
 //! through the `/api/bot/*` endpoints. The multicall `neha-worker` binary
-//! exposes exactly the commands the system prompt names — `file get`,
-//! `chat send --file`, and `page save` — so a Worker image can leave the whole
-//! Space, database, and HTTP server stack out.
+//! exposes exactly the commands the system prompt names — `library list`,
+//! `file get`, `chat send --file`, `page get`, and `page save` — so a Worker
+//! image can leave the whole Space, database, and HTTP server stack out.
 //!
 //! The contracts are the same as `neha-app`'s Bot session: the same endpoints,
 //! the same bounds, and the same refusal messages. `specs/client/cli.md` owns
@@ -112,6 +112,64 @@ impl BotSession {
             request = request.header(reqwest::header::HOST, host);
         }
         request
+    }
+
+    /// Lists the readable Pages and Files in the token's Conversation or Board Library.
+    pub async fn library_list(&self, json_output: bool) -> Result<()> {
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}/api/bot/library", self.url),
+            )
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        let value = response
+            .json::<Value>()
+            .await
+            .context("the Space's answer does not describe a Library")?;
+        if json_output {
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            return Ok(());
+        }
+        for line in format_library_lines(&value) {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// Downloads one Page of the token's Conversation or Board Library into the Bot's directory.
+    pub async fn page_get(&self, page: Id, out: Option<&Path>) -> Result<()> {
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}/api/bot/pages/{page}", self.url),
+            )
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        let name = response
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(disposition_name)
+            .or_else(|| Some(format!("{page}.html")));
+        let bytes = response
+            .bytes()
+            .await
+            .context("the Space's answer was cut short")?
+            .to_vec();
+        let workspace = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_dir())
+            .context("a Bot's shell has no HOME folder")?;
+        write_downloaded(name.as_deref(), bytes, out, Some(workspace))
     }
 
     /// Downloads one File of the token's Chat and writes it into the Bot's
@@ -263,6 +321,52 @@ impl BotSession {
     }
 }
 
+/// Formats the text lines for `library list`, escaping control characters so
+/// untrusted titles or file names cannot forge extra lines or inject terminal
+/// escape sequences.
+fn format_library_lines(value: &Value) -> Vec<String> {
+    let pages = value["pages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let files = value["files"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if pages.is_empty() && files.is_empty() {
+        return vec!["Library is empty.".to_owned()];
+    }
+    let mut lines = Vec::with_capacity(pages.len() + files.len());
+    for page in pages {
+        let id = escape_text(page["id"].as_str().unwrap_or("-"));
+        let title = escape_text(page["title"].as_str().unwrap_or(""));
+        let version = page["current_version"].as_u64().unwrap_or(1);
+        lines.push(format!("page  {id}  v{version}  {title}"));
+    }
+    for file in files {
+        let id = escape_text(file["id"].as_str().unwrap_or("-"));
+        let name = escape_text(file["name"].as_str().unwrap_or(""));
+        let media_type = escape_text(file["media_type"].as_str().unwrap_or(""));
+        let size = file["size"].as_u64().unwrap_or(0);
+        lines.push(format!("file  {id}  {size}B  {media_type}  {name}"));
+    }
+    lines
+}
+
+/// Escapes control characters, Unicode line separators, and the escape
+/// character so Space-supplied text renders on one safe line.
+fn escape_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '\u{2028}' => escaped.push_str("\\u{2028}"),
+            '\u{2029}' => escaped.push_str("\\u{2029}"),
+            ch if ch.is_control() => escaped.push_str(&format!("\\u{{{:04x}}}", ch as u32)),
+            ch => escaped.push(ch),
+        }
+    }
+
+    escaped
+}
+
 /// Rejects a Space answer that is not a success, with its scrubbed refusal.
 async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
     let status = response.status();
@@ -392,7 +496,46 @@ fn percent_decode(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{disposition_name, is_one_component, space_file_name};
+    use serde_json::json;
+
+    use super::{disposition_name, format_library_lines, is_one_component, space_file_name};
+
+    #[test]
+    fn library_list_text_escapes_control_characters_and_newlines() {
+        let payload = json!({
+            "pages": [{
+                "id": "p-1",
+                "title": "Design\npage forged v1 Fake\r\x1b[31mRed",
+                "current_version": 2,
+            }],
+            "files": [{
+                "id": "f-1",
+                "name": "notes\nfile forged\t\x1b]0;title\x07.txt",
+                "media_type": "text/plain",
+                "size": 12,
+            }],
+        });
+        let lines = format_library_lines(&payload);
+        assert_eq!(lines.len(), 2, "must not forge extra lines: {lines:?}");
+        for line in &lines {
+            assert!(
+                !line.chars().any(|ch| ch.is_control()),
+                "raw control character leaked: {line:?}"
+            );
+        }
+        assert_eq!(
+            lines[0],
+            r"page  p-1  v2  Design\npage forged v1 Fake\r\u{001b}[31mRed"
+        );
+        assert_eq!(
+            lines[1],
+            r"file  f-1  12B  text/plain  notes\nfile forged\t\u{001b}]0;title\u{0007}.txt"
+        );
+        assert_eq!(
+            format_library_lines(&json!({"pages": [], "files": []})),
+            vec!["Library is empty."]
+        );
+    }
 
     #[test]
     fn a_space_file_name_is_one_component_or_the_caller_names_a_path() {

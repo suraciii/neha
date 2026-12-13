@@ -26,10 +26,10 @@ use crate::win32::JobObject;
 #[cfg(unix)]
 use super::FILE_MODE;
 use super::cli_bridge::{self, RedactionSource, Redactor, StagedBridges};
-#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
-use super::fs::hidden_is_file;
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::fs::scan_bot_folder;
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
+use super::fs::{hidden_is_file, path_within};
 #[cfg(windows)]
 use super::process::ActiveShell;
 use super::process::{InFlight, kill_tree};
@@ -1032,34 +1032,7 @@ impl LocalRuntime {
             }
         };
         #[cfg(not(windows))]
-        let path = if self.hosted.is_some() {
-            match &self.cli_dir {
-                // The CLI is mounted at a fixed sandbox path, not where it
-                // sits on the host.
-                Some(_) => format!("{HOSTED_CLI_DIR}:{SHELL_PATH}"),
-                None => SHELL_PATH.to_owned(),
-            }
-        } else if self.isolation.is_enabled() && !self.full_access {
-            // A granted shell searches the machine's PATH only where the Bot
-            // may read, plus the version managers' own `bin` directories. It
-            // discovers an installed `codex`, `pi`, `claude`, `node`, `cargo`,
-            // or `bun` without widening a single read.
-            let mut directories = Self::ambient_shell_path(
-                &self.isolation,
-                &std::env::var_os("PATH").unwrap_or_default(),
-            );
-            if let Some(directory) = &self.cli_dir {
-                directories.insert(0, directory.clone());
-            }
-            std::env::join_paths(&directories)
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| SHELL_PATH.to_owned())
-        } else {
-            match &self.cli_dir {
-                Some(directory) => format!("{}:{SHELL_PATH}", directory.display()),
-                None => SHELL_PATH.to_owned(),
-            }
-        };
+        let path = self.unix_shell_path(&std::env::var_os("PATH").unwrap_or_default());
         process
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1113,6 +1086,97 @@ impl LocalRuntime {
         }
         process.envs(environment.iter().cloned()).kill_on_drop(true);
         process
+    }
+
+    /// The `PATH` a Unix shell or managed process session searches.
+    ///
+    /// A Hosted sandbox sees only its fixed CLI directory and system defaults.
+    /// A granted shell keeps the host's `PATH` entries inside its read
+    /// allowlist, plus the system defaults and discovered toolchain `bin`
+    /// directories. A full-access or non-isolated shell keeps the host's `PATH`
+    /// directories first (after `cli_dir`, if set), appends any missing system
+    /// defaults from [`SHELL_PATH`], and appends existing toolchain `bin`
+    /// directories so coding-agent CLIs remain reachable even when the daemon
+    /// started under systemd, launchd, or a desktop bundle with a minimal
+    /// `PATH`.
+    #[cfg(not(windows))]
+    fn unix_shell_path(&self, inherited: &OsStr) -> String {
+        self.unix_shell_path_for(inherited, super::read_isolation::machine_home().as_deref())
+    }
+
+    #[cfg(not(windows))]
+    fn unix_shell_path_for(&self, inherited: &OsStr, machine_home: Option<&Path>) -> String {
+        if self.hosted.is_some() {
+            return match &self.cli_dir {
+                // The CLI is mounted at a fixed sandbox path, not where it
+                // sits on the host.
+                Some(_) => format!("{HOSTED_CLI_DIR}:{SHELL_PATH}"),
+                None => SHELL_PATH.to_owned(),
+            };
+        }
+        let mut directories = if self.isolation.is_enabled() && !self.full_access {
+            // A granted shell searches the machine's PATH only where the Bot
+            // may read, plus the version managers' own `bin` directories. It
+            // discovers an installed `codex`, `pi`, `claude`, `node`, `cargo`,
+            // or `bun` without widening a single read.
+            Self::ambient_shell_path(&self.isolation, inherited)
+        } else {
+            let toolchain_roots: Vec<PathBuf> = if self.isolation.is_enabled() {
+                self.isolation.toolchain().to_vec()
+            } else if matches!(self.mode, Mode::Machine { .. }) {
+                machine_home
+                    .map(|home| {
+                        super::read_isolation::ReadIsolation::for_home(home)
+                            .toolchain()
+                            .to_vec()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            Self::unrestricted_shell_path(inherited, &toolchain_roots)
+        };
+        if let Some(directory) = &self.cli_dir {
+            directories.retain(|existing| existing != directory);
+            directories.insert(0, directory.clone());
+        }
+        std::env::join_paths(&directories)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| match &self.cli_dir {
+                Some(directory) => format!("{}:{SHELL_PATH}", directory.display()),
+                None => SHELL_PATH.to_owned(),
+            })
+    }
+
+    /// The directories a full-access or non-isolated Unix shell searches.
+    ///
+    /// Preserves non-empty host `PATH` directories in order, appends missing
+    /// system defaults from [`SHELL_PATH`], and appends discovered `bin`
+    /// directories under `toolchain_roots`, deduplicated.
+    #[cfg(not(windows))]
+    fn unrestricted_shell_path(inherited: &OsStr, toolchain_roots: &[PathBuf]) -> Vec<PathBuf> {
+        let mut directories = Vec::new();
+        for directory in std::env::split_paths(inherited) {
+            Self::push_unique(&mut directories, directory);
+        }
+        for directory in std::env::split_paths(SHELL_PATH) {
+            Self::push_unique(&mut directories, directory);
+        }
+        for root in toolchain_roots {
+            for directory in Self::toolchain_bin_directories(root) {
+                Self::push_unique(&mut directories, directory);
+            }
+        }
+        directories
+    }
+
+    /// Appends one non-empty directory to a search path, once.
+    #[cfg(not(windows))]
+    fn push_unique(directories: &mut Vec<PathBuf>, directory: PathBuf) {
+        if directory.as_os_str().is_empty() || directories.contains(&directory) {
+            return;
+        }
+        directories.push(directory);
     }
 
     /// The directories a granted shell searches for its commands.
@@ -1183,6 +1247,11 @@ impl LocalRuntime {
             .is_some_and(|name| name == std::ffi::OsStr::new("bin"))
         {
             found.push(directory.to_path_buf());
+            return;
+        }
+        if directory.file_name().is_some_and(|name| {
+            name == std::ffi::OsStr::new("lib") || name == std::ffi::OsStr::new("node_modules")
+        }) {
             return;
         }
         let Ok(entries) = std::fs::read_dir(directory) else {
@@ -2426,6 +2495,12 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
     }
     for root in policy.toolchain {
         if !root.is_dir() {
+            continue;
+        }
+        if hidden
+            .iter()
+            .any(|hidden| path_within(root, hidden) || path_within(hidden, root))
+        {
             continue;
         }
         arguments.push(OsString::from("--ro-bind"));
@@ -5014,15 +5089,66 @@ mod session_sandbox_tests {
             "a pipe session still drops the daemon's terminal"
         );
     }
+
+    #[test]
+    fn sandbox_skips_toolchain_roots_overlapping_hidden_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let safe = fixture.path().join("safe-bin");
+        let hidden_exact = fixture.path().join("hidden-exact");
+        let hidden_parent = fixture.path().join("hidden-parent");
+        let hidden_child = hidden_parent.join("bin");
+        let toolchain_with_secret = fixture.path().join("pkg");
+        let secret_inside = toolchain_with_secret.join("secret");
+        for dir in [&safe, &hidden_exact, &hidden_child, &secret_inside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let toolchain = [
+            safe.clone(),
+            hidden_exact.clone(),
+            hidden_child.clone(),
+            toolchain_with_secret.clone(),
+        ];
+        let arguments = sandbox_args(&GrantedSandbox {
+            source: Path::new("/tmp").as_os_str(),
+            folder: Path::new("/tmp"),
+            cwd: Path::new("/tmp"),
+            system_hidden: std::slice::from_ref(&hidden_exact),
+            denied: std::slice::from_ref(&hidden_parent),
+            protected: std::slice::from_ref(&secret_inside),
+            toolchain: &toolchain,
+            write_roots: &[],
+            read_roots: &[],
+            cli_dir: None,
+            pty: false,
+        })
+        .expect("the test's resolver layout is mountable");
+
+        let is_bound = |path: &Path| {
+            arguments
+                .windows(3)
+                .any(|triple| triple[0] == "--ro-bind" && triple[1] == path.as_os_str())
+        };
+        assert!(is_bound(&safe), "non-overlapping toolchain stays mounted");
+        assert!(!is_bound(&hidden_exact), "exact hidden root is skipped");
+        assert!(!is_bound(&hidden_child), "child of hidden root is skipped");
+        assert!(
+            !is_bound(&toolchain_with_secret),
+            "ancestor of hidden root is skipped"
+        );
+    }
 }
 
-/// The PATH a granted shell searches.
+/// The PATH a granted or full-access shell searches.
 #[cfg(all(test, unix))]
 mod path_tests {
     use std::ffi::OsStr;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::{Path, PathBuf};
+
+    use tokio::io::AsyncReadExt as _;
 
     use super::super::ReadIsolation;
-    use super::LocalRuntime;
+    use super::{LocalRuntime, SHELL_PATH, SessionWait};
 
     #[test]
     fn version_manager_bins_join_the_path_without_widening_reads() {
@@ -5032,10 +5158,21 @@ mod path_tests {
             ".nvm/versions/node/v20.1.0/bin",
             ".mise/installs/node/20/bin",
             ".cargo/bin",
+            ".local/bin",
+            ".local/lib/node_modules/codex/bin",
+            ".pi/agent/bin",
+            ".hermes/node/bin",
+            ".hermes/node/lib/node_modules/npm/bin",
             ".ssh",
         ] {
             std::fs::create_dir_all(home.join(relative)).unwrap();
         }
+        std::fs::write(home.join(".hermes/node/bin/node"), "#!/bin/sh\n").unwrap();
+        symlink(
+            home.join(".hermes/node/bin/node"),
+            home.join(".local/bin/node"),
+        )
+        .unwrap();
         let home = std::fs::canonicalize(&home).unwrap();
         let isolation = ReadIsolation::for_home(&home);
         let inherited = format!(
@@ -5051,25 +5188,249 @@ mod path_tests {
             .collect();
 
         assert!(
-            directories
-                .iter()
-                .any(|path| path == std::path::Path::new("/usr/bin")),
+            directories.iter().any(|path| path == Path::new("/usr/bin")),
             "{shown:?}"
         );
-        // The version managers' own `bin` directories are appended even though
-        // the daemon's PATH does not name every one of them.
+        // The version managers' and symlinked runtimes' `bin` directories are
+        // appended even though the daemon's PATH does not name every one.
         for expected in [
             ".nvm/versions/node/v20.1.0/bin",
             ".mise/installs/node/20/bin",
             ".cargo/bin",
+            ".local/bin",
+            ".pi/agent/bin",
+            ".hermes/node/bin",
         ] {
             assert!(
                 directories.iter().any(|path| path == &home.join(expected)),
                 "{expected} missing: {shown:?}"
             );
         }
-        // A protected store and the home itself never enter the search path.
+        // Library roots, protected stores, and the home itself never enter PATH.
         assert!(!directories.iter().any(|path| path == &home.join(".ssh")));
         assert!(!directories.iter().any(|path| path == &home));
+        assert!(
+            !directories
+                .iter()
+                .any(|path| path == &home.join(".local/lib/node_modules/codex/bin")),
+            "internal package bin under .local/lib leaked into PATH: {shown:?}"
+        );
+        assert!(
+            !directories
+                .iter()
+                .any(|path| path == &home.join(".hermes/node/lib/node_modules/npm/bin")),
+            "internal package bin under lib/ leaked into PATH: {shown:?}"
+        );
+    }
+
+    #[test]
+    fn full_access_unix_path_preserves_host_dirs_discovers_clis_and_keeps_cli_dir_first() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace_dir = fixture.path().join("workspace");
+        let home = fixture.path().join("home");
+        let cli_dir = fixture.path().join("neha-cli");
+        let custom_host_bin = fixture.path().join("custom-host-bin");
+        for dir in [
+            &workspace_dir,
+            &cli_dir,
+            &custom_host_bin,
+            &home.join(".local/bin"),
+            &home.join(".local/lib/node_modules/codex/bin"),
+            &home.join(".pi/agent/bin"),
+            &home.join(".nvm/versions/node/v22.0.0/bin"),
+            &home.join(".hermes/node/bin"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(home.join(".hermes/node/bin/node"), "#!/bin/sh\n").unwrap();
+        symlink(
+            home.join(".hermes/node/bin/node"),
+            home.join(".local/bin/node"),
+        )
+        .unwrap();
+        let home = std::fs::canonicalize(&home).unwrap();
+        let cli_dir = std::fs::canonicalize(&cli_dir).unwrap();
+        let custom_host_bin = std::fs::canonicalize(&custom_host_bin).unwrap();
+
+        let workspace = LocalRuntime::open_workspace(&workspace_dir).unwrap();
+        let mut runtime = LocalRuntime::full_access(&workspace, "bot-1")
+            .unwrap()
+            .with_read_isolation(ReadIsolation::for_home(&home));
+        runtime.cli_dir = Some(cli_dir.clone());
+
+        // Host PATH includes a custom directory outside toolchain roots, a
+        // duplicate of `cli_dir`, and an empty component (which must not become
+        // an implicit `.` in PATH).
+        let inherited = format!(
+            "{}::/usr/bin:{}",
+            custom_host_bin.display(),
+            cli_dir.display()
+        );
+        let built = runtime.unix_shell_path(OsStr::new(&inherited));
+        let directories: Vec<PathBuf> = std::env::split_paths(&built).collect();
+
+        assert_eq!(
+            directories.first(),
+            Some(&cli_dir),
+            "cli_dir must be first: {directories:?}"
+        );
+        assert_eq!(
+            directories.iter().filter(|dir| *dir == &cli_dir).count(),
+            1,
+            "cli_dir must not be duplicated: {directories:?}"
+        );
+        assert!(
+            !directories.iter().any(|dir| dir.as_os_str().is_empty()),
+            "empty PATH segments must be skipped: {directories:?}"
+        );
+        assert_eq!(
+            directories.get(1),
+            Some(&custom_host_bin),
+            "host PATH directories must follow cli_dir in order: {directories:?}"
+        );
+        for fallback in std::env::split_paths(SHELL_PATH) {
+            assert!(
+                directories.contains(&fallback),
+                "SHELL_PATH fallback {} missing: {directories:?}",
+                fallback.display()
+            );
+        }
+        for expected in [
+            ".local/bin",
+            ".pi/agent/bin",
+            ".nvm/versions/node/v22.0.0/bin",
+            ".hermes/node/bin",
+        ] {
+            assert!(
+                directories.contains(&home.join(expected)),
+                "{expected} missing from full-access PATH: {directories:?}"
+            );
+        }
+        assert!(
+            !directories.contains(&home.join(".local/lib/node_modules/codex/bin")),
+            ".local/lib internals must not join PATH: {directories:?}"
+        );
+    }
+
+    #[test]
+    fn full_access_without_read_isolation_discovers_symlinked_runtimes_in_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace_dir = fixture.path().join("workspace");
+        let home = fixture.path().join("home");
+        for dir in [
+            &workspace_dir,
+            &home.join(".local/bin"),
+            &home.join(".pi/agent/bin"),
+            &home.join(".hermes/node/bin"),
+            &home.join(".hermes/node/lib/node_modules/npm/bin"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(home.join(".hermes/node/bin/node"), "#!/bin/sh\n").unwrap();
+        symlink(
+            home.join(".hermes/node/bin/node"),
+            home.join(".local/bin/node"),
+        )
+        .unwrap();
+        let home = std::fs::canonicalize(&home).unwrap();
+
+        let workspace = LocalRuntime::open_workspace(&workspace_dir).unwrap();
+        // Production `resident.rs` constructs full-access runtimes without
+        // attaching `ReadIsolation`; PATH discovery must still resolve
+        // symlinked runtimes under `$HOME`.
+        let runtime = LocalRuntime::full_access(&workspace, "bot-1").unwrap();
+        assert!(!runtime.isolation.is_enabled());
+
+        let built = runtime.unix_shell_path_for(OsStr::new("/usr/bin"), Some(&home));
+        let directories: Vec<PathBuf> = std::env::split_paths(&built).collect();
+        for expected in [".local/bin", ".pi/agent/bin", ".hermes/node/bin"] {
+            assert!(
+                directories.contains(&home.join(expected)),
+                "{expected} missing from full-access PATH without isolation: {directories:?}"
+            );
+        }
+        assert!(
+            !directories.contains(&home.join(".hermes/node/lib/node_modules/npm/bin")),
+            "internal lib/node_modules bin must not join PATH: {directories:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn full_access_shell_and_process_start_discover_installed_clis_and_prefer_cli_dir() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace_dir = fixture.path().join("workspace");
+        let home = fixture.path().join("home");
+        let cli_dir = fixture.path().join("neha-cli");
+        for dir in [
+            &workspace_dir,
+            &cli_dir,
+            &home.join(".local/bin"),
+            &home.join(".pi/agent/bin"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let write_executable = |path: PathBuf, body: &str| {
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write_executable(
+            cli_dir.join("neha-test-cli"),
+            "#!/bin/sh\necho from-cli-dir\n",
+        );
+        write_executable(
+            home.join(".local/bin/neha-test-cli"),
+            "#!/bin/sh\necho from-local-bin\n",
+        );
+        write_executable(
+            home.join(".local/bin/neha-test-codex"),
+            "#!/bin/sh\necho codex-ok\n",
+        );
+        write_executable(
+            home.join(".pi/agent/bin/neha-test-pi"),
+            "#!/bin/sh\necho pi-ok\n",
+        );
+
+        let home = std::fs::canonicalize(&home).unwrap();
+        let cli_dir = std::fs::canonicalize(&cli_dir).unwrap();
+        let workspace = LocalRuntime::open_workspace(&workspace_dir).unwrap();
+        let mut runtime = LocalRuntime::full_access(&workspace, "bot-1")
+            .unwrap()
+            .with_read_isolation(ReadIsolation::for_home(&home));
+        runtime.cli_dir = Some(cli_dir);
+
+        let command = "neha-test-cli && neha-test-codex && neha-test-pi";
+        let shell_result = runtime.shell(command).await;
+        assert_eq!(
+            shell_result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{shell_result:?}"
+        );
+        for marker in ["from-cli-dir", "codex-ok", "pi-ok"] {
+            assert!(
+                shell_result.output.text.contains(marker),
+                "shell output missing {marker}: {}",
+                shell_result.output.text
+            );
+        }
+
+        // `process_start` uses `spawn_session` -> `shell_command_with` ->
+        // `configure_shell_command`, so it must see the exact same PATH.
+        let mut session = runtime
+            .spawn_session(command, false, &[], &[])
+            .await
+            .expect("full-access process session spawns");
+        let mut stdout = String::new();
+        if let Some(mut reader) = session.stdout.take() {
+            reader.read_to_string(&mut stdout).await.unwrap();
+        }
+        let SessionWait::Child(mut child) = session.wait;
+        let status = child.wait().await.unwrap();
+        assert!(status.success(), "session failed ({status}): {stdout}");
+        for marker in ["from-cli-dir", "codex-ok", "pi-ok"] {
+            assert!(
+                stdout.contains(marker),
+                "process session output missing {marker}: {stdout}"
+            );
+        }
     }
 }

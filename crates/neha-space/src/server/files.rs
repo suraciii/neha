@@ -658,6 +658,78 @@ pub(super) async fn bot_file_upload(
     Ok(Json(outcome.result))
 }
 
+/// Whether a Bot run token may read Files and Pages in its own Conversation.
+///
+/// Group and Board items follow the container's live Grants, not global Bot
+/// Access, so an OwnerOnly Bot on a shared container can serve a non-owner
+/// acting User while revoking the User's Grant refuses access.
+fn bot_reads_conversation(state: &crate::state::State, token: &crate::state::BotToken) -> bool {
+    if state.is_threaded_container(token.chat) {
+        state.reads_container(token.chat, token.acting)
+            && state
+                .bot_container_role(token.chat, token.bot)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+    } else {
+        state
+            .reads_chat(token.chat, token.acting)
+            .is_some_and(|chat| chat.bot == token.bot)
+    }
+}
+
+/// Lists the readable Pages and Files in the Conversation a Bot's run token names.
+pub(super) async fn bot_library(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let (token, _) = bot_bearer(&server, &headers).await?;
+    let page_ids = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !bot_reads_conversation(&state, &token) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+        state
+            .page_acls
+            .iter()
+            .filter_map(|(id, acl)| {
+                (acl.source_chat == token.chat && state.page_readable(*id, token.acting))
+                    .then_some(*id)
+            })
+            .collect::<Vec<_>>()
+    };
+    let reader = server.store.reader();
+    let mut pages = Vec::new();
+    for id in page_ids {
+        if let Some(page) = reader
+            .page_by_id(id)
+            .await
+            .map_err(|_| ApiError::internal("the Page could not be read"))?
+        {
+            pages.push(crate::store::read::page_summary(page, token.acting));
+        }
+    }
+    pages.sort_by_key(|page| std::cmp::Reverse((page.updated, page.id)));
+    let files = reader
+        .files_after(token.chat, neha::seq::Seq::ZERO)
+        .await
+        .map_err(|_| ApiError::internal("the Files could not be read"))?;
+    let result = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !bot_reads_conversation(&state, &token) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+        pages.retain(|page| state.page_readable(page.id, token.acting));
+        serde_json::to_value(commands::responses::BoardLibraryResult { pages, files })
+            .map_err(|_| ApiError::internal("the Library could not be serialized"))?
+    };
+    Ok(Json(result))
+}
+
 /// Sends the bytes of a File in the Chat a Bot's run token names.
 pub(super) async fn bot_file_download(
     State(server): State<Arc<SpaceServer>>,
@@ -671,29 +743,17 @@ pub(super) async fn bot_file_download(
     let file = server
         .store
         .reader()
-        .file_by_id(id)
+        .files_in_scope(token.chat, vec![id])
         .await
         .map_err(|_| ApiError::internal("the File could not be read"))?
+        .remove(&id)
         .ok_or_else(|| ApiError::not_found("no such File"))?;
     {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        // Group and Board Files follow the container's live Grants, not global
-        // Bot Access, so an OwnerOnly Bot on a shared container can serve a
-        // non-owner acting User while revoking the User's Grant refuses access.
-        let allowed = if state.is_threaded_container(token.chat) {
-            state.reads_container(token.chat, token.acting)
-                && state
-                    .bot_container_role(token.chat, token.bot)
-                    .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-        } else {
-            state
-                .reads_chat(token.chat, token.acting)
-                .is_some_and(|chat| chat.bot == token.bot)
-        };
-        if file.chat != token.chat || !allowed {
+        if file.chat != token.chat || !bot_reads_conversation(&state, &token) {
             return Err(ApiError::not_found("no such File"));
         }
     };
@@ -703,6 +763,51 @@ pub(super) async fn bot_file_download(
         &headers,
         &file.sha256,
         &file.media_type,
+        Some(&disposition),
+    )
+    .await
+}
+
+/// Sends the current HTML content of one Page in the Conversation a Bot's run token names.
+pub(super) async fn bot_page_download(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    PathParams(page): PathParams<String>,
+) -> Result<Response, ApiError> {
+    let (token, _) = bot_bearer(&server, &headers).await?;
+    let id = page
+        .parse::<Id>()
+        .map_err(|_| ApiError::not_found("no such Page"))?;
+    let page = server
+        .store
+        .reader()
+        .page_by_id(id)
+        .await
+        .map_err(|_| ApiError::internal("the Page could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such Page"))?;
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let in_scope = state
+            .page_acls
+            .get(&page.id)
+            .is_some_and(|acl| acl.source_chat == token.chat);
+        if !in_scope
+            || !bot_reads_conversation(&state, &token)
+            || !state.page_readable(page.id, token.acting)
+        {
+            return Err(ApiError::not_found("no such Page"));
+        }
+    }
+    let filename = format!("{}.html", page.id);
+    let disposition = file_disposition(&filename, "attachment");
+    blob_response(
+        &server.blobs,
+        &headers,
+        &page.sha256,
+        &page.media_type,
         Some(&disposition),
     )
     .await

@@ -827,9 +827,6 @@ pub struct State {
     pub tasks: BTreeMap<Id, TaskView>,
     /// The Boards, by identifier.
     pub boards: BTreeMap<Id, BoardView>,
-    /// Canvas documents, kept separately from the Board list.
-    #[serde(default)]
-    pub(crate) board_canvas: BTreeMap<Id, BoardCanvasView>,
     /// Recorded notification mutes, by User and scope.
     pub notification_mutes: HashMap<(Id, NotificationScope), bool>,
     /// How each User's Messages behave while a Run is in flight, when the
@@ -1731,6 +1728,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
                 }
             }
             EventData::FileAdded(data) => chats::apply_file_added(state, event, data)?,
+            EventData::FileDeleted(data) => chats::apply_file_deleted(state, event, data)?,
             EventData::PageCreated(data) => pages::apply_created(state, event, data)?,
             EventData::PageSaved(data) => pages::apply_saved(state, event, data)?,
             EventData::PageRenamed(data) => pages::apply_renamed(state, event, data)?,

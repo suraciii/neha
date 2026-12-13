@@ -1,7 +1,7 @@
 @layer pages {
   /* The Boards index, the All Tasks read, and one open Board. They share the
      page head and the 960px management measure; the Board's own tabs, Canvas,
-     and Outputs live below that head. */
+     and Library live below that head. */
   .boards-page {
     display: flex;
     flex: 1;
@@ -193,7 +193,7 @@
   .board-view__body > .task-list,
   .board-view__body > .boards-page__empty,
   .board-view__body > .board-canvas,
-  .board-view__body > .board-outputs,
+  .board-view__body > .board-library,
   .board-view__body > .board-thread,
   .board-view__tasks-head {
     width: min(100%, var(--measure-wide));

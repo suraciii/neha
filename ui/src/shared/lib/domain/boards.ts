@@ -1,14 +1,12 @@
-import type { Account, BoardView, Bot, GroupRole, TaskView } from "@/shared/api";
+import type { Account, BoardView, Bot, FileSummary, GroupRole, TaskView } from "@/shared/api";
 
 // Where a Search result lands inside a standalone Board: the Task Thread a
-// Message lives in, the File Outputs shows, or the Canvas document it names.
+// Message lives in, the File Library shows, or the Board's Canvas.
 export interface BoardFocus {
   message?: string | null;
   file?: string | null;
   task?: string | null;
-  // A Canvas document a Board Search result names.
-  doc?: string | null;
-  tab?: "tasks" | "canvas" | "outputs";
+  tab?: "tasks" | "canvas" | "library";
 }
 
 // One focus request. The counter lets the same result be opened again after
@@ -17,15 +15,25 @@ export interface BoardFocusRequest extends BoardFocus {
   request: number;
 }
 
+const ROLE_RANK: Record<GroupRole, number> = {
+  read: 1,
+  post: 2,
+  manage: 3,
+};
+
 // A Board's Grants are its only permission authority. The owner holds Manage
-// implicitly; a User member or Everyone holds the role it was granted.
+// implicitly; any other User holds the higher of their individual Grant and
+// Everyone, matching the Space's `GrantTable::user_role`.
 export function boardRole(board: BoardView | null | undefined, account: Account): GroupRole | null {
   if (!board) return null;
   if (board.owner === account.id) return "manage";
   const member = board.members.find(
     (known) => known.member.kind === "user" && known.member.id === account.id,
-  );
-  return member?.role ?? board.everyone ?? null;
+  )?.role;
+  const everyone = board.everyone;
+  if (member === undefined) return everyone ?? null;
+  if (everyone === undefined) return member;
+  return ROLE_RANK[member] >= ROLE_RANK[everyone] ? member : everyone;
 }
 
 export function canReadBoard(board: BoardView | null | undefined, account: Account): boolean {
@@ -39,6 +47,20 @@ export function canPostBoard(board: BoardView | null | undefined, account: Accou
 
 export function canManageBoard(board: BoardView | null | undefined, account: Account): boolean {
   return boardRole(board, account) === "manage";
+}
+
+// A File in a Board Library may be removed by a Board manager, or by the User
+// who uploaded it while they still hold Post, never on an archived Board.
+export function canDeleteBoardFile(
+  board: BoardView | null | undefined,
+  account: Account,
+  file: Pick<FileSummary, "author">,
+): boolean {
+  if (!board || !board.standalone || board.archived) return false;
+  return (
+    canManageBoard(board, account) ||
+    (canPostBoard(board, account) && file.author.kind === "user" && file.author.id === account.id)
+  );
 }
 
 // A Task's owner or a Board manager may change it, but only while the Board

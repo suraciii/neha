@@ -885,31 +885,43 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
         EventDraft::new(
             EventKind::BoardCanvasSaved,
             author,
-            json!({"board": board, "doc": "Overview", "revision": 1, "content": "Initial"}),
+            json!({"board": board, "revision": 1, "content": "Initial"}),
         ),
     ];
     projected
         .append(AppendRequest::new(Id::new(), "create".to_owned(), create))
         .await
         .unwrap();
-    let content = "Canvas text stored outside the Board view";
-    let save = EventDraft::new(
-        EventKind::BoardCanvasSaved,
-        author,
-        json!({"board": board, "doc": "overview", "revision": 2, "content": content}),
-    );
+    let content = "Canvas text stored on the standalone Board";
+    let library_file = Id::new();
+    let save = vec![
+        EventDraft::new(
+            EventKind::BoardCanvasSaved,
+            author,
+            json!({"board": board, "revision": 2, "content": content}),
+        ),
+        EventDraft::new(
+            EventKind::FileAdded,
+            author,
+            json!({
+                "file": library_file,
+                "chat": board,
+                "name": "brief.md",
+                "media_type": "text/markdown",
+                "size": 16,
+                "sha256": "a".repeat(64),
+            }),
+        ),
+    ];
     projected
-        .append(AppendRequest::new(Id::new(), "save".to_owned(), vec![save]))
+        .append(AppendRequest::new(Id::new(), "save".to_owned(), save))
         .await
         .unwrap();
-    let canvas = projected
-        .shared_state()
-        .read()
-        .unwrap()
-        .board_canvas(board)
-        .unwrap()
-        .clone();
-    assert_eq!(canvas.docs[0].content, content);
+    let canvas = projected.shared_state().read().unwrap().boards[&board]
+        .canvas
+        .clone()
+        .unwrap();
+    assert_eq!(canvas.content, content);
     let pool = sqlite_pool(&directory).await;
     let saved = sqlite_dump(&pool).await;
     drop(projected);
@@ -922,17 +934,41 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
             .find(|row| row.kind == kind && row.entity_id == board.to_string())
             .unwrap()
     };
-    assert!(entity("board_canvas").data_json.contains(content));
-    assert!(!entity("board").data_json.contains(content));
+    assert!(entity("board").data_json.contains(content));
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
-        assert_eq!(state.board_canvas(board), Some(&canvas));
         let view = &state.boards[&board];
-        assert_eq!(view.canvas_present, Some(true));
-        assert!(!serde_json::to_string(view).unwrap().contains(content));
+        assert_eq!(view.canvas.as_ref(), Some(&canvas));
     }
+    // Cold-open deletion of a Board Library File must preload the File, remove
+    // its projection rows, and match a full rebuild.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "delete-file".to_owned(),
+            vec![EventDraft::new(
+                EventKind::FileDeleted,
+                author,
+                json!({"file": library_file, "chat": board}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        record
+            .reader()
+            .file_by_id(library_file)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let after_file_delete = sqlite_dump(&pool).await;
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(after_file_delete, sqlite_dump(&pool).await);
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     let delete = EventDraft::new(
         EventKind::BoardDeleted,
         author,
@@ -949,12 +985,12 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
         .await
         .unwrap();
     assert!(
-        projected
+        !projected
             .shared_state()
             .read()
             .unwrap()
-            .board_canvas(board)
-            .is_none()
+            .boards
+            .contains_key(&board)
     );
     let incremental = sqlite_dump(&pool).await;
     drop(projected);
@@ -964,7 +1000,6 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
     let shared = reopened.shared_state();
     let state = shared.read().unwrap();
     assert!(!state.boards.contains_key(&board));
-    assert!(state.board_canvas(board).is_none());
     assert!(!state.muted(owner, neha::record::NotificationScope::Board { board }));
 }
 

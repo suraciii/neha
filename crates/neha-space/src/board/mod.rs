@@ -55,6 +55,7 @@ mod tests {
                 members: Vec::new(),
                 everyone: None,
                 archived: false,
+                canvas: None,
                 canvas_present: None,
                 deleted_bots: Vec::new(),
             },

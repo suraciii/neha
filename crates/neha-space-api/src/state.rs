@@ -748,48 +748,17 @@ pub struct BoardView {
     /// Whether the Board is archived. Legacy Boards are never archived.
     #[serde(default)]
     pub archived: bool,
-    /// Whether the Board has Canvas documents. Their contents are read separately.
+    /// The Board's shared Markdown Canvas, once one was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub canvas: Option<CanvasView>,
+    /// Whether the Board has a Canvas. List views omit the body and set this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub canvas_present: Option<bool>,
     /// Bots that were deleted after writing in this Board.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_bots: Vec<BotTombstone>,
-}
-
-/// A named Markdown document on a Board's Canvas.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct BoardCanvasDoc {
-    /// The name as spelled on the first save.
-    pub doc: String,
-    /// The document's revision, starting at one.
-    pub revision: u64,
-    /// The most recently saved Markdown.
-    pub content: String,
-    /// When the document was saved.
-    pub updated_at: Timestamp,
-    /// Who saved the document.
-    pub updated_by: Author,
-}
-
-/// The documents on one Board's Canvas, in creation order.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct BoardCanvasView {
-    /// Each document keeps its own revision history cursor.
-    pub docs: Vec<BoardCanvasDoc>,
-}
-
-impl BoardCanvasView {
-    /// Finds a document by its trimmed, case-insensitive name.
-    #[must_use]
-    pub fn document_index(&self, name: &str) -> Option<usize> {
-        let key = name.trim().to_lowercase();
-        self.docs
-            .iter()
-            .position(|doc| doc.doc.to_lowercase() == key)
-    }
 }
 
 /// The latest reply a Thread shows in its list row.

@@ -1479,7 +1479,7 @@ async fn retained_chat_for_bot(credential: &Credential, bot: Id) -> Result<Id> {
 }
 
 /// Writes one downloaded File to the destination a `file get` named.
-fn write_downloaded(
+pub(super) fn write_downloaded(
     name: Option<String>,
     bytes: Vec<u8>,
     out: Option<std::path::PathBuf>,

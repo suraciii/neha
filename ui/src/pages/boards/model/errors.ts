@@ -39,7 +39,6 @@ export function boardCommandError(reason: unknown): string {
   if (said.code === "not_found") return t("boards.error.notFound");
   if (said.code === "invalid_argument") {
     if (message.includes("personal model")) return t("boards.error.personalModel");
-    if (message.includes("document limit")) return t("boards.error.canvasLimit");
     if (message.includes("revision is exhausted")) return t("boards.error.revisionExhausted");
     if (message.includes("no such board user")) return t("boards.error.user");
     if (message.includes("cannot post") || message.includes("cannot use")) {

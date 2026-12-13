@@ -318,18 +318,12 @@ async fn standalone_board_canvas_edit_tool_saves_overview_for_a_manager() {
     .await;
     let run = id_of(&sent["run"]);
     wait_status(&mut socket, run, "succeeded").await;
-    let doc = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BoardCanvasRead {
-            board,
-            doc: Some("overview".to_owned()),
-        },
-    )
-    .await;
-    assert_eq!(doc["doc"], "Overview");
-    assert_eq!(doc["updated_by"], json!(neha::record::Author::Bot(bot)));
-    assert_eq!(doc["content"], "Project plan");
+    let shown = command(&mut socket, Id::new(), CommandCall::BoardShow { board }).await;
+    assert_eq!(
+        shown["canvas"]["updated_by"],
+        json!(neha::record::Author::Bot(bot))
+    );
+    assert_eq!(shown["canvas"]["content"], "Project plan");
     let answers = run_events(&running, run, EventKind::MemoryAnswered).await;
     assert!(answers.iter().any(|answer| {
         answer.data["answer"]

@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use neha::id::Id;
 use neha::record::{
-    Author, ChatCreated, Compacted, Event, FileAdded, MessageAdded, PAGE_CARD_KIND,
+    Author, ChatCreated, Compacted, Event, FileAdded, FileDeleted, MessageAdded, PAGE_CARD_KIND,
     PageCardReference,
 };
 use neha::seq::Seq;
@@ -131,6 +131,35 @@ where
         at: event.at,
         seq: event.seq,
     });
+    Ok(())
+}
+
+/// Removes one File from a standalone Board's Library.
+pub(super) fn apply_file_deleted<S>(
+    state: &mut S,
+    event: &Event,
+    data: FileDeleted,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let Author::User(actor) = event.author else {
+        return Err("only a User removes a Library File".to_owned());
+    };
+    if event.acting.is_some() {
+        return Err("a Library File deletion cannot carry an acting User".to_owned());
+    }
+    let file_author = match state.file(&(data.file, data.chat)) {
+        Lookup::Loaded(file) => file.author,
+        Lookup::Absent => return Err("no such File".to_owned()),
+        Lookup::NotLoaded(_) => return Err("the File was not loaded".to_owned()),
+    };
+    if !state.can_delete_board_file(data.chat, file_author, actor) {
+        return Err(
+            "only the uploader or a Board manager removes a File from an active Board".to_owned(),
+        );
+    }
+    state.remove_file(&(data.file, data.chat), event.seq);
     Ok(())
 }
 

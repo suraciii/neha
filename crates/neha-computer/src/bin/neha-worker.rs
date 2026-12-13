@@ -2,14 +2,15 @@
 //!
 //! The Worker image installs this binary as `/usr/local/bin/neha-worker` and
 //! links `/usr/local/bin/neha` to it, so a Bot's scoped shell provides
-//! `neha file get <id>`, `neha chat send --file <path>`, and
+//! `neha library list [--json]`, `neha file get <id>`,
+//! `neha chat send --file <path>`, `neha page get <id>`, and
 //! `neha page save --file <path> --title <title>` (see `specs/client/cli.md`
 //! for the scoped Bot shell boundary). The same binary with no
 //! command, or with `worker` / `computer worker`, runs the Computer channel
 //! daemon the Supervisor starts.
 //!
 //! It links only `neha`, `reqwest`, and this crate's daemon; the argument
-//! surface is deliberately the three command contracts, not a second copy of
+//! surface is deliberately the five Bot command contracts, not a second copy of
 //! the full CLI.
 
 use std::path::PathBuf;
@@ -70,6 +71,8 @@ enum Command {
     Worker,
     /// Print the command list and exit without starting anything.
     Help,
+    /// `neha library list [--json]`.
+    LibraryList { json: bool },
     /// `neha file get <id> [--out <path>]`.
     FileGet { file: Id, out: Option<PathBuf> },
     /// `neha chat send --file <path> [--chat <id>] [text]`.
@@ -78,6 +81,8 @@ enum Command {
         chat: Option<Id>,
         text: Option<String>,
     },
+    /// `neha page get <id> [--out <path>]`.
+    PageGet { page: Id, out: Option<PathBuf> },
     /// `neha page save --file <path> --title <title> [--page <id>]`.
     PageSave {
         file: PathBuf,
@@ -96,6 +101,10 @@ fn run(command: Command) -> Result<()> {
             worker()
         }
         Command::Help => Ok(()),
+        Command::LibraryList { json } => {
+            diag::init(Mode::Cli)?;
+            block_on(async { BotSession::from_env()?.library_list(json).await })
+        }
         Command::FileGet { file, out } => {
             diag::init(Mode::Cli)?;
             block_on(async { BotSession::from_env()?.file_get(file, out.as_deref()).await })
@@ -107,6 +116,10 @@ fn run(command: Command) -> Result<()> {
                     .chat_send(&file, chat, text.as_deref())
                     .await
             })
+        }
+        Command::PageGet { page, out } => {
+            diag::init(Mode::Cli)?;
+            block_on(async { BotSession::from_env()?.page_get(page, out.as_deref()).await })
         }
         Command::PageSave { file, title, page } => {
             diag::init(Mode::Cli)?;
@@ -152,7 +165,7 @@ fn worker() -> Result<()> {
 /// Parses the multicall command line.
 ///
 /// The parser is hand-written because the binary links no argument library:
-/// the Worker image needs three fixed commands, and the CLI owns everything
+/// the Worker image needs five fixed commands, and the CLI owns everything
 /// else. `program` is the name the binary was invoked as: the image's
 /// `neha-worker` entry point defaults to the daemon, while the `neha` link a
 /// Bot's shell runs is a CLI and only enters the daemon when asked.
@@ -195,6 +208,19 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             }
             None => bail!("`computer` needs a command; a Worker serves `computer worker`"),
         },
+        "library" => match args.get(1).map(String::as_str) {
+            Some("list") => library_list(&args[2..]),
+            Some(word) if is_help_word(word) => {
+                print_library_help();
+                Ok(Command::Help)
+            }
+            Some(other) => {
+                bail!(
+                    "unknown library command {other:?}; a Bot's shell runs `library list [--json]`"
+                )
+            }
+            None => bail!("`library` needs a command; a Bot's shell runs `library list [--json]`"),
+        },
         "file" => match args.get(1).map(String::as_str) {
             Some("get") => file_get(&args[2..]),
             Some(word) if is_help_word(word) => {
@@ -218,16 +244,17 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             None => bail!("`chat` needs a command; a Bot's shell runs `chat send --file <path>`"),
         },
         "page" => match args.get(1).map(String::as_str) {
+            Some("get") => page_get(&args[2..]),
             Some("save") => page_save(&args[2..]),
             Some(word) if is_help_word(word) => {
                 print_page_help();
                 Ok(Command::Help)
             }
             Some(other) => bail!(
-                "unknown page command {other:?}; a Bot's shell runs `page save --file <path> --title <title>`"
+                "unknown page command {other:?}; a Bot's shell runs `page get <id>` or `page save --file <path> --title <title>`"
             ),
             None => bail!(
-                "`page` needs a command; a Bot's shell runs `page save --file <path> --title <title>`"
+                "`page` needs a command; a Bot's shell runs `page get <id>` or `page save --file <path> --title <title>`"
             ),
         },
         "help" | "--help" | "-h" => {
@@ -239,9 +266,60 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             Ok(Command::Help)
         }
         other => bail!(
-            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `file get`, `chat send --file`, and `page save`"
+            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `library list`, `file get`, `chat send --file`, `page get`, and `page save`"
         ),
     }
+}
+
+/// Parses `library list [--json]`.
+fn library_list(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_library_help();
+        return Ok(Command::Help);
+    }
+    let mut json = false;
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else {
+            bail!("unexpected argument {arg:?} for `library list`");
+        }
+    }
+    Ok(Command::LibraryList { json })
+}
+
+/// Parses `page get <id> [--out <path>]`.
+fn page_get(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_page_help();
+        return Ok(Command::Help);
+    }
+    let mut page = None;
+    let mut out = None;
+    let mut options = true;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if options && arg == "--" {
+            options = false;
+        } else if options && arg.starts_with("--") {
+            let Some((name, inline)) = long_flag(arg) else {
+                bail!("unknown option {arg:?} for `page get`");
+            };
+            match name {
+                "out" => out = Some(PathBuf::from(take_value(args, &mut index, inline, "out")?)),
+                _ => bail!("unknown option `--{name}` for `page get`"),
+            }
+        } else if options && arg.starts_with('-') {
+            bail!("unknown option {arg} for `page get`");
+        } else if page.is_none() {
+            page = Some(parse_id(arg, "Page")?);
+        } else {
+            bail!("unexpected argument {arg:?} for `page get`");
+        }
+        index += 1;
+    }
+    let page = page.context("`page get` needs a Page id")?;
+    Ok(Command::PageGet { page, out })
 }
 
 /// Parses `file get <id> [--out <path>]`.
@@ -451,6 +529,13 @@ fn parse_id(value: &str, kind: &str) -> Result<Id> {
         .with_context(|| format!("{value:?} is not a {kind} id"))
 }
 
+/// Prints the `library` command's syntax.
+fn print_library_help() {
+    println!("neha library list [--json]");
+    println!();
+    println!("  --json  print the Library response as JSON");
+}
+
 /// Prints the `file` command's syntax.
 fn print_file_help() {
     println!("neha file get <id> [--out <path>]");
@@ -470,8 +555,11 @@ fn print_chat_help() {
 
 /// Prints the `page` command's syntax.
 fn print_page_help() {
+    println!("neha page get <id> [--out <path>]");
     println!("neha page save --file <path> --title <title> [--page <id>]");
     println!();
+    println!("  <id>          the Page to download into the Bot's directory");
+    println!("  --out PATH    write here instead of $HOME/<id>.html");
     println!("  --file PATH   the HTML file to save");
     println!("  --title TITLE the title a new Page receives");
     println!("  --page ID     append a version to this Page instead");
@@ -484,8 +572,10 @@ fn print_help() {
     println!("  neha-worker                    run the Computer worker daemon");
     println!("  neha-worker worker             run the Computer worker daemon");
     println!("  neha-worker computer worker    run the Computer worker daemon");
+    println!("  neha library list [--json]");
     println!("  neha file get <id> [--out <path>]");
     println!("  neha chat send --file <path> [--chat <id>] [text]");
+    println!("  neha page get <id> [--out <path>]");
     println!("  neha page save --file <path> --title <title> [--page <id>]");
     println!();
     println!("  Every command accepts `--help` for its own syntax.");
@@ -646,5 +736,70 @@ mod tests {
         assert!(page_save(&args("--page 01890a5d-ac96-774b-bcce-b302099a8057")).is_err());
         assert!(parse("neha-worker", &args("chat send hello")).is_err());
         assert!(parse("neha-worker", &args("file get")).is_err());
+    }
+
+    #[test]
+    fn a_bot_library_list_parses_json_help_and_rejects_unknown_flags() {
+        assert!(matches!(
+            parse("neha-worker", &args("library list")).unwrap(),
+            Command::LibraryList { json: false }
+        ));
+        assert!(matches!(
+            parse("neha-worker", &args("library list --json")).unwrap(),
+            Command::LibraryList { json: true }
+        ));
+        for line in ["library --help", "library list --help", "library list -h"] {
+            assert!(
+                matches!(parse("neha-worker", &args(line)).unwrap(), Command::Help),
+                "{line}"
+            );
+        }
+        assert!(parse("neha-worker", &args("library list --unknown")).is_err());
+        assert!(parse("neha-worker", &args("library list -j")).is_err());
+    }
+
+    #[test]
+    fn a_bot_page_get_parses_id_and_out_options_and_rejects_bad_inputs() {
+        let page_id = neha::id::Id::new();
+        let Command::PageGet { page, out } =
+            parse("neha-worker", &args(&format!("page get {page_id}"))).unwrap()
+        else {
+            panic!("a page get");
+        };
+        assert_eq!(page, page_id);
+        assert_eq!(out, None);
+
+        for line in [
+            format!("page get {page_id} --out /tmp/page.html"),
+            format!("page get {page_id} --out=/tmp/page.html"),
+        ] {
+            let Command::PageGet { page, out } = parse("neha-worker", &args(&line)).unwrap() else {
+                panic!("a page get with --out");
+            };
+            assert_eq!(page, page_id);
+            assert_eq!(out, Some(std::path::PathBuf::from("/tmp/page.html")));
+        }
+
+        for line in ["page get --help", "page get -h"] {
+            assert!(
+                matches!(parse("neha-worker", &args(line)).unwrap(), Command::Help),
+                "{line}"
+            );
+        }
+
+        for line in [
+            format!("page get -o /tmp/page.html {page_id}"),
+            format!("page get {page_id} -o /tmp/page.html"),
+        ] {
+            let error = parse("neha-worker", &args(&line))
+                .err()
+                .expect("short flag -o must be rejected");
+            assert!(
+                error.to_string().contains("unknown option -o"),
+                "{line}: {error}"
+            );
+        }
+
+        assert!(parse("neha-worker", &args("page get")).is_err());
     }
 }

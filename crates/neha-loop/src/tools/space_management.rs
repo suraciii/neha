@@ -3,7 +3,7 @@
 use neha::id::Id;
 use neha::record::{
     ApprovalScope, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole,
-    MAX_BOARD_CANVAS_BYTES, MAX_BOARD_CANVAS_DOC_NAME_BYTES, MAX_BOARD_CANVAS_DOCS,
+    MAX_BOARD_CANVAS_BYTES,
 };
 use neha::surface::{BotComputer, ThinkingLevel};
 use serde::Deserialize;
@@ -19,7 +19,7 @@ pub const SPACE_LIST_COMPUTERS: &str = "space_list_computers";
 pub const SPACE_LIST_GROUPS: &str = "space_list_groups";
 /// Lists the active and archived Boards the acting User may read.
 pub const SPACE_LIST_BOARDS: &str = "space_list_boards";
-/// Reads one readable Board's Canvas summary, Tasks, and recent Outputs.
+/// Reads one readable Board's Canvas, Tasks, and recent Library items.
 pub const SPACE_READ_BOARD: &str = "space_read_board";
 /// Lists the Models, Skills, and MCP servers available to this Run.
 pub const SPACE_LIST_CAPABILITIES: &str = "space_list_capabilities";
@@ -47,7 +47,7 @@ pub const SPACE_CREATE_BOARD: &str = "space_create_board";
 pub const SPACE_UPDATE_BOARD: &str = "space_update_board";
 /// Deletes a Board the acting User owns.
 pub const SPACE_DELETE_BOARD: &str = "space_delete_board";
-/// Appends or replaces a Canvas document, or creates a Task, on one Board.
+/// Appends to or replaces a Board's Canvas, or creates a Task on one Board.
 pub const SPACE_ROUTE_TO_BOARD: &str = "space_route_to_board";
 
 /// Every Space management tool, in offer order.
@@ -352,7 +352,7 @@ pub enum SpaceManagementCall {
     ListGroups,
     /// Lists the active and archived Boards the acting User may read.
     ListBoards,
-    /// Reads one readable Board's Canvas summary, Tasks, and recent Outputs.
+    /// Reads one readable Board's Canvas, Tasks, and recent Library items.
     ReadBoard(ReadBoardArguments),
     /// Lists the Models, Skills, and MCP servers available to this Run.
     ListCapabilities,
@@ -386,7 +386,7 @@ pub enum SpaceManagementCall {
         /// The Board to delete.
         board: Id,
     },
-    /// Adds a document or Task to one Board.
+    /// Updates a Board's Canvas or adds a Task to one Board.
     RouteToBoard(RouteToBoardArguments),
 }
 
@@ -520,22 +520,12 @@ pub struct CreateBoardArguments {
     /// Whether every User in the Space may read the Board.
     #[serde(default)]
     pub public: bool,
-    /// Initial Canvas documents.
+    /// Initial Canvas Markdown.
     #[serde(default)]
-    pub canvas: Vec<BoardDocumentArguments>,
+    pub canvas: Option<String>,
     /// Initial Tasks, in creation order.
     #[serde(default)]
     pub tasks: Vec<BoardTaskArguments>,
-}
-
-/// One named Markdown document for a new Board.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct BoardDocumentArguments {
-    /// The document name.
-    pub doc: String,
-    /// Its Markdown.
-    pub content: String,
 }
 
 /// One Task for a Board.
@@ -597,7 +587,7 @@ pub struct BoardGrantArguments {
 pub struct RouteToBoardArguments {
     /// The Board to add to.
     pub board: Id,
-    /// A Canvas document to append to or replace.
+    /// Canvas Markdown to append to or replace on the Board.
     #[serde(default)]
     pub canvas: Option<BoardCanvasWriteArguments>,
     /// A Task to create.
@@ -605,30 +595,28 @@ pub struct RouteToBoardArguments {
     pub task: Option<BoardTaskArguments>,
 }
 
-/// One Canvas document a routing call writes.
+/// One Canvas write a routing call makes.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardCanvasWriteArguments {
-    /// The document name.
-    pub doc: String,
-    /// The Markdown to append or to save as the document.
+    /// The Markdown to append or to save as the Canvas.
     pub content: String,
-    /// Whether the text is appended to the current document or replaces it.
+    /// Whether the text is appended to the current Canvas or replaces it.
     #[serde(default)]
     pub mode: BoardCanvasMode,
-    /// The revision the caller read; a replaced document needs it.
+    /// The revision the caller read; a replacement needs it.
     #[serde(default)]
     pub expected_revision: Option<u64>,
 }
 
-/// How a routing call treats the document it names.
+/// How a routing call treats the Board's Canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoardCanvasMode {
-    /// Save the content as the whole document.
+    /// Save the content as the whole Canvas.
     #[default]
     Replace,
-    /// Add the content after the document's current Markdown.
+    /// Add the content after the Canvas's current Markdown.
     Append,
 }
 
@@ -779,7 +767,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_CREATE_BOARD.to_owned(),
-            description: "Create a Board with optional initial Canvas documents and Tasks. A solo Board runs unasked in an attended Chat; naming Users, Bots, claimants, or public asks once."
+            description: "Create a Board with an optional initial Canvas and Tasks. A solo Board runs unasked in an attended Chat; naming Users, Bots, claimants, or public asks once."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -790,18 +778,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                     "claimants": {"type": "array", "items": bot()},
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "public": {"type": "boolean"},
-                    "canvas": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "doc": {"type": "string", "minLength": 1, "maxLength": 64},
-                                "content": {"type": "string", "maxLength": 65536}
-                            },
-                            "required": ["doc", "content"],
-                            "additionalProperties": false
-                        }
-                    },
+                    "canvas": {"type": "string", "maxLength": 65536},
                     "tasks": {
                         "type": "array",
                         "items": {
@@ -855,7 +832,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_ROUTE_TO_BOARD.to_owned(),
-            description: "Add to a Board: append to or replace one Canvas document, or create a Task. Use it to file a note or a piece of work from another conversation."
+            description: "Add to a Board: append to or replace the Board's Canvas, or create a Task. Use it to file a note or a piece of work from another conversation."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -864,12 +841,11 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                     "canvas": {
                         "type": "object",
                         "properties": {
-                            "doc": {"type": "string", "minLength": 1, "maxLength": 64},
                             "content": {"type": "string", "maxLength": 65536},
                             "mode": {"type": "string", "enum": ["append", "replace"]},
                             "expected_revision": {"type": "integer", "minimum": 0}
                         },
-                        "required": ["doc", "content"],
+                        "required": ["content"],
                         "additionalProperties": false
                     },
                     "task": {
@@ -889,12 +865,12 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
             }),
         },        ToolSpec {
             name: SPACE_LIST_BOARDS.to_owned(),
-            description: "List the active and archived Boards you can read: id, name, archive state, Task counts by state with blocked, claimants, and Canvas document count. This never reads private Chats or Memory."
+            description: "List the active and archived Boards you can read: id, name, archive state, Task counts by state with blocked, claimants, and whether each Board has a Canvas. This never reads private Chats or Memory."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },        ToolSpec {
             name: SPACE_READ_BOARD.to_owned(),
-            description: "Read one Board you can read: its Canvas document names and revisions, its Tasks, and its recent Outputs. This never reads private Chats or Memory."
+            description: "Read one Board you can read: its Canvas, its Tasks, and its recent Library Pages and Files. This never reads private Chats or Memory."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -992,10 +968,7 @@ fn check_argument_shapes(name: &str, arguments: &Value) -> Result<(), String> {
         SPACE_SET_GROUP_GRANT | SPACE_REVOKE_GROUP_GRANT => {
             require_object_field(arguments, "principal")
         }
-        SPACE_CREATE_BOARD => {
-            require_object_items(arguments, "canvas", None)?;
-            require_object_items(arguments, "tasks", None)
-        }
+        SPACE_CREATE_BOARD => require_object_items(arguments, "tasks", None),
         SPACE_UPDATE_BOARD => {
             require_object_items(arguments, "grants", Some("principal"))?;
             require_object_items(arguments, "revoke_grants", None)
@@ -1063,25 +1036,11 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
             return Err("a Board needs a name".to_owned());
         }
         SpaceManagementCall::CreateBoard(arguments)
-            if arguments.canvas.len() > MAX_BOARD_CANVAS_DOCS =>
-        {
-            return Err(format!(
-                "a Board Canvas holds at most {MAX_BOARD_CANVAS_DOCS} documents"
-            ));
-        }
-        SpaceManagementCall::CreateBoard(arguments)
-            if arguments.canvas.iter().any(|doc| {
-                doc.doc.trim().is_empty()
-                    || doc.doc.trim().len() > MAX_BOARD_CANVAS_DOC_NAME_BYTES
-                    || doc.doc.chars().any(char::is_control)
-                    || doc.content.len() > MAX_BOARD_CANVAS_BYTES
-                    || doc.content.contains('\0')
+            if arguments.canvas.as_ref().is_some_and(|content| {
+                content.len() > MAX_BOARD_CANVAS_BYTES || content.contains('\0')
             }) =>
         {
-            return Err(
-                "a Board document needs a name of at most 64 bytes and at most 64 KiB of Markdown"
-                    .to_owned(),
-            );
+            return Err("a Board Canvas holds at most 64 KiB of Markdown without NUL".to_owned());
         }
         SpaceManagementCall::CreateBoard(arguments)
             if arguments
@@ -1090,11 +1049,6 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                 .any(|task| task.text.trim().is_empty()) =>
         {
             return Err("a Task needs text".to_owned());
-        }
-        SpaceManagementCall::CreateBoard(arguments)
-            if duplicates_board_document(&arguments.canvas) =>
-        {
-            return Err("a Board Canvas names each document once".to_owned());
         }
         SpaceManagementCall::CreateBoard(arguments)
             if arguments.tasks.iter().any(|task| !task.needs.is_empty()) =>
@@ -1124,36 +1078,24 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
         SpaceManagementCall::RouteToBoard(arguments)
             if arguments.canvas.is_some() == arguments.task.is_some() =>
         {
-            return Err("a Board route names one Canvas document or one Task".to_owned());
+            return Err("a Board route names either Canvas content or one Task".to_owned());
         }
         SpaceManagementCall::RouteToBoard(arguments)
             if arguments.canvas.as_ref().is_some_and(|canvas| {
-                canvas.doc.trim().is_empty()
-                    || canvas.doc.trim().len() > MAX_BOARD_CANVAS_DOC_NAME_BYTES
-                    || canvas.doc.chars().any(char::is_control)
-                    || canvas.content.len() > MAX_BOARD_CANVAS_BYTES
-                    || canvas.content.contains('\0')
+                canvas.content.len() > MAX_BOARD_CANVAS_BYTES || canvas.content.contains('\0')
             }) || arguments
                 .task
                 .as_ref()
                 .is_some_and(|task| task.text.trim().is_empty()) =>
         {
             return Err(
-                "a Board document needs a bounded name and Markdown, and a Task needs text"
+                "a Board Canvas needs bounded Markdown without NUL, and a Task needs text"
                     .to_owned(),
             );
         }
         _ => {}
     }
     Ok(())
-}
-
-/// Returns whether one create names the same Canvas document twice.
-fn duplicates_board_document(documents: &[BoardDocumentArguments]) -> bool {
-    let mut names = std::collections::HashSet::new();
-    documents
-        .iter()
-        .any(|document| !names.insert(document.doc.trim().to_lowercase()))
 }
 
 fn parse_value<T: for<'de> Deserialize<'de>>(arguments: &Value) -> Result<T, String> {
@@ -1316,7 +1258,7 @@ mod tests {
             ),
             (
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": board, "canvas": ["Notes", "body"]}),
+                json!({"board": board, "canvas": ["body"]}),
             ),
         ] {
             assert!(
@@ -1486,7 +1428,7 @@ mod tests {
             ),
             (
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": board, "canvas": {"doc": "Notes", "content": "a thought", "mode": "append"}}),
+                json!({"board": board, "canvas": {"content": "a thought", "mode": "append"}}),
             ),
             (
                 SPACE_ROUTE_TO_BOARD,
@@ -1598,7 +1540,7 @@ mod tests {
             ),
             (
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": board, "canvas": {"doc": "Notes", "content": "a thought", "mode": "append"}}),
+                json!({"board": board, "canvas": {"content": "a thought", "mode": "append"}}),
             ),
             (
                 SPACE_ADD_GROUP_MEMBER,
@@ -1649,7 +1591,7 @@ mod tests {
             ),
             (
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": board, "canvas": {"doc": "Notes", "content": "a thought", "mode": "append"}}),
+                json!({"board": board, "canvas": {"content": "a thought", "mode": "append"}}),
             ),
             (
                 SPACE_ROUTE_TO_BOARD,

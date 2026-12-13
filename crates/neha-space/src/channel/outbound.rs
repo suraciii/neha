@@ -2133,6 +2133,7 @@ mod tests {
                 members: Vec::new(),
                 everyone: None,
                 archived: false,
+                canvas: None,
                 canvas_present: Some(false),
                 deleted_bots: Vec::new(),
             },

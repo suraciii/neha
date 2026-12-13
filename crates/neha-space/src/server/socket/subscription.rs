@@ -946,6 +946,7 @@ mod tests {
             EventKind::BoardDeleted,
             EventKind::MessageAdded,
             EventKind::FileAdded,
+            EventKind::FileDeleted,
             EventKind::PageCreated,
             EventKind::PageSaved,
             EventKind::PageRenamed,

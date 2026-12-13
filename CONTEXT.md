@@ -11,10 +11,10 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
 | Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, folder grants), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
-| Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Outputs, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
+| Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
 | Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
 | Identity | Supporting | Who may enter a Deployment and what they may do in each Space | Identity: Account (Authenticator), Account invitation, Space invitation, Session, Membership, Local ticket, Pairing code |
-| Library | Supporting | Reading again what a Bot or Board produced | Library: Page (versions); a Bot's Library and a Board's Outputs view list Pages and delivered Files |
+| Library | Supporting | Keeping and reading reference Files and produced Pages for a Bot or Board | Library: Page (versions); a Bot's Library and a Board's Library list Pages and Space-held Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
 | Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing them | Plugin: Plugin, the Space's Skills, MCP server |
 | Model access | Generic | Choosing what a Bot thinks with | Model access: Provider (Personal, Space, Deployment), Model |
@@ -37,7 +37,7 @@ Each row reads from the downstream context to the one it depends on. Every cross
 | Bot | Billing | Depends: a Run's Model usage and its Computer's Hosted Compute settle there |
 | Bot | Vault | Depends: asks for and uses Vault entries, and reuses one the User grants for a Run |
 | Bot | Plugin | Depends: enabled Plugins provide MCP servers and Skills |
-| Library | Bot, Space / Record, Messaging, Board | Depends: the author, the bytes, the Page Card in a Message, and Board access for Board Outputs |
+| Library | Bot, Space / Record, Messaging, Board | Depends: the author, the bytes, the Page Card in a Message, and Board access for a Board's Library |
 | Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
 | Computer | Billing | Depends: a worker-backed Hosted Computer opens a Compute session, and Billing stops one that may not run |
 | Messaging | Space / Record | Depends: Record and File bytes |
@@ -392,7 +392,7 @@ A lasting Group authority for one User, one Bot, or Everyone. Group Grants are t
 _Avoid_: membership (as authority), Group access
 
 **Canvas**:
-The shared Markdown document (or set of named Markdown documents on a Board) that a Group or Board keeps for goals, specifications, links, and live notes. Users with `Post` or `Manage` and its Bots edit it, every reader reads it, and a revision guard stops a stale edit from overwriting a newer one.
+The shared Markdown document that a Group or Board keeps for goals, specifications, links, and live notes. Users with `Post` or `Manage` and its Bots edit it, every reader reads it, and a revision guard stops a stale edit from overwriting a newer one.
 _Avoid_: Group Page, shared document, wiki, Board Note
 
 **Group Role**:
@@ -432,8 +432,8 @@ A Card that names a Page and the version its Message showed. The Card opens the 
 _Avoid_: page link, document card, preview
 
 **Library**:
-A Bot's Library groups the Pages a reader can open and the Files they can download from that Bot; a Board's Outputs view groups the Pages authored and Files delivered in that Board. Neither holds a record of its own; a pin belongs to the viewer's Library.
-_Avoid_: library item, file manager, knowledge base, Space library
+A Bot's Library groups the Pages a reader can open and the Files they can download from that Bot; a Board's Library groups the reference Files uploaded to that Board alongside the Pages authored and Files delivered in it. Neither holds a second record of its own; a pin belongs to the viewer's Library.
+_Avoid_: library item, file manager, knowledge base, Space library, Board Outputs
 
 **Card**:
 Structured content in a Message that is more than text, such as an Approval, a Question, a Control request, a Task, a Page Card, a Dashboard, a Credential request, or an App.
@@ -448,7 +448,7 @@ A Bot giving work to another Bot in the open: a Message in a Group or Board Thre
 _Avoid_: pass, relay, delegation (as the term)
 
 **Board**:
-An on-demand solo or shared workboard for a multi-track or long-horizon undertaking, opened when conversation alone is not enough. A Board owns its Grants, Canvas, Tasks, Outputs view, claimant Bots, and active or archived lifecycle, and owns Task scheduling.
+An on-demand solo or shared workboard for a multi-track or long-horizon undertaking, opened when conversation alone is not enough. A Board owns its Grants, Canvas, Tasks, Library view, claimant Bots, and active or archived lifecycle, and owns Task scheduling.
 _Avoid_: project, kanban, workspace (as a board)
 
 **Board Owner**:

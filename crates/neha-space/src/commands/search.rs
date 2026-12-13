@@ -286,28 +286,20 @@ pub(super) async fn search(
                     at: Some(board.created),
                 });
             }
-            for doc in state
-                .board_canvas(*id)
-                .into_iter()
-                .flat_map(|view| &view.docs)
+            if let Some(canvas) = &board.canvas
+                && in_range(canvas.updated_at)
+                && let Some(snippet) = search_snippet(&canvas.content, &needle)
             {
-                if !in_range(doc.updated_at) {
-                    continue;
-                }
-                let snippet = search_snippet(&doc.content, &needle);
-                if snippet.is_some() || crate::search::fold_search_text(&doc.doc).contains(&needle)
-                {
-                    matches.push(SearchResult {
-                        id: *id,
-                        place: Some(*id),
-                        message: None,
-                        title: Some(format!("{} / {}", board.name, doc.doc)),
-                        snippet,
-                        author: Some(doc.updated_by),
-                        acting: None,
-                        at: Some(doc.updated_at),
-                    });
-                }
+                matches.push(SearchResult {
+                    id: *id,
+                    place: Some(*id),
+                    message: None,
+                    title: Some(board.name.clone()),
+                    snippet: Some(snippet),
+                    author: Some(canvas.updated_by),
+                    acting: None,
+                    at: Some(canvas.updated_at),
+                });
             }
         }
         if !matches.is_empty() {

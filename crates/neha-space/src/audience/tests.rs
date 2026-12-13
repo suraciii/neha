@@ -610,9 +610,10 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::BoardArchived
         | EventKind::BoardCanvasSaved
         | EventKind::BoardDeleted => Kind::BoardAccess,
-        EventKind::MessageAdded | EventKind::FileAdded | EventKind::ChatCompacted => {
-            Kind::ConversationStream
-        }
+        EventKind::MessageAdded
+        | EventKind::FileAdded
+        | EventKind::FileDeleted
+        | EventKind::ChatCompacted => Kind::ConversationStream,
         EventKind::PageCreated
         | EventKind::PageSaved
         | EventKind::PageRenamed
@@ -690,7 +691,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 120);
+    assert_eq!(EventKind::ALL.len(), 121);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

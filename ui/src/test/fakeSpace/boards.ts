@@ -1,10 +1,10 @@
 //! Boards, Tasks and their command surface in the fake Space.
 
 import type {
-  BoardCanvasDoc,
-  BoardOutputsResult,
+  BoardLibraryResult,
   BoardView,
   Bot,
+  CanvasView,
   CommandResultMap,
   EventKind,
   Group,
@@ -42,8 +42,9 @@ export interface BoardTaskState {
   }[];
   boardGrantRevokes: { board: string; principal: { kind: string; id?: string } }[];
   boardArchives: { board: string; archived: boolean }[];
-  boardCanvases: Record<string, BoardCanvasDoc[]>;
-  boardOutputs: Record<string, BoardOutputsResult>;
+  boardCanvases: Record<string, CanvasView>;
+  boardLibraries: Record<string, BoardLibraryResult>;
+  boardFileDeletes: { board: string; file: string }[];
   taskCreates: {
     group: string;
     text: string;
@@ -79,7 +80,8 @@ export function resetBoardTask(state: BoardTaskState): void {
   state.boardGrantRevokes = [];
   state.boardArchives = [];
   state.boardCanvases = {};
-  state.boardOutputs = {};
+  state.boardLibraries = {};
+  state.boardFileDeletes = [];
   state.taskCreates = [];
   state.taskPromotes = [];
   state.taskUpdates = [];
@@ -111,9 +113,9 @@ type BoardTaskName =
   | "board_grant_set"
   | "board_grant_revoke"
   | "board_archive"
-  | "board_canvas_read"
   | "board_canvas_save"
-  | "board_outputs"
+  | "board_library"
+  | "board_file_delete"
   | "task_create"
   | "task_promote"
   | "task_update"
@@ -269,9 +271,16 @@ export function boardTaskCommand(
       const asked = (args ?? {}) as { archived?: boolean };
       return JSON.parse(
         JSON.stringify(
-          state.boards.filter(
-            (board) => board.archived === (asked.archived ?? false) && readableBoard(board),
-          ),
+          state.boards
+            .filter((board) => board.archived === (asked.archived ?? false) && readableBoard(board))
+            .map((board) => {
+              const canvas = state.boardCanvases[board.board] ?? board.canvas;
+              const { canvas: _omitted, ...listed } = board;
+              return {
+                ...listed,
+                ...(canvas && canvas.content.trim() !== "" ? { canvas_present: true } : {}),
+              };
+            }),
         ),
       ) satisfies CommandResultMap["board_list"];
     }
@@ -279,7 +288,13 @@ export function boardTaskCommand(
       const asked = args as { board: string };
       const known = state.boards.find((board) => board.board === asked.board);
       if (!known || !readableBoard(known)) throw refuse("not_found", "no such Board");
-      return JSON.parse(JSON.stringify(known)) satisfies CommandResultMap["board_show"];
+      const canvas = state.boardCanvases[known.board] ?? known.canvas;
+      return JSON.parse(
+        JSON.stringify({
+          ...known,
+          ...(canvas ? { canvas, canvas_present: canvas.content.trim() !== "" } : {}),
+        }),
+      ) satisfies CommandResultMap["board_show"];
     }
     case "board_grant_set": {
       const asked = args as { board: string; principal: GroupPrincipal; role: GroupRole };
@@ -356,72 +371,69 @@ export function boardTaskCommand(
       emit("neha.board.archived", { ...asked });
       return { board: known.board } satisfies CommandResultMap["board_archive"];
     }
-    case "board_canvas_read": {
-      const asked = args as { board: string; doc?: string | null };
-      const known = requireBoard(asked.board);
-      const docs = state.boardCanvases[known.board] ?? [];
-      if (asked.doc !== undefined && asked.doc !== null) {
-        const doc = docs.find((knownDoc) => knownDoc.doc === asked.doc);
-        if (!doc) throw refuse("not_found", "no such Canvas document");
-        return JSON.parse(JSON.stringify(doc)) satisfies CommandResultMap["board_canvas_read"];
-      }
-      return JSON.parse(
-        JSON.stringify(
-          docs.map((doc) => ({
-            doc: doc.doc,
-            revision: doc.revision,
-            updated_at: doc.updated_at,
-            updated_by: doc.updated_by,
-          })),
-        ),
-      ) satisfies CommandResultMap["board_canvas_read"];
-    }
     case "board_canvas_save": {
       const asked = args as {
         board: string;
-        doc: string;
         expected_revision: number;
         content: string;
       };
       const known = requireBoard(asked.board);
       requireBoardPost(known);
-      const docs = state.boardCanvases[known.board] ?? [];
-      state.boardCanvases[known.board] = docs;
-      const current = docs.find((doc) => doc.doc === asked.doc.trim());
+      const current = state.boardCanvases[known.board] ?? known.canvas ?? null;
       const revision = current?.revision ?? 0;
       if (revision !== asked.expected_revision) {
         throw refuse(
           "conflict",
-          `the Canvas document is at revision ${revision}, expected ${asked.expected_revision}`,
+          `the Canvas is at revision ${revision}, expected ${asked.expected_revision}`,
         );
       }
-      if (!current && docs.length >= 16) {
-        throw refuse("invalid_argument", "the Board has reached its document limit");
-      }
-      const saved: BoardCanvasDoc = {
-        doc: current?.doc ?? asked.doc.trim(),
+      const saved: CanvasView = {
         revision: revision + 1,
         content: asked.content,
         updated_at: "2026-01-01T00:00:00.000Z",
         updated_by: { kind: "user", id: account.id },
       };
-      state.boardCanvases[known.board] = current
-        ? docs.map((doc) => (doc.doc === saved.doc ? saved : doc))
-        : [...docs, saved];
+      state.boardCanvases[known.board] = saved;
       emit("neha.board.canvas_saved", {
         board: known.board,
-        doc: saved.doc,
         revision: saved.revision,
         content: saved.content,
       });
-      return JSON.parse(JSON.stringify(saved)) satisfies CommandResultMap["board_canvas_save"];
+      return JSON.parse(
+        JSON.stringify({ user: account.id, ...saved }),
+      ) satisfies CommandResultMap["board_canvas_save"];
     }
-    case "board_outputs": {
+    case "board_library": {
       const asked = args as { board: string };
       const known = requireBoard(asked.board);
       return JSON.parse(
-        JSON.stringify(state.boardOutputs[known.board] ?? { pages: [], files: [] }),
-      ) satisfies CommandResultMap["board_outputs"];
+        JSON.stringify(state.boardLibraries[known.board] ?? { pages: [], files: [] }),
+      ) satisfies CommandResultMap["board_library"];
+    }
+    case "board_file_delete": {
+      const asked = args as { board: string; file: string };
+      const known = requireBoard(asked.board);
+      if (known.archived) throw refuse("conflict", "the Board is archived");
+      const library = state.boardLibraries[known.board] ?? { pages: [], files: [] };
+      const file = library.files.find((candidate) => candidate.id === asked.file);
+      if (!file) throw refuse("not_found", "no such File");
+      const role = boardRole(known);
+      const allowed =
+        role === "manage" ||
+        (role === "post" && file.author.kind === "user" && file.author.id === account.id);
+      if (!allowed) {
+        throw refuse("forbidden", "only the File uploader or a Board manager may delete it");
+      }
+      state.boardFileDeletes.push(asked);
+      state.boardLibraries[known.board] = {
+        ...library,
+        files: library.files.filter((candidate) => candidate.id !== asked.file),
+      };
+      emit("neha.file.deleted", { file: asked.file, chat: known.board });
+      return {
+        board: known.board,
+        file: asked.file,
+      } satisfies CommandResultMap["board_file_delete"];
     }
     case "task_create": {
       const asked = args as {

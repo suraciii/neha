@@ -412,7 +412,6 @@ export default function App() {
   const route = createRoute({
     chat: () => chatRuntime,
     chatState,
-    boards: () => [...boards.active(), ...boards.archived()],
     shell: shellState,
     hostedSpaceName: () =>
       hostedSpace()?.name ??
