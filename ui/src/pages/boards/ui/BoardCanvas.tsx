@@ -197,7 +197,17 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     () => [props.board.board, selected(), props.events] as const,
     ([, name], previous) => {
       if (name === null) {
+        // A Search miss or a cleared selection retires the document read that
+        // was on its way. Without moving the generation, that read would land
+        // over the root and draw a document the result did not choose.
+        docGeneration += 1;
         setDoc(null);
+        setDocLoading(false);
+        setDocError(null);
+        setEditing(false);
+        setDraft("");
+        setConflict(null);
+        setSaveError(null);
         return;
       }
       const changed = previous === undefined || previous[1] !== name;

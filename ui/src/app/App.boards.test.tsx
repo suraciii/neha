@@ -1659,4 +1659,68 @@ describe("a standalone Board", () => {
     await drain();
     expect(element(view, ".board-canvas__title").textContent).toBe("Second doc");
   });
+  it("retires a pending document read when a Search miss clears the selection", async () => {
+    space.boards = [boardFixture()];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Old doc",
+          revision: 1,
+          content: "# Old",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+        {
+          doc: "Second doc",
+          revision: 1,
+          content: "# Second",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Old doc"));
+
+    let release!: () => void;
+    space.holds.board_canvas_read = [new Promise<void>((resolve) => (release = resolve))];
+    const second = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".board-canvas__document"),
+    ].find((known) => known.textContent?.includes("Second doc"));
+    flush(() => fireEvent.click(second!));
+
+    space.searchAnswers.launch = {
+      groups: [
+        {
+          kind: "board",
+          more: false,
+          results: [
+            {
+              id: "board1",
+              place: "board1",
+              title: "Launch Board",
+              at: "2026-01-01T08:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const search = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(search!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "launch" },
+      }),
+    );
+    await waitFor(() => expect(document.querySelector(".search__row")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector<HTMLButtonElement>(".search__row")!));
+    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
+
+    release();
+    await drain();
+    expect(element(view, ".board-canvas__blank")).toBeTruthy();
+    expect(view.container.querySelector(".board-canvas__title")).toBeNull();
+  });
 });
