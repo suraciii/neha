@@ -86,7 +86,10 @@ export default function BoardView(props: BoardViewProps) {
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   // The File or Canvas document a Search result landed on.
   const [outputFocus, setOutputFocus] = createSignal<string | null>(null);
-  const [canvasFocus, setCanvasFocus] = createSignal<string | null>(null);
+  const [canvasFocus, setCanvasFocus] = createSignal<{
+    doc: string;
+    request: number;
+  } | null>(null);
   let appliedFocus = 0;
   const [archiveArmed, setArchiveArmed] = createSignal(false);
   const [deleteArmed, setDeleteArmed] = createSignal(false);
@@ -205,7 +208,7 @@ export default function BoardView(props: BoardViewProps) {
       }
       if (focus.doc !== null && focus.doc !== undefined) {
         setTab("canvas");
-        setCanvasFocus(focus.doc);
+        setCanvasFocus({ doc: focus.doc, request: focus.request });
       }
       if (focus.task !== null && focus.task !== undefined) {
         setTab("tasks");
@@ -568,7 +571,9 @@ export default function BoardView(props: BoardViewProps) {
               <Show when={tab() === "canvas"}>
                 <BoardCanvas
                   board={current()}
-                  focusDoc={canvasFocus()}
+                  focusDoc={canvasFocus()?.doc ?? null}
+                  focusRequest={canvasFocus()?.request ?? null}
+                  onFocusConsumed={() => setCanvasFocus(null)}
                   account={props.account}
                   users={props.users}
                   bots={props.bots}

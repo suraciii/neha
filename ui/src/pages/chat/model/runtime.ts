@@ -666,6 +666,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The Chat each Run this page heard about works in, from the events that name
   // both. A Run's end names no Chat, so the page remembers it here.
   const runChats = new Map<string, string>();
+  // A Message in a Conversation this page has not read yet may be a Group's:
+  // the record's snapshot can arrive before the Group list. A User Message
+  // from someone else in such a Conversation defers its unread mark until the
+  // calibration read names the Conversation's kind.
+  const pendingUnknownUnread = new Set<string>();
   // The title a Subagent's parent gave it, so a later Approval card can name
   // the source without waiting for an approval read.
   const runTitles = new Map<string, string>();
@@ -1622,6 +1627,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       } catch {
         // A failed Group read leaves the live membership events as the answer.
         // Its emptiness is not the Space saying the User left every Group.
+      }
+      // A resumed snapshot can carry a Group Message before the Group list.
+      // Now that the kind is known, an unread mark deferred for an unread
+      // Conversation can be applied; a Chat keeps the private-Chat rule.
+      if (groupsRead) {
+        for (const id of pendingUnknownUnread) {
+          if (groups.some((group) => group.id === id) && !readsConversation(id)) {
+            markUnread(setChatState, id);
+          }
+        }
+        pendingUnknownUnread.clear();
       }
       // A reset closes the socket and rejects its waiters; issuing the next
       // read here would reconnect the signed-out page before the stale-write
@@ -2586,10 +2602,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       ) {
         noteFile(run, carried);
       }
-      const groupMessage = chatState.groups.some((group) => group.id === chat);
+      const knownGroup = chatState.groups.some((group) => group.id === chat);
+      const knownChat = chatState.chats.some((known) => known.id === chat);
       const ownMessage = event.author.kind === "user" && event.author.id === account()?.id;
-      if ((groupMessage ? !ownMessage : event.author.kind === "bot") && !readsConversation(chat)) {
-        markUnread(setChatState, chat);
+      if (!ownMessage && !readsConversation(chat)) {
+        if (knownGroup) markUnread(setChatState, chat);
+        // A private Chat only marks a Bot Message. A Conversation this page
+        // has not read could be either kind, so a User Message waits for the
+        // calibration Group list instead of being assumed private.
+        else if (event.author.kind === "bot") markUnread(setChatState, chat);
+        else if (!knownChat) pendingUnknownUnread.add(chat);
       }
     }
     if (event.kind === "neha.chat.compacted") {

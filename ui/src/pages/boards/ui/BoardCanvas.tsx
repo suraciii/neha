@@ -25,8 +25,11 @@ interface BoardCanvasProps {
   bots: Bot[];
   commands: Commands;
   events: number;
-  // The document a Board Search result named, selected once the list loads.
+  // The document and request a Board Search result named. The request makes
+  // one focus applied once per search, even when the document title repeats.
   focusDoc?: string | null;
+  focusRequest?: number | null;
+  onFocusConsumed?: () => void;
 }
 
 const MAX_DOCUMENTS = 16;
@@ -51,7 +54,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   const [createError, setCreateError] = createSignal<string | null>(null);
   const [pendingDoc, setPendingDoc] = createSignal<string | null>(null);
   const [focusMissed, setFocusMissed] = createSignal(false);
-  let appliedCandidate: string | null = null;
+  let appliedRequest: number | null = null;
   let docsGeneration = 0;
   let docGeneration = 0;
   let saveGeneration = 0;
@@ -86,6 +89,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         setPendingDoc(null);
         setFocusMissed(matched === undefined);
         setSelected(matched?.doc ?? null);
+        props.onFocusConsumed?.();
       } else if (focusMissed()) {
         // A Search result that matched no document stays at the Canvas root
         // until the reader chooses one; a later event must not pick the first.
@@ -142,28 +146,30 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         setConflict(null);
         setSaveError(null);
         setCreating(false);
-        appliedCandidate = null;
+        appliedRequest = null;
         setPendingDoc(null);
+        setFocusMissed(false);
         setDocsLoading(true);
       }
       void readDocs();
     },
   );
 
-  // A focus is consumed once. Later reads and events keep the document the
-  // reader chose, even if the search result that opened the Board is still in
-  // the prop.
+  // A focus request is consumed once by its request number. Later reads and
+  // events keep the document the reader chose; a new Search with the same
+  // document title carries a new request and locates it again.
   createEffect(
-    () => props.focusDoc ?? null,
-    (name) => {
-      if (name === null || name === appliedCandidate) return;
-      appliedCandidate = name;
+    () => [props.focusRequest ?? null, props.focusDoc ?? null] as const,
+    ([request, name]) => {
+      if (request === null || name === null || request === appliedRequest) return;
+      appliedRequest = request;
       setPendingDoc(name);
       if (!docsLoading()) {
         const matched = summaries().find((row) => `${props.board.name} / ${row.doc}` === name);
         setPendingDoc(null);
         setFocusMissed(matched === undefined);
         setSelected(matched?.doc ?? null);
+        props.onFocusConsumed?.();
       }
     },
   );

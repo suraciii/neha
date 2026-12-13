@@ -510,8 +510,19 @@ describe("a standalone Board", () => {
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
     await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".task-list__row")));
-    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
-    expect(view.container.querySelector(".board-thread__input")).toBeNull();
+    await waitFor(() =>
+      expect(
+        view.container.querySelector<HTMLTextAreaElement>(".board-thread__input"),
+      ).toBeTruthy(),
+    );
+    expect(
+      view.container.querySelector<HTMLTextAreaElement>(".board-thread__input")!.disabled,
+    ).toBe(true);
+    expect(
+      view.container.querySelector<HTMLButtonElement>(
+        '.board-thread__composer button[type="submit"]',
+      )!.disabled,
+    ).toBe(true);
     expect(
       [...view.container.querySelectorAll("button")].some(
         (known) => known.textContent?.trim() === "Edit Task",
@@ -1549,6 +1560,27 @@ describe("a standalone Board", () => {
     record("neha.board.updated", { board: "board1", name: "Launch Board" });
     await drain();
     await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Notes"));
+
+    // A second Search for the same title is a new request and locates it again.
+    const again = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(again!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "overview" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__row")?.textContent).toContain("Overview"),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+          known.textContent?.includes("Overview"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
   });
   it("keeps a Chat Message's preview while the Board list is unavailable", async () => {
     space.boards = [boardFixture()];
