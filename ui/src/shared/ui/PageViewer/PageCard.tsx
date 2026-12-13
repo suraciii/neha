@@ -8,7 +8,7 @@ import type { Card, Commands, PageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import CardPlaceholder from "./CardPlaceholder";
-import { pageCardReference } from "./pageCard";
+import { pageCardReference } from "./pageCardReference";
 import "./PageViewer.css";
 
 interface PageCardProps {

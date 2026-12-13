@@ -29,6 +29,7 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 | Rust <-> TypeScript wire type parity | `just wire-types` (`crates/neha-wire`) |
 | UI FSD boundaries, visual/mobile floors, WCAG contrast, icon/font integrity | `just ui-check` (`steiger`, `styleInvariants.test.ts`, `styleAudit.test.ts`, `theme.test.ts`, `font.test.ts`, `Icon.test.ts`) |
 | Desktop preload bridge allowlist per page kind | `just desktop-check` (`apps/desktop/test/preload.test.js`) |
+| Windows-reserved names and case-insensitive module collisions | `just check-windows-paths` (`scripts/check_windows_paths.py`) |
 | No new raw secret CLI flags; built-in tool naming and `NotUndoable` contract | `neha-app` `cli::tests`, `neha-loop` `tools`, `neha-space` `bot::approval` |
 | Core security, redaction, billing, path-fence, OIDC, and state-replay invariants | Workspace `proptest` suites (`just test`) |
 | Cluster lease/fencing/epoch/purge and Board claim-chain settlement invariants | Exhaustive BFS models (`crates/neha-space/src/formal_models.rs`, `just test`) |
