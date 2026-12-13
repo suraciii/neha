@@ -1,0 +1,31 @@
+# Model and Billing
+
+## Why
+
+A solo User wants to paste an API key and start chatting immediately. Teams need shared Space keys with per-Member limits, and Hosted Operators need managed Models and Hosted Computers funded by one clear Space credit balance.
+
+Separating who supplies a resource from who consumes it keeps Personal keys private, Space spend bounded, and Operator keys strictly on the Control Plane.
+
+## Why this way
+
+- **Three Provider scopes match who pays**: `Personal` Providers stay private to one User, while `Space` Providers share an Admin-supplied key across the Space. `Deployment` Providers supply Operator-managed Models from the Control Plane without exposing keys to Spaces.
+- **One paste to connect**: A built-in Catalog supplies defaults for major vendors so connecting takes one key, while custom OpenAI-compatible and Anthropic endpoints support live model discovery and explicit overrides.
+- **One shared budget across Managed Models and Compute**: Deployment Models and Hosted Compute draw from one Deployment credit balance. Together with Space Providers, they share one Space Member limit.
+- **Free is an explicit price**: Publishing a zero rate as Free lets Local and Hosted Deployments share one Computer and Model architecture without special-casing free tiers.
+
+## Principles
+
+- **Cost follows the Acting User for Models, and the owner for Compute**: Runs, Subagents, Automations, Board Tasks, and compaction bill Model spend to the Acting User. Hosted Compute bills the Computer's owner so shared-Bot machine costs stay predictable.
+- **Immutable ledger history**: Recorded charges snapshot their rate and stay stable across later price edits, Bot deletions, and Member departures.
+- **Refuse before waking**: Credit and quota admission run before starting a Hosted Worker or upstream Model call; draining stops compute cleanly while preserving Workspace files.
+- **Keys and Personal Models stay strictly isolated**: Deployment keys live strictly on the Control Plane. Personal Providers and their usage stay private and run only on their owner's unshared Bots—never shared Bots, Groups, or shared Boards.
+
+## Gaps
+
+- Signing in with a vendor subscription plan instead of an API key is not yet specified.
+
+## User stories
+
+- [S1 · Tell the Bot, and it gets done](USER-STORIES.md#s1--tell-the-bot-and-it-gets-done)
+- [S2 · Runs on its own schedule](USER-STORIES.md#s2--runs-on-its-own-schedule)
+- [S4 · A Bot on every machine I own](USER-STORIES.md#s4--a-bot-on-every-machine-i-own)

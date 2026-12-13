@@ -79,7 +79,7 @@ A browser client on a desktop can report an **Active lease**: a time-limited rep
 | An `@` address or `@all` | While a fresh lease names that Group |
 | A Question, Approval, or Credential request | While a fresh lease names that request's Chat or Group |
 
-The desktop app's native notice is a separate local path. A suppressed push is skipped, not sent later. The [Notification contract](../specs/messaging/notification/product.md#desktop-activity) defines the lease's full boundaries.
+The desktop app's native notice is a separate local path. A suppressed push is skipped, not sent later. See [Messaging](../specs/messaging/README.md) for notification principles.
 
 ## Mute and turn off
 

@@ -1,6 +1,6 @@
 ## What
 
-Brief description of the change and why. A `specs/` change ships with the implementation that satisfies it.
+Brief description of the change and why. Default PRs do not touch `specs/`; if this PR edits `specs/`, highlight the spec diff explicitly for human confirmation and ship it with its implementation.
 
 ## Related issue
 

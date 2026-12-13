@@ -84,7 +84,7 @@ A User's sign-in identity in a Deployment's Control Plane. One Account signs in 
 _Avoid_: login, profile, credential
 
 **External identity provider**:
-An identity service a Deployment's Operator configures so a User signs in with an account it already holds. It belongs to the Deployment's Control Plane and never to a Space, and [Identity](specs/identity/product.md#signing-in) states how it signs a User in.
+An identity service a Deployment's Operator configures so a User signs in with an account it already holds. It belongs to the Deployment's Control Plane and never to a Space; see [Identity](specs/identity.md).
 _Avoid_: social login, SSO provider, sign-in Plugin
 
 **Username**:
@@ -444,7 +444,7 @@ A Card on a Board Thread Root with a state, an owner, an optional assignee, and 
 _Avoid_: ticket, issue, work item, job
 
 **Handoff**:
-A Bot giving work to another Bot in the open: a Message in a Group or Board Thread that addresses the next Bot. The next Bot acts under the first Bot's Acting User's authority, and never more. [Board](specs/board/product.md#handoffs) states the bounds on its chain.
+A Bot giving work to another Bot in the open: a Message in a Group or Board Thread that addresses the next Bot. The next Bot acts under the first Bot's Acting User's authority, and never more; see [Board](specs/messaging/board.md).
 _Avoid_: pass, relay, delegation (as the term)
 
 **Board**:

@@ -1,13 +1,13 @@
 # Container deployment
 
-This page states how a containerized **Hosted Space** runs. It is an engineering design; [Computer](../specs/computer/design.md) owns the Computer contract and [Space](../specs/space/product.md) owns deployment behavior. The operator guide is [Container deployment](../docs/container.md).
+This page states how a containerized **Hosted Space** runs. It is an engineering design; [Computer](../specs/computer/README.md) and [Hosted Worker](../specs/computer/worker.md) own the Computer boundaries and [Space](../specs/space/README.md) owns deployment positioning. The operator guide is [Container deployment](../docs/container.md).
 
 ## Scope
 
 - A **Standalone Hosted Space** runs in one Space container behind a TLS proxy on a single Linux host. Its Hosted Computers run in Docker worker containers on the same host.
 - A **Local Space** remains the desktop app's native, non-containerized deployment. It keeps its process-local Hosted Computer runtime and needs `bubblewrap`.
 - A **Local Computer** remains a process on a machine its User controls. Remote Local Computers are a separate capability.
-- A Standalone deployment uses SQLite by default and targets optional PostgreSQL and S3 backends ([Space gaps](../specs/space/design.md#gaps)). Multi-node Kubernetes high availability is specified in [Architecture](architecture.md), [Space](../specs/space/design.md), and [Computer](../specs/computer/design.md) rather than in this Docker Compose guide.
+- A Standalone deployment uses SQLite by default and targets optional PostgreSQL and S3 backends ([Storage](../docs/storage.md)). Multi-node Kubernetes high availability is covered by [Architecture](architecture.md), [Cluster](../specs/space/cluster.md), and [Hosted Worker](../specs/computer/worker.md) rather than in this Docker Compose guide.
 
 Compose sets `NEHA_DEPLOYMENT_MODE=standalone` by default. Standalone keeps the model catalog cache in memory; only Local uses a catalog cache file under the Space home.
 
@@ -179,7 +179,7 @@ The Supervisor (`neha-supervisor-docker --mode standalone` in the container; the
 
 ## Non-goals
 
-- Multi-node Kubernetes scheduling in Docker Compose (covered by the Cluster topology in [Architecture](architecture.md) and [Computer](../specs/computer/design.md)).
+- Multi-node Kubernetes scheduling in Docker Compose (covered by the Cluster topology in [Architecture](architecture.md) and [Hosted Worker](../specs/computer/worker.md)).
 - Remote Local Computers.
 - Provider-backed Hosted Computers.
 - Treating a Docker worker container on a shared host kernel as a trusted boundary between mutually hostile Users.

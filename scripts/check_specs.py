@@ -31,11 +31,15 @@ SOURCE_FILE = re.compile(r"\b[A-Za-z0-9_-]+\.(?:tsx|ts|jsx|rs|java)\b")
 PIXEL_LITERAL = re.compile(r"\b\d+(?:\.\d+)?px\b")
 API_ROUTE_LITERAL = re.compile(r"(?<![A-Za-z0-9._:-])/api/[a-z0-9_{}/*:-]+", re.IGNORECASE)
 VERSION_NUMBER_LITERAL = re.compile(
-    r"\b(?:(?:schema|protocol)\s+(?:version\s+|v)?\d+"
-    r"|(?:SCHEMA_VERSION|PROTOCOL_VERSION|MIN_PROTOCOL_VERSION)\s*=\s*\d+"
-    r"|(?:protocol|window|version)\s+\d+\.\.=\d+)\b",
+    r"\b(?:(?:schema|protocol|channel)\s+(?:version\s+|v)?\d+(?:\+(?!\w)|\b)"
+    r"|v\d+\+(?!\w)"
+    r"|version\s+\d+\b"
+    r"|(?:SCHEMA_VERSION|PROTOCOL_VERSION|MIN_PROTOCOL_VERSION|CHANNEL_VERSION)\s*=\s*\d+\b"
+    r"|(?:protocol|window|version)\s+\d+\.\.=\d+\b)",
     re.IGNORECASE,
 )
+RUST_PATH_LITERAL = re.compile(r"\b[A-Z][A-Za-z0-9_]*::[A-Za-z_][A-Za-z0-9_]*\b")
+DOTFILE_PATH_LITERAL = re.compile(r"~/\.[A-Za-z0-9_./-]+")
 NUMBERED_ITEM = re.compile(r"^(\d+)\.\s+")
 
 PARAGRAPH_SENTENCES = 3
@@ -46,8 +50,10 @@ SENTENCE_WORDS = 30
 NARRATIVE_SENTENCE_WORDS = 40
 TABLE_CELL_WORDS = 35
 MAX_CONSECUTIVE_PROSE = 3
-MAX_SPEC_LINES = 250
-MAX_SPEC_BYTES = 18_500
+MAX_SPEC_LINES = 120
+MAX_SPEC_BYTES = 7_500
+MAX_EXEMPT_LINES = 200
+MAX_EXEMPT_BYTES = 12_000
 PROSE_EXEMPT_NAMES = {"AGENTS.md", "VISION.md", "USER-STORIES.md"}
 
 GOVERNED_ROOTS = {"specs", "docs", "eng"}
@@ -470,11 +476,13 @@ def check_presentation(root: Path, files: list[Path]) -> list[tuple[str, int, st
             continue
         raw = path.read_bytes()
         text_lines = raw.decode("utf-8").splitlines()
-        if len(text_lines) > MAX_SPEC_LINES or len(raw) > MAX_SPEC_BYTES:
+        line_limit = MAX_EXEMPT_LINES if relative.name in PROSE_EXEMPT_NAMES else MAX_SPEC_LINES
+        byte_limit = MAX_EXEMPT_BYTES if relative.name in PROSE_EXEMPT_NAMES else MAX_SPEC_BYTES
+        if len(text_lines) > line_limit or len(raw) > byte_limit:
             problems.append((
                 str(relative), 1,
                 f"file exceeds budget ({len(text_lines)} lines / {len(raw)} bytes; "
-                f"limit {MAX_SPEC_LINES} lines / {MAX_SPEC_BYTES} bytes)",
+                f"limit {line_limit} lines / {byte_limit} bytes)",
             ))
         for kind, line, text in blocks(path):
             count = words(text)
@@ -566,7 +574,17 @@ def check_presentation(root: Path, files: list[Path]) -> list[tuple[str, int, st
                 if relative.name not in PROSE_EXEMPT_NAMES and VERSION_NUMBER_LITERAL.search(line):
                     problems.append((
                         str(relative), number,
-                        "hardcoded protocol/schema version number cached in spec",
+                        "hardcoded protocol/channel/schema version number cached in spec",
+                    ))
+                if relative.name not in PROSE_EXEMPT_NAMES and RUST_PATH_LITERAL.search(line):
+                    problems.append((
+                        str(relative), number,
+                        "Rust type/field symbol cached in spec (keep code symbols in source)",
+                    ))
+                if relative.name not in PROSE_EXEMPT_NAMES and DOTFILE_PATH_LITERAL.search(line):
+                    problems.append((
+                        str(relative), number,
+                        "host dotfile path cached in spec (keep path constants in source)",
                     ))
     return problems
 

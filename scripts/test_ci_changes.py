@@ -30,7 +30,7 @@ def test_pure_docs_skips_code_builds() -> None:
         "SECURITY.md",
         "CONTEXT.md",
         "docs/building.md",
-        "specs/space/design.md",
+        "specs/space/README.md",
         "eng/testing.md",
         "eng/agent-desktop/README.md",
         ".github/PULL_REQUEST_TEMPLATE.md",

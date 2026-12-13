@@ -14,7 +14,7 @@ Inspect each claim in the target Markdown file and assign one of three buckets:
 
 1. **Bucket 1 — Restates code, types, schemas, routes, flags, or existing lints**: Delete immediately. Examples: `/api/...` route tables, `clap` flag catalogs, IPC method tables, SQL column lists, raw `px` token tables.
 2. **Bucket 2 — Mechanically checkable rule currently enforced only by prose**: Implement a deterministic check (`scripts/check_arch.py`, `proptest`, reflection test, AST test), prove it fails on a real violation, then delete the prose. Never leave duplicate prose beside its enforcer.
-3. **Bucket 3 — Irreducible judgment, product taste, security/trust boundary, cross-domain tradeoff, or honest `## Gaps`**: Keep concise, scannable, and strictly under [specs/AGENTS.md](../../../specs/AGENTS.md) budgets. Never delete a security or runtime invariant before its code enforcer exists.
+3. **Bucket 3 — Slow-variable, human-ratified context** (vision, user stories, positioning, key trade-offs, design taste, enduring principles, or honest top-level `## Gaps`): Keep concise, scannable, and strictly under [specs/AGENTS.md](../../../specs/AGENTS.md) budgets.
 
 ## Step 2: Run deterministic doc gates
 

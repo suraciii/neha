@@ -46,25 +46,25 @@ Three topologies compose with two address modes (`SingleOrigin` for single-Space
                         authority   File store   Local Computer or Worker
 ```
 
-In Cluster topology, `neha-gateway` routes behind a TLS Ingress to `neha-space` (`--role all`, or split `neha-host` with `--role host`) and `neha-supervisor-k8s` manages isolated Worker Pods (`neha-workers` namespace) over internal HTTP with durable epoch fencing. See [Space Cluster design](../specs/space/cluster/design.md#cluster-routing) and [Worker Supervisor](../specs/computer/worker/design.md).
+In Cluster topology, `neha-gateway` routes behind a TLS Ingress to `neha-space` (`--role all`, or split `neha-host` with `--role host`) and `neha-supervisor-k8s` manages isolated Worker Pods (`neha-workers` namespace) over internal HTTP with durable epoch fencing. See [Cluster](../specs/space/cluster.md) and [Hosted Worker](../specs/computer/worker.md).
 
-The built-in Bot loop runs in-process inside the Space; only the Bot's Computer-side shell CLI carries the run token over HTTP. See [Bot design](../specs/bot/design.md#where-work-runs).
+The built-in Bot loop runs in-process inside the Space; only the Bot's Computer-side shell CLI carries the run token over HTTP. See [Bot](../specs/bot/README.md).
 
 ## Four planes
 
 Clients, Computers, Model providers, and MCP servers use four isolated planes that never share a connection:
 
-- **Command surface**: Typed WebSocket commands and Record event stream between a Space and GUI/CLI; Files travel over HTTP. Rust types are the single source of truth (`crates/neha-wire` generates `ui/src/generated`, checked by `just wire-types`). See [Space design](../specs/space/design.md#the-command-surface).
-- **Computer channel**: Local Computers and Workers dial out over HTTPS/WSS (screens use dedicated outbound WebSockets); SSH Computers are dialed by the Space. See [Computer design](../specs/computer/design.md).
-- **Model access**: Model calls leave from the Space via provider-neutral adapters (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages). Hosted Deployments resolve Deployment Models, credit balances, and Hosted Compute policy through `neha_space::seam`. See [Model design](../specs/model/design.md) and [Billing design](../specs/billing/design.md#admission).
-- **Tool access**: MCP calls leave from the Space with Vault credentials that never reach a Computer or Bot. See [Plugin design](../specs/plugin/design.md).
+- **Command surface**: Typed WebSocket commands and Record event stream between a Space and GUI/CLI; Files travel over HTTP. Rust types are the single source of truth (`crates/neha-wire` generates `ui/src/generated`, checked by `just wire-types`). See [Space](../specs/space/README.md).
+- **Computer channel**: Local Computers and Workers dial out over HTTPS/WSS (screens use dedicated outbound WebSockets); SSH Computers are dialed by the Space. See [Computer](../specs/computer/README.md).
+- **Model access**: Model calls leave from the Space via provider-neutral adapters (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages). Hosted Deployments resolve Deployment Models, credit balances, and Hosted Compute policy through `neha_space::seam`. See [Model and Billing](../specs/model-billing.md).
+- **Tool access**: MCP calls leave from the Space with Vault credentials that never reach a Computer or Bot. See [Plugin](../specs/plugin.md).
 
 ## Record, storage, and extensions
 
-- **Storage split**: Each Space owns one append-only Record database plus auxiliary billing and channel tables; File bytes and Plugin archives live in the File store (local dir or S3). Control Plane state (Accounts, Host Sessions, Deployment Provider keys sealed under `host.key`, Space credits, and stateless Cluster auth ceremonies) stays strictly outside every Space database and backup. See [Space design](../specs/space/design.md#storage) and [Channel design](../specs/channel/design.md).
+- **Storage split**: Each Space owns one append-only Record database plus auxiliary billing and channel tables; File bytes and Plugin archives live in the File store (local dir or S3). Control Plane state (Accounts, Host Sessions, Deployment Provider keys sealed under `host.key`, Space credits, and stateless Cluster auth ceremonies) stays strictly outside every Space database and backup. See [Space](../specs/space/README.md) and [Messaging](../specs/messaging/README.md).
 - **Zero local volumes in Cluster**: Durable auxiliary state lives in the database; Hosted Computer Workspaces live under Space home locally or on per-Worker PVCs in Cluster.
-- **Plugin kernel**: The [Kernel](../CONTEXT.md) uses closed static dispatch with zero dynamic runtime registries. Installed Plugins add MCP servers and Skills as data without executing code on install. See [Plugin design](../specs/plugin/design.md#extension-points).
-- **Authority gates**: Computer grants, Approval/Question/Vault ownership, Model-scope rules, Member monthly limits, Deployment credit admission, and SSH guards are enforced in the Space before execution or upstream calls. See [Bot](../specs/bot/design.md), [Billing](../specs/billing/product.md), [Model](../specs/model/product.md), and [Computer](../specs/computer/design.md#ssh-computers).
+- **Plugin kernel**: The [Kernel](../CONTEXT.md) uses closed static dispatch with zero dynamic runtime registries. Installed Plugins add MCP servers and Skills as data without executing code on install. See [Plugin](../specs/plugin.md).
+- **Authority gates**: Computer grants, Approval/Question/Vault ownership, Model-scope rules, Member monthly limits, Deployment credit admission, and SSH guards are enforced in the Space before execution or upstream calls. See [Bot](../specs/bot/README.md), [Approvals](../specs/bot/approvals.md), [Model and Billing](../specs/model-billing.md), and [Computer](../specs/computer/README.md).
 
 ## Repository layout and layering
 

@@ -411,36 +411,78 @@ def test_anti_code_cache_rules_and_strict_terms() -> None:
         )
         write(
             root,
-            "specs/identity/design.md",
+            "specs/identity.md",
             "# Identity\n\n## Routes\n\n"
-            "- Sign in uses `/api/{id}` on `PROTOCOL_VERSION = 30` (protocol 30..=30).\n",
+            "- Sign in uses `/api/{id}` on `PROTOCOL_VERSION = 30` (channel v15+), "
+            "`AccessFrame::cli_bridges`, and `~/.codex/auth.json`.\n",
         )
         strict = run(root, "--strict", "--all")
         assert strict.returncode == 1, strict.stdout
         assert "pixel literal cached in spec" in strict.stdout
         assert "HTTP /api/ route cached in spec" in strict.stdout
-        assert "hardcoded protocol/schema version number cached in spec" in strict.stdout
+        assert "hardcoded protocol/channel/schema version number cached in spec" in strict.stdout
+        assert "Rust type/field symbol cached in spec" in strict.stdout
+        assert "host dotfile path cached in spec" in strict.stdout
 
         # Non-version numeric ranges and external https:// URLs must not false-positive.
         (root / "specs/client/design-system.md").unlink()
         write(
             root,
-            "specs/identity/design.md",
+            "specs/identity.md",
             "# Identity\n\n## Limits\n\n"
             "- Ports stay within `1024..=65535`; see https://example.com/api/docs.\n",
         )
         ok_non_cache = run(root, "--strict", "--all")
         assert ok_non_cache.returncode == 0, ok_non_cache.stdout + ok_non_cache.stderr
 
+        # Standalone version literals (v15+, version 14, CHANNEL_VERSION = 15) must each match.
+        for snippet in (
+            "- Bridges require `v15+`.\n",
+            "- Clients negotiate version 14.\n",
+            "- Bridges advertise `CHANNEL_VERSION = 15`.\n",
+        ):
+            write(root, "specs/identity.md", f"# Identity\n\n## Wire\n\n{snippet}")
+            ver_strict = run(root, "--strict", "--all")
+            assert ver_strict.returncode == 1, f"{snippet}: {ver_strict.stdout}"
+            assert "hardcoded protocol/channel/schema version number cached in spec" in ver_strict.stdout
+
         # Avoided terms fail under --strict even when presentation is clean.
         write(
             root,
-            "specs/identity/design.md",
+            "specs/identity.md",
             "# Identity\n\n## Scope\n\n- The deployment root owns accounts.\n",
         )
         term_strict = run(root, "--strict", "--all")
         assert term_strict.returncode == 1, term_strict.stdout
         assert "avoided term 'deployment root'" in term_strict.stdout
+
+        # Tighter topic budget (120 lines / 7,500 bytes) rejects bloated topic specs.
+        write(
+            root,
+            "specs/identity.md",
+            "# Identity\n\n## Principles\n\n" + "\n".join(f"- Rule {i}." for i in range(125)) + "\n",
+        )
+        budget_strict = run(root, "--strict", "--all")
+        assert budget_strict.returncode == 1, budget_strict.stdout
+        assert "file exceeds budget" in budget_strict.stdout
+
+        # Exempt L0/governance files allow up to 200 lines / 12,000 bytes, and fail above that.
+        write(root, "specs/identity.md", "# Identity\n\n## Principles\n\n- Clean.\n")
+        write(
+            root,
+            "specs/USER-STORIES.md",
+            "# Stories\n\n## List\n\n" + "\n".join(f"- Story {i}." for i in range(145)) + "\n",
+        )
+        exempt_ok = run(root, "--strict", "--all")
+        assert exempt_ok.returncode == 0, exempt_ok.stdout + exempt_ok.stderr
+        write(
+            root,
+            "specs/USER-STORIES.md",
+            "# Stories\n\n## List\n\n" + "\n".join(f"- Story {i}." for i in range(205)) + "\n",
+        )
+        exempt_fail = run(root, "--strict", "--all")
+        assert exempt_fail.returncode == 1, exempt_fail.stdout
+        assert "file exceeds budget" in exempt_fail.stdout
 
 
 def main() -> int:

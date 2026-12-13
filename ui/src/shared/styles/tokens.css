@@ -193,8 +193,8 @@
    keeps one set of rules and the tokens decide the surface. The values are the
    light palette's neutral role list turned over: a near-black ground, light ink,
    and hairlines raised just enough to see. The pairs that carry text,
-   boundaries, or a picture meet the contrast targets in
-   specs/client/design-system.md. The classic `/theme-boot.js` script the
+   boundaries, or a picture meet the contrast targets enforced in
+   `theme.test.ts` (`just ui-check`). The classic `/theme-boot.js` script the
    pages load in the head names the theme before the first paint, and
    `color-scheme` makes the browser draw native controls, scrollbars, and the
    caret in the same theme. */

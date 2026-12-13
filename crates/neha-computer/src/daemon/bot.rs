@@ -8,8 +8,8 @@
 //! Space, database, and HTTP server stack out.
 //!
 //! The contracts are the same as `neha-app`'s Bot session: the same endpoints,
-//! the same bounds, and the same refusal messages. `specs/cli/product.md` owns
-//! the command surface.
+//! the same bounds, and the same refusal messages. `specs/client/cli.md` owns
+//! the scoped Bot shell boundary.
 
 use std::fs;
 use std::path::Path;
