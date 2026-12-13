@@ -321,15 +321,38 @@ impl BoardStep {
     }
 
     /// Returns what this step committed, for a partial-failure message.
-    fn committed(self, result: &Value) -> String {
+    fn committed(self, call: &SpaceManagementCall, result: &Value) -> String {
         match self {
             Self::Create => format!("Board {}", result["board"]),
             Self::Canvas(_) => format!("Canvas document {:?}", result["doc"]),
             Self::Task(_) | Self::RouteTask => format!("Task {}", result["task"]),
             Self::Fields => "the Board fields".to_owned(),
-            Self::Grant(_) => "a Board Grant".to_owned(),
-            Self::Revoke(_) => "a revoked Board Grant".to_owned(),
-            Self::Archive => "the Board archive state".to_owned(),
+            Self::Grant(index) => match call {
+                SpaceManagementCall::UpdateBoard(arguments) => {
+                    let grant = &arguments.grants[index];
+                    format!(
+                        "a Board Grant to {} as {}",
+                        principal_tag(grant.principal),
+                        role_tag(grant.role)
+                    )
+                }
+                _ => "a Board Grant".to_owned(),
+            },
+            Self::Revoke(index) => match call {
+                SpaceManagementCall::UpdateBoard(arguments) => format!(
+                    "the revoked Board Grant of {}",
+                    principal_tag(arguments.revoke_grants[index])
+                ),
+                _ => "a revoked Board Grant".to_owned(),
+            },
+            Self::Archive => match call {
+                SpaceManagementCall::UpdateBoard(arguments) => match arguments.archived {
+                    Some(true) => "the Board archive state (archived)".to_owned(),
+                    Some(false) => "the Board archive state (restored)".to_owned(),
+                    None => "the Board archive state".to_owned(),
+                },
+                _ => "the Board archive state".to_owned(),
+            },
             Self::RouteCanvas => format!("Canvas document {:?}", result["doc"]),
         }
     }
@@ -384,6 +407,24 @@ fn board_members(arguments: &CreateBoardArguments) -> Vec<Id> {
         }
     }
     members
+}
+
+/// Names a principal by its kind and identifier for a refusal.
+fn principal_tag(principal: GroupPrincipal) -> String {
+    match principal {
+        GroupPrincipal::User { id } => format!("User {id}"),
+        GroupPrincipal::Bot { id } => format!("Bot {id}"),
+        GroupPrincipal::Everyone => "Everyone".to_owned(),
+    }
+}
+
+/// Returns a Group role's wire name.
+fn role_tag(role: neha::record::GroupRole) -> &'static str {
+    match role {
+        neha::record::GroupRole::Read => "read",
+        neha::record::GroupRole::Post => "post",
+        neha::record::GroupRole::Manage => "manage",
+    }
 }
 
 /// Returns the final answer of a composed write from its step results.
@@ -725,7 +766,7 @@ async fn run_composed(
                 .and_then(|board| board.parse::<Id>().ok());
         }
         queued.extend(outcome.queued);
-        committed.push(step.committed(&outcome.result));
+        committed.push(step.committed(call, &outcome.result));
         results.push(outcome.result);
     }
     (Ok(board_composite(call, &results)), queued)

@@ -2399,6 +2399,10 @@ async fn routing_a_task_to_a_group_is_refused_without_a_message() {
                 SPACE_ROUTE_TO_BOARD,
                 json!({"board": group, "task": {"text": "wrong audience"}}),
             ),
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": group, "canvas": {"doc": "Notes", "content": "wrong audience", "mode": "append"}}),
+            ),
             text("done"),
         ])
         .await;
@@ -2695,6 +2699,214 @@ async fn a_restart_after_the_composite_answer_replays_it_once() {
             .count(),
         1,
         "the recovered answer records one Board"
+    );
+    fixture.shutdown().await;
+}
+
+/// Returns the identifier of the readable Group with one name.
+async fn group_named(socket: &mut Socket, name: &str) -> Id {
+    let groups = command(socket, Id::new(), CommandCall::GroupList).await;
+    let group = groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == json!(name))
+        .unwrap_or_else(|| panic!("no Group named {name}"));
+    serde_json::from_value(group["id"].clone()).expect("a Group identifier")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_with_people_always_asks_and_a_rule_cannot_cover_it() {
+    let mut fixture = Fixture::with_review(vec![text("unused")]).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    // A lasting Allow the User wrote for the routine private Group create.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Allow,
+            SPACE_CREATE_GROUP,
+            None,
+            None,
+        ),
+    )
+    .await;
+
+    // Tainted Auto: adding a person writes a Grant, so a human answers.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool("shell", json!({"command": "printf untrusted"})),
+            tool(SPACE_CREATE_GROUP, json!({"name":"Team","users":[eve]})),
+            ScriptedReply::Text(
+                "{\"decision\":\"allow\",\"reason\":\"the request asked for this group\"}"
+                    .to_owned(),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "read something then make a team",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "a Group with people writes a Grant and always asks"
+    );
+    assert_eq!(
+        review_requests(&fixture.recorded),
+        0,
+        "Auto review must not judge a Group that adds a person"
+    );
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument,
+        "a Group that adds a person offers no Never ask again"
+    );
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let team = group_named(&mut fixture.socket, "Team").await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group: team },
+    )
+    .await;
+    assert!(shown["members"].as_array().unwrap().iter().any(|member| {
+        member["member"]["kind"] == "user"
+            && member["member"]["id"] == json!(eve)
+            && member["role"] == "post"
+    }));
+
+    // Minimal prompts in a clean attended Chat still asks for a public Group.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(SPACE_CREATE_GROUP, json!({"name":"Public","public":true})),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "make a public group",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument
+    );
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let public = group_named(&mut fixture.socket, "Public").await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group: public },
+    )
+    .await;
+    assert_eq!(shown["everyone"], json!("read"));
+
+    // The seeded tool-wide Allow still answers a private Group with no people.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Standard,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(SPACE_CREATE_GROUP, json!({"name": "Direct"})),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a group", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        !fixture.events().await.iter().any(|event| {
+            event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(run)
+        }),
+        "a private Group with no people stays routine"
+    );
+    let direct = group_named(&mut fixture.socket, "Direct").await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group: direct },
+    )
+    .await;
+    assert!(shown["everyone"].is_null());
+    assert_eq!(
+        fixture
+            .events()
+            .await
+            .iter()
+            .filter(|event| event.kind == EventKind::RuleAdded)
+            .count(),
+        1,
+        "only the seeded rule exists; no card became a lasting rule"
     );
     fixture.shutdown().await;
 }

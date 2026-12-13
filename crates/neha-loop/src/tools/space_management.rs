@@ -196,6 +196,14 @@ impl SpaceManagementCall {
                 .iter()
                 .filter_map(|task| task.assignee)
                 .collect(),
+            Self::SetGroupGrant(arguments) => match arguments.principal {
+                GroupPrincipal::Bot { id } => vec![id],
+                GroupPrincipal::User { .. } | GroupPrincipal::Everyone => Vec::new(),
+            },
+            Self::RevokeGroupGrant(arguments) => match arguments.principal {
+                GroupPrincipal::Bot { id } => vec![id],
+                GroupPrincipal::User { .. } | GroupPrincipal::Everyone => Vec::new(),
+            },
             Self::ListBots
             | Self::ListComputers
             | Self::ListGroups
@@ -203,8 +211,6 @@ impl SpaceManagementCall {
             | Self::ReadBoard(_)
             | Self::ListCapabilities
             | Self::CreateBot(_)
-            | Self::SetGroupGrant(_)
-            | Self::RevokeGroupGrant(_)
             | Self::DeleteBoard { .. } => Vec::new(),
         }
     }
@@ -271,6 +277,11 @@ pub fn space_management_always_asks(call: &SpaceManagementCall) -> bool {
         SpaceManagementCall::AddGroupMember(arguments)
         | SpaceManagementCall::RemoveGroupMember(arguments) => {
             matches!(arguments.member, GroupMemberRef::User { .. })
+        }
+        SpaceManagementCall::CreateGroup(arguments) => {
+            // A Group with people or public writes Group Grants, the same
+            // boundary as adding a member one at a time.
+            !arguments.users.is_empty() || arguments.public
         }
         SpaceManagementCall::CreateBoard(arguments) => {
             !arguments.users.is_empty()
@@ -1353,6 +1364,58 @@ mod tests {
             json!({"group": board, "member": {"kind": "bot", "id": bot}}),
         );
         assert_eq!(group.named_bots(), vec![bot]);
+        let set = call(
+            SPACE_SET_GROUP_GRANT,
+            json!({"group": board, "principal": {"kind": "bot", "id": other}, "role": "post"}),
+        );
+        assert_eq!(set.named_bots(), vec![other]);
+        let revoke = call(
+            SPACE_REVOKE_GROUP_GRANT,
+            json!({"group": board, "principal": {"kind": "bot", "id": other}}),
+        );
+        assert_eq!(revoke.named_bots(), vec![other]);
+    }
+
+    #[test]
+    fn every_old_management_tool_still_accepts_its_object_shape() {
+        let bot = Id::new();
+        let user = Id::new();
+        let group = Id::new();
+        for (name, arguments) in [
+            (SPACE_LIST_BOTS, json!({})),
+            (SPACE_LIST_COMPUTERS, json!({})),
+            (SPACE_LIST_GROUPS, json!({})),
+            (SPACE_LIST_CAPABILITIES, json!({})),
+            (SPACE_CREATE_BOT, json!({"name": "Scout"})),
+            (SPACE_UPDATE_BOT, json!({"bot": bot, "name": "Pathfinder"})),
+            (SPACE_DELETE_BOT, json!({"bot": bot})),
+            (SPACE_CREATE_GROUP, json!({"name": "Team"})),
+            (
+                SPACE_ADD_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "user", "id": user}}),
+            ),
+            (
+                SPACE_REMOVE_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "bot", "id": bot}}),
+            ),
+            (
+                SPACE_SET_GROUP_GRANT,
+                json!({"group": group, "principal": {"kind": "everyone"}, "role": "read"}),
+            ),
+            (
+                SPACE_REVOKE_GROUP_GRANT,
+                json!({"group": group, "principal": {"kind": "everyone"}}),
+            ),
+            (
+                SPACE_SUBSCRIBE_GROUP_BOT,
+                json!({"group": group, "bot": bot, "subscription": "mentions"}),
+            ),
+        ] {
+            assert!(
+                space_management_call(name, &arguments).is_ok(),
+                "{name} no longer accepts its object shape: {arguments}"
+            );
+        }
     }
 
     #[test]
@@ -1462,6 +1525,8 @@ mod tests {
                 SPACE_REVOKE_GROUP_GRANT,
                 json!({"group": group, "principal": {"kind": "everyone"}}),
             ),
+            (SPACE_CREATE_GROUP, json!({"name": "Team", "users": [user]})),
+            (SPACE_CREATE_GROUP, json!({"name": "Team", "public": true})),
             (SPACE_DELETE_BOT, json!({"bot": bot})),
             (
                 SPACE_CREATE_BOARD,
@@ -1568,6 +1633,7 @@ mod tests {
         for (name, arguments) in [
             (SPACE_UPDATE_BOT, json!({"bot": bot, "name": "Pathfinder"})),
             (SPACE_CREATE_BOT, json!({"name": "Scout"})),
+            (SPACE_CREATE_GROUP, json!({"name": "Team"})),
             (
                 SPACE_ADD_GROUP_MEMBER,
                 json!({"group": group, "member": {"kind": "bot", "id": bot}}),

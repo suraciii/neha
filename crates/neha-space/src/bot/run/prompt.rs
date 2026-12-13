@@ -238,7 +238,7 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
 }
 
 /// The management guidance added only when this Run offers the Space tools.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can inspect and help the acting User manage their Bots, Groups, and Boards with the `space_*` tools. Use `space_list_boards` and `space_read_board` to survey readable Boards, see blocked work, and choose where a note or Task belongs; create a Board, update, archive, or delete it, or route a note or Task to it. Use them only for the User's intent. A routine write may run unasked in an attended Chat; a sensitive write (deletion, Board Grants or people, instructions, a Bot's Model or thinking) always asks once and never becomes a lasting rule. These tools expose metadata, never private Chats or Memory, and they cannot change Space roles, `manage_bots`, Bot sharing or folder grants, full access, Computer assignment, Skills, or MCP servers.";
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can inspect and help the acting User manage their Bots, Groups, and Boards with the `space_*` tools. Use `space_list_boards` and `space_read_board` to survey readable Boards, see blocked work, and choose where a note or Task belongs; create a Board, update, archive, or delete it, or route a note or Task to it. Use them only for the User's intent. A routine write may run unasked in an attended Chat; a sensitive write (deletion, Group or Board Grants or people, instructions) always asks once and never becomes a lasting rule, and a Bot's Model or thinking change may run unasked in an attended Chat but never lasts. These tools expose metadata, never private Chats or Memory, and they cannot change Space roles, `manage_bots`, Bot sharing or folder grants, full access, Computer assignment, Skills, or MCP servers.";
 
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
@@ -1423,6 +1423,8 @@ mod tests {
         assert!(SPACE_MANAGEMENT_PROMPT.contains("may run unasked"));
         assert!(SPACE_MANAGEMENT_PROMPT.contains("always asks once"));
         assert!(SPACE_MANAGEMENT_PROMPT.contains("never becomes a lasting rule"));
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("Model or thinking change may run unasked"));
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("never lasts"));
         assert!(SPACE_MANAGEMENT_PROMPT.contains("cannot change Space roles"));
         assert!(!SPACE_MANAGEMENT_PROMPT.contains("a write asks for Approval"));
     }
