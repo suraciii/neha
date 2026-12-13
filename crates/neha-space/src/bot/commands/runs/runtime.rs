@@ -29,6 +29,7 @@ use crate::local::LocalPluginRoot;
 use crate::remote::RemoteConnector;
 use crate::secrets::Secrets;
 use crate::state::State;
+use crate::state::StateAccess as _;
 use crate::store::Store;
 use crate::vault::{VaultSelection, VaultValueRef, open_stored_vault_value, secret_environment};
 
@@ -86,6 +87,161 @@ async fn pause_process_dispatch(run: Id) {
 /// No pause outside a test build.
 #[cfg(not(feature = "test-support"))]
 async fn pause_process_dispatch(_run: Id) {}
+
+/// The Conversation identity one background process belongs to.
+///
+/// The tuple is written to the durable row once and then revalidated on every
+/// read, write, stop, and wake: a member who left, a Board that was archived,
+/// or a Thread that moved closes the process instead of letting a stale Run
+/// reach it.
+struct BackgroundStart {
+    /// The Space-derived ownership key; never model input.
+    owner_key: String,
+    /// The Conversation the process belongs to.
+    chat: Id,
+    /// The Group Thread it belongs to, when its Conversation is a Group.
+    thread: Option<Id>,
+    /// The Message whose Run started it, the anchor a wake is routed through.
+    origin_message: Id,
+    /// The User whose access authorized the start.
+    acting: Id,
+    /// Whether it runs on a Hosted Computer that bills by wake time.
+    hosted: bool,
+}
+
+/// Returns the session one managed process call addresses, when it names one.
+fn process_call_session(call: &neha_computer::ProcessCall) -> Option<&str> {
+    match call {
+        neha_computer::ProcessCall::Read { session, .. }
+        | neha_computer::ProcessCall::Write { session, .. }
+        | neha_computer::ProcessCall::Stop { session } => Some(session),
+        neha_computer::ProcessCall::Start { .. } | neha_computer::ProcessCall::List => None,
+    }
+}
+
+/// Returns the one-shot watch one call arms or spends, if it names it.
+fn process_call_watch(call: &neha_computer::ProcessCall) -> Option<u32> {
+    match call {
+        neha_computer::ProcessCall::Start {
+            watch_idle_secs, ..
+        }
+        | neha_computer::ProcessCall::Read {
+            watch_idle_secs, ..
+        }
+        | neha_computer::ProcessCall::Write {
+            watch_idle_secs, ..
+        } => *watch_idle_secs,
+        neha_computer::ProcessCall::Stop { .. } | neha_computer::ProcessCall::List => None,
+    }
+}
+
+/// Turns one manager answer into the tool result the loop records.
+fn managed_reply(result: Result<neha_computer::ProcessReply, String>) -> ActionResult {
+    match result {
+        Ok(reply) => match serde_json::to_string(&reply) {
+            Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
+            Err(error) => {
+                ActionResult::failed(format!("cannot describe the session's answer: {error}"))
+            }
+        },
+        Err(message) => ActionResult::failed(message),
+    }
+}
+
+/// Returns why one background process may not arm another silence watch.
+///
+/// An automatic wake is a provider call the User pays for, so one process may
+/// arm only a bounded number of them between human Messages. Zero is an
+/// explicit disarm and needs no budget; a process that already exited cannot
+/// arm one either, because there is nothing left to observe.
+pub(crate) fn watch_budget_refusal(
+    row: &crate::store::background::BackgroundProcessRow,
+    watch: Option<u32>,
+) -> Option<String> {
+    watch.filter(|secs| *secs > 0)?;
+    if row.status != crate::store::background::BackgroundProcessStatus::Running {
+        return Some(
+            "this background process has already ended, so it cannot arm a silence watch; read its remaining output instead"
+                .to_owned(),
+        );
+    }
+    if row.consecutive_auto_wakes >= crate::bot::run::process_wake::MAX_PROCESS_AUTO_WAKES {
+        return Some(format!(
+            "this background process has used all {} automatic wakeups; wait for the User to write again before arming another watch (a read or write without watch_idle_secs, or watch_idle_secs 0, is still allowed)",
+            crate::bot::run::process_wake::MAX_PROCESS_AUTO_WAKES
+        ));
+    }
+    None
+}
+
+/// Turns one manager listing into the tool result the loop records.
+fn managed_list(reply: neha_computer::ProcessListReply) -> ActionResult {
+    match serde_json::to_string(&reply) {
+        Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
+        Err(error) => ActionResult::failed(format!("cannot describe the session listing: {error}")),
+    }
+}
+
+/// The background-start eligibility rules, independent of one runtime handle.
+///
+/// Kept free so a unit test can state each context's Run, Bot, and Computer
+/// without binding a channel: the rules are about the record, not a connection.
+pub(crate) fn background_start_refusal(
+    state: &crate::state::State,
+    run_id: Id,
+    bot_id: Id,
+    acting: Id,
+    target: Id,
+) -> Option<String> {
+    let run = state.runs.get(&run_id)?;
+    if run.subagent.is_some() {
+        return Some(
+            "a Subagent cannot start a background process: its sessions end with the Subagent's Run, so a surviving process belongs to no Run. Start it from the main conversation instead"
+                .to_owned(),
+        );
+    }
+    match run.origin {
+        neha::record::RunOrigin::User
+        | neha::record::RunOrigin::BoardTask
+        | neha::record::RunOrigin::ProcessEvent => {}
+        neha::record::RunOrigin::StandingWork => {
+            return Some(
+                "Standing Work cannot start a background process: its standing Message is not a real Conversation anchor for a later wake"
+                    .to_owned(),
+            );
+        }
+        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
+            return Some(
+                "this Run was started by a Subagent, so it cannot own a background process that outlives it"
+                    .to_owned(),
+            );
+        }
+    }
+    let bot = state.bots.get(&bot_id)?;
+    if target != bot.computer {
+        return Some(
+            "a background process can start only on the Bot's own Home Computer, not on a Granted Computer"
+                .to_owned(),
+        );
+    }
+    let kind = state.computers.get(&target)?.kind.clone();
+    if kind == "ssh" {
+        return Some(
+            "an SSH Computer cannot keep a background process; run it on a Local or Hosted Computer this Space hosts"
+                .to_owned(),
+        );
+    }
+    if kind == "local"
+        && state.local_run_allowed(run_id)
+        && !state.first_use_allowed(bot_id, acting, target)
+    {
+        return Some(
+            "this Group allowed this Bot on the Computer for the current Run only; a background process outlives the Run, so allow the Bot on this Computer for good first"
+                .to_owned(),
+        );
+    }
+    None
+}
 
 /// Wraps a run's runtime so the run token never reaches the Model or the
 /// record, even when a shell command prints its environment.
@@ -269,6 +425,70 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = self.grant_denial(target) {
             return ActionResult::failed(reason);
         }
+        let starting = matches!(call, neha_computer::ProcessCall::Start { .. });
+        // Whether this call starts a background process. Only a main Run on
+        // the Bot's own Home Computer may do so; the eligibility branch below
+        // answers with the exact reason when it may not.
+        let starting_background = matches!(
+            &call,
+            neha_computer::ProcessCall::Start {
+                background: true,
+                ..
+            }
+        );
+        let mut background: Option<crate::store::background::BackgroundProcessRow> = None;
+        let mut background_start: Option<BackgroundStart> = None;
+        if starting_background {
+            if let Some(reason) = self.background_start_refusal(target) {
+                return ActionResult::failed(reason);
+            }
+            // The durable table arrives with schema 44. A PostgreSQL Space
+            // still rolling out the new reader version must not let a process
+            // escape the record: SQLite answers `true` unconditionally, and a
+            // mixed-version PostgreSQL deployment answers `false` until its
+            // `--contract` step latches the table ready.
+            match self.store.background_processes_ready().await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return ActionResult::failed(
+                        "this Space is still rolling out background processes; try again after the upgrade completes",
+                    );
+                }
+                Err(_) => {
+                    return ActionResult::failed(
+                        "the Space cannot confirm background process support right now; try again later",
+                    );
+                }
+            }
+            let Some((owner_key, start)) = self.derived_background_start(target) else {
+                return ActionResult::failed(
+                    "this Run has no Conversation to own a background process",
+                );
+            };
+            background_start = Some(BackgroundStart { owner_key, ..start });
+        }
+        // A recorded background session is addressable only through the exact
+        // ownership tuple. Every operation revalidates it, so a member who
+        // left, a Board that was archived, or a revoked Grant closes the
+        // session rather than letting a stale Model call through.
+        if let Some(session) = process_call_session(&call)
+            && let Ok(Some(row)) = self
+                .store
+                .background_process(target, session.to_owned())
+                .await
+        {
+            if let Some(reason) = self.background_session_refusal(&row) {
+                return ActionResult::failed(reason);
+            }
+            if let Some(reason) = watch_budget_refusal(&row, process_call_watch(&call)) {
+                // The Computer-side watch is spent after it fires, so refusing
+                // here leaves nothing armed; a previous arm that has not fired
+                // is disarmed by the next read or write the Model makes
+                // without a watch.
+                return ActionResult::failed(reason);
+            }
+            background = Some(row);
+        }
         let runtime = match self.runtime_for(target).await {
             Ok(runtime) => runtime,
             Err(error) => return ActionResult::failed(error),
@@ -285,12 +505,36 @@ impl RedactingRuntime<'_> {
         // `PROCESS_CWD_WAIT_VERSION` would silently ignore `cwd` or
         // `wait_for_exit`. Plain reads on `< v17` clamp their wait to 30s so
         // rolling upgrades continue seamlessly.
+        let list_owner = matches!(call, neha_computer::ProcessCall::List)
+            .then(|| self.derived_owner_key())
+            .flatten();
+        let owner_key = background
+            .as_ref()
+            .map(|row| row.owner_key.clone())
+            .or_else(|| {
+                background_start
+                    .as_ref()
+                    .map(|start| start.owner_key.clone())
+            })
+            .or(list_owner);
+        // A version 17 Computer still serves plain Run-bound sessions. It
+        // cannot list an owner's background sessions, so that one field is
+        // dropped instead of refusing a listing the Model may need for an
+        // ordinary Run-bound session.
+        let mut dispatch_owner = owner_key.clone();
         if let Some(version) = match runtime_channel_version(&runtime).await {
             Ok(version) => version,
             Err(error) => return ActionResult::failed(error),
         } {
-            if let Some(reason) = crate::remote::process_call_version_refusal(version, &call) {
-                return ActionResult::failed(reason);
+            if let Some(reason) =
+                crate::remote::process_call_version_refusal(version, &call, owner_key.as_deref())
+            {
+                if !(matches!(call, neha_computer::ProcessCall::List)
+                    && version < neha_computer::channel::PROCESS_BACKGROUND_VERSION)
+                {
+                    return ActionResult::failed(reason);
+                }
+                dispatch_owner = None;
             }
             if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION
                 && let neha_computer::ProcessCall::Read { wait_ms, .. } = &mut call
@@ -304,9 +548,22 @@ impl RedactingRuntime<'_> {
             Ok(selection) => selection,
             Err(error) => return ActionResult::failed(error),
         };
-        let starting = matches!(call, neha_computer::ProcessCall::Start { .. });
+        // A background process must not receive the short-lived Bot token:
+        // the token is bound to the Run that started it and is revoked at
+        // `RunFinished`, so injecting it would only leave a credential that
+        // answers 401 later. Vault variables and secret files still apply.
+        let environment = if starting_background {
+            selection
+                .environment
+                .iter()
+                .filter(|(key, _)| key != "NEHA_BOT_TOKEN")
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            selection.environment.clone()
+        };
         if starting {
-            runtime.set_env(selection.environment.clone());
+            runtime.set_env(environment.clone());
             runtime.set_secret_files(selection.secret_files.clone());
             if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
                 return ActionResult::failed(format!(
@@ -349,7 +606,7 @@ impl RedactingRuntime<'_> {
         // failure, a cancellation, or a timeout on that frame may leave a
         // session the Space never learned a session id for; the Run's end can
         // still end it by (bot, run) when the Computer was named this early.
-        if starting {
+        if starting && !starting_background {
             self.process_sessions().opening(target, self.bot, self.run);
         }
         // The connection the request travels on. A session's answer is
@@ -368,11 +625,59 @@ impl RedactingRuntime<'_> {
         // check has the last word once the room is there, with nothing
         // awaiting between it and the queue, so a revocation that lands
         // during that wait still stops the frame.
-        let result = runtime
-            .process(self.bot, self.run, call.clone(), cursors, || {
-                self.process_refusal(target)
-            })
-            .await;
+        let call_for_dispatch = call.clone();
+        let result = match &*runtime {
+            // A Computer this Space runs itself keeps its sessions in the
+            // Space's own manager. Background sessions need the owner key on
+            // every request, which the channel-shaped `Runtime::process`
+            // cannot name, so they go to the manager directly.
+            crate::bot::run::RunRuntime::Managed(local) if starting_background => {
+                match background_start.as_ref() {
+                    Some(start) => {
+                        self.start_managed_background(
+                            local,
+                            target,
+                            &call,
+                            start,
+                            &environment,
+                            &selection,
+                        )
+                        .await
+                    }
+                    None => ActionResult::failed("this start lost its ownership metadata"),
+                }
+            }
+            crate::bot::run::RunRuntime::Managed(_) if owner_key.is_some() => {
+                self.call_managed_background(
+                    target,
+                    call_for_dispatch,
+                    dispatch_owner.as_deref().unwrap_or_default(),
+                    cursors,
+                )
+                .await
+            }
+            crate::bot::run::RunRuntime::Remote(remote) => {
+                remote
+                    .process_as(
+                        self.run,
+                        call_for_dispatch,
+                        cursors,
+                        dispatch_owner.as_deref(),
+                        || self.process_refusal(target),
+                    )
+                    .await
+            }
+            crate::bot::run::RunRuntime::Ssh(_) => ActionResult::failed(
+                "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts",
+            ),
+            _ => {
+                runtime
+                    .process(self.bot, self.run, call_for_dispatch, cursors, || {
+                        self.process_refusal(target)
+                    })
+                    .await
+            }
+        };
         self.finish_process(
             target,
             &call,
@@ -380,8 +685,244 @@ impl RedactingRuntime<'_> {
             &selection,
             launch,
             connection.as_deref(),
+            background_start.as_ref(),
+            dispatch_owner.as_deref(),
         )
         .await
+    }
+
+    /// Returns why this Run may not start a background process on a Computer.
+    ///
+    /// The rules close the ways a lasting process could escape the Run-level
+    /// consent a single turn was given: a Subagent ends with its Run, a Granted
+    /// Computer is only reachable for a User-originated turn, Standing Work
+    /// holds a synthetic Message id that cannot anchor a Thread, and a Group's
+    /// FirstUseLocal card covers only the Run that answered it.
+    fn background_start_refusal(&self, target: Id) -> Option<String> {
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        background_start_refusal(&state, self.run, self.bot, self.acting, target)
+    }
+
+    /// Derives the ownership key and durable metadata of one background start.
+    ///
+    /// The key is never model input: it hashes the Conversation, its Thread,
+    /// and the acting User. The same tuple also revalidates every later read,
+    /// write, stop, and wake.
+    fn derived_background_start(&self, target: Id) -> Option<(String, BackgroundStart)> {
+        let state = self.state.read().ok()?;
+        let run = state.runs.get(&self.run)?;
+        let owner_key = crate::bot::process_events::owner_key(run.chat, run.thread_id, run.acting);
+        let hosted = state
+            .computers
+            .get(&target)
+            .is_some_and(|view| view.kind == "hosted");
+        Some((
+            owner_key.clone(),
+            BackgroundStart {
+                owner_key,
+                chat: run.chat,
+                thread: run.thread_id,
+                origin_message: run.message,
+                acting: run.acting,
+                hosted,
+            },
+        ))
+    }
+
+    /// Derives the current Run's ownership key for a background listing.
+    fn derived_owner_key(&self) -> Option<String> {
+        let state = self.state.read().ok()?;
+        let run = state.runs.get(&self.run)?;
+        Some(crate::bot::process_events::owner_key(
+            run.chat,
+            run.thread_id,
+            run.acting,
+        ))
+    }
+
+    /// Returns why one recorded background session is not reachable here.
+    ///
+    /// The durable tuple is the authority, and the live access checks follow
+    /// it: a member who left, a Board that was archived, or a Conversation the
+    /// Bot may no longer act in closes the session even while its Computer
+    /// still runs it.
+    fn background_session_refusal(
+        &self,
+        row: &crate::store::background::BackgroundProcessRow,
+    ) -> Option<String> {
+        if row.bot_id != self.bot {
+            return Some("this background process belongs to another Bot".to_owned());
+        }
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let run = state.runs.get(&self.run)?;
+        if run.chat != row.chat_id
+            || run.thread_id != row.thread_id
+            || run.acting != row.acting_user_id
+        {
+            return Some(
+                "this background process belongs to another Conversation or User, so this Run cannot reach it"
+                    .to_owned(),
+            );
+        }
+        if !state.reads_conversation(row.chat_id, row.acting_user_id)
+            || !state.can_act_in_conversation(row.chat_id, row.bot_id, row.acting_user_id)
+        {
+            return Some(
+                "the background process's owner can no longer act in this Conversation".to_owned(),
+            );
+        }
+        if state
+            .container_kind(row.chat_id)
+            .is_some_and(|kind| kind == crate::state::ContainerKind::Board)
+            && state
+                .boards
+                .get(&row.chat_id)
+                .is_some_and(|board| board.archived)
+        {
+            return Some(
+                "this Board is archived, so its background processes are not reachable".to_owned(),
+            );
+        }
+        None
+    }
+
+    /// Starts one background session in this process's own manager.
+    ///
+    /// The Space's `Runtime::process` path cannot name an owner key, so this
+    /// mirrors it with the manager's background identity. The environment and
+    /// file credentials are the ones this call already resolved; a background
+    /// process gets no Bot token.
+    async fn start_managed_background(
+        &self,
+        local: &neha_computer::LocalRuntime,
+        computer: Id,
+        call: &neha_computer::ProcessCall,
+        start: &BackgroundStart,
+        environment: &[(String, String)],
+        selection: &VaultSelection,
+    ) -> ActionResult {
+        let neha_computer::ProcessCall::Start {
+            command,
+            cwd,
+            pty,
+            wait_ms,
+            label,
+            notify_on_exit,
+            watch_idle_secs,
+            watch_max_secs,
+            ..
+        } = call
+        else {
+            return ActionResult::failed("this is not a process start");
+        };
+        let manager = self.process_sessions().manager(computer);
+        let request = neha_computer::local::ProcessStartRequest {
+            bot: &self.bot.to_string(),
+            run: &self.run.to_string(),
+            command,
+            cwd: cwd.as_deref(),
+            pty: *pty,
+            wait: std::time::Duration::from_millis(*wait_ms),
+            env: environment,
+            secret_files: &selection.secret_files,
+            background: true,
+            owner_key: Some(&start.owner_key),
+            label: label.as_deref(),
+            notify_on_exit: *notify_on_exit,
+            watch: watch_idle_secs
+                .filter(|secs| *secs > 0)
+                .map(|secs| neha_computer::local::WatchRequest::from_secs(secs, *watch_max_secs)),
+            // A Hosted Computer bills by the second, so its lifetime limits
+            // are enforced inside the manager too: the Space sweep is the
+            // belt to this brace, not the only guard.
+            max_ttl: start
+                .hosted
+                .then_some(neha_computer::local::HOSTED_BACKGROUND_MAX_TTL),
+            unwatched_idle_ttl: start
+                .hosted
+                .then_some(neha_computer::local::HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL),
+        };
+        match manager.start_now(local, request).await {
+            Ok(reply) => match serde_json::to_string(&reply) {
+                Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
+                Err(error) => {
+                    ActionResult::failed(format!("cannot describe the session's output: {error}"))
+                }
+            },
+            Err(message) => ActionResult::failed(message),
+        }
+    }
+
+    /// Serves one background read, write, stop, or list in this process's own
+    /// manager.
+    async fn call_managed_background(
+        &self,
+        computer: Id,
+        call: neha_computer::ProcessCall,
+        owner_key: &str,
+        cursors: neha_computer::local::ProcessCursors,
+    ) -> ActionResult {
+        let manager = self.process_sessions().manager(computer);
+        let bot = self.bot.to_string();
+        let owner = neha_computer::local::SessionOwner::Background {
+            bot: &bot,
+            owner_key,
+        };
+        match call {
+            neha_computer::ProcessCall::Read {
+                session,
+                wait_ms,
+                wait_for_exit,
+                view,
+                watch_idle_secs,
+                ..
+            } => managed_reply(
+                manager
+                    .read(
+                        owner,
+                        &session,
+                        cursors,
+                        std::time::Duration::from_millis(wait_ms),
+                        wait_for_exit,
+                        view,
+                        watch_idle_secs.map(neha_computer::local::WatchUpdate::from_secs),
+                    )
+                    .await,
+            ),
+            neha_computer::ProcessCall::Write {
+                session,
+                input,
+                signal,
+                watch_idle_secs,
+            } => managed_reply(
+                manager
+                    .write(
+                        owner,
+                        &session,
+                        input.as_deref(),
+                        signal,
+                        watch_idle_secs.map(neha_computer::local::WatchUpdate::from_secs),
+                    )
+                    .await,
+            ),
+            neha_computer::ProcessCall::Stop { session } => {
+                managed_reply(manager.stop(owner, &session, cursors).await)
+            }
+            neha_computer::ProcessCall::List => managed_list(
+                manager
+                    .list_for(&bot, &self.run.to_string(), Some(owner_key), false)
+                    .await,
+            ),
+            neha_computer::ProcessCall::Start { .. } => {
+                ActionResult::failed("a background start is not a follow-up call")
+            }
+        }
     }
 
     /// Returns the connection a process answer for one Computer travels on.
@@ -414,6 +955,7 @@ impl RedactingRuntime<'_> {
     /// target Computer's current rules. When the startup rules cannot be
     /// named, as after a Space restart, the answer is withheld: a value the
     /// session still holds could otherwise be printed unscrubbed.
+    #[allow(clippy::too_many_arguments)]
     async fn finish_process(
         &self,
         computer: Id,
@@ -422,6 +964,8 @@ impl RedactingRuntime<'_> {
         selection: &VaultSelection,
         launch: Option<std::sync::Arc<LaunchSecrets>>,
         connection: Option<&str>,
+        background_start: Option<&BackgroundStart>,
+        owner_key: Option<&str>,
     ) -> ActionResult {
         let windowed = matches!(
             call,
@@ -460,12 +1004,404 @@ impl RedactingRuntime<'_> {
             Some(launch) => self.process_scrubber(launch, &values),
             None => self.scrubbed(&values),
         };
-        let result = if result.status == neha_computer::ActionStatus::Succeeded && windowed {
-            self.window_process_result(computer, call, result, &scrubber, launch, connection)
+        // A failed call changes no state: no session was registered, no row
+        // was written, no watch was armed.
+        let succeeded = result.status == neha_computer::ActionStatus::Succeeded;
+        if succeeded && windowed {
+            let launched_reply =
+                serde_json::from_str::<neha_computer::ProcessReply>(&result.output.text).ok();
+            if let (Some(start), Some(reply), Some(launch)) =
+                (background_start, launched_reply.as_ref(), launch.clone())
+            {
+                // Register the background session before the row: an exit that
+                // races the start answer is remembered by the registry, and the
+                // row records the already-ended state.
+                let active = self.process_sessions().opened_background(
+                    computer,
+                    self.bot,
+                    &start.owner_key,
+                    &reply.session,
+                    Some(launch.clone()),
+                );
+                let command = match call {
+                    neha_computer::ProcessCall::Start { command, .. } => command.as_str(),
+                    _ => "",
+                };
+                if let Err(reason) = self
+                    .record_background_start(
+                        computer,
+                        start,
+                        call,
+                        reply,
+                        command,
+                        &scrubber,
+                        Some(std::sync::Arc::clone(&launch)),
+                        active,
+                    )
+                    .await
+                {
+                    // The Computer accepted a process the Space cannot record.
+                    // Left alone it would run (and bill) as an orphan no read,
+                    // stop, cascade, or wake could ever reach, so the start is
+                    // undone and its output is never handed to the Model.
+                    self.stop_unrecorded_background(computer, start, reply)
+                        .await;
+                    return ActionResult::failed(reason);
+                }
+            }
+        }
+        let result = if succeeded && windowed {
+            self.window_process_result(
+                computer, call, result, &scrubber, launch, connection, owner_key,
+            )
+            .await
+        } else if succeeded
+            && matches!(call, neha_computer::ProcessCall::List)
+            && owner_key.is_some()
+        {
+            self.enrich_process_list(computer, result, owner_key.unwrap_or_default())
+                .await
         } else {
             result
         };
         redacted_result(result, &scrubber)
+    }
+
+    /// Writes the durable row and sealed launch rules of one background start.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_background_start(
+        &self,
+        computer: Id,
+        start: &BackgroundStart,
+        call: &neha_computer::ProcessCall,
+        reply: &neha_computer::ProcessReply,
+        command: &str,
+        scrubber: &Scrubbed,
+        launch: Option<std::sync::Arc<LaunchSecrets>>,
+        active: bool,
+    ) -> Result<(), String> {
+        let neha_computer::ProcessCall::Start {
+            cwd,
+            pty: _,
+            label,
+            notify_on_exit,
+            watch_idle_secs,
+            watch_max_secs,
+            ..
+        } = call
+        else {
+            return Ok(());
+        };
+        let now = neha::time::Timestamp::now().as_microseconds() / 1_000;
+        let watch_idle_secs = watch_idle_secs.filter(|secs| *secs > 0);
+        let watch_max_secs = watch_idle_secs
+            .map(|_| watch_max_secs.unwrap_or(neha_computer::local::DEFAULT_WATCH_MAX_SECS));
+        let row = crate::store::background::BackgroundProcessRow {
+            computer_id: computer,
+            session_id: reply.session.clone(),
+            bot_id: self.bot,
+            chat_id: start.chat,
+            thread_id: start.thread,
+            origin_message_id: start.origin_message,
+            acting_user_id: start.acting,
+            owner_key: start.owner_key.clone(),
+            label: crate::bot::process_events::clean_text(
+                label.as_deref().unwrap_or_default(),
+                crate::bot::process_events::MAX_LABEL_CHARS,
+            ),
+            command_summary: crate::bot::process_events::clean_text(
+                &scrubber.text(command),
+                crate::bot::process_events::MAX_SUMMARY_CHARS,
+            ),
+            cwd: cwd.clone().unwrap_or_default(),
+            pty: reply.pty,
+            notify_on_exit: *notify_on_exit,
+            // The Computer armed the start's watch before it answered, so the
+            // row is born with the generation a fired frame would name.
+            watch_id: reply.watch_id,
+            watch_idle_secs,
+            watch_max_secs,
+            consecutive_auto_wakes: 0,
+            status: if reply.exited {
+                crate::store::background::BackgroundProcessStatus::Exited
+            } else {
+                crate::store::background::BackgroundProcessStatus::Running
+            },
+            exit_code: reply.exit_code,
+            created_at: now,
+            updated_at: now,
+            exited_at: reply.exited.then_some(now),
+            expires_at: if start.hosted && !reply.exited {
+                Some(
+                    now.saturating_add(
+                        i64::try_from(neha_computer::local::HOSTED_BACKGROUND_MAX_TTL.as_millis())
+                            .unwrap_or(i64::MAX),
+                    ),
+                )
+            } else {
+                None
+            },
+        };
+        if let Err(error) = self.store.insert_background_process(row.clone()).await {
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.row_write_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's durable row could not be written"
+            );
+            return Err(format!(
+                "the Computer started the background process but this Space could not record it, so it was stopped: {error}"
+            ));
+        }
+        if let (Some(launch), Some(secrets)) = (launch, self.secrets)
+            && let Err(error) = crate::bot::process_events::store_launch_secrets(
+                secrets,
+                computer,
+                &row.session_id,
+                &launch,
+            )
+            .await
+        {
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.secret_write_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's launch rules could not be stored; its output will be withheld after a restart"
+            );
+        }
+        if let Some(plane) = &self.plane {
+            // A short watch can fire while this answer is still in flight: the
+            // row now exists, so its wake must not be lost.
+            crate::bot::process_events::flush_early_watch(plane, computer, &row.session_id).await;
+        }
+        if !active {
+            // The process ended before its start answer registered it. The
+            // exit is already durable, and the wake is owed if the start asked
+            // for one.
+            if let Some(deps) = self
+                .plane
+                .as_ref()
+                .and_then(|plane| plane.process_sessions().event_scope())
+                .and_then(|scope| scope.upgrade())
+            {
+                crate::bot::process_events::ended_elsewhere(
+                    &deps,
+                    computer,
+                    row.session_id.clone(),
+                    "the process ended before the Space registered it",
+                )
+                .await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Undoes one background start whose durable row could not be written.
+    ///
+    /// The session was registered in memory before the row, so both the
+    /// Computer and this process must forget it: the Computer is told to stop
+    /// exactly this session (never a broader scope), any launch rules already
+    /// sealed are removed, and the registry drops the entry. A failed stop
+    /// leaves the process to the next `ProcessSync`, which treats a session
+    /// with no durable row as an orphan and stops it.
+    async fn stop_unrecorded_background(
+        &self,
+        computer: Id,
+        start: &BackgroundStart,
+        reply: &neha_computer::ProcessReply,
+    ) {
+        if let Some(secrets) = self.secrets {
+            crate::bot::process_events::delete_launch_secrets(secrets, computer, &reply.session)
+                .await;
+        }
+        self.process_sessions()
+            .forget_background(computer, &reply.session);
+        if let Some(manager) = self.process_sessions().manager_if_any(computer) {
+            manager.stop_scope(
+                &self.bot.to_string(),
+                Some(&start.owner_key),
+                Some(&reply.session),
+            );
+            return;
+        }
+        let Some(plane) = &self.plane else {
+            return;
+        };
+        let Some(link) = plane.links.link(computer) else {
+            return;
+        };
+        if link.channel_version() < neha_computer::channel::PROCESS_BACKGROUND_VERSION {
+            return;
+        }
+        link.notify_reliably(neha_computer::HostFrame::ProcessStopScope {
+            bot: self.bot.to_string(),
+            owner_key: Some(start.owner_key.clone()),
+            session: Some(reply.session.clone()),
+        });
+    }
+
+    /// Applies the session's withheld tail to one successful answer.
+    #[allow(clippy::too_many_arguments)]
+    async fn window_process_result(
+        &self,
+        computer: Id,
+        call: &neha_computer::ProcessCall,
+        result: ActionResult,
+        scrubber: &Scrubbed,
+        launch: Option<std::sync::Arc<LaunchSecrets>>,
+        connection: Option<&str>,
+        owner_key: Option<&str>,
+    ) -> ActionResult {
+        let Ok(reply) = serde_json::from_str::<neha_computer::ProcessReply>(&result.output.text)
+        else {
+            // A listing carries no stream output to window.
+            return result;
+        };
+        let sessions = self.process_sessions();
+        if matches!(call, neha_computer::ProcessCall::Start { .. }) {
+            let Some(launch) = launch else {
+                return ActionResult::failed(
+                    "this session's startup rules are missing, so its answer was withheld",
+                );
+            };
+            // A background start registered itself in `finish_process`; a
+            // Run-bound one still registers here.
+            if matches!(
+                call,
+                neha_computer::ProcessCall::Start {
+                    background: false,
+                    ..
+                }
+            ) && !sessions.opened(
+                computer,
+                self.bot,
+                self.run,
+                &reply.session,
+                launch,
+                connection,
+            ) {
+                // The connection that started the session was replaced before
+                // its answer was registered: the Computer ended the session
+                // with that connection, and nothing may be tracked under the
+                // new one.
+                return ActionResult::failed(
+                    "the Computer reconnected before the session's start was answered, so the session is gone; start it again",
+                );
+            }
+        }
+        if reply.exited {
+            if owner_key.is_some() {
+                sessions.background_ended(computer, &reply.session);
+            } else {
+                sessions.ended(computer, self.run, &reply.session, connection);
+            }
+        }
+        // A read names the cursors the Model was last answered at; a start
+        // reads from the beginning and a stop carries none.
+        let expected = match call {
+            neha_computer::ProcessCall::Start { .. } => Some((0, 0)),
+            neha_computer::ProcessCall::Read {
+                stdout_cursor,
+                stderr_cursor,
+                view,
+                ..
+            } if view.is_stream() => Some((*stdout_cursor, *stderr_cursor)),
+            _ => None,
+        };
+        if !reply.stdout.text.is_empty() || !reply.stderr.text.is_empty() {
+            sessions.touch_output(computer, &reply.session);
+        }
+        let reply = match sessions.windowed(computer, expected, reply, scrubber) {
+            Ok(reply) => reply,
+            Err(message) => return ActionResult::failed(message),
+        };
+        if owner_key.is_some() {
+            // A read or write may arm or spend the one-shot silence watch; the
+            // durable row carries what the next list shows and what the wake
+            // text explains.
+            if let Some(secs) = process_call_watch(call)
+                && !matches!(call, neha_computer::ProcessCall::Start { .. })
+            {
+                let max_secs = match call {
+                    neha_computer::ProcessCall::Start { watch_max_secs, .. } => *watch_max_secs,
+                    _ => None,
+                };
+                if let Some(plane) = &self.plane {
+                    crate::bot::process_events::record_watch_request(
+                        plane,
+                        computer,
+                        &reply.session,
+                        reply.watch_id,
+                        Some(secs),
+                        max_secs,
+                    )
+                    .await;
+                }
+            }
+        }
+        // A stop that left the process running keeps its record: the session
+        // still holds the Computer awake and keeps its read window, so a later
+        // stop or read finds it. Only an ended session gives them up.
+        if matches!(call, neha_computer::ProcessCall::Stop { .. }) && reply.exited {
+            if let Some(plane) = &self.plane {
+                crate::bot::process_events::stop_background(
+                    plane,
+                    computer,
+                    &reply.session,
+                    owner_key,
+                )
+                .await;
+            }
+            sessions.finished(computer, &reply.session);
+        }
+        match serde_json::to_string(&reply) {
+            Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
+            Err(error) => {
+                ActionResult::failed(format!("cannot describe the session's output: {error}"))
+            }
+        }
+    }
+
+    /// Merges the Computer's listing with the Space's durable metadata.
+    async fn enrich_process_list(
+        &self,
+        computer: Id,
+        result: ActionResult,
+        owner_key: &str,
+    ) -> ActionResult {
+        let Ok(listed) =
+            serde_json::from_str::<neha_computer::ProcessListReply>(&result.output.text)
+        else {
+            return result;
+        };
+        let rows = crate::bot::process_events::owner_rows(self.store, self.bot, owner_key).await;
+        let sessions = self.process_sessions();
+        let entries = listed
+            .sessions
+            .iter()
+            .map(|info| {
+                let row = info
+                    .background
+                    .then(|| rows.iter().find(|row| row.session_id == info.session));
+                let cursors = info
+                    .background
+                    .then(|| sessions.model_cursors(computer, &info.session));
+                crate::bot::process_events::listing_entry(
+                    info,
+                    row.flatten(),
+                    cursors,
+                    sessions.last_output_age_secs(computer, &info.session),
+                )
+            })
+            .collect::<Vec<_>>();
+        match serde_json::to_string(&serde_json::json!({"sessions": entries})) {
+            Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
+            Err(error) => {
+                ActionResult::failed(format!("cannot describe the session listing: {error}"))
+            }
+        }
     }
 
     /// Builds the scrubber one session answer is read through.
@@ -504,77 +1440,6 @@ impl RedactingRuntime<'_> {
             selection,
         )
         .await
-    }
-
-    /// Applies the session's withheld tail to one successful answer.
-    fn window_process_result(
-        &self,
-        computer: Id,
-        call: &neha_computer::ProcessCall,
-        result: ActionResult,
-        scrubber: &Scrubbed,
-        launch: Option<std::sync::Arc<LaunchSecrets>>,
-        connection: Option<&str>,
-    ) -> ActionResult {
-        let Ok(reply) = serde_json::from_str::<neha_computer::ProcessReply>(&result.output.text)
-        else {
-            // A listing carries no stream output to window.
-            return result;
-        };
-        let sessions = self.process_sessions();
-        if matches!(call, neha_computer::ProcessCall::Start { .. }) {
-            let Some(launch) = launch else {
-                return ActionResult::failed(
-                    "this session's startup rules are missing, so its answer was withheld",
-                );
-            };
-            if !sessions.opened(
-                computer,
-                self.bot,
-                self.run,
-                &reply.session,
-                launch,
-                connection,
-            ) {
-                // The connection that started the session was replaced before
-                // its answer was registered: the Computer ended the session
-                // with that connection, and nothing may be tracked under the
-                // new one.
-                return ActionResult::failed(
-                    "the Computer reconnected before the session's start was answered, so the session is gone; start it again",
-                );
-            }
-        }
-        if reply.exited {
-            sessions.ended(computer, self.run, &reply.session, connection);
-        }
-        // A read names the cursors the Model was last answered at; a start
-        // reads from the beginning and a stop carries none.
-        let expected = match call {
-            neha_computer::ProcessCall::Start { .. } => Some((0, 0)),
-            neha_computer::ProcessCall::Read {
-                stdout_cursor,
-                stderr_cursor,
-                ..
-            } => Some((*stdout_cursor, *stderr_cursor)),
-            _ => None,
-        };
-        let reply = match sessions.windowed(computer, expected, reply, scrubber) {
-            Ok(reply) => reply,
-            Err(message) => return ActionResult::failed(message),
-        };
-        // A stop that left the process running keeps its record: the session
-        // still holds the Computer awake and keeps its read window, so a later
-        // stop or read finds it. Only an ended session gives them up.
-        if matches!(call, neha_computer::ProcessCall::Stop { .. }) && reply.exited {
-            sessions.finished(computer, &reply.session);
-        }
-        match serde_json::to_string(&reply) {
-            Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
-            Err(error) => {
-                ActionResult::failed(format!("cannot describe the session's output: {error}"))
-            }
-        }
     }
 
     /// Opens the historical values this Computer may still hold.
@@ -1910,7 +2775,10 @@ impl RedactingRuntime<'_> {
                 timeout,
             )
             .with_access(crate::bot::run::run_access(&access, None))
-            .with_env(self.system_env.clone()),
+            .with_env(self.system_env.clone())
+            // A Hosted background start carries its lifetime limits so the
+            // Worker enforces them even while the Space is unreachable.
+            .with_hosted(hosted),
         ));
         if let Ok(mut granted) = self.granted.lock() {
             granted.insert(
@@ -2959,7 +3827,10 @@ mod tests {
     use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate, encode_secret_values};
     use serde_json::{Value, json};
 
-    use super::{DIRECT_SSH_DECISION_CHANGED, RedactingRuntime, RunRuntime};
+    use super::{
+        DIRECT_SSH_DECISION_CHANGED, RedactingRuntime, RunRuntime, background_start_refusal,
+        watch_budget_refusal,
+    };
     use crate::bot::run::{McpCatalog, PromptParts, RunLog};
     use crate::commands::fixtures::{TestSpace, ask, bot_view, run_view};
     use crate::computer_link::{AccessCapabilities, Answer, ComputerLink, ScreenDeclaration};
@@ -2967,6 +3838,246 @@ mod tests {
     use crate::remote::RemoteRuntime;
     use crate::ssh::{SshRuntime, SshTarget};
     use crate::state::{AccessView, ActionView, RunStatus, StateCollections as _};
+
+    /// One Computer as the live State holds it.
+    fn computer_view(id: Id, kind: &str) -> crate::state::ComputerView {
+        crate::state::ComputerView {
+            id,
+            paired: None,
+            owner: Id::new(),
+            kind: kind.to_owned(),
+            online: true,
+            workspace: "/deployment/specific".to_owned(),
+            name: kind.to_owned(),
+            sharing: ComputerSharing::Exclusive,
+            space: false,
+            screen: true,
+            supports_local_viewing: false,
+            supports_local_control: false,
+            screen_viewers: Some(0),
+            app_control: false,
+            permissions: Vec::new(),
+            asleep: false,
+            starting: false,
+            start_failed: None,
+            awake_since: None,
+            draining_reason: None,
+            supports_grants: true,
+            supports_full_access: true,
+            supports_cwd: true,
+            path_style: neha::folder::PathStyle::Posix,
+            sandboxed: Some(true),
+            granted_bots: Vec::new(),
+            home_bots: Vec::new(),
+            ssh: None,
+            ssh_status: None,
+        }
+    }
+
+    /// Builds one Run/Bot/Computer context and asks the eligibility rule.
+    #[allow(clippy::too_many_arguments)]
+    async fn background_eligibility(
+        kind: &str,
+        origin: neha::record::RunOrigin,
+        subagent: Option<Id>,
+        target_home: bool,
+        local_run: bool,
+        first_use: bool,
+    ) -> (Option<String>, Option<String>) {
+        let space = TestSpace::open().await;
+        let bot_id = Id::new();
+        let home = Id::new();
+        let granted = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let mut bot = bot_view();
+        bot.id = bot_id;
+        bot.owner = acting;
+        bot.computer = home;
+        let mut run = run_view(None);
+        run.id = Id::new();
+        run.chat = chat;
+        run.bot = bot_id;
+        run.acting = acting;
+        run.computer = Some(home);
+        run.origin = origin;
+        run.subagent = subagent;
+        {
+            let mut state = space.state.write().unwrap();
+            state.bots.insert(bot_id, bot.clone());
+            state.computers.insert(home, computer_view(home, kind));
+            state
+                .computers
+                .insert(granted, computer_view(granted, "local"));
+            state.runs.insert(run.id, run.clone());
+            if local_run {
+                state.insert_local_run(run.id);
+            }
+            if first_use {
+                state.insert_first_use_allowed((bot_id, acting, home));
+            }
+        }
+        let state = space.state.read().unwrap();
+        let home_answer = background_start_refusal(
+            &state,
+            run.id,
+            bot_id,
+            acting,
+            if target_home { home } else { granted },
+        );
+        let ssh_answer = background_start_refusal(&state, run.id, bot_id, acting, home);
+        (home_answer, ssh_answer)
+    }
+
+    /// Every context the plan forbids is refused with a reason the Model can
+    /// act on, and every allowed one passes.
+    #[tokio::test]
+    async fn background_start_eligibility_closes_each_forbidden_context() {
+        let user = neha::record::RunOrigin::User;
+        // The main Run on the Bot's Home Local Computer may start one.
+        let (home, _) = background_eligibility("local", user, None, true, false, false).await;
+        assert_eq!(home, None, "a main Home Local Run is allowed");
+        // A Granted Computer is never a lasting process host.
+        let (granted, _) = background_eligibility("local", user, None, false, false, false).await;
+        assert!(
+            granted
+                .as_deref()
+                .is_some_and(|reason| reason.contains("Home Computer")),
+            "{granted:?}"
+        );
+        // A Subagent ends with its Run.
+        let (subagent, _) =
+            background_eligibility("local", user, Some(Id::new()), true, false, false).await;
+        assert!(
+            subagent
+                .as_deref()
+                .is_some_and(|reason| reason.contains("Subagent")),
+            "{subagent:?}"
+        );
+        // Standing Work has no real Message anchor.
+        let (standing, _) = background_eligibility(
+            "local",
+            neha::record::RunOrigin::StandingWork,
+            None,
+            true,
+            false,
+            false,
+        )
+        .await;
+        assert!(
+            standing
+                .as_deref()
+                .is_some_and(|reason| reason.contains("Standing Work")),
+            "{standing:?}"
+        );
+        // An SSH Home has no managed session host.
+        let (_, ssh) = background_eligibility("ssh", user, None, true, false, false).await;
+        assert!(
+            ssh.as_deref().is_some_and(|reason| reason.contains("SSH")),
+            "{ssh:?}"
+        );
+        // A Group's run-level FirstUseLocal answer covers one Run only.
+        let (group_only, _) = background_eligibility("local", user, None, true, true, false).await;
+        assert!(
+            group_only
+                .as_deref()
+                .is_some_and(|reason| reason.contains("current Run only")),
+            "{group_only:?}"
+        );
+        let (group_lasted, _) = background_eligibility("local", user, None, true, true, true).await;
+        assert_eq!(
+            group_lasted, None,
+            "a lasting first-use answer covers a background start"
+        );
+        // A wake Run may start its own follow-up process on the same machine.
+        let (wake, _) = background_eligibility(
+            "local",
+            neha::record::RunOrigin::ProcessEvent,
+            None,
+            true,
+            false,
+            false,
+        )
+        .await;
+        assert_eq!(wake, None, "a ProcessEvent Run acts on its Home Computer");
+        // A Board Task Run is a real Conversation anchor.
+        let (board, _) = background_eligibility(
+            "local",
+            neha::record::RunOrigin::BoardTask,
+            None,
+            true,
+            false,
+            false,
+        )
+        .await;
+        assert_eq!(
+            board, None,
+            "a Board Task Run may start a background process"
+        );
+    }
+
+    /// A process at the wake-budget boundary may still read and write; only
+    /// arming another automatic wake waits for the User's next Message.
+    #[test]
+    fn the_automatic_wake_budget_refuses_only_a_new_watch() {
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let mut row = crate::store::background::BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-1".to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: acting,
+            owner_key: "owner".to_owned(),
+            label: String::new(),
+            command_summary: String::new(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 7,
+            status: crate::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 0,
+            updated_at: 0,
+            exited_at: None,
+            expires_at: None,
+        };
+        assert_eq!(
+            watch_budget_refusal(&row, Some(5)),
+            None,
+            "the eighth automatic wake is still allowed"
+        );
+        row.consecutive_auto_wakes = 8;
+        assert!(
+            watch_budget_refusal(&row, Some(5))
+                .as_deref()
+                .is_some_and(|reason| reason.contains("automatic wakeups")),
+            "a spent budget refuses another watch"
+        );
+        assert_eq!(
+            watch_budget_refusal(&row, Some(0)),
+            None,
+            "an explicit disarm is always allowed"
+        );
+        assert_eq!(
+            watch_budget_refusal(&row, None),
+            None,
+            "a read or write without a watch is always allowed"
+        );
+        row.consecutive_auto_wakes = 0;
+        assert_eq!(
+            watch_budget_refusal(&row, Some(5)),
+            None,
+            "a human Message's reset makes a new watch possible"
+        );
+    }
 
     /// One Run waiting to dispatch a started action on a granted SSH Computer.
     struct Pending {
@@ -3834,6 +4945,111 @@ mod tests {
         assert!(
             vault_uses(&space).await.is_empty(),
             "a refused lazy v12 action records no Vault use"
+        );
+    }
+    /// A start the Space cannot record is stopped again, never handed to the
+    /// Model as a success: an unrecorded background process would be an orphan
+    /// no read, stop, cascade, or wake could reach.
+    #[tokio::test]
+    async fn an_unrecordable_background_start_is_stopped_and_fails() {
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+        let link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::PROCESS_BACKGROUND_VERSION,
+            None,
+        );
+        let inner = Arc::new(crate::bot::run::RunRuntime::Remote(RemoteRuntime::new(
+            link,
+            bot,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Duration::from_secs(5),
+        )));
+        let groups = GroupLocks::default();
+        let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+        runtime.plane = Some(Arc::clone(&space.plane));
+        let start = super::BackgroundStart {
+            owner_key: "owner-a".to_owned(),
+            chat,
+            thread: None,
+            origin_message: Id::new(),
+            acting: owner,
+            hosted: false,
+        };
+        let call = neha_computer::ProcessCall::Start {
+            command: "sleep 5".to_owned(),
+            cwd: None,
+            pty: false,
+            wait_ms: 0,
+            background: true,
+            label: None,
+            notify_on_exit: true,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+        };
+        let reply = neha_computer::ProcessReply {
+            watch_id: None,
+            session: "bg-1".to_owned(),
+            stdout: neha_computer::local::ProcessChunk::default(),
+            stderr: neha_computer::local::ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+        };
+        crate::store::refuse_next_background_insert_for_test();
+        let failed = runtime
+            .record_background_start(
+                computer,
+                &start,
+                &call,
+                &reply,
+                "sleep 5",
+                &runtime.scrubbed(&[]),
+                None,
+                true,
+            )
+            .await;
+        assert!(
+            failed.is_err(),
+            "a start whose row cannot be written is an error"
+        );
+        runtime
+            .stop_unrecorded_background(computer, &start, &reply)
+            .await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), outgoing.recv())
+            .await
+            .expect("the Computer hears the rollback")
+            .expect("the link stays open");
+        match frame {
+            neha_computer::HostFrame::ProcessStopScope {
+                bot: stopped_bot,
+                owner_key,
+                session,
+            } => {
+                assert_eq!(stopped_bot, bot.to_string());
+                assert_eq!(owner_key, Some("owner-a".to_owned()));
+                assert_eq!(session, Some("bg-1".to_owned()));
+            }
+            other => panic!("expected a session-scoped stop, got {other:?}"),
+        }
+        assert!(
+            space
+                .plane
+                .store
+                .background_process(computer, "bg-1".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "no durable row survives the failed start"
         );
     }
 }

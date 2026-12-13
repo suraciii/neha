@@ -17,16 +17,51 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::Notify;
 
-use crate::channel::ProcessSignal;
+use crate::channel::{ProcessReadView, ProcessSignal, SyncedProcessSession, WatchReason};
 
 use super::LocalRuntime;
 use super::process::{BoxedRead, Identity};
 
 /// How many sessions one Bot may keep on one Computer.
 pub const MAX_SESSIONS_PER_BOT: usize = 8;
+/// How many background sessions one Bot may keep at once.
+///
+/// Two of the Bot's slots always stay free for a Run's temporary sessions: a
+/// shared Bot must not let one member's long-lived programs starve the owner's
+/// own commands.
+pub const MAX_BACKGROUND_PER_BOT: usize = 6;
+/// How many background sessions one owner keeps for one Bot.
+///
+/// A second, tighter bound: one conversation cannot take every background
+/// slot the Bot has, so another member of the same shared Bot still has room.
+pub const MAX_BACKGROUND_PER_OWNER_PER_BOT: usize = 4;
+/// How long an exited background session is kept so its wake can be read.
+///
+/// The record is reclaimed after this even if its output was never read: the
+/// wake names the session, and the Space keeps its own copy of the tail.
+pub const EXITED_BACKGROUND_RETENTION: Duration = Duration::from_secs(30 * 60);
+/// The longest a Hosted Computer's background session may run.
+pub const HOSTED_BACKGROUND_MAX_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+/// How long a Hosted Computer's background session may sit with no watch and
+/// no output before it ends.
+///
+/// A forgotten `npm run dev` would otherwise keep a billed Worker awake
+/// forever.
+pub const HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
+/// The shortest silence a one-shot watch accepts, in seconds.
+pub const MIN_WATCH_IDLE_SECS: u32 = 5;
+/// The longest silence a one-shot watch accepts, in seconds.
+pub const MAX_WATCH_IDLE_SECS: u32 = 300;
+/// The default longest a one-shot watch may stay armed, in seconds.
+pub const DEFAULT_WATCH_MAX_SECS: u32 = 600;
+/// The shortest upper bound a one-shot watch accepts, in seconds.
+pub const MIN_WATCH_MAX_SECS: u32 = 10;
+/// The longest upper bound a one-shot watch accepts, in seconds.
+pub const MAX_WATCH_MAX_SECS: u32 = 1_800;
 /// The longest one start may wait for initial output.
 pub const MAX_START_WAIT: Duration = Duration::from_secs(30);
 /// The longest one read may wait for output or exit.
@@ -46,6 +81,28 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long a session waits before it asks again for a kill the platform
 /// could not confirm.
 const KILL_RETRY: Duration = Duration::from_millis(100);
+/// How many exited-session notices a Computer keeps while no channel reads
+/// them.
+const MAX_OFFLINE_EVENTS: usize = 64;
+/// The longest one terminal cell contributes to a screen snapshot.
+///
+/// A cell can hold a base character plus unlimited combining marks; without a
+/// bound a malicious program could make one cell allocate megabytes.
+const MAX_CELL_BYTES: usize = 32;
+/// How often a watch re-renders the terminal to notice a substantive change.
+///
+/// A redraw is far more expensive than noticing that bytes arrived, so a
+/// screen is rendered at most this often. The watch still fires at exactly
+/// `idle_after` after the last check that saw a change.
+const WATCH_MARKER_INTERVAL: Duration = Duration::from_millis(100);
+/// The label length a background session keeps, in characters.
+const MAX_LABEL_CHARS: usize = 64;
+/// The terminal grid a managed terminal session runs on, shared with
+/// [`super::pty`].
+pub(crate) const TERMINAL_ROWS: u16 = 40;
+/// The terminal width a managed terminal session runs on, shared with
+/// [`super::pty`].
+pub(crate) const TERMINAL_COLUMNS: u16 = 120;
 
 /// How many consecutive platform errors a polling watch tolerates before it
 /// reaps without a group sweep.
@@ -80,15 +137,149 @@ pub struct Owner<'a> {
     pub run: &'a str,
 }
 
-/// One session whose process ended, as a channel reports it to the Space.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionEnded {
-    /// The Bot whose session ended.
-    pub bot: String,
-    /// The Run that owned the session.
-    pub run: String,
-    /// The session that ended.
-    pub session: String,
+/// Which sessions one start reserves or one request names.
+///
+/// A Run-bound session ends with its Run and the channel that served it; a
+/// background session belongs to an `owner_key` the Space derives and outlives
+/// both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionScope<'a> {
+    /// A session that lives exactly as long as the Run that started it.
+    Run(&'a str),
+    /// A session that outlives its Run, reachable only by this owner key.
+    Background(&'a str),
+}
+
+/// The identity one request presents for a session.
+///
+/// [`Owner`] alone names a Run-bound session. A background session is reachable
+/// only through its owner key, so the two identities never address each other's
+/// sessions even when the same Bot holds both.
+#[derive(Clone, Copy, Debug)]
+pub enum SessionOwner<'a> {
+    /// A Run-bound session, exactly as before background sessions existed.
+    Run(Owner<'a>),
+    /// A background session, reachable only by the Bot and the owner key.
+    Background {
+        /// The Bot whose folder and access the session uses.
+        bot: &'a str,
+        /// The deterministic ownership key the session belongs to.
+        owner_key: &'a str,
+    },
+}
+
+impl<'a> From<Owner<'a>> for SessionOwner<'a> {
+    fn from(owner: Owner<'a>) -> Self {
+        Self::Run(owner)
+    }
+}
+
+impl SessionOwner<'_> {
+    /// The Bot this identity names.
+    fn bot(&self) -> &str {
+        match self {
+            Self::Run(owner) => owner.bot,
+            Self::Background { bot, .. } => bot,
+        }
+    }
+
+    /// The background owner key, when this identity names one.
+    fn owner_key(&self) -> Option<&str> {
+        match self {
+            Self::Run(_) => None,
+            Self::Background { owner_key, .. } => Some(*owner_key),
+        }
+    }
+
+    /// The Run, when this identity names a Run-bound session.
+    fn run(&self) -> Option<&str> {
+        match self {
+            Self::Run(owner) => Some(owner.run),
+            Self::Background { .. } => None,
+        }
+    }
+}
+
+/// A one-shot silence watch as a start asks for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchRequest {
+    /// How long the session must stay silent after a change before the watch
+    /// fires.
+    pub idle: Duration,
+    /// The longest the watch may stay armed, even if the session never
+    /// settles.
+    pub max_wait: Duration,
+}
+
+impl WatchRequest {
+    /// Builds a watch from the tool's second-valued fields.
+    ///
+    /// The bounds live here as well as in the loop's schema, so a caller that
+    /// reaches the Computer directly cannot widen what the tool documents.
+    #[must_use]
+    pub fn from_secs(idle_secs: u32, max_secs: Option<u32>) -> Self {
+        let clamp = |secs: u32, min: u32, max: u32| u64::from(secs.clamp(min, max));
+        Self {
+            idle: Duration::from_secs(clamp(idle_secs, MIN_WATCH_IDLE_SECS, MAX_WATCH_IDLE_SECS)),
+            max_wait: Duration::from_secs(clamp(
+                max_secs.unwrap_or(DEFAULT_WATCH_MAX_SECS),
+                MIN_WATCH_MAX_SECS,
+                MAX_WATCH_MAX_SECS,
+            )),
+        }
+    }
+}
+
+/// How one read or write changes a session's watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchUpdate {
+    /// Spend the armed watch: no event is sent for it.
+    Disarm,
+    /// Arm a new one-shot watch that waits this long after a substantive
+    /// change.
+    ///
+    /// The session's upper bound is the one its start configured, or the
+    /// default.
+    Arm(Duration),
+}
+
+impl WatchUpdate {
+    /// Decodes one read's or write's optional watch change.
+    ///
+    /// Zero spends the armed watch; a positive value arms a new one inside the
+    /// tool's documented window.
+    #[must_use]
+    pub fn from_secs(secs: u32) -> Self {
+        if secs == 0 {
+            Self::Disarm
+        } else {
+            Self::Arm(Duration::from_secs(u64::from(
+                secs.clamp(MIN_WATCH_IDLE_SECS, MAX_WATCH_IDLE_SECS),
+            )))
+        }
+    }
+}
+
+/// One terminal screen as a read renders it.
+///
+/// The content is the screen's text as logical lines: soft-wrapped rows are
+/// joined, trailing blanks are trimmed per hard line, and the whole answer is
+/// bounded like a stream read. `hash` covers only that text, so a cursor blink
+/// or a window title cannot make an idle terminal look busy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessScreen {
+    /// The screen's width in cells.
+    pub columns: u16,
+    /// The screen's height in rows.
+    pub rows: u16,
+    /// The zero-based row the cursor sits on.
+    pub cursor_row: u16,
+    /// The zero-based column the cursor sits on.
+    pub cursor_col: u16,
+    /// The rendered logical lines, at most [`MAX_READ_BYTES`].
+    pub content: String,
+    /// A hash of `content` alone.
+    pub hash: u64,
 }
 
 /// What one session start asks the Computer for.
@@ -110,6 +301,80 @@ pub struct StartRequest<'a> {
     pub env: &'a [(String, String)],
     /// File credentials this session's command reads.
     pub secret_files: &'a [(String, String)],
+    /// Whether this session outlives its Run and the channel that started it.
+    pub background: bool,
+    /// The deterministic ownership key a background session belongs to.
+    pub owner_key: Option<&'a str>,
+    /// A short human-readable label the Space's UI shows.
+    pub label: Option<&'a str>,
+    /// Whether the Space is woken when this background session exits.
+    pub notify_on_exit: bool,
+    /// A one-shot silence watch to arm as the session starts.
+    pub watch: Option<WatchRequest>,
+    /// The longest this background session may run, for a Hosted Computer.
+    pub max_ttl: Option<Duration>,
+    /// How long this background session may sit unwatched with no output
+    /// before the Computer ends it, for a Hosted Computer.
+    pub unwatched_idle_ttl: Option<Duration>,
+}
+
+/// One session whose process ended, as a channel reports it to the Space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEnded {
+    /// The Bot whose session ended.
+    pub bot: String,
+    /// The Run that started the session.
+    pub run: String,
+    /// The session that ended.
+    pub session: String,
+    /// The owner of a background session; absent for a Run-bound one.
+    pub owner_key: Option<String>,
+    /// The exit code, when the process exited normally.
+    pub exit_code: Option<i32>,
+    /// The name of the signal that ended the process, if one did.
+    pub signal: Option<String>,
+    /// Why the Computer ended the session, when it was not the process
+    /// itself.
+    pub stop_reason: Option<String>,
+    /// The session's last output, for the Space to scrub.
+    pub snapshot: Option<String>,
+}
+
+/// One armed watch that fired.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchFired {
+    /// The Bot whose session the watch belongs to.
+    pub bot: String,
+    /// The owner of the background session.
+    pub owner_key: String,
+    /// The session that went quiet.
+    pub session: String,
+    /// The watch's generation, so a late duplicate is ignored.
+    pub watch_id: u64,
+    /// Whether the session went quiet or the watch ran out of time.
+    pub reason: WatchReason,
+    /// The session's current output, for the Space to scrub.
+    pub snapshot: String,
+}
+
+/// One event a Computer publishes about a session.
+///
+/// The events outlive one channel: while no Space reads them they wait in a
+/// small offline queue and are flushed after the next reconnect's
+/// [`SyncedProcessSession`] list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// A session's process ended.
+    Ended(SessionEnded),
+    /// A one-shot silence watch fired.
+    WatchFired(WatchFired),
+}
+
+impl SessionEvent {
+    /// Whether this is a watch event, which offline retention may drop first.
+    fn is_watch(&self) -> bool {
+        matches!(self, Self::WatchFired(_))
+    }
 }
 
 /// The read positions one caller has consumed.
@@ -161,12 +426,20 @@ pub struct ProcessReply {
     pub signal: Option<i32>,
     /// Whether the session really runs on a terminal.
     pub pty: bool,
+    /// The rendered terminal screen, when this answer is a screen read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<ProcessScreen>,
     /// How many bytes a write delivered.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub written: usize,
     /// A platform note the tool result reads, such as a pipe fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The generation of the silence watch this answer armed, when it armed
+    /// one. The Space records it, so a late fired frame for an older watch
+    /// cannot disarm a newer one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_id: Option<u64>,
 }
 
 /// One session as a listing describes it.
@@ -176,8 +449,23 @@ pub struct ProcessInfo {
     pub session: String,
     /// The command line the session runs.
     pub command: String,
+    /// A short human-readable label a background session carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether this session outlives its Run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+    /// The owner key of a background session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_key: Option<String>,
     /// Whether the session runs on a terminal.
     pub pty: bool,
+    /// Whether a one-shot watch is armed on this session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_armed: bool,
+    /// Whether the Space is woken when this background session exits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_on_exit: bool,
     /// Whether the process has ended.
     pub exited: bool,
     /// The first stdout byte an unread session would return.
@@ -209,6 +497,16 @@ pub enum ProcessCall {
         pty: bool,
         /// How long the answer waits for the first output, in milliseconds.
         wait_ms: u64,
+        /// Whether this session outlives its Run.
+        background: bool,
+        /// The display label a background session carries.
+        label: Option<String>,
+        /// Whether the Space is woken when this background session exits.
+        notify_on_exit: bool,
+        /// Arm a one-shot silence watch for this many seconds; zero is none.
+        watch_idle_secs: Option<u32>,
+        /// The longest that watch may stay armed, in seconds.
+        watch_max_secs: Option<u32>,
     },
     /// Reads a session's output by cursor.
     Read {
@@ -222,6 +520,10 @@ pub enum ProcessCall {
         wait_ms: u64,
         /// Whether to wait until the process exits (or `wait_ms` expires).
         wait_for_exit: bool,
+        /// Whether to answer the raw streams or the rendered screen.
+        view: ProcessReadView,
+        /// Rearm or spend a one-shot silence watch; zero disarms it.
+        watch_idle_secs: Option<u32>,
     },
     /// Writes text, or one signal, into a session.
     Write {
@@ -231,6 +533,8 @@ pub enum ProcessCall {
         input: Option<String>,
         /// The signal to deliver, when this write delivers one.
         signal: Option<ProcessSignal>,
+        /// Rearm or spend a one-shot silence watch; zero disarms it.
+        watch_idle_secs: Option<u32>,
     },
     /// Stops one session.
     Stop {
@@ -293,6 +597,15 @@ impl Ring {
             lost,
         ))
     }
+
+    /// Returns at most the last `budget` bytes this ring holds.
+    ///
+    /// A snapshot must not re-answer the whole stream: the newest bytes are
+    /// what a wake is about.
+    fn tail(&self, budget: usize) -> Vec<u8> {
+        let skip = self.bytes.len().saturating_sub(budget);
+        self.bytes.iter().skip(skip).copied().collect()
+    }
 }
 
 /// What one session's streams and process state look like right now.
@@ -305,6 +618,13 @@ struct SessionState {
     exited: bool,
     exit_code: Option<i32>,
     signal: Option<i32>,
+    /// The rendered terminal grid, for a session that runs on a terminal.
+    ///
+    /// It is updated with every chunk the terminal's pump reads, so a screen
+    /// read never has to replay the retained stream.
+    terminal: Option<vt100::Parser>,
+    /// When this session last produced output, for an unwatched idle limit.
+    last_output_at: Option<tokio::time::Instant>,
 }
 
 /// How one session's input reaches its command.
@@ -389,9 +709,41 @@ struct Session {
     /// here for that task and is told whether the signal actually left.
     #[cfg(unix)]
     signal_pending: Mutex<Option<SignalRequest>>,
-    /// Where this session's natural exit is reported, when the Computer has a
-    /// channel to the Space.
-    ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
+    /// The ownership key of a background session; `None` for a Run-bound one.
+    owner_key: Option<String>,
+    /// A short human-readable label a background session carries.
+    label: Option<String>,
+    /// Whether the Space is woken when this background session exits.
+    notify_on_exit: bool,
+    /// Where this session's events are published, whichever channel reads
+    /// them.
+    hub: Arc<EventHub>,
+    /// The longest a re-armed watch may stay armed on this session.
+    watch_max: Duration,
+    /// The generation of the last watch armed here.
+    watch_seq: AtomicU64,
+    /// Whether a watch is armed, so a pump can skip waking the supervisor.
+    watch_armed: AtomicBool,
+    /// Wakes the supervisor when a watch was armed, spent, or output arrived.
+    watch_changed: Notify,
+    /// The armed one-shot watch, if any.
+    watch: Mutex<Option<ActiveWatch>>,
+    /// The Hosted Computer's lifetime limits for this session.
+    limits: Option<SessionLimits>,
+    /// Why this Computer ended the session, when it did.
+    stop_reason: Mutex<Option<String>>,
+    /// When this session's process exited, for background retention.
+    ended_at: Mutex<Option<tokio::time::Instant>>,
+    /// Whether this session's start transaction is still unresolved.
+    ///
+    /// The exit event waits for it: a process that ended inside the start's
+    /// own synchronous wait is already reported by the start's answer, and a
+    /// duplicate wake would run the conversation twice.
+    start_pending: AtomicBool,
+    /// Wakes the exit event once the start transaction resolved.
+    start_settled: Notify,
+    /// Whether the start's own answer already carried this exit.
+    exit_delivered: AtomicBool,
     state: Mutex<SessionState>,
     notify: Notify,
     input: tokio::sync::Mutex<Option<SessionInput>>,
@@ -418,9 +770,172 @@ struct Session {
     pumps_done: AtomicUsize,
 }
 
+/// What one session's substantive change looks like to a watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchMarker {
+    /// A terminal session's rendered screen hash.
+    Screen(u64),
+    /// A pipe session's two stream totals.
+    ///
+    /// The pair is compared as a pair: an XOR of the totals would call two
+    /// different outputs the same marker.
+    Streams(u64, u64),
+}
+
+/// One armed one-shot silence watch.
+struct ActiveWatch {
+    /// The generation this watch was armed with.
+    id: u64,
+    /// How long the session must stay unchanged before the watch fires.
+    idle_after: Duration,
+    /// The longest this watch may stay armed.
+    max_wait: Duration,
+    /// When the watch was armed, which bounds the whole wait.
+    armed_at: tokio::time::Instant,
+    /// Whether a substantive change was seen since the watch was armed.
+    ///
+    /// A fresh watch must not fire idle before the program did anything: a
+    /// slow startup is not a prompt.
+    seen_activity: bool,
+    /// When the last substantive change was seen.
+    last_change_at: tokio::time::Instant,
+    /// The marker of the last substantive change.
+    marker: WatchMarker,
+    /// When the terminal is next cheap enough to render for a comparison.
+    next_check_at: tokio::time::Instant,
+}
+
+/// The Hosted Computer's lifetime limits for one background session.
+#[derive(Clone, Copy, Debug)]
+struct SessionLimits {
+    /// When the session must end whatever it does.
+    max_ttl_at: Option<tokio::time::Instant>,
+    /// How long it may sit with no watch and no output.
+    unwatched_idle: Option<Duration>,
+    /// When the session started, which the idle limit counts from before the
+    /// first byte.
+    created_at: tokio::time::Instant,
+}
+
+/// The events a manager publishes while a channel may or may not be reading
+/// them.
+///
+/// One hub per manager, so a session started on an earlier connection still
+/// reports its exit after the next one attached.
+struct EventHub {
+    inner: Mutex<EventHubState>,
+}
+
+#[derive(Default)]
+struct EventHubState {
+    /// The channel's forwarding task, while one is attached.
+    sink: Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>,
+    /// Events published while nothing read them.
+    offline: VecDeque<SessionEvent>,
+}
+
+impl EventHub {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(EventHubState::default()),
+        }
+    }
+
+    /// Records one event, either for the attached channel or for the next one.
+    fn publish(&self, event: SessionEvent) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(sink) = inner.sink.as_ref() {
+            if sink.send(event.clone()).is_ok() {
+                return;
+            }
+            // The reader left between two events: buffer for the next one
+            // instead of losing this exit.
+            inner.sink = None;
+        }
+        push_offline(&mut inner.offline, event);
+    }
+
+    /// Starts one channel's delivery and returns its receiver.
+    ///
+    /// The offline queue enters the new channel first, under the same lock
+    /// that publishes new events, so no event can overtake it or be lost in
+    /// the transition.
+    fn attach(&self) -> tokio::sync::mpsc::UnboundedReceiver<SessionEvent> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.sink = None;
+        for event in inner.offline.drain(..) {
+            let _ = sender.send(event);
+        }
+        inner.sink = Some(sender);
+        receiver
+    }
+
+    /// Stops delivery: the channel's sender is dropped, so its forwarding task
+    /// drains what it already received and then ends.
+    fn detach(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .sink = None;
+    }
+}
+
+/// Keeps one event for the next channel, evicting the least valuable one.
+fn push_offline(queue: &mut VecDeque<SessionEvent>, event: SessionEvent) {
+    if queue.len() < MAX_OFFLINE_EVENTS {
+        queue.push_back(event);
+        return;
+    }
+    // An exit is the stronger wake: it spends a watch's slot first, and only
+    // when no watch is left does the oldest exit make room.
+    let watch = queue.iter().position(SessionEvent::is_watch);
+    match (watch, event.is_watch()) {
+        (Some(index), _) => {
+            queue.remove(index);
+            queue.push_back(event);
+        }
+        (None, true) => {}
+        (None, false) => {
+            queue.pop_front();
+            queue.push_back(event);
+        }
+    }
+}
+
 impl Session {
-    fn owns(&self, owner: Owner<'_>) -> bool {
-        self.bot == owner.bot && self.run == owner.run
+    /// Whether this session really belongs to one Run, rather than to an owner
+    /// key.
+    fn is_background(&self) -> bool {
+        self.owner_key.is_some()
+    }
+
+    /// Whether one request may address this session.
+    ///
+    /// The two identities never cross: a Run-bound session answers only its
+    /// own Run, and a background session only the owner key that started it.
+    fn accepts(&self, owner: SessionOwner<'_>) -> bool {
+        if self.bot != owner.bot() {
+            return false;
+        }
+        match (self.owner_key.as_deref(), owner.owner_key()) {
+            (Some(stored), Some(named)) => stored == named,
+            (None, None) => owner.run() == Some(self.run.as_str()),
+            _ => false,
+        }
+    }
+
+    /// Marks the start transaction settled: a start answer or a rollback
+    /// decided the session's fate.
+    fn settle_start(&self) {
+        self.start_pending.store(false, Ordering::SeqCst);
+        self.start_settled.notify_waiters();
+    }
+
+    /// Marks that the start's own answer already delivered this exit.
+    fn settle_start_exited(&self) {
+        self.exit_delivered.store(true, Ordering::SeqCst);
+        self.settle_start();
     }
 
     /// Records one pump's bytes, unless the session already ended.
@@ -439,11 +954,25 @@ impl Session {
                 return;
             }
             match stream {
-                Stream::Stdout => state.stdout.push(bytes),
+                Stream::Stdout => {
+                    // The terminal grid is updated from the same bytes in the
+                    // same order as the stream: replaying the retained ring
+                    // later could not reconstruct cursor movement or erases.
+                    if let Some(terminal) = state.terminal.as_mut() {
+                        terminal.process(bytes);
+                    }
+                    state.stdout.push(bytes);
+                }
                 Stream::Stderr => state.stderr.push(bytes),
             }
+            state.last_output_at = Some(tokio::time::Instant::now());
         }
         self.notify.notify_waiters();
+        // A watch is rare; the flag keeps an ordinary command from waking the
+        // supervisor's timer branch on every chunk.
+        if self.watch_armed.load(Ordering::Relaxed) {
+            self.watch_changed.notify_one();
+        }
     }
 
     fn close_stream(&self, stream: Stream) {
@@ -533,6 +1062,7 @@ impl Session {
         budget = budget.saturating_sub(stdout.text.len());
         let stderr = chunk(&state.stderr, cursors.stderr, budget, state.stderr_closed)?;
         Ok(ProcessReply {
+            watch_id: None,
             session: self.id.clone(),
             stdout,
             stderr,
@@ -542,6 +1072,242 @@ impl Session {
             pty: self.pty,
             written: 0,
             note: None,
+            screen: None,
+        })
+    }
+
+    /// Builds one screen answer without touching the stream cursors.
+    ///
+    /// A screen has no retained byte position: the caller asks to see what the
+    /// terminal shows now, and a later stream read continues from the boundary
+    /// it already had.
+    fn screen_reply(&self) -> Result<ProcessReply, String> {
+        if !self.pty {
+            return Err(
+                "this session runs over pipes, so it has no screen; read it with the stream view"
+                    .to_owned(),
+            );
+        }
+        let screen = self.screen_snapshot()?;
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        Ok(ProcessReply {
+            watch_id: None,
+            session: self.id.clone(),
+            stdout: Chunk::default(),
+            stderr: Chunk::default(),
+            exited: state.exited,
+            exit_code: state.exit_code,
+            signal: state.signal,
+            pty: self.pty,
+            screen: Some(screen),
+            written: 0,
+            note: None,
+        })
+    }
+
+    /// Renders this session's terminal as logical lines.
+    fn screen_snapshot(&self) -> Result<ProcessScreen, String> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(terminal) = state.terminal.as_ref() else {
+            return Err("this session does not run on a terminal".to_owned());
+        };
+        Ok(render_screen(terminal.screen()))
+    }
+
+    /// The text a wake or an exit carries about this session.
+    ///
+    /// A terminal contributes its logical lines; a pipe session contributes
+    /// its newest output. Both are bounded by [`MAX_READ_BYTES`], because the
+    /// Space scrubs this text like any other answer.
+    fn snapshot_text(&self) -> String {
+        if self.pty
+            && let Ok(screen) = self.screen_snapshot()
+        {
+            return screen.content;
+        }
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let bytes = if state.stdout.total > 0 {
+            state.stdout.tail(MAX_READ_BYTES)
+        } else {
+            state.stderr.tail(MAX_READ_BYTES)
+        };
+        decode(&bytes, true).0
+    }
+
+    /// The marker one watch compares to see whether the session did anything.
+    fn watch_marker(&self) -> WatchMarker {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        match state.terminal.as_ref() {
+            Some(terminal) => WatchMarker::Screen(render_screen(terminal.screen()).hash),
+            None => WatchMarker::Streams(state.stdout.total, state.stderr.total),
+        }
+    }
+
+    /// Arms a new one-shot watch, returning its generation.
+    ///
+    /// Re-arming replaces the old watch and spends its generation, so a late
+    /// duplicate of an older watch can be ignored by the Space.
+    fn arm_watch(&self, idle: Duration, max_wait: Duration) -> Result<u64, String> {
+        if !self.is_background() {
+            return Err(
+                "only a background session can arm a silence watch; this session ends with its Run"
+                    .to_owned(),
+            );
+        }
+        if self.exited() {
+            return Err("this session has already ended".to_owned());
+        }
+        if idle.is_zero() {
+            return Err("a silence watch needs a positive idle window".to_owned());
+        }
+        let now = tokio::time::Instant::now();
+        let marker = self.watch_marker();
+        let id = self.watch_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.watch.lock().unwrap_or_else(|error| error.into_inner()) = Some(ActiveWatch {
+            id,
+            idle_after: idle,
+            max_wait: max_wait.max(idle),
+            armed_at: now,
+            seen_activity: false,
+            last_change_at: now,
+            marker,
+            next_check_at: now,
+        });
+        self.watch_armed.store(true, Ordering::SeqCst);
+        self.watch_changed.notify_one();
+        Ok(id)
+    }
+
+    /// Applies one read's or write's watch change and reports the generation
+    /// an arm made, so the Space can record the id its fired frame will carry.
+    fn update_watch(&self, update: WatchUpdate) -> Result<Option<u64>, String> {
+        match update {
+            WatchUpdate::Disarm => {
+                self.spend_watch();
+                Ok(None)
+            }
+            WatchUpdate::Arm(idle) => self.arm_watch(idle, self.watch_max).map(Some),
+        }
+    }
+
+    /// Drops the armed watch without publishing anything for it.
+    fn spend_watch(&self) {
+        let armed = self
+            .watch
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+            .is_some();
+        if armed {
+            self.watch_armed.store(false, Ordering::SeqCst);
+            self.watch_changed.notify_one();
+        }
+    }
+
+    /// Returns when the supervisor next has to look at this session.
+    fn next_timer_deadline(&self) -> Option<tokio::time::Instant> {
+        let watch = self.watch.lock().unwrap_or_else(|error| error.into_inner());
+        let mut deadline = watch.as_ref().map(|watch| {
+            let mut due = watch.next_check_at;
+            if watch.seen_activity {
+                due = due.min(watch.last_change_at + watch.idle_after);
+            }
+            due.min(watch.armed_at + watch.max_wait)
+        });
+        drop(watch);
+        if let Some(limits) = self.limits {
+            for at in [limits.max_ttl_at, self.unwatched_idle_deadline(limits)]
+                .into_iter()
+                .flatten()
+            {
+                deadline = Some(deadline.map_or(at, |current| current.min(at)));
+            }
+        }
+        deadline
+    }
+
+    /// When this session's unwatched idle limit would end it, if it applies.
+    fn unwatched_idle_deadline(&self, limits: SessionLimits) -> Option<tokio::time::Instant> {
+        let ttl = limits.unwatched_idle?;
+        if self.watch_armed.load(Ordering::SeqCst) {
+            return None;
+        }
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        Some(state.last_output_at.unwrap_or(limits.created_at) + ttl)
+    }
+
+    /// Ends a Hosted Computer's session once one of its lifetime limits is
+    /// reached.
+    ///
+    /// The reason is recorded before the kill so the exit event can say why a
+    /// program the Bot never stopped went away.
+    fn service_limits(&self) {
+        let Some(limits) = self.limits else {
+            return;
+        };
+        if self.exited() || self.stop_reason.lock().is_ok_and(|reason| reason.is_some()) {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let expired = limits.max_ttl_at.is_some_and(|deadline| now >= deadline);
+        let unwatched = self
+            .unwatched_idle_deadline(limits)
+            .is_some_and(|deadline| now >= deadline);
+        if !expired && !unwatched {
+            return;
+        }
+        if let Ok(mut reason) = self.stop_reason.lock() {
+            *reason = Some(if expired {
+                "hosted_background_ttl".to_owned()
+            } else {
+                "hosted_background_unwatched_idle".to_owned()
+            });
+        }
+        self.kill();
+    }
+
+    /// Checks the armed watch and fires it if it is due.
+    ///
+    /// The watch is spent before the event is built, so a concurrent re-arm
+    /// cannot leave the old watch able to fire twice.
+    fn service_watch(&self, now: tokio::time::Instant) -> Option<WatchFired> {
+        let exited = self.exited();
+        let mut guard = self.watch.lock().unwrap_or_else(|error| error.into_inner());
+        let watch = guard.as_mut()?;
+        if exited {
+            *guard = None;
+            self.watch_armed.store(false, Ordering::SeqCst);
+            return None;
+        }
+        if now >= watch.next_check_at {
+            let marker = self.watch_marker();
+            if marker != watch.marker {
+                watch.marker = marker;
+                watch.seen_activity = true;
+                watch.last_change_at = now;
+            }
+            watch.next_check_at = now + WATCH_MARKER_INTERVAL;
+        }
+        let idle = watch.seen_activity
+            && now.saturating_duration_since(watch.last_change_at) >= watch.idle_after;
+        let timed_out = now.saturating_duration_since(watch.armed_at) >= watch.max_wait;
+        if !idle && !timed_out {
+            return None;
+        }
+        let watch = guard.take()?;
+        self.watch_armed.store(false, Ordering::SeqCst);
+        drop(guard);
+        Some(WatchFired {
+            bot: self.bot.clone(),
+            owner_key: self.owner_key.clone().unwrap_or_default(),
+            session: self.id.clone(),
+            watch_id: watch.id,
+            reason: if idle {
+                WatchReason::Idle
+            } else {
+                WatchReason::Timeout
+            },
+            snapshot: self.snapshot_text(),
         })
     }
 
@@ -998,24 +1764,49 @@ async fn finish(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .take();
-    let status = match wait {
-        #[allow(unused_mut)]
-        super::shell::SessionWait::Child(mut child) => {
-            #[cfg(target_os = "macos")]
-            {
-                end_group_before_reap(&session, child, tree.as_mut()).await
-            }
-            #[cfg(all(unix, not(target_os = "macos")))]
-            {
-                end_group_before_reap(&session, child).await
+    let waiting = async {
+        match wait {
+            #[allow(unused_mut)]
+            super::shell::SessionWait::Child(mut child) => {
+                #[cfg(target_os = "macos")]
+                {
+                    end_group_before_reap(&session, child, tree.as_mut()).await
+                }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                {
+                    end_group_before_reap(&session, child).await
+                }
+                #[cfg(windows)]
+                {
+                    child.wait().await
+                }
             }
             #[cfg(windows)]
-            {
-                child.wait().await
-            }
+            super::shell::SessionWait::Boxed(wait) => wait.await,
         }
-        #[cfg(windows)]
-        super::shell::SessionWait::Boxed(wait) => wait.await,
+    };
+    tokio::pin!(waiting);
+    // The supervisor is the one task that can both watch the leader and look
+    // at its timers: one `select!` serves the exit, the one-shot watches, and
+    // the Hosted lifetime limits without a polling task.
+    let status = loop {
+        session.service_limits();
+        if let Some(fired) = session.service_watch(tokio::time::Instant::now()) {
+            session.hub.publish(SessionEvent::WatchFired(fired));
+        }
+        let deadline = session.next_timer_deadline();
+        let timer = async {
+            match deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            status = &mut waiting => break status,
+            _ = session.watch_changed.notified() => {}
+            _ = timer => {}
+        }
     };
     // A Windows session's Job owns the tree, and the wait above observes only
     // the leader: close the Job now so kill-on-close ends every descendant
@@ -1098,14 +1889,44 @@ async fn finish(
             state.exit_code = status.code();
         }
     }
+    // An exit outranks a watch: the exit event is the one that ends the
+    // conversation, so the watch is spent without a second wake.
+    session.spend_watch();
     session.notify.notify_waiters();
-    if let Some(ended) = &session.ended {
-        let _ = ended.send(SessionEnded {
-            bot: session.bot.clone(),
-            run: session.run.clone(),
-            session: session.id.clone(),
-        });
+    if let Ok(mut ended_at) = session.ended_at.lock() {
+        *ended_at = Some(tokio::time::Instant::now());
     }
+    let (exit_code, signal) = {
+        let state = session
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        (state.exit_code, state.signal.map(signal_name))
+    };
+    let stop_reason = session
+        .stop_reason
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let snapshot = session.snapshot_text();
+    if session.start_pending.load(Ordering::SeqCst) {
+        // The start's own answer may carry this exit. Give it a bounded moment
+        // to settle; a start task that vanished cannot hold the supervisor.
+        let _ = tokio::time::timeout(DRAIN_GRACE, session.start_settled.notified()).await;
+    }
+    if session.exit_delivered.load(Ordering::SeqCst) {
+        return;
+    }
+    session.hub.publish(SessionEvent::Ended(SessionEnded {
+        bot: session.bot.clone(),
+        run: session.run.clone(),
+        session: session.id.clone(),
+        owner_key: session.owner_key.clone(),
+        exit_code,
+        signal,
+        stop_reason,
+        snapshot: (!snapshot.is_empty()).then_some(snapshot),
+    }));
 }
 
 /// Waits for a session's leader to end, retrying a kill the platform could
@@ -1431,6 +2252,12 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// One supervising task, and whether the session it watches outlives its Run.
+struct Supervisor {
+    background: bool,
+    handle: tokio::task::JoinHandle<()>,
+}
+
 /// One start that has not been answered yet.
 ///
 /// The record exists before the command is spawned, so the Run's end, a
@@ -1442,7 +2269,12 @@ impl Drop for CancelOnDrop {
 /// has no id for.
 struct Starting {
     bot: String,
+    /// The Run that started it, which a background session keeps as its
+    /// origin.
     run: String,
+    /// The ownership key of a background session; `None` for a Run-bound
+    /// session.
+    owner_key: Option<String>,
     /// The request that asked for this start, so its Cancel reaches it.
     request: Option<u64>,
     cancelled: Arc<AtomicBool>,
@@ -1453,12 +2285,17 @@ struct Starting {
 }
 
 impl Starting {
+    fn is_background(&self) -> bool {
+        self.owner_key.is_some()
+    }
+
+    /// Whether this start belongs to one Run-bound identity.
     fn owns(&self, owner: Owner<'_>) -> bool {
-        self.bot == owner.bot && self.run == owner.run
+        self.owner_key.is_none() && self.bot == owner.bot && self.run == owner.run
     }
 }
 
-/// One Bot's and Run's sessions plus the starts in flight.
+/// One Bot's sessions plus the starts in flight.
 #[derive(Default)]
 struct Registry {
     sessions: HashMap<String, Arc<Session>>,
@@ -1478,9 +2315,92 @@ impl Registry {
                 .filter(|starting| starting.bot == bot && !starting.committed)
                 .count()
     }
+
+    fn background_sessions_for_bot(&self, bot: &str) -> usize {
+        self.sessions
+            .values()
+            .filter(|session| session.bot == bot && session.is_background())
+            .count()
+            + self
+                .starting
+                .values()
+                .filter(|starting| {
+                    starting.bot == bot && starting.is_background() && !starting.committed
+                })
+                .count()
+    }
+
+    fn background_sessions_for_owner(&self, bot: &str, owner_key: &str) -> usize {
+        self.sessions
+            .values()
+            .filter(|session| session.bot == bot && session.owner_key.as_deref() == Some(owner_key))
+            .count()
+            + self
+                .starting
+                .values()
+                .filter(|starting| {
+                    starting.bot == bot
+                        && starting.owner_key.as_deref() == Some(owner_key)
+                        && !starting.committed
+                })
+                .count()
+    }
+
+    /// The ids whose start still owes its answer.
+    ///
+    /// A reclamation must never remove one of them: the start's ticket checks
+    /// that its record still exists before it queues the answer, and a missing
+    /// record would silently lose the session id the Space needs.
+    fn unanswered(&self) -> Vec<String> {
+        self.starting
+            .iter()
+            .filter(|(_, starting)| starting.committed)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Drops the exited background sessions whose retention has run out.
+    fn reclaim_expired(&mut self, now: tokio::time::Instant) -> usize {
+        let unanswered = self.unanswered();
+        let before = self.sessions.len();
+        self.sessions.retain(|id, session| {
+            if unanswered.contains(id) || !session.is_background() || !session.exited() {
+                return true;
+            }
+            let ended = *session
+                .ended_at
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            ended.is_none_or(|ended| {
+                now.saturating_duration_since(ended) < EXITED_BACKGROUND_RETENTION
+            })
+        });
+        before - self.sessions.len()
+    }
+
+    /// Drops every exited background session that no start still answers for.
+    ///
+    /// Capacity pressure may take a record whose wake the Space has not asked
+    /// for yet: the plan gives the slot to new work rather than wait for a
+    /// read that may never come. The session's exit event is not lost: it was
+    /// published when the process ended.
+    fn reclaim_exited_background(&mut self) -> usize {
+        let unanswered = self.unanswered();
+        let before = self.sessions.len();
+        self.sessions.retain(|id, session| {
+            unanswered.contains(id) || !session.is_background() || !session.exited()
+        });
+        before - self.sessions.len()
+    }
 }
 
-/// The sessions one Computer channel started.
+/// The sessions one Computer manages.
+///
+/// One manager belongs to one daemon process, not to one channel: a background
+/// session it started survives a reconnection, and only the daemon's own end
+/// takes it down. A channel that ends calls
+/// [`stop_run_bound_and_wait`](Self::stop_run_bound_and_wait) instead, which
+/// leaves the background sessions running.
 pub struct ProcessManager {
     /// How many trees could not be confirmed ended, counted by the task that
     /// would have confirmed them.
@@ -1489,7 +2409,7 @@ pub struct ProcessManager {
     ///
     /// A cancelled or rolled-back start removes its record before the tree is
     /// reaped, so the shutdown waits on this list rather than the session map.
-    supervisors: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    supervisors: Mutex<Vec<Supervisor>>,
     /// The registry is shared with the tickets, so a ticket can be moved into
     /// the task that serves its start and still roll it back when dropped.
     registry: Arc<Mutex<Registry>>,
@@ -1497,16 +2417,16 @@ pub struct ProcessManager {
     /// What every session id this manager makes starts with.
     ///
     /// A session id reaches the Space, which keys its sessions by it. Two
-    /// managers must never produce the same id: a new channel on the same
-    /// Computer, or two Computers in one Space process, would otherwise
-    /// overwrite the other's record and its withheld window.
+    /// managers must never produce the same id: a new boot of this machine, or
+    /// two Computers in one Space process, would otherwise overwrite the
+    /// other's record and its withheld window. For a daemon the scope names
+    /// the Computer and a random boot id, which stays the same across
+    /// reconnections of one daemon process.
     scope: String,
-    /// Where one session's natural exit is reported, when the Computer has a
-    /// channel to the Space. A Computer the Space runs in its own process has
-    /// none: its exit is recorded where the Space reads it.
-    ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
+    /// The events every session publishes, whichever channel reads them.
+    hub: Arc<EventHub>,
     /// Set by [`shutdown`](Self::shutdown): no start may commit after the
-    /// channel that would answer for it has ended.
+    /// manager that would answer for it has ended.
     closed: Arc<AtomicBool>,
 }
 
@@ -1525,36 +2445,40 @@ impl ProcessManager {
 
     /// Builds an empty manager whose session ids start with `scope`.
     ///
-    /// A daemon names the Computer and its connection generation, so an id is
-    /// unique across Computers and reconnects; the Space names the Computer it
-    /// serves in its own process.
+    /// A daemon names the Computer and its boot, so an id is unique across
+    /// Computers, daemon restarts, and reconnects; the Space names the
+    /// Computer it serves in its own process.
     #[must_use]
     pub fn with_scope(scope: impl Into<String>) -> Self {
         Self {
             registry: Arc::new(Mutex::new(Registry::default())),
             ids: AtomicU64::new(0),
             scope: scope.into(),
-            ended: None,
+            hub: Arc::new(EventHub::new()),
             closed: Arc::new(AtomicBool::new(false)),
             supervisors: Mutex::new(Vec::new()),
             unconfirmed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
-    /// Reports every session's natural exit through `ended`.
+    /// Starts delivering every session event to one channel.
     ///
-    /// A daemon uses this so the Space stops counting a finished session as
-    /// active work even when no read ever asks for its exit.
-    #[must_use]
-    pub fn with_exit_notice(
-        mut self,
-        ended: tokio::sync::mpsc::UnboundedSender<SessionEnded>,
-    ) -> Self {
-        self.ended = Some(ended);
-        self
+    /// Events published while nothing read them were queued offline; they
+    /// enter the returned receiver before any later event, under the hub's own
+    /// lock, so the transition loses nothing and reorders nothing.
+    pub fn attach_events(&self) -> tokio::sync::mpsc::UnboundedReceiver<SessionEvent> {
+        self.hub.attach()
     }
 
-    /// Reserves a start slot before any task serves the start.
+    /// Stops delivery: later events wait for the next channel.
+    ///
+    /// The channel's sender is dropped, so its forwarding task drains what it
+    /// already holds and then ends.
+    pub fn detach_events(&self) {
+        self.hub.detach();
+    }
+
+    /// Reserves a slot for one Run-bound start before any task serves it.
     ///
     /// The record is in the same registry as the running sessions, so the
     /// concurrent bound counts it and every cancellation path can see it. A
@@ -1571,6 +2495,34 @@ impl ProcessManager {
         run: &str,
         request: Option<u64>,
     ) -> Result<StartTicket, String> {
+        self.reserve(bot, run, SessionScope::Run(run), request)
+    }
+
+    /// Reserves a slot for one background start.
+    ///
+    /// The session outlives the Run and the channel; it is reachable only by
+    /// `(bot, owner_key)` afterwards. The per-owner, per-Bot, and total bounds
+    /// are judged here, so a shared Bot keeps slots for its Run-bound sessions.
+    pub fn reserve_background_start(
+        &self,
+        bot: &str,
+        run: &str,
+        owner_key: &str,
+        request: Option<u64>,
+    ) -> Result<StartTicket, String> {
+        if owner_key.is_empty() || owner_key.len() > MAX_SESSION_ID_BYTES {
+            return Err("the background owner key is not usable".to_owned());
+        }
+        self.reserve(bot, run, SessionScope::Background(owner_key), request)
+    }
+
+    fn reserve(
+        &self,
+        bot: &str,
+        run: &str,
+        scope: SessionScope<'_>,
+        request: Option<u64>,
+    ) -> Result<StartTicket, String> {
         let mut registry = self
             .registry
             .lock()
@@ -1578,32 +2530,73 @@ impl ProcessManager {
         if self.closed.load(Ordering::SeqCst) {
             return Err("this Computer's channel has ended".to_owned());
         }
-        // Reclaim first: a session whose process ended and whose output the
-        // caller has already read in full must not hold a slot against the
-        // next start. A committed start still owes its answer, so its record
-        // stays until then.
-        let unanswered: Vec<String> = registry
-            .starting
-            .iter()
-            .filter(|(_, starting)| starting.committed)
-            .map(|(id, _)| id.clone())
-            .collect();
-        // A committed start keeps its record until its answer is queued, so
-        // only a read-out session of this Bot gives its slot away.
+        let now = tokio::time::Instant::now();
+        // Reclaim before judging the bound: an exited background session whose
+        // retention ran out, and a Run-bound session whose output was read in
+        // full, must not hold a slot against new work.
+        registry.reclaim_expired(now);
+        let unanswered = registry.unanswered();
         registry.sessions.retain(|id, session| {
             unanswered.contains(id)
-                || !(session.bot == bot && session.exited() && session.fully_read())
+                || !(session.bot == bot
+                    && !session.is_background()
+                    && session.exited()
+                    && session.fully_read())
         });
-        if registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT {
-            return Err(format!(
-                "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
-            ));
+        let refused = match scope {
+            SessionScope::Run(_) => {
+                if registry.sessions_for_bot(bot) < MAX_SESSIONS_PER_BOT {
+                    None
+                } else {
+                    registry.reclaim_exited_background();
+                    (registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT).then(|| {
+                        format!(
+                            "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
+                        )
+                    })
+                }
+            }
+            SessionScope::Background(owner_key) => {
+                let over = registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT
+                    || registry.background_sessions_for_bot(bot) >= MAX_BACKGROUND_PER_BOT
+                    || registry.background_sessions_for_owner(bot, owner_key)
+                        >= MAX_BACKGROUND_PER_OWNER_PER_BOT;
+                if !over {
+                    None
+                } else {
+                    registry.reclaim_exited_background();
+                    if registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT {
+                        Some(format!(
+                            "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
+                        ))
+                    } else if registry.background_sessions_for_bot(bot) >= MAX_BACKGROUND_PER_BOT {
+                        Some(format!(
+                            "this Bot already runs {MAX_BACKGROUND_PER_BOT} background sessions; stop one with process_stop first"
+                        ))
+                    } else if registry.background_sessions_for_owner(bot, owner_key)
+                        >= MAX_BACKGROUND_PER_OWNER_PER_BOT
+                    {
+                        Some(format!(
+                            "this conversation already runs {MAX_BACKGROUND_PER_OWNER_PER_BOT} background sessions on this Bot; stop one with process_stop first"
+                        ))
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(message) = refused {
+            return Err(message);
         }
         let id = format!(
             "{}-{}",
             self.scope,
             self.ids.fetch_add(1, Ordering::SeqCst) + 1
         );
+        let owner_key = match scope {
+            SessionScope::Run(_) => None,
+            SessionScope::Background(owner_key) => Some(owner_key.to_owned()),
+        };
         let cancelled = Arc::new(AtomicBool::new(false));
         let session = Arc::new(Mutex::new(None));
         registry.starting.insert(
@@ -1611,6 +2604,7 @@ impl ProcessManager {
             Starting {
                 bot: bot.to_owned(),
                 run: run.to_owned(),
+                owner_key: owner_key.clone(),
                 request,
                 cancelled: Arc::clone(&cancelled),
                 session: Arc::clone(&session),
@@ -1623,6 +2617,7 @@ impl ProcessManager {
             id,
             bot: bot.to_owned(),
             run: run.to_owned(),
+            owner_key,
             cancelled,
             session,
             committed: false,
@@ -1654,6 +2649,21 @@ impl ProcessManager {
         }
         if self.closed.load(Ordering::SeqCst) || ticket.cancelled.load(Ordering::SeqCst) {
             return Err("the start was cancelled before it ran".to_owned());
+        }
+        if request.background != ticket.owner_key.is_some()
+            || request.owner_key != ticket.owner_key.as_deref()
+        {
+            return Err("the start's background choice does not match its reservation".to_owned());
+        }
+        if !request.background
+            && (request.watch.is_some()
+                || request.max_ttl.is_some()
+                || request.unwatched_idle_ttl.is_some())
+        {
+            return Err(
+                "a silence watch or a lifetime limit belongs to a background session, which this start did not reserve"
+                    .to_owned(),
+            );
         }
         // A Windows sandbox has no terminal: its restricted token serves the
         // pipe mode, so the request falls back and the answer says so.
@@ -1701,12 +2711,45 @@ impl ProcessManager {
                 return Err(UNIDENTIFIED.to_owned());
             }
         };
+        let created_at = tokio::time::Instant::now();
+        let watch_max = request.watch.map_or(
+            Duration::from_secs(u64::from(DEFAULT_WATCH_MAX_SECS)),
+            |watch| watch.max_wait,
+        );
+        let limits = request.background.then(|| SessionLimits {
+            max_ttl_at: request.max_ttl.map(|ttl| created_at + ttl),
+            unwatched_idle: request.unwatched_idle_ttl,
+            created_at,
+        });
+        let terminal = pty.then(|| {
+            use std::num::NonZeroU16;
+            vt100::Parser::new(
+                NonZeroU16::new(TERMINAL_ROWS).expect("a nonzero terminal height"),
+                NonZeroU16::new(TERMINAL_COLUMNS).expect("a nonzero terminal width"),
+                0,
+            )
+        });
         let session = Arc::new(Session {
             id: ticket.id.clone(),
             bot: request.bot.to_owned(),
             run: request.run.to_owned(),
             command: request.command.to_owned(),
             pty,
+            owner_key: ticket.owner_key.clone(),
+            label: clean_label(request.label),
+            notify_on_exit: request.notify_on_exit && request.background,
+            hub: Arc::clone(&self.hub),
+            watch_max,
+            watch_seq: AtomicU64::new(0),
+            watch_armed: AtomicBool::new(false),
+            watch_changed: Notify::new(),
+            watch: Mutex::new(None),
+            limits,
+            stop_reason: Mutex::new(None),
+            ended_at: Mutex::new(None),
+            start_pending: AtomicBool::new(true),
+            start_settled: Notify::new(),
+            exit_delivered: AtomicBool::new(false),
             read_lock: tokio::sync::Mutex::new(()),
             #[cfg(feature = "daemon")]
             answer_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -1730,8 +2773,10 @@ impl ProcessManager {
             #[cfg(unix)]
             kill_sent: Mutex::new(None),
             sweep_skipped: AtomicBool::new(false),
-            ended: self.ended.clone(),
-            state: Mutex::new(SessionState::default()),
+            state: Mutex::new(SessionState {
+                terminal,
+                ..SessionState::default()
+            }),
             notify: Notify::new(),
             input: tokio::sync::Mutex::new(None),
             last_read: Mutex::new(Cursors::default()),
@@ -1745,8 +2790,8 @@ impl ProcessManager {
             pumps_expected: AtomicUsize::new(usize::MAX),
             pumps_done: AtomicUsize::new(0),
         });
-        // Publish the process before any await: a cancellation that is
-        // already waiting for this start can take and kill the tree now.
+        // Published before any await: a cancellation that is already waiting
+        // for this start can take and kill the tree now.
         *ticket
             .session
             .lock()
@@ -1754,11 +2799,14 @@ impl ProcessManager {
         // The supervising task owns the `Child` from this point: every later
         // failure (a cancelled start, a broken terminal, a refused commit) only
         // asks it to end the tree, so no path is left without a supervisor.
-        let supervisor = tokio::spawn(finish(
-            Arc::clone(&session),
-            spawned.wait,
-            Arc::clone(&self.unconfirmed),
-        ));
+        let supervisor = Supervisor {
+            background: session.is_background(),
+            handle: tokio::spawn(finish(
+                Arc::clone(&session),
+                spawned.wait,
+                Arc::clone(&self.unconfirmed),
+            )),
+        };
         // Finished supervisors are reaped here, outside the lock, so a panic
         // that never confirmed a tree is counted instead of dropped.
         let finished: Vec<tokio::task::JoinHandle<()>> = {
@@ -1766,12 +2814,15 @@ impl ProcessManager {
                 .supervisors
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let (finished, active): (Vec<_>, Vec<_>) = std::mem::take(&mut *supervisors)
+            let (finished, mut active): (Vec<_>, Vec<_>) = std::mem::take(&mut *supervisors)
                 .into_iter()
-                .partition(|handle| handle.is_finished());
+                .partition(|supervisor| supervisor.handle.is_finished());
+            active.push(supervisor);
             *supervisors = active;
-            supervisors.push(supervisor);
             finished
+                .into_iter()
+                .map(|supervisor| supervisor.handle)
+                .collect()
         };
         for handle in finished {
             if handle.await.is_err() {
@@ -1783,6 +2834,7 @@ impl ProcessManager {
             // spawn found nothing to take. The flag still says so: the tree
             // ends here, not when the first-output wait runs out.
             session.kill();
+            session.settle_start();
             return Err("the start was cancelled as its process appeared".to_owned());
         }
         let mut pumps = Vec::new();
@@ -1833,7 +2885,21 @@ impl ProcessManager {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = pumps;
         session.pumps_expected.store(expected, Ordering::SeqCst);
-        let reply = match self
+        let watch_id = match request.watch {
+            Some(watch) => {
+                let armed = match session.arm_watch(watch.idle, watch.max_wait) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        session.kill();
+                        session.settle_start();
+                        return Err(error);
+                    }
+                };
+                Some(armed)
+            }
+            None => None,
+        };
+        let mut reply = match self
             .wait_for_output(
                 &session,
                 Cursors::default(),
@@ -1843,16 +2909,27 @@ impl ProcessManager {
             .await
         {
             Ok(reply) => reply,
-            Err(error) => return Err(error),
+            Err(error) => {
+                session.settle_start();
+                return Err(error);
+            }
         };
+        reply.watch_id = watch_id;
         // The last word on the transaction: under the registry lock, the
         // start must still be reserved, uncancelled, and on a live channel.
         // A Run that ended while the first output was awaited wins here.
         if !self.commit_start(ticket, Arc::clone(&session)) {
             session.kill();
+            session.settle_start();
             return Err("the start was cancelled while it waited for output".to_owned());
         }
-        let mut reply = reply;
+        if reply.exited {
+            // The start's answer already says the process ended, so the exit
+            // event must not wake the conversation a second time.
+            session.settle_start_exited();
+        } else {
+            session.settle_start();
+        }
         reply.note = note;
         Ok(reply)
     }
@@ -1867,7 +2944,24 @@ impl ProcessManager {
         runtime: &LocalRuntime,
         request: StartRequest<'_>,
     ) -> Result<ProcessReply, String> {
-        let mut ticket = self.reserve_start(request.bot, request.run, None)?;
+        // A Computer the Space runs in its own process carries no owner key on
+        // the tool call, so the Run that asked is the only Space-chosen key: it
+        // keeps the session reachable after the Run ends and lets the Space's
+        // own stop scope name it.
+        let mut request = request;
+        if request.background && request.owner_key.is_none() {
+            request.owner_key = Some(request.run);
+        }
+        let mut ticket = if request.background {
+            self.reserve_background_start(
+                request.bot,
+                request.run,
+                request.owner_key.unwrap_or(request.run),
+                None,
+            )?
+        } else {
+            self.reserve_start(request.bot, request.run, None)?
+        };
         let reply = self.start(&mut ticket, runtime, request).await?;
         // No channel queues this answer: the caller reads it at once.
         if !ticket.answer(|| true) {
@@ -1890,10 +2984,9 @@ impl ProcessManager {
         debug_assert!(Arc::ptr_eq(&entry.cancelled, &ticket.cancelled));
         if self.closed.load(Ordering::SeqCst)
             || ticket.cancelled.load(Ordering::SeqCst)
-            || !entry.owns(Owner {
-                bot: &ticket.bot,
-                run: &ticket.run,
-            })
+            || entry.bot != ticket.bot
+            || entry.run != ticket.run
+            || entry.owner_key != ticket.owner_key
         {
             registry.starting.remove(&ticket.id);
             return false;
@@ -1940,6 +3033,7 @@ impl ProcessManager {
         };
         for session in started {
             session.kill();
+            session.settle_start();
         }
     }
 
@@ -1961,26 +3055,57 @@ impl ProcessManager {
 
     /// Reads one session's output, waiting up to `wait` (capped at [`MAX_WAIT`])
     /// for new output or, when `wait_for_exit` is true, for the process to exit.
-    pub async fn read(
+    ///
+    /// `view` selects the raw streams or the rendered terminal. A screen read
+    /// touches no cursor: it answers what the terminal shows now and leaves the
+    /// stream boundary exactly where it was. A read may also arm or spend a
+    /// one-shot watch in the same call.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn read<'a>(
         &self,
-        owner: Owner<'_>,
+        owner: impl Into<SessionOwner<'a>>,
         session: &str,
         cursors: Cursors,
         wait: Duration,
         wait_for_exit: bool,
+        view: ProcessReadView,
+        watch: Option<WatchUpdate>,
     ) -> Result<ProcessReply, String> {
-        let session = self.session(owner, session)?;
-        self.wait_for_output(&session, cursors, wait, wait_for_exit)
-            .await
+        let session = self.session(owner.into(), session)?;
+        let watch_id = match watch {
+            Some(update) => session.update_watch(update)?,
+            None => None,
+        };
+        if !view.is_stream() {
+            if wait_for_exit {
+                return Err(
+                    "a screen read shows the screen now and does not wait for exit; read the stream to wait"
+                        .to_owned(),
+                );
+            }
+            let mut reply = session.screen_reply()?;
+            reply.watch_id = watch_id;
+            return Ok(reply);
+        }
+        let mut reply = self
+            .wait_for_output(&session, cursors, wait, wait_for_exit)
+            .await?;
+        reply.watch_id = watch_id;
+        Ok(reply)
     }
 
     /// Writes text, or delivers one signal, into one session.
-    pub async fn write(
+    ///
+    /// A write may also arm or spend a one-shot watch: the program often
+    /// answers a write with a prompt, and arming here saves a round trip.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn write<'a>(
         &self,
-        owner: Owner<'_>,
+        owner: impl Into<SessionOwner<'a>>,
         session: &str,
         input: Option<&str>,
         signal: Option<ProcessSignal>,
+        watch: Option<WatchUpdate>,
     ) -> Result<ProcessReply, String> {
         let (input, signal) = match (input, signal) {
             (Some(text), None) => (Some(text), None),
@@ -1999,7 +3124,7 @@ impl ProcessManager {
                 "one write delivers at most {MAX_INPUT_BYTES} bytes"
             ));
         }
-        let session = self.session(owner, session)?;
+        let session = self.session(owner.into(), session)?;
         let mut written = 0;
         let mut note = None;
         if let Some(text) = input {
@@ -2008,6 +3133,10 @@ impl ProcessManager {
             session.signal(signal).await?;
             note = signal_note(cfg!(windows), session.pty, signal);
         }
+        let watch_id = match watch {
+            Some(update) => session.update_watch(update)?,
+            None => None,
+        };
         Ok(ProcessReply {
             session: session.id.clone(),
             stdout: Chunk::default(),
@@ -2016,8 +3145,10 @@ impl ProcessManager {
             exit_code: None,
             signal: None,
             pty: session.pty,
+            screen: None,
             written,
             note,
+            watch_id,
         })
     }
 
@@ -2028,13 +3159,13 @@ impl ProcessManager {
     /// removed only once the exit is recorded: a leader that outlived the
     /// stop's grace may still be running, and its record is what lets a later
     /// stop, the Run's end, or the channel's end still reach it.
-    pub async fn stop(
+    pub async fn stop<'a>(
         &self,
-        owner: Owner<'_>,
+        owner: impl Into<SessionOwner<'a>>,
         session: &str,
         cursors: Cursors,
     ) -> Result<ProcessReply, String> {
-        let session = self.session(owner, session)?;
+        let session = self.session(owner.into(), session)?;
         // Signal the process tree before waiting on `read_lock`: a concurrent
         // `read(wait_ms)` holding `read_lock` wakes immediately once the exit
         // lands instead of stalling this stop for up to `MAX_WAIT` (300s).
@@ -2081,6 +3212,20 @@ impl ProcessManager {
 
     /// Lists the sessions one Run owns.
     pub async fn list(&self, owner: Owner<'_>) -> ProcessListReply {
+        self.list_for(owner.bot, owner.run, None, false).await
+    }
+
+    /// Lists one Run's sessions plus the background sessions a request names.
+    ///
+    /// `include_all_background` is the Space's calibration sweep: it asks what
+    /// the Computer really runs for the Bot, whichever owner started it.
+    pub async fn list_for(
+        &self,
+        bot: &str,
+        run: &str,
+        owner_key: Option<&str>,
+        include_all_background: bool,
+    ) -> ProcessListReply {
         let registry = self
             .registry
             .lock()
@@ -2088,33 +3233,89 @@ impl ProcessManager {
         let mut sessions: Vec<ProcessInfo> = registry
             .sessions
             .values()
-            .filter(|session| session.owns(owner))
-            .map(|session| {
-                let state = session
-                    .state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                ProcessInfo {
-                    session: session.id.clone(),
-                    command: session.command.clone(),
-                    pty: session.pty,
-                    exited: state.exited,
-                    stdout_cursor: state.stdout.retained_start(),
-                    stderr_cursor: state.stderr.retained_start(),
+            .filter(|session| {
+                if !session.is_background() {
+                    session.bot == bot && session.run == run
+                } else if include_all_background {
+                    session.bot == bot
+                } else {
+                    owner_key.is_some_and(|owner_key| {
+                        session.bot == bot && session.owner_key.as_deref() == Some(owner_key)
+                    })
                 }
             })
+            .map(|session| session.info())
             .collect();
         sessions.sort_by(|left, right| left.session.cmp(&right.session));
         ProcessListReply { sessions }
     }
 
-    /// Ends every session one Run owns, and forgets its records.
+    /// Lists every background session this Computer still holds.
+    ///
+    /// A reconnect compares this with the sessions the Space remembers, and a
+    /// session the Space stopped waiting for can still be read afterwards.
+    pub fn background_sessions(&self) -> Vec<ProcessInfo> {
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut sessions: Vec<ProcessInfo> = registry
+            .sessions
+            .values()
+            .filter(|session| session.is_background())
+            .map(|session| session.info())
+            .collect();
+        sessions.sort_by(|left, right| left.session.cmp(&right.session));
+        sessions
+    }
+
+    /// Describes every background session for a reconnecting channel.
+    ///
+    /// The cursors are the boundary this Computer last answered on, so a Space
+    /// that lost its memory resumes the same stream instead of asking from a
+    /// byte the Computer never sent.
+    pub fn sync_sessions(&self) -> Vec<SyncedProcessSession> {
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut sessions: Vec<SyncedProcessSession> = registry
+            .sessions
+            .values()
+            .filter(|session| session.is_background())
+            .map(|session| {
+                let state = session
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let last_read = *session
+                    .last_read
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                SyncedProcessSession {
+                    bot: session.bot.clone(),
+                    owner_key: session.owner_key.clone().unwrap_or_default(),
+                    session: session.id.clone(),
+                    pty: session.pty,
+                    running: !state.exited,
+                    exit_code: state.exit_code,
+                    stdout_cursor: last_read.stdout,
+                    stderr_cursor: last_read.stderr,
+                }
+            })
+            .collect();
+        sessions.sort_by(|left, right| left.session.cmp(&right.session));
+        sessions
+    }
+
+    /// Ends every Run-bound session one Run owns, and forgets its records.
     ///
     /// The Space sends this after the Run ended. It cannot wait for the exits:
     /// it runs where the Run's terminal event was observed, so it signals the
     /// trees and lets their own tasks record the endings. The records are
     /// removed here, because a cancelled Run's unread output, private files,
-    /// and slots must not outlive it: its Model is never going to read them.
+    /// and slots must not outlive it: its Model is never going to read them,
+    /// and a background session of the same Bot must keep running.
     pub fn cancel_run(&self, owner: Owner<'_>) {
         let (removed, started): (Vec<Arc<Session>>, Vec<Arc<Session>>) = {
             let mut registry = self
@@ -2124,7 +3325,7 @@ impl ProcessManager {
             let ids: Vec<String> = registry
                 .sessions
                 .iter()
-                .filter(|(_, session)| session.owns(owner))
+                .filter(|(_, session)| !session.is_background() && session.accepts(owner.into()))
                 .map(|(id, _)| id.clone())
                 .collect();
             let removed = ids
@@ -2158,7 +3359,90 @@ impl ProcessManager {
         };
         for session in removed.into_iter().chain(started) {
             session.kill();
+            session.settle_start();
         }
+    }
+
+    /// Ends background sessions one scope names, and forgets their records.
+    ///
+    /// This is the Space's cascade frame: a Bot deleted or moved, a grant
+    /// narrowed, a member removed, a Board archived, or a Computer reset. It
+    /// names no request and answers nothing, exactly like a Run's end.
+    ///
+    /// An absent `owner_key` means every background session of the Bot; a
+    /// present `session` narrows the scope to that one session. Run-bound
+    /// sessions are never touched: a Run's end has its own notice.
+    pub fn stop_scope(&self, bot: &str, owner_key: Option<&str>, session: Option<&str>) {
+        let named = session;
+        let matches_scope = |starting: &Starting| {
+            starting.bot == bot
+                && starting.is_background()
+                && owner_key
+                    .is_none_or(|owner_key| starting.owner_key.as_deref() == Some(owner_key))
+        };
+        let (removed, started): (Vec<Arc<Session>>, Vec<Arc<Session>>) = {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let ids: Vec<String> = registry
+                .sessions
+                .iter()
+                .filter(|(id, session)| {
+                    session.bot == bot
+                        && session.is_background()
+                        && owner_key
+                            .is_none_or(|owner_key| session.owner_key.as_deref() == Some(owner_key))
+                        && named.is_none_or(|named| id.as_str() == named)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            let removed = ids
+                .into_iter()
+                .filter_map(|id| registry.sessions.remove(&id))
+                .collect();
+            let tokens: Vec<String> = registry
+                .starting
+                .iter()
+                .filter(|(id, starting)| {
+                    matches_scope(starting) && named.is_none_or(|named| id.as_str() == named)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut started = Vec::new();
+            for token in tokens {
+                if let Some(entry) = registry.starting.remove(&token) {
+                    entry.cancelled.store(true, Ordering::SeqCst);
+                    if let Some(session) = entry
+                        .session
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take()
+                    {
+                        started.push(session);
+                    }
+                }
+            }
+            (removed, started)
+        };
+        for session in removed.into_iter().chain(started) {
+            session.kill();
+            session.settle_start();
+        }
+    }
+
+    /// Drops the background sessions whose retention ran out.
+    ///
+    /// A long-lived daemon must not keep an exited session's ring and terminal
+    /// grid until some unrelated start happens to reclaim it. The supervisor of
+    /// each session ends with the session, so this manager-level sweep is the
+    /// one owner of the timeout.
+    pub fn reclaim_expired_background(&self) -> usize {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        registry.reclaim_expired(tokio::time::Instant::now())
     }
 
     /// Ends every session this manager owns, and refuses later starts.
@@ -2186,23 +3470,85 @@ impl ProcessManager {
         };
         for session in sessions.into_iter().chain(started) {
             session.kill();
+            session.settle_start();
         }
     }
 
-    /// Ends every session and waits for each tree to be reaped.
+    /// Ends every Run-bound session and waits for its tree to be reaped.
     ///
-    /// The daemon uses this at the end of its channel: a kill is a request to
-    /// the task that owns the `Child`, and the runtime stops running tasks once
-    /// this returns, so the request must be answered before then.
+    /// A channel that ends calls this instead of [`shutdown`](Self::shutdown):
+    /// the Run-bound sessions die with the channel that would answer for them,
+    /// while the background sessions keep running and reporting to the next
+    /// connection. An in-flight start is cancelled here too, because its answer
+    /// can no longer reach the Space that asked.
+    pub async fn stop_run_bound_and_wait(&self) -> usize {
+        let (removed, started, supervisors): (
+            Vec<Arc<Session>>,
+            Vec<Arc<Session>>,
+            Vec<Supervisor>,
+        ) = {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let ids: Vec<String> = registry
+                .sessions
+                .iter()
+                .filter(|(_, session)| !session.is_background())
+                .map(|(id, _)| id.clone())
+                .collect();
+            let removed: Vec<Arc<Session>> = ids
+                .into_iter()
+                .filter_map(|id| registry.sessions.remove(&id))
+                .collect();
+            let mut started = Vec::new();
+            for (_, entry) in registry.starting.drain() {
+                entry.cancelled.store(true, Ordering::SeqCst);
+                if let Some(session) = entry
+                    .session
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take()
+                {
+                    started.push(session);
+                }
+            }
+            let supervisors = std::mem::take(
+                &mut *self
+                    .supervisors
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
+            );
+            (removed, started, supervisors)
+        };
+        for session in removed.into_iter().chain(started) {
+            session.kill();
+            session.settle_start();
+        }
+        let mut background = Vec::new();
+        for supervisor in supervisors {
+            if supervisor.background {
+                background.push(supervisor);
+            } else if supervisor.handle.await.is_err() {
+                self.unconfirmed.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        *self
+            .supervisors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = background;
+        self.unconfirmed.load(Ordering::SeqCst)
+    }
+
     /// Ends every session, waits for each tree, and reports what it could not
     /// confirm.
     ///
-    /// The count is the number of trees whose supervisor did not finish within
-    /// the grace, or panicked: a caller must treat a non-zero answer as "a tree
-    /// may still run on this machine", not as a tree that ended.
+    /// The count is the number of trees whose supervisor did not finish, or
+    /// panicked: a caller must treat a non-zero answer as "a tree may still run
+    /// on this machine", not as a tree that ended.
     pub async fn shutdown_and_wait(&self) -> usize {
         self.shutdown();
-        let supervisors: Vec<tokio::task::JoinHandle<()>> = std::mem::take(
+        let supervisors: Vec<Supervisor> = std::mem::take(
             &mut *self
                 .supervisors
                 .lock()
@@ -2211,19 +3557,20 @@ impl ProcessManager {
         // The wait is not detached: every supervisor ends because a leader the
         // platform cannot name is force-stopped after the stop grace, so this
         // returns only once each tree has been reaped or its failure counted.
-        let mut unconfirmed = 0;
         for supervisor in supervisors {
-            if supervisor.await.is_err() {
-                unconfirmed += 1;
+            if supervisor.handle.await.is_err() {
+                self.unconfirmed.fetch_add(1, Ordering::SeqCst);
             }
         }
         // Read after the waits: a supervisor that counted its own skipped
-        // sweep while this was running must be part of the answer.
-        unconfirmed + self.unconfirmed.load(Ordering::SeqCst)
+        // sweep while this was running must be part of the answer. The counter
+        // is the manager's total, so waiting twice reports the same trees
+        // rather than counting them again.
+        self.unconfirmed.load(Ordering::SeqCst)
     }
 
-    /// Returns one session after checking the caller owns it.
-    fn session(&self, owner: Owner<'_>, id: &str) -> Result<Arc<Session>, String> {
+    /// Returns one session after checking the caller may address it.
+    fn session(&self, owner: SessionOwner<'_>, id: &str) -> Result<Arc<Session>, String> {
         if id.is_empty() || id.len() > MAX_SESSION_ID_BYTES {
             return Err("this Computer has no such session".to_owned());
         }
@@ -2233,13 +3580,18 @@ impl ProcessManager {
             .unwrap_or_else(|error| error.into_inner());
         let Some(session) = registry.sessions.get(id) else {
             return Err(format!(
-                "this Computer has no session {id:?} for this Run; it may have ended or the Computer reconnected"
+                "this Computer has no session {id:?}; it may have ended or the Computer reconnected"
             ));
         };
-        if !session.owns(owner) {
-            return Err(format!(
-                "session {id:?} belongs to another Run, so this Computer will not use it"
-            ));
+        if !session.accepts(owner) {
+            return Err(match owner {
+                SessionOwner::Run(_) => format!(
+                    "session {id:?} belongs to another Run, so this Computer will not use it"
+                ),
+                SessionOwner::Background { .. } => format!(
+                    "session {id:?} belongs to another background owner, so this Computer will not use it"
+                ),
+            });
         }
         Ok(Arc::clone(session))
     }
@@ -2251,8 +3603,8 @@ impl ProcessManager {
     /// that read as soon as the process exits so `ProcessStop` does not stall
     /// behind a long wait while still preserving commit/enqueue order.
     #[cfg(feature = "daemon")]
-    pub(crate) fn request_stop(&self, owner: Owner<'_>, session: &str) {
-        if let Ok(session) = self.session(owner, session) {
+    pub(crate) fn request_stop<'a>(&self, owner: impl Into<SessionOwner<'a>>, session: &str) {
+        if let Ok(session) = self.session(owner.into(), session) {
             session.kill();
         }
     }
@@ -2264,12 +3616,12 @@ impl ProcessManager {
     /// order equal to the commit order, so a stale reply can never overwrite
     /// the Space's newer boundary.
     #[cfg(feature = "daemon")]
-    pub(crate) async fn answer_guard(
+    pub(crate) async fn answer_guard<'a>(
         &self,
-        owner: Owner<'_>,
+        owner: impl Into<SessionOwner<'a>>,
         session: &str,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
-        let session = self.session(owner, session)?;
+        let session = self.session(owner.into(), session)?;
         Ok(Arc::clone(&session.answer_lock).lock_owned().await)
     }
 
@@ -2315,6 +3667,26 @@ impl ProcessManager {
     }
 }
 
+impl Session {
+    /// Describes this session for a listing.
+    fn info(&self) -> ProcessInfo {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        ProcessInfo {
+            session: self.id.clone(),
+            command: self.command.clone(),
+            label: self.label.clone(),
+            background: self.is_background(),
+            owner_key: self.owner_key.clone(),
+            pty: self.pty,
+            watch_armed: self.watch_armed.load(Ordering::SeqCst),
+            notify_on_exit: self.notify_on_exit,
+            exited: state.exited,
+            stdout_cursor: state.stdout.retained_start(),
+            stderr_cursor: state.stderr.retained_start(),
+        }
+    }
+}
+
 impl Drop for ProcessManager {
     fn drop(&mut self) {
         self.shutdown();
@@ -2336,6 +3708,8 @@ pub struct StartTicket {
     id: String,
     bot: String,
     run: String,
+    /// The ownership key of a background start; `None` for a Run-bound one.
+    owner_key: Option<String>,
     cancelled: Arc<AtomicBool>,
     /// The process this start made, once it exists.
     session: Arc<Mutex<Option<Arc<Session>>>>,
@@ -2425,6 +3799,7 @@ impl StartTicket {
         });
         if let Some(session) = started {
             session.kill();
+            session.settle_start();
         }
     }
 }
@@ -2444,6 +3819,148 @@ impl Drop for StartTicket {
         }
         self.rollback();
     }
+}
+
+/// Renders one terminal screen as logical lines.
+///
+/// Soft-wrapped rows are joined without a separator, so a URL or a path that
+/// crossed the 120th column reads as one token and one scrub sees the whole
+/// secret. A hard line keeps its leading indentation and loses only its
+/// trailing blanks; the blank rows under the last line are dropped.
+fn render_screen(screen: &vt100::Screen) -> ProcessScreen {
+    let (rows, cols) = screen.size();
+    let rows = rows.get();
+    let cols = cols.get();
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for row in 0..rows {
+        for col in 0..cols {
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
+            // A wide character owns its second cell; writing that
+            // continuation again would duplicate the character.
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            if cell.has_contents() {
+                let contents = cell.contents();
+                // A cell can hold a base character and unlimited combining
+                // marks; one malicious cell must not grow the snapshot without
+                // bound.
+                let end = floor_char_boundary(contents, MAX_CELL_BYTES);
+                current.push_str(&contents[..end]);
+            } else {
+                current.push(' ');
+            }
+        }
+        // A wrapped row continues on the next one: no hard line break, and no
+        // trailing-blank trimming that would break a wrapped token.
+        if screen.row_wrapped(row) {
+            continue;
+        }
+        lines.push(current.trim_end().to_owned());
+        current.clear();
+    }
+    if !current.is_empty() {
+        lines.push(current.trim_end().to_owned());
+    }
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    let mut content = lines.join("\n");
+    let end = floor_char_boundary(&content, MAX_READ_BYTES);
+    content.truncate(end);
+    let (cursor_row, cursor_col) = screen.cursor_position();
+    ProcessScreen {
+        columns: cols,
+        rows,
+        cursor_row,
+        cursor_col,
+        hash: screen_hash(&content),
+        content,
+    }
+}
+
+/// Hashes only the rendered text.
+///
+/// Cursor position, its blink state, colors, and the window title are all
+/// deliberately left out: a terminal that only blinks its cursor is idle, and
+/// an animated title must not keep a watch from firing.
+fn screen_hash(content: &str) -> u64 {
+    let digest = Sha256::digest(content.as_bytes());
+    u64::from_be_bytes(
+        digest[..8]
+            .try_into()
+            .expect("a SHA-256 digest holds at least eight bytes"),
+    )
+}
+
+/// Cuts `limit` down to the nearest character boundary of `text`.
+fn floor_char_boundary(text: &str, limit: usize) -> usize {
+    let mut limit = limit.min(text.len());
+    while limit > 0 && !text.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    limit
+}
+
+/// The name of the signal that ended one process, for an exit event.
+#[cfg(unix)]
+fn signal_name(signal: i32) -> String {
+    let name = match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGUSR1 => "SIGUSR1",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGUSR2 => "SIGUSR2",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        _ => return format!("signal {signal}"),
+    };
+    name.to_owned()
+}
+
+/// The name of the signal that ended one process, for an exit event.
+#[cfg(not(unix))]
+fn signal_name(signal: i32) -> String {
+    format!("signal {signal}")
+}
+
+/// Cleans one background session's display label.
+///
+/// A label is shown to a person, so control and bidirectional formatting
+/// characters are removed rather than escaped: a Bot must not be able to make
+/// the process list read differently from what it is.
+fn clean_label(label: Option<&str>) -> Option<String> {
+    let label = label?;
+    let cleaned: String = label
+        .chars()
+        .filter(|character| {
+            !character.is_control()
+                && !matches!(
+                    character,
+                    '\u{061c}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .take(MAX_LABEL_CHARS)
+        .collect();
+    let cleaned = cleaned.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_owned())
 }
 
 /// Returns the note one signal's answer carries, when it has one.
@@ -2614,7 +4131,7 @@ mod tests {
         Cursors, MAX_SESSIONS_PER_BOT, Owner, ProcessManager, StartRequest, wait_for_exit,
         wait_for_pid,
     };
-    use crate::channel::ProcessSignal;
+    use crate::channel::{ProcessReadView, ProcessSignal};
     use std::time::Duration;
 
     /// Builds a managed runtime inside one temporary workspace.
@@ -2644,6 +4161,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -2659,6 +4183,8 @@ mod tests {
                     cursors,
                     Duration::from_secs(5),
                     false,
+                    ProcessReadView::Stream,
+                    None,
                 )
                 .await
                 .expect("the session reads");
@@ -2692,6 +4218,13 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -2704,6 +4237,8 @@ mod tests {
                 Cursors::default(),
                 Duration::from_secs(10),
                 false,
+                ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("the session reads");
@@ -2736,6 +4271,13 @@ mod tests {
                         wait: Duration::from_millis(0),
                         env: &[],
                         secret_files: &[],
+                        background: false,
+                        owner_key: None,
+                        label: None,
+                        notify_on_exit: false,
+                        watch: None,
+                        max_ttl: None,
+                        unwatched_idle_ttl: None,
                     },
                 )
                 .await
@@ -2754,6 +4296,13 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await;
@@ -2792,6 +4341,13 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -2838,16 +4394,23 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
             .expect("the session starts");
         manager
-            .write(owner, &reply.session, Some("hello\n"), None)
+            .write(owner, &reply.session, Some("hello\n"), None, None)
             .await
             .expect("the session receives input");
         manager
-            .write(owner, &reply.session, None, Some(ProcessSignal::Eof))
+            .write(owner, &reply.session, None, Some(ProcessSignal::Eof), None)
             .await
             .expect("the session receives end-of-file");
         let mut cursors = Cursors::default();
@@ -2860,6 +4423,8 @@ mod tests {
                     cursors,
                     Duration::from_secs(5),
                     false,
+                    ProcessReadView::Stream,
+                    None,
                 )
                 .await
                 .expect("the session reads");
@@ -2914,6 +4479,13 @@ mod tests {
             wait: Duration::from_millis(0),
             env: &[],
             secret_files: &[],
+            background: false,
+            owner_key: None,
+            label: None,
+            notify_on_exit: false,
+            watch: None,
+            max_ttl: None,
+            unwatched_idle_ttl: None,
         };
         let a = first
             .start_now(&runtime, request())
@@ -2953,6 +4525,13 @@ mod tests {
                         wait: Duration::from_millis(0),
                         env: &[],
                         secret_files: &[],
+                        background: false,
+                        owner_key: None,
+                        label: None,
+                        notify_on_exit: false,
+                        watch: None,
+                        max_ttl: None,
+                        unwatched_idle_ttl: None,
                     },
                 )
                 .await
@@ -2966,7 +4545,7 @@ mod tests {
             "a cancelled Run's records are removed at once"
         );
         assert!(
-            manager.session(owner, &started[0]).is_err(),
+            manager.session(owner.into(), &started[0]).is_err(),
             "a removed session can no longer be named"
         );
     }
@@ -3000,6 +4579,13 @@ mod tests {
                 wait: Duration::from_secs(2),
                 env: &[],
                 secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
             },
         );
         tokio::pin!(starting);
@@ -3056,6 +4642,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3110,6 +4703,13 @@ mod tests {
                         wait: Duration::from_millis(0),
                         env: &[],
                         secret_files: &[],
+                        background: false,
+                        owner_key: None,
+                        label: None,
+                        notify_on_exit: false,
+                        watch: None,
+                        max_ttl: None,
+                        unwatched_idle_ttl: None,
                     },
                 )
                 .await
@@ -3139,6 +4739,13 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await;
@@ -3172,6 +4779,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[("NEHA_TEST_SECRET".to_owned(), "delivered-value".to_owned())],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3217,6 +4831,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3226,8 +4847,24 @@ mod tests {
             stderr: 0,
         };
         let (left, right) = tokio::join!(
-            manager.read(owner, &started.session, cursor, Duration::ZERO, false),
-            manager.read(owner, &started.session, cursor, Duration::ZERO, false),
+            manager.read(
+                owner,
+                &started.session,
+                cursor,
+                Duration::ZERO,
+                false,
+                ProcessReadView::Stream,
+                None
+            ),
+            manager.read(
+                owner,
+                &started.session,
+                cursor,
+                Duration::ZERO,
+                false,
+                ProcessReadView::Stream,
+                None
+            ),
         );
         let left = left.expect("the first same-cursor read answers");
         let right = right.expect("the second same-cursor read answers");
@@ -3244,6 +4881,8 @@ mod tests {
                 },
                 Duration::from_secs(1),
                 false,
+                ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("the answered boundary remains readable");
@@ -3281,6 +4920,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3295,6 +4941,8 @@ mod tests {
                 },
                 Duration::ZERO,
                 false,
+                ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("the first read answers");
@@ -3307,8 +4955,24 @@ mod tests {
             stderr: 0,
         };
         let (left, right) = tokio::join!(
-            manager.read(owner, &started.session, retry, Duration::ZERO, false),
-            manager.read(owner, &started.session, next, Duration::ZERO, false),
+            manager.read(
+                owner,
+                &started.session,
+                retry,
+                Duration::ZERO,
+                false,
+                ProcessReadView::Stream,
+                None
+            ),
+            manager.read(
+                owner,
+                &started.session,
+                next,
+                Duration::ZERO,
+                false,
+                ProcessReadView::Stream,
+                None
+            ),
         );
         left.expect("the retried boundary answers");
         let right = right.expect("the next boundary answers");
@@ -3322,6 +4986,8 @@ mod tests {
                 },
                 Duration::ZERO,
                 false,
+                ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("the committed boundary remains readable");
@@ -3361,6 +5027,13 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3379,7 +5052,13 @@ mod tests {
             .expect("a probe process starts");
         let probe_pid = probe.id();
         let interrupted = manager
-            .write(owner, &reply.session, None, Some(ProcessSignal::Interrupt))
+            .write(
+                owner,
+                &reply.session,
+                None,
+                Some(ProcessSignal::Interrupt),
+                None,
+            )
             .await;
         let alive = {
             // SAFETY: the probe is this test's live child.
@@ -3417,6 +5096,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3436,7 +5122,7 @@ mod tests {
             .expect("the session receives input");
         // The end-of-file ends the filter, so its output is complete.
         manager
-            .write(owner, &reply.session, None, Some(ProcessSignal::Eof))
+            .write(owner, &reply.session, None, Some(ProcessSignal::Eof), None)
             .await
             .expect("the session receives end-of-file");
         let mut cursors = Cursors::default();
@@ -3449,6 +5135,8 @@ mod tests {
                     cursors,
                     Duration::from_secs(5),
                     false,
+                    ProcessReadView::Stream,
+                    None,
                 )
                 .await
                 .expect("the session reads");
@@ -3505,6 +5193,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3544,12 +5239,19 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
             .expect("the session starts");
         let session = manager
-            .session(owner, &reply.session)
+            .session(owner.into(), &reply.session)
             .expect("the session is registered");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !session.exited() {
@@ -3593,12 +5295,19 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
             .expect("the session starts");
         let session = manager
-            .session(owner, &started.session)
+            .session(owner.into(), &started.session)
             .expect("the session is in the registry");
         assert!(session.is_armed(), "a live session may signal its tree");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -3654,6 +5363,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3698,13 +5414,20 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
             .expect("the session starts");
         let pid = wait_for_pid(&pid_file).await;
         let session = manager
-            .session(owner, &started.session)
+            .session(owner.into(), &started.session)
             .expect("the session is registered");
         assert!(session.is_armed());
         // The platform fails to answer the next identity query.
@@ -3753,13 +5476,20 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
             .expect("the session starts");
         let pid = wait_for_pid(&pid_file).await;
         let session = manager
-            .session(owner, &started.session)
+            .session(owner.into(), &started.session)
             .expect("the session is registered");
         // The platform fails the request that asks (`kill`) and the first query
         // the supervising task makes, so the delay before the kill is the
@@ -3807,6 +5537,13 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await;
@@ -3852,6 +5589,13 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3916,6 +5660,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3973,6 +5724,13 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -3993,7 +5751,15 @@ mod tests {
             reads += 1;
             assert!(reads < 6, "the pages reach their end");
             let reply = manager
-                .read(owner, &started.session, cursors, Duration::ZERO, false)
+                .read(
+                    owner,
+                    &started.session,
+                    cursors,
+                    Duration::ZERO,
+                    false,
+                    ProcessReadView::Stream,
+                    None,
+                )
                 .await
                 .expect("the session reads");
             if first_page.is_none() {
@@ -4050,6 +5816,13 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4069,6 +5842,8 @@ mod tests {
                 Cursors::default(),
                 Duration::ZERO,
                 false,
+                ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("the session reads");
@@ -4102,6 +5877,13 @@ mod tests {
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4124,7 +5906,15 @@ mod tests {
             reads += 1;
             assert!(reads < 6, "the pages reach their end");
             let reply = manager
-                .read(owner, &started.session, cursors, Duration::ZERO, false)
+                .read(
+                    owner,
+                    &started.session,
+                    cursors,
+                    Duration::ZERO,
+                    false,
+                    ProcessReadView::Stream,
+                    None,
+                )
                 .await
                 .expect("the session reads");
             assert!(reply.exited, "the process already ended");
@@ -4169,6 +5959,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4186,7 +5983,15 @@ mod tests {
         loop {
             assert!(pages.len() < 4, "the pages reach their end");
             let reply = manager
-                .read(owner, &started.session, cursors, Duration::ZERO, false)
+                .read(
+                    owner,
+                    &started.session,
+                    cursors,
+                    Duration::ZERO,
+                    false,
+                    ProcessReadView::Stream,
+                    None,
+                )
                 .await
                 .expect("the session reads");
             cursors.stdout = reply.stdout.next_cursor;
@@ -4232,6 +6037,13 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4246,6 +6058,8 @@ mod tests {
                 },
                 Duration::ZERO,
                 false,
+                ProcessReadView::Stream,
+                None,
             )
             .await;
         assert!(
@@ -4277,13 +6091,20 @@ mod tests {
                     wait: Duration::from_secs(5),
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
             .expect("the terminal session starts");
         assert!(reply.pty, "the session really runs on a terminal");
         manager
-            .write(owner, &reply.session, Some("hello\n"), None)
+            .write(owner, &reply.session, Some("hello\n"), None, None)
             .await
             .expect("the session receives input");
 
@@ -4301,6 +6122,8 @@ mod tests {
                     cursors,
                     Duration::from_secs(5),
                     false,
+                    ProcessReadView::Stream,
+                    None,
                 )
                 .await
                 .expect("the session reads");
@@ -4316,7 +6139,13 @@ mod tests {
         // Let the shell reach the command the interrupt is meant to stop.
         tokio::time::sleep(Duration::from_millis(200)).await;
         manager
-            .write(owner, &reply.session, None, Some(ProcessSignal::Interrupt))
+            .write(
+                owner,
+                &reply.session,
+                None,
+                Some(ProcessSignal::Interrupt),
+                None,
+            )
             .await
             .expect("the interrupt reaches the session");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -4329,6 +6158,8 @@ mod tests {
                     cursors,
                     Duration::from_secs(5),
                     false,
+                    ProcessReadView::Stream,
+                    None,
                 )
                 .await
                 .expect("the session reads");
@@ -4365,6 +6196,13 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4386,6 +6224,8 @@ mod tests {
                     cursors,
                     Duration::from_secs(30),
                     false,
+                    ProcessReadView::Stream,
+                    None,
                 )
                 .await
         });
@@ -4434,6 +6274,13 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4450,6 +6297,8 @@ mod tests {
                 cursors,
                 Duration::from_secs(10),
                 true,
+                ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("wait_for_exit read succeeds");
@@ -4486,6 +6335,13 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4501,6 +6357,8 @@ mod tests {
                 cursors,
                 Duration::from_millis(200),
                 true,
+                ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("wait_for_exit timeout returns reply");
@@ -4541,6 +6399,13 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4562,6 +6427,8 @@ mod tests {
                     cursors,
                     Duration::from_secs(300),
                     true,
+                    ProcessReadView::Stream,
+                    None,
                 )
                 .await
         });
@@ -4609,6 +6476,13 @@ mod tests {
                     wait: Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -4625,6 +6499,8 @@ mod tests {
                 invalid,
                 Duration::from_secs(300),
                 true,
+                ProcessReadView::Stream,
+                None,
             )
             .await;
         let error = result.expect_err("invalid cursor must be refused");
@@ -4644,5 +6520,782 @@ mod tests {
                 },
             )
             .await;
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    //! Tests for the daemon-level background sessions, the rendered terminal
+    //! screen, the one-shot watch, and the offline event queue.
+
+    use std::num::NonZeroU16;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::{
+        Cursors, MAX_OFFLINE_EVENTS, MAX_READ_BYTES, Owner, ProcessManager, Session, SessionEvent,
+        SessionOwner, StartRequest, WatchReason, WatchRequest, WatchUpdate, render_screen,
+    };
+    use crate::channel::ProcessReadView as View;
+
+    /// One temporary workspace and its managed runtime.
+    fn workspace() -> (tempfile::TempDir, super::super::LocalRuntime) {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let runtime = super::super::LocalRuntime::new(directory.path()).expect("a managed runtime");
+        (directory, runtime)
+    }
+
+    /// A Run-bound request with the defaults every legacy test used.
+    fn request<'a>(bot: &'a str, run: &'a str, command: &'a str) -> StartRequest<'a> {
+        StartRequest {
+            bot,
+            run,
+            command,
+            cwd: None,
+            pty: false,
+            wait: Duration::ZERO,
+            env: &[],
+            secret_files: &[],
+            background: false,
+            owner_key: None,
+            label: None,
+            notify_on_exit: false,
+            watch: None,
+            max_ttl: None,
+            unwatched_idle_ttl: None,
+        }
+    }
+
+    /// A background request for one owner.
+    fn background<'a>(
+        bot: &'a str,
+        run: &'a str,
+        owner_key: &'a str,
+        command: &'a str,
+    ) -> StartRequest<'a> {
+        StartRequest {
+            background: true,
+            owner_key: Some(owner_key),
+            notify_on_exit: true,
+            ..request(bot, run, command)
+        }
+    }
+
+    /// One session's internals, reached the way the manager reaches them.
+    fn internals<'a>(
+        manager: &ProcessManager,
+        owner: SessionOwner<'a>,
+        session: &str,
+    ) -> Arc<Session> {
+        manager
+            .session(owner, session)
+            .expect("the session is registered")
+    }
+
+    #[tokio::test]
+    async fn a_background_session_survives_the_channel_and_a_run_bound_one_does_not() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let run = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let background = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 30"),
+            )
+            .await
+            .expect("the background session starts");
+        manager
+            .start_now(&runtime, request("bot-1", "run-1", "sleep 30"))
+            .await
+            .expect("the Run-bound session starts");
+
+        // This is what one channel's end does: it ends the Run-bound sessions
+        // and leaves the manager running for the next connection.
+        assert_eq!(manager.stop_run_bound_and_wait().await, 0);
+        assert!(
+            manager.list(run).await.sessions.is_empty(),
+            "a Run-bound session dies with the channel that started it"
+        );
+        let surviving = manager.background_sessions();
+        assert_eq!(surviving.len(), 1, "the background session stays");
+        assert_eq!(surviving[0].session, background.session);
+        assert_eq!(surviving[0].owner_key.as_deref(), Some("owner-1"));
+
+        let owner = SessionOwner::Background {
+            bot: "bot-1",
+            owner_key: "owner-1",
+        };
+        let synced = manager.sync_sessions();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].owner_key, "owner-1");
+        assert!(synced[0].running);
+        assert_eq!(
+            manager
+                .read(
+                    owner,
+                    &background.session,
+                    Cursors::default(),
+                    Duration::ZERO,
+                    false,
+                    View::Stream,
+                    None,
+                )
+                .await
+                .expect("the surviving session is still reachable")
+                .session,
+            background.session
+        );
+        // Neither identity reaches the other's session.
+        assert!(
+            manager
+                .read(
+                    SessionOwner::Background {
+                        bot: "bot-1",
+                        owner_key: "owner-2",
+                    },
+                    &background.session,
+                    Cursors::default(),
+                    Duration::ZERO,
+                    false,
+                    View::Stream,
+                    None,
+                )
+                .await
+                .is_err()
+        );
+        manager
+            .stop(owner, &background.session, Cursors::default())
+            .await
+            .expect("the background session stops");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        for index in 0..super::MAX_BACKGROUND_PER_OWNER_PER_BOT {
+            manager
+                .start_now(
+                    &runtime,
+                    background("bot-1", "run-1", "owner-1", "sleep 30"),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("owner session {index} starts: {error}"));
+        }
+        let refused = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 30"),
+            )
+            .await
+            .expect_err("a fifth session for one owner is refused");
+        assert!(refused.contains("conversation"), "{refused}");
+
+        // Another member of the same shared Bot still has room.
+        for _ in 0..2 {
+            manager
+                .start_now(
+                    &runtime,
+                    background("bot-1", "run-1", "owner-2", "sleep 30"),
+                )
+                .await
+                .expect("another owner's session starts");
+        }
+        let refused = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-3", "sleep 30"),
+            )
+            .await
+            .expect_err("the Bot's background bound is refused");
+        assert!(refused.contains("background sessions"), "{refused}");
+
+        // Two of the Bot's eight slots stay free for its Run-bound sessions.
+        manager
+            .start_now(&runtime, request("bot-1", "run-1", "sleep 30"))
+            .await
+            .expect("a Run-bound session still starts");
+        manager
+            .start_now(&runtime, request("bot-1", "run-2", "sleep 30"))
+            .await
+            .expect("the second Run-bound session still starts");
+        let refused = manager
+            .start_now(&runtime, request("bot-1", "run-3", "sleep 30"))
+            .await
+            .expect_err("the Bot's total bound is refused");
+        assert!(refused.contains("8 sessions"), "{refused}");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// One terminal screen parsed from bytes, with a small size for the wrap
+    /// cases.
+    fn screen(bytes: &[u8], rows: u16, cols: u16) -> super::ProcessScreen {
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(rows).expect("a nonzero height"),
+            NonZeroU16::new(cols).expect("a nonzero width"),
+            0,
+        );
+        parser.process(bytes);
+        render_screen(parser.screen())
+    }
+
+    #[test]
+    fn a_screen_joins_soft_wraps_and_trims_hard_line_ends() {
+        let rendered = screen(b"abcdefghijklm", 4, 10);
+        assert_eq!(
+            rendered.content, "abcdefghijklm",
+            "a soft wrap must not split a token"
+        );
+        assert_eq!((rendered.rows, rendered.columns), (4, 10));
+        let indented = screen(b"  indented  \r\nnext\r\n\r\n", 8, 20);
+        assert_eq!(indented.content, "  indented\nnext");
+    }
+
+    #[test]
+    fn a_screen_renders_redraws_and_spinners_without_escape_codes() {
+        let rendered = screen(b"\x1b[2J\x1b[Hworking 1\x1b[2J\x1b[Hworking 2", 6, 40);
+        assert_eq!(rendered.content, "working 2");
+        let spinner = screen("\x1b[2K\rspin -".as_bytes(), 4, 20);
+        assert_eq!(spinner.content, "spin -");
+        assert!(!spinner.content.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn one_cell_contributes_at_most_its_byte_bound() {
+        let mut bytes = String::from("e");
+        for _ in 0..200 {
+            bytes.push('\u{0301}');
+        }
+        let rendered = screen(bytes.as_bytes(), 4, 20);
+        assert!(
+            rendered.content.len() <= super::MAX_CELL_BYTES,
+            "one cell grew to {} bytes",
+            rendered.content.len()
+        );
+        assert!(rendered.content.is_char_boundary(rendered.content.len()));
+    }
+
+    #[test]
+    fn a_screen_snapshot_is_hard_capped_at_a_read() {
+        let mut bytes = String::new();
+        for line in 0..5_000 {
+            bytes.push_str(&format!("line {line}\n"));
+        }
+        let rendered = screen(bytes.as_bytes(), 40, 120);
+        assert!(
+            rendered.content.len() <= MAX_READ_BYTES,
+            "{}",
+            rendered.content.len()
+        );
+        assert!(rendered.content.is_char_boundary(rendered.content.len()));
+    }
+
+    #[test]
+    fn a_screen_hash_ignores_cursor_moves_and_the_window_title() {
+        let plain = screen(b"hello", 6, 40);
+        let cursor = screen(b"hello\x1b[5;5H", 6, 40);
+        let title = screen(b"\x1b]0;a title\x07hello", 6, 40);
+        assert_eq!(plain.content, cursor.content);
+        assert_eq!(plain.content, title.content);
+        assert_eq!(plain.hash, cursor.hash, "a cursor move is not activity");
+        assert_eq!(plain.hash, title.hash, "a title change is not activity");
+        assert_ne!(
+            (plain.cursor_row, plain.cursor_col),
+            (cursor.cursor_row, cursor.cursor_col),
+            "the cursor position is reported separately"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_screen_read_moves_no_stream_cursor_and_a_pipe_session_refuses_one() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let terminal = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    pty: true,
+                    wait: Duration::from_secs(5),
+                    ..request("bot-1", "run-1", "printf 'hello\\n'; sleep 5")
+                },
+            )
+            .await
+            .expect("the terminal session starts");
+        let read = manager
+            .read(
+                owner,
+                &terminal.session,
+                Cursors::default(),
+                Duration::ZERO,
+                false,
+                View::Screen,
+                None,
+            )
+            .await
+            .expect("the screen reads");
+        let screen = read.screen.expect("a screen read answers a screen");
+        assert!(screen.content.contains("hello"), "{}", screen.content);
+        assert_eq!(
+            read.stdout.text, "",
+            "a screen read returns no stream bytes"
+        );
+        assert_eq!((read.stdout.cursor, read.stdout.next_cursor), (0, 0));
+        // The stream boundary never moved: the same first read is still valid.
+        let stream = manager
+            .read(
+                owner,
+                &terminal.session,
+                Cursors::default(),
+                Duration::from_secs(5),
+                false,
+                View::Stream,
+                None,
+            )
+            .await
+            .expect("the stream still reads from the start");
+        assert!(stream.stdout.text.contains("hello"));
+
+        let pipe = manager
+            .start_now(&runtime, request("bot-1", "run-1", "printf hi; sleep 5"))
+            .await
+            .expect("the pipe session starts");
+        let refused = manager
+            .read(
+                owner,
+                &pipe.session,
+                Cursors::default(),
+                Duration::ZERO,
+                false,
+                View::Screen,
+                None,
+            )
+            .await
+            .expect_err("a pipe session has no screen");
+        assert!(refused.contains("stream"), "{refused}");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_watch_waits_for_activity_before_it_can_fire_idle() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 30"),
+            )
+            .await
+            .expect("the session starts");
+        let session = internals(
+            &manager,
+            SessionOwner::Background {
+                bot: "bot-1",
+                owner_key: "owner-1",
+            },
+            &started.session,
+        );
+        let armed_at = tokio::time::Instant::now();
+        session
+            .arm_watch(Duration::from_secs(5), Duration::from_secs(60))
+            .expect("the watch arms");
+        // Nothing has changed since it armed, so idle cannot fire even long
+        // after its idle window.
+        assert!(
+            session
+                .service_watch(armed_at + Duration::from_secs(30))
+                .is_none(),
+            "a watch must not fire before the program did anything"
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_watch_extends_while_output_continues_and_fires_once() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                background(
+                    "bot-1",
+                    "run-1",
+                    "owner-1",
+                    "printf 'one\\n'; sleep 0.15; printf 'two\\n'; sleep 30",
+                ),
+            )
+            .await
+            .expect("the session starts");
+        let session = internals(
+            &manager,
+            SessionOwner::Background {
+                bot: "bot-1",
+                owner_key: "owner-1",
+            },
+            &started.session,
+        );
+        session
+            .arm_watch(Duration::from_secs(5), Duration::from_secs(60))
+            .expect("the watch arms");
+        // Wait for the session's later output, so the next check sees a change.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let changed = tokio::time::Instant::now();
+        assert!(
+            session.service_watch(changed).is_none(),
+            "the change only starts the idle clock"
+        );
+        assert!(
+            session
+                .service_watch(changed + Duration::from_secs(4))
+                .is_none(),
+            "less than the idle window is not idle"
+        );
+        let fired = session
+            .service_watch(changed + Duration::from_secs(6))
+            .expect("the idle window fires the watch");
+        assert_eq!(fired.reason, WatchReason::Idle);
+        assert!(fired.watch_id > 0);
+        assert!(!fired.snapshot.is_empty());
+        assert!(
+            session
+                .service_watch(changed + Duration::from_secs(60))
+                .is_none(),
+            "a watch fires once and is spent"
+        );
+        assert!(
+            !session
+                .watch_armed
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_watch_times_out_without_any_activity() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 30"),
+            )
+            .await
+            .expect("the session starts");
+        let session = internals(
+            &manager,
+            SessionOwner::Background {
+                bot: "bot-1",
+                owner_key: "owner-1",
+            },
+            &started.session,
+        );
+        let armed_at = tokio::time::Instant::now();
+        session
+            .arm_watch(Duration::from_secs(5), Duration::from_secs(10))
+            .expect("the watch arms");
+        assert!(
+            session
+                .service_watch(armed_at + Duration::from_secs(9))
+                .is_none()
+        );
+        let fired = session
+            .service_watch(armed_at + Duration::from_secs(11))
+            .expect("the maximum wait fires the watch");
+        assert_eq!(fired.reason, WatchReason::Timeout);
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[test]
+    fn a_pipe_marker_compares_both_stream_totals() {
+        assert_ne!(
+            super::WatchMarker::Streams(1, 2),
+            super::WatchMarker::Streams(2, 1),
+            "XOR would call these two different outputs the same marker"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exit_wins_over_an_armed_watch() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    watch: Some(WatchRequest {
+                        idle: Duration::from_secs(30),
+                        max_wait: Duration::from_secs(60),
+                    }),
+                    ..background("bot-1", "run-1", "owner-1", "sleep 0.1")
+                },
+            )
+            .await
+            .expect("the session starts");
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("an event arrives")
+            .expect("the channel stays open");
+        let SessionEvent::Ended(ended) = event else {
+            panic!("an exit must not also wake a watch");
+        };
+        assert_eq!(ended.exit_code, Some(0));
+        assert_eq!(ended.owner_key.as_deref(), Some("owner-1"));
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_quick_exit_inside_the_start_answer_is_not_sent_again() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    wait: Duration::from_secs(5),
+                    ..background("bot-1", "run-1", "owner-1", "true")
+                },
+            )
+            .await
+            .expect("the session starts");
+        assert!(started.exited, "the start's answer already says it ended");
+        match tokio::time::timeout(Duration::from_millis(300), events.recv()).await {
+            Ok(Some(SessionEvent::Ended(ended))) => {
+                panic!("the start answer already delivered this exit: {ended:?}")
+            }
+            Ok(Some(SessionEvent::WatchFired(fired))) => panic!("unexpected watch: {fired:?}"),
+            // Nothing arrives: the exit was already delivered by the start.
+            Ok(None) | Err(_) => {}
+        }
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_natural_exit_publishes_one_event_with_its_code() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        let started = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 0.2; exit 3"),
+            )
+            .await
+            .expect("the session starts");
+        assert!(
+            !started.exited,
+            "the session is still running when the start answers"
+        );
+        let ended = loop {
+            let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                .await
+                .expect("an event arrives")
+                .expect("the channel stays open");
+            if let SessionEvent::Ended(ended) = event {
+                break ended;
+            }
+        };
+        assert_eq!(ended.session, started.session);
+        assert_eq!(ended.exit_code, Some(3));
+        assert_eq!(ended.stop_reason, None);
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn the_offline_queue_is_bounded_and_replays_before_new_events() {
+        let (_directory, _runtime) = workspace();
+        let manager = ProcessManager::new();
+        // No channel is attached: everything the manager publishes waits.
+        for index in 0..(MAX_OFFLINE_EVENTS + 20) {
+            manager
+                .hub
+                .publish(SessionEvent::WatchFired(super::WatchFired {
+                    bot: "bot-1".to_owned(),
+                    owner_key: "owner-1".to_owned(),
+                    session: format!("watch-{index}"),
+                    watch_id: index as u64,
+                    reason: WatchReason::Idle,
+                    snapshot: String::new(),
+                }));
+        }
+        assert_eq!(
+            manager.hub.inner.lock().unwrap().offline.len(),
+            MAX_OFFLINE_EVENTS,
+            "the offline queue is bounded"
+        );
+        // An exit is the stronger wake: it evicts a watch, not another exit.
+        manager
+            .hub
+            .publish(SessionEvent::Ended(super::SessionEnded {
+                bot: "bot-1".to_owned(),
+                run: "run-1".to_owned(),
+                session: "ended-1".to_owned(),
+                owner_key: Some("owner-1".to_owned()),
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: None,
+            }));
+        let mut events = manager.attach_events();
+        let mut ended = 0;
+        let mut received = 0;
+        while let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_millis(50), events.recv()).await
+        {
+            received += 1;
+            if matches!(event, SessionEvent::Ended(_)) {
+                ended += 1;
+            }
+        }
+        assert_eq!(received, MAX_OFFLINE_EVENTS);
+        assert_eq!(ended, 1, "the exit event survives the pressure");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_hosted_lifetime_limit_ends_the_session_with_its_reason() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    max_ttl: Some(Duration::from_millis(80)),
+                    ..background("bot-1", "run-1", "owner-1", "sleep 30")
+                },
+            )
+            .await
+            .expect("the session starts");
+        let ended = loop {
+            let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                .await
+                .expect("the exit event arrives")
+                .expect("the channel stays open");
+            if let SessionEvent::Ended(ended) = event {
+                break ended;
+            }
+        };
+        assert_eq!(ended.session, started.session);
+        assert_eq!(ended.stop_reason.as_deref(), Some("hosted_background_ttl"));
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn an_unwatched_hosted_session_ends_after_its_idle_limit() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    unwatched_idle_ttl: Some(Duration::from_millis(80)),
+                    ..background("bot-1", "run-1", "owner-1", "sleep 30")
+                },
+            )
+            .await
+            .expect("the session starts");
+        let ended = loop {
+            let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                .await
+                .expect("the exit event arrives")
+                .expect("the channel stays open");
+            if let SessionEvent::Ended(ended) = event {
+                break ended;
+            }
+        };
+        assert_eq!(ended.session, started.session);
+        assert_eq!(
+            ended.stop_reason.as_deref(),
+            Some("hosted_background_unwatched_idle")
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_keeps_the_boot_scope_and_its_background_sessions() {
+        let (_directory, runtime) = workspace();
+        // One daemon process mints its manager once.
+        let manager = ProcessManager::with_scope("computer-abc-boot");
+        let first = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 30"),
+            )
+            .await
+            .expect("the first connection's background session starts");
+        manager
+            .start_now(&runtime, request("bot-1", "run-1", "sleep 30"))
+            .await
+            .expect("its Run-bound session starts");
+        assert_eq!(manager.stop_run_bound_and_wait().await, 0);
+
+        // The next connection uses the same manager, so its ids stay in the
+        // same boot scope and the earlier background session is still there.
+        let second = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-2", "owner-2", "sleep 30"),
+            )
+            .await
+            .expect("the second connection's background session starts");
+        assert!(first.session.starts_with("computer-abc-boot-"));
+        assert!(second.session.starts_with("computer-abc-boot-"));
+        let synced = manager.sync_sessions();
+        assert_eq!(synced.len(), 2, "both connections' sessions are synced");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+    /// The reply carries the generation the Space must record: its fired frame
+    /// names it, and the Space clears the durable watch only while that
+    /// generation is still the current one.
+    #[tokio::test]
+    async fn an_armed_watch_reports_its_generation_in_the_reply() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 30"),
+            )
+            .await
+            .expect("the session starts");
+        let owner = SessionOwner::Background {
+            bot: "bot-1",
+            owner_key: "owner-1",
+        };
+        let armed = manager
+            .write(
+                owner,
+                &started.session,
+                Some("x"),
+                None,
+                Some(WatchUpdate::Arm(Duration::from_secs(5))),
+            )
+            .await
+            .expect("the write arms a watch");
+        let generation = armed.watch_id.expect("the reply names the generation");
+        assert!(generation > 0);
+        let disarmed = manager
+            .write(
+                owner,
+                &started.session,
+                Some("y"),
+                None,
+                Some(WatchUpdate::Disarm),
+            )
+            .await
+            .expect("the write disarms");
+        assert_eq!(disarmed.watch_id, None, "a disarm arms nothing");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
     }
 }

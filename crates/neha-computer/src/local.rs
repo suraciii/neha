@@ -48,11 +48,16 @@ mod windows_fs;
 mod windows_sandbox;
 
 pub use process_sessions::{
-    Chunk as ProcessChunk, Cursors as ProcessCursors, MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES,
-    MAX_READ_BYTES as MAX_PROCESS_READ_BYTES, MAX_SESSIONS_PER_BOT,
-    MAX_START_WAIT as MAX_PROCESS_START_WAIT, MAX_WAIT as MAX_PROCESS_WAIT, Owner as ProcessOwner,
-    ProcessCall, ProcessInfo, ProcessListReply, ProcessManager, ProcessReply, SessionEnded,
-    StartRequest as ProcessStartRequest, StartTicket,
+    Chunk as ProcessChunk, Cursors as ProcessCursors, DEFAULT_WATCH_MAX_SECS,
+    EXITED_BACKGROUND_RETENTION, HOSTED_BACKGROUND_MAX_TTL, HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL,
+    MAX_BACKGROUND_PER_BOT as MAX_PROCESS_BACKGROUND_PER_BOT,
+    MAX_BACKGROUND_PER_OWNER_PER_BOT as MAX_PROCESS_BACKGROUND_PER_OWNER_PER_BOT,
+    MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES, MAX_READ_BYTES as MAX_PROCESS_READ_BYTES,
+    MAX_SESSIONS_PER_BOT, MAX_START_WAIT as MAX_PROCESS_START_WAIT, MAX_WAIT as MAX_PROCESS_WAIT,
+    MAX_WATCH_IDLE_SECS, MAX_WATCH_MAX_SECS, MIN_WATCH_IDLE_SECS, MIN_WATCH_MAX_SECS,
+    Owner as ProcessOwner, ProcessCall, ProcessInfo, ProcessListReply, ProcessManager,
+    ProcessReply, ProcessScreen, SessionEnded, SessionEvent, SessionOwner, SessionScope,
+    StartRequest as ProcessStartRequest, StartTicket, WatchFired, WatchRequest, WatchUpdate,
 };
 #[cfg(all(test, unix, feature = "daemon", feature = "test-support"))]
 pub(crate) use process_sessions::{wait_for_exit, wait_for_pid};
@@ -975,6 +980,11 @@ impl LocalRuntime {
                 cwd,
                 pty,
                 wait_ms,
+                background,
+                label,
+                notify_on_exit,
+                watch_idle_secs,
+                watch_max_secs,
             } => {
                 let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
                 let secret_files = self
@@ -995,6 +1005,19 @@ impl LocalRuntime {
                                 wait: Duration::from_millis(wait_ms),
                                 env: &env,
                                 secret_files: &secret_files,
+                                background,
+                                // A Computer the Space runs in its own
+                                // process has no separate owner key on the
+                                // tool call; the manager falls back to the Run
+                                // that asked, which is still Space-chosen.
+                                owner_key: None,
+                                label: label.as_deref(),
+                                notify_on_exit,
+                                watch: watch_idle_secs
+                                    .filter(|secs| *secs > 0)
+                                    .map(|secs| WatchRequest::from_secs(secs, watch_max_secs)),
+                                max_ttl: None,
+                                unwatched_idle_ttl: None,
                             },
                         )
                         .await,
@@ -1004,6 +1027,8 @@ impl LocalRuntime {
                 session,
                 wait_ms,
                 wait_for_exit,
+                view,
+                watch_idle_secs,
                 ..
             } => process_reply(
                 manager
@@ -1013,6 +1038,8 @@ impl LocalRuntime {
                         cursors,
                         Duration::from_millis(wait_ms),
                         wait_for_exit,
+                        view,
+                        watch_idle_secs.map(WatchUpdate::from_secs),
                     )
                     .await,
             ),
@@ -1020,9 +1047,16 @@ impl LocalRuntime {
                 session,
                 input,
                 signal,
+                watch_idle_secs,
             } => process_reply(
                 manager
-                    .write(owner, &session, input.as_deref(), signal)
+                    .write(
+                        owner,
+                        &session,
+                        input.as_deref(),
+                        signal,
+                        watch_idle_secs.map(WatchUpdate::from_secs),
+                    )
                     .await,
             ),
             ProcessCall::Stop { session } => {

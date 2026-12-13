@@ -26,7 +26,17 @@ async fn send(channel: &mut WebSocketStream<TcpStream>, frame: Value) {
 }
 
 async fn receive(channel: &mut WebSocketStream<TcpStream>) -> Value {
-    serde_json::from_str(channel.next().await.unwrap().unwrap().to_text().unwrap()).unwrap()
+    loop {
+        let frame: Value =
+            serde_json::from_str(channel.next().await.unwrap().unwrap().to_text().unwrap())
+                .unwrap();
+        // The daemon announces its background sessions before answering, and a
+        // fired watch is unsolicited metadata.
+        match frame["type"].as_str() {
+            Some("process_sync" | "process_watch_fired") => continue,
+            _ => return frame,
+        }
+    }
 }
 
 #[tokio::test]

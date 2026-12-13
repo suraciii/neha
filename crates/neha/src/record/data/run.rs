@@ -80,6 +80,15 @@ pub enum RunOrigin {
     Subagent,
     /// The Space started it to deliver finished Subagent work to the parent.
     SubagentDelivery,
+    /// A persistent background process on the Bot's own Computer woke it.
+    ///
+    /// The Run is unattended and carries external taint: its input is a
+    /// terminal snapshot or process output, which may be text the Bot read
+    /// from a machine rather than a User's instruction. It exists only for a
+    /// background process the Space still owns, and it can neither wake a
+    /// granted Computer nor be projected to a client that does not declare
+    /// the `process_events` capability.
+    ProcessEvent,
 }
 
 impl RunOrigin {
@@ -92,6 +101,7 @@ impl RunOrigin {
             Self::BoardTask => "board_task",
             Self::Subagent => "subagent",
             Self::SubagentDelivery => "subagent_delivery",
+            Self::ProcessEvent => "process_event",
         }
     }
 }

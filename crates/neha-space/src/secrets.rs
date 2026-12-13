@@ -763,6 +763,34 @@ impl Secrets {
     }
 
     /// Stores one named auxiliary secret, replacing its previous value.
+    ///
+    /// The caller owns the name's namespace; background processes use
+    /// `bg_proc:{computer_id}:{session_id}` so the launch secrets share the
+    /// existing master key, KEK rotation, RLS, and SQLite-to-PostgreSQL
+    /// migration instead of introducing a second encryption domain.
+    // Called by the persistent-background-terminal runtime slice; until it
+    // lands, only the named-secret unit test exercises this path.
+    #[allow(dead_code)]
+    pub(crate) async fn put_named_secret(
+        &self,
+        name: &str,
+        value: &[u8],
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let ciphertext = self.seal_named_secret(name, value)?;
+        self.store.put_secret(name.to_owned(), ciphertext).await?;
+        Ok(())
+    }
+
+    /// Removes one named auxiliary secret. An absent row is already clean, so
+    /// a repeated cleanup of a stopped process is safe.
+    #[allow(dead_code)]
+    pub(crate) async fn delete_named_secret(&self, name: &str) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        self.store.delete_secret(name.to_owned()).await?;
+        Ok(())
+    }
+
     /// Returns one named auxiliary secret, when it is stored.
     pub(crate) async fn get_named_secret(
         &self,
@@ -1868,6 +1896,38 @@ mod tests {
         assert_eq!(first, second);
         assert!(!first.is_empty());
         assert!(!home.root().join("state/workers").exists());
+    }
+
+    #[tokio::test]
+    async fn named_auxiliary_secrets_round_trip_and_delete_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let name = "bg_proc:computer:session";
+
+        // An empty database reports the name as absent rather than failing, and
+        // deleting it before it exists must stay a no-op.
+        assert_eq!(secrets.get_named_secret(name).await.unwrap(), None);
+        secrets.delete_named_secret(name).await.unwrap();
+
+        secrets
+            .put_named_secret(name, b"launch-secret")
+            .await
+            .unwrap();
+        assert_eq!(
+            secrets.get_named_secret(name).await.unwrap().as_deref(),
+            Some("launch-secret")
+        );
+        // A reconnect may replace the launch secrets of a session it rehydrated.
+        secrets.put_named_secret(name, b"rotated").await.unwrap();
+        assert_eq!(
+            secrets.get_named_secret(name).await.unwrap().as_deref(),
+            Some("rotated")
+        );
+
+        secrets.delete_named_secret(name).await.unwrap();
+        assert_eq!(secrets.get_named_secret(name).await.unwrap(), None);
+        secrets.delete_named_secret(name).await.unwrap();
     }
 
     #[tokio::test]

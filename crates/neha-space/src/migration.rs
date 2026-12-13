@@ -34,7 +34,7 @@ use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
-    V42_TABLES,
+    V42_TABLES, V44_TABLES,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -81,6 +81,7 @@ fn optional_source_tables() -> impl Iterator<Item = &'static str> {
         .chain(V38_PROJECTION_TABLES)
         .chain(V40_TABLES)
         .chain(V42_TABLES)
+        .chain(V44_TABLES)
 }
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -204,6 +205,10 @@ impl SourceSpace {
         self.schema_version >= 42
     }
 
+    fn can_copy_v44(&self) -> bool {
+        self.schema_version >= 44
+    }
+
     /// Validates that the source Space's database file exists at `root/db/space.db`.
     pub fn require_database_present(root: &Path) -> Result<(), MigrationError> {
         let database = root.join("db").join(DATABASE_FILE);
@@ -248,6 +253,7 @@ impl SourceSpace {
                     || V38_PROJECTION_TABLES.contains(&table.as_str())
                     || V40_TABLES.contains(&table.as_str())
                     || V42_TABLES.contains(&table.as_str())
+                    || V44_TABLES.contains(&table.as_str())
                     || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
@@ -415,6 +421,7 @@ impl SourceSpace {
             self.can_copy_v38(),
             self.can_copy_v40(),
             self.can_copy_v42(),
+            self.can_copy_v44(),
         )
         .await
     }
@@ -686,6 +693,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "channel_connections" => &["id"],
         "channel_inbound_messages" => &["connection_id", "message_id"],
         "channel_run_origins" => &["run_id"],
+        "background_processes" => &["computer_id", "session_id"],
         other => panic!("no primary key for {other}"),
     }
 }
@@ -1065,6 +1073,7 @@ async fn build_space_plans(
     include_v38: bool,
     include_v40: bool,
     include_v42: bool,
+    include_v44: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for table in SPACE_SOURCE_TABLES
@@ -1075,6 +1084,7 @@ async fn build_space_plans(
         .chain(V38_PROJECTION_TABLES)
         .chain(V40_TABLES)
         .chain(V42_TABLES)
+        .chain(V44_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -1111,7 +1121,8 @@ async fn build_space_plans(
                 || (!include_projections && V38_PROJECTION_TABLES.contains(&table))
                 || (!include_v38 && V38_TABLES.contains(&table))
                 || (!include_v40 && V40_TABLES.contains(&table))
-                || (!include_v42 && V42_TABLES.contains(&table)),
+                || (!include_v42 && V42_TABLES.contains(&table))
+                || (!include_v44 && V44_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1217,7 +1228,8 @@ pub fn version_label(minimum: Option<i64>) -> String {
     minimum.map_or_else(|| "NULL".to_owned(), |minimum| minimum.to_string())
 }
 
-/// Validates the target Space schema row and additive v37/v38/v40 tables.
+/// Validates the target Space schema row and additive v37/v38/v40/v42/v44
+/// tables.
 pub async fn verify_target_space_version(
     connection: &mut PgConnection,
 ) -> Result<(i64, Option<i64>, bool), MigrationError> {
@@ -1228,7 +1240,8 @@ pub async fn verify_target_space_version(
     Ok((space_version, space_minimum, space_supported))
 }
 
-/// Validates that target Space schema has v37, v38, v40, and v42 objects present.
+/// Validates that target Space schema has v37, v38, v40, v42, and v44 objects
+/// present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1238,9 +1251,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v38_tables_present(connection).await?
         || !postgres::v40_tables_present(connection).await?
         || !postgres::v42_tables_present(connection).await?
+        || !postgres::v44_tables_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, or 42 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, or 44 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1333,6 +1347,7 @@ pub async fn target_spaces_have_data(
             .chain(V38_PROJECTION_TABLES)
             .chain(V40_TABLES)
             .chain(V42_TABLES)
+            .chain(V44_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -1829,6 +1844,7 @@ async fn verify_space_in_transaction(
             || V38_TABLES.contains(&plan.target.as_str())
             || V40_TABLES.contains(&plan.target.as_str())
             || V42_TABLES.contains(&plan.target.as_str())
+            || V44_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (

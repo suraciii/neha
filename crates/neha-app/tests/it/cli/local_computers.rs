@@ -1188,7 +1188,16 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
                     .expect("the channel frame is valid");
                 match message {
                     Message::Text(text) => {
-                        return serde_json::from_str(text.as_str()).unwrap();
+                        let frame: DeviceFrame = serde_json::from_str(text.as_str()).unwrap();
+                        // The daemon announces its background sessions before
+                        // answering, and a fired watch is unsolicited metadata.
+                        if matches!(
+                            frame,
+                            DeviceFrame::ProcessSync { .. } | DeviceFrame::ProcessWatchFired { .. }
+                        ) {
+                            continue;
+                        }
+                        return frame;
                     }
                     Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
                     other => panic!("expected a channel frame, got {other:?}"),

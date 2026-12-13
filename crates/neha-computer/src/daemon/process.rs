@@ -20,7 +20,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::local::{
-    ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest, ReadIsolation, StartTicket,
+    ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest, ReadIsolation, SessionOwner,
+    StartTicket, WatchRequest, WatchUpdate,
 };
 use crate::resident::{Runtimes, bot_runtime};
 use crate::{ActionStatus, DeviceFrame, HostFrame, ToolOutput};
@@ -158,15 +159,46 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
         context.processes.cancel_run(ProcessOwner { bot, run });
         return;
     }
+    // A scope stop is the Space's cascade, not an answer to a Run's tool call:
+    // it names no request and expects no result frame.
+    if let HostFrame::ProcessStopScope {
+        bot,
+        owner_key,
+        session,
+    } = &frame
+    {
+        context
+            .processes
+            .stop_scope(bot, owner_key.as_deref(), session.as_deref());
+        return;
+    }
     let request_id = frame.request_id();
     // Reserve the slot here, where the reader holds the frame, and not in
     // the task: a StopRun or a Cancel the reader serves next finds this
     // start in the registry instead of nothing. A task that never runs drops
     // its ticket, and with it the record.
     let reserved = match &frame {
-        HostFrame::ProcessStart { id, bot, run, .. } => {
-            Some(context.processes.reserve_start(bot, run, Some(*id)))
-        }
+        HostFrame::ProcessStart {
+            id,
+            bot,
+            run,
+            background,
+            owner_key,
+            ..
+        } => Some(if *background {
+            match owner_key {
+                Some(owner_key) => {
+                    context
+                        .processes
+                        .reserve_background_start(bot, run, owner_key, Some(*id))
+                }
+                None => {
+                    Err("a background start names the owner key that keeps it reachable".to_owned())
+                }
+            }
+        } else {
+            context.processes.reserve_start(bot, run, Some(*id))
+        }),
         _ => None,
     };
     let tasks = Arc::clone(&context.tasks);
@@ -222,25 +254,43 @@ async fn serve(
     // `read_lock` by signalling the session to end BEFORE waiting in line for
     // `answer_lock`. Commit and enqueue order remain serialized by `answer_guard`.
     if let HostFrame::ProcessStop {
-        bot, run, session, ..
+        bot,
+        run,
+        session,
+        owner_key,
+        ..
     } = &frame
     {
         context
             .processes
-            .request_stop(ProcessOwner { bot, run }, session);
+            .request_stop(session_owner(bot, run, owner_key.as_deref()), session);
     }
     // A read or stop commits its next cursor inside the manager. Hold the
     // session's answer lock from that commit through the queue call, so a
-    // slower answer cannot be queued after a newer one.
+    // slower answer cannot be queued after a newer one. A screen read touches
+    // no cursor, so it does not need the lock.
     let answer_guard = match &frame {
         HostFrame::ProcessRead {
-            bot, run, session, ..
-        }
-        | HostFrame::ProcessStop {
-            bot, run, session, ..
+            bot,
+            run,
+            session,
+            view,
+            owner_key,
+            ..
+        } if view.is_stream() => context
+            .processes
+            .answer_guard(session_owner(bot, run, owner_key.as_deref()), session)
+            .await
+            .ok(),
+        HostFrame::ProcessStop {
+            bot,
+            run,
+            session,
+            owner_key,
+            ..
         } => context
             .processes
-            .answer_guard(ProcessOwner { bot, run }, session)
+            .answer_guard(session_owner(bot, run, owner_key.as_deref()), session)
             .await
             .ok(),
         _ => None,
@@ -258,6 +308,14 @@ async fn serve(
             env,
             secret_files,
             wait_ms,
+            background,
+            owner_key,
+            label,
+            notify_on_exit,
+            watch_idle_secs,
+            watch_max_secs,
+            max_ttl_secs,
+            unwatched_idle_ttl_secs,
         } => {
             // The reader reserved the slot before this task existed, so a
             // Run's end, a Cancel, or a channel stop that landed since sees
@@ -294,6 +352,34 @@ async fn serve(
             ) {
                 return Served::answered(DeviceFrame::Failed { id, message });
             }
+            // The owner key marks a background session and nothing else: a
+            // frame that mixes the two would let a Run-bound session outlive
+            // its Run, or a background one be reached by Run.
+            if background != owner_key.is_some() {
+                return Served::answered(DeviceFrame::Failed {
+                    id,
+                    message: if background {
+                        "a background start names the owner key that keeps it reachable".to_owned()
+                    } else {
+                        "an owner key marks a background session, and this start is not one"
+                            .to_owned()
+                    },
+                });
+            }
+            // A watch is a one-shot wake for a background session; a Run-bound
+            // session is already visible to the Run that owns it.
+            let watch = match watch_idle_secs.filter(|secs| *secs > 0) {
+                None => None,
+                Some(secs) => {
+                    if !background {
+                        return Served::answered(DeviceFrame::Failed {
+                            id,
+                            message: "a silence watch is only for a background session".to_owned(),
+                        });
+                    }
+                    Some(WatchRequest::from_secs(secs, watch_max_secs))
+                }
+            };
             let runtime = match bot_runtime(
                 &context.config.workspace,
                 &context.hidden,
@@ -322,6 +408,17 @@ async fn serve(
                         wait: Duration::from_millis(wait_ms),
                         env: &env,
                         secret_files: &secret_files,
+                        background,
+                        owner_key: owner_key.as_deref(),
+                        label: label.as_deref(),
+                        notify_on_exit: notify_on_exit && background,
+                        watch,
+                        max_ttl: max_ttl_secs
+                            .filter(|secs| *secs > 0)
+                            .map(Duration::from_secs),
+                        unwatched_idle_ttl: unwatched_idle_ttl_secs
+                            .filter(|secs| *secs > 0)
+                            .map(Duration::from_secs),
                     },
                 )
                 .await;
@@ -345,15 +442,14 @@ async fn serve(
             stderr_cursor,
             wait_ms,
             wait_for_exit,
+            owner_key,
+            view,
+            watch_idle_secs,
         } => {
-            let owner = ProcessOwner {
-                bot: &bot,
-                run: &run,
-            };
             let read = context
                 .processes
                 .read(
-                    owner,
+                    session_owner(&bot, &run, owner_key.as_deref()),
                     &session,
                     ProcessCursors {
                         stdout: stdout_cursor,
@@ -361,6 +457,8 @@ async fn serve(
                     },
                     Duration::from_millis(wait_ms),
                     wait_for_exit,
+                    view,
+                    watch_idle_secs.map(WatchUpdate::from_secs),
                 )
                 .await;
             session_answer(id, read)
@@ -372,14 +470,18 @@ async fn serve(
             session,
             input,
             signal,
+            owner_key,
+            watch_idle_secs,
         } => {
-            let owner = ProcessOwner {
-                bot: &bot,
-                run: &run,
-            };
             let written = context
                 .processes
-                .write(owner, &session, input.as_deref(), signal)
+                .write(
+                    session_owner(&bot, &run, owner_key.as_deref()),
+                    &session,
+                    input.as_deref(),
+                    signal,
+                    watch_idle_secs.map(WatchUpdate::from_secs),
+                )
                 .await;
             session_answer(id, written)
         }
@@ -390,15 +492,12 @@ async fn serve(
             session,
             stdout_cursor,
             stderr_cursor,
+            owner_key,
         } => {
-            let owner = ProcessOwner {
-                bot: &bot,
-                run: &run,
-            };
             let stopped = context
                 .processes
                 .stop(
-                    owner,
+                    session_owner(&bot, &run, owner_key.as_deref()),
                     &session,
                     ProcessCursors {
                         stdout: stdout_cursor,
@@ -408,12 +507,17 @@ async fn serve(
                 .await;
             session_answer(id, stopped)
         }
-        HostFrame::ProcessList { id, bot, run } => {
-            let owner = ProcessOwner {
-                bot: &bot,
-                run: &run,
-            };
-            let listed = context.processes.list(owner).await;
+        HostFrame::ProcessList {
+            id,
+            bot,
+            run,
+            owner_key,
+            include_all_background,
+        } => {
+            let listed = context
+                .processes
+                .list_for(&bot, &run, owner_key.as_deref(), include_all_background)
+                .await;
             match serde_json::to_string(&listed) {
                 Ok(text) => DeviceFrame::Result {
                     id,
@@ -427,9 +531,9 @@ async fn serve(
                 },
             }
         }
-        // A stop-run notice is answered where the frame arrives, and no other
-        // frame reaches this task.
-        HostFrame::ProcessStopRun { .. } => DeviceFrame::Pong,
+        // A stop-run or scope notice is answered where the frame arrives, and
+        // no other frame reaches this task.
+        HostFrame::ProcessStopRun { .. } | HostFrame::ProcessStopScope { .. } => DeviceFrame::Pong,
         other => DeviceFrame::Failed {
             id: other.request_id().unwrap_or_default(),
             message: "a non-process frame reached the process task".to_owned(),
@@ -439,6 +543,14 @@ async fn serve(
         answer,
         start: None,
         _answer_guard: answer_guard,
+    }
+}
+
+/// Builds the identity one process frame presents for its session.
+fn session_owner<'a>(bot: &'a str, run: &'a str, owner_key: Option<&'a str>) -> SessionOwner<'a> {
+    match owner_key {
+        Some(owner_key) => SessionOwner::Background { bot, owner_key },
+        None => SessionOwner::Run(ProcessOwner { bot, run }),
     }
 }
 
@@ -576,6 +688,15 @@ mod tests {
             env: Vec::new(),
             secret_files: Vec::new(),
             wait_ms,
+
+            background: false,
+            owner_key: None,
+            label: None,
+            notify_on_exit: false,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            max_ttl_secs: None,
+            unwatched_idle_ttl_secs: None,
         }
     }
 
@@ -650,6 +771,15 @@ mod tests {
             env: Vec::new(),
             secret_files: Vec::new(),
             wait_ms: 0,
+
+            background: false,
+            owner_key: None,
+            label: None,
+            notify_on_exit: false,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            max_ttl_secs: None,
+            unwatched_idle_ttl_secs: None,
         };
         spawn(first_context, start);
         let (text, _) = received.recv().await.expect("the start answers");
@@ -674,6 +804,10 @@ mod tests {
             stderr_cursor: 0,
             wait_ms: 0,
             wait_for_exit: false,
+
+            owner_key: None,
+            view: crate::channel::ProcessReadView::Stream,
+            watch_idle_secs: None,
         };
         let (reached, release) = super::answer_pause::arm(101);
         spawn(second_context, read(101));
@@ -728,6 +862,8 @@ mod tests {
                 },
                 Duration::ZERO,
                 false,
+                crate::channel::ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("the committed boundary remains readable");
@@ -930,6 +1066,15 @@ mod tests {
                 env: Vec::new(),
                 secret_files: Vec::new(),
                 wait_ms: 200,
+
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+                max_ttl_secs: None,
+                unwatched_idle_ttl_secs: None,
             },
         );
         let pid = wait_for_pid(&pid_file).await;
@@ -977,6 +1122,15 @@ mod tests {
                 env: Vec::new(),
                 secret_files: Vec::new(),
                 wait_ms: 0,
+
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+                max_ttl_secs: None,
+                unwatched_idle_ttl_secs: None,
             },
         );
         let (text, _) = received.recv().await.expect("start answers");
@@ -1007,6 +1161,10 @@ mod tests {
                 stderr_cursor: 0,
                 wait_ms: 30_000,
                 wait_for_exit: false,
+
+                owner_key: None,
+                view: crate::channel::ProcessReadView::Stream,
+                watch_idle_secs: None,
             },
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1028,6 +1186,8 @@ mod tests {
                 session: session.clone(),
                 stdout_cursor: 0,
                 stderr_cursor: 0,
+
+                owner_key: None,
             },
         );
 

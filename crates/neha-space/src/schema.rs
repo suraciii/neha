@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 43;
+pub const SCHEMA_VERSION: i64 = 44;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -86,6 +86,16 @@ pub const V42_TABLES: [&str; 4] = [
     "channel_inbound_messages",
     "channel_run_origins",
 ];
+
+/// The auxiliary tables added by the additive schema 44 expansion.
+///
+/// `background_processes` is the durable metadata of a Bot's background
+/// process that outlives its Run. It carries no ciphertext: the launch secrets
+/// keep living in `space_secrets` under the same master key. The table is not a
+/// projection, so replay never rebuilds it and ending a process deletes its row
+/// explicitly.
+#[doc(hidden)]
+pub const V44_TABLES: [&str; 1] = ["background_processes"];
 
 /// The projection tables added by the additive schema 38 expansion.
 ///
@@ -759,6 +769,37 @@ const VERSION_FORTY_TWO_STATEMENTS: [&str; 9] = [
 /// The column is added by [`ensure_v43_tainted_column`], which both a fresh
 /// database and an upgraded one pass through, so the migration list is empty.
 const VERSION_FORTY_THREE_STATEMENTS: [&str; 0] = [];
+
+/// Version 44 adds the durable background-process metadata.
+///
+/// Every business column uses a portable `TEXT`, `BIGINT`, or `INTEGER` type so
+/// the offline logical migration can copy the table to PostgreSQL unchanged.
+/// A process belongs to one Computer and one session on that Computer, so its
+/// primary key is that pair; a Computer that restarts picks a new boot scope
+/// and therefore never collides with a session recorded by an earlier run. The
+/// owner index serves the per-owner listing and the chat index serves the
+/// cascade cleanup of a Conversation, its Threads, and its Groups. The table
+/// stores only metadata and a command summary scrubbed before it is written;
+/// the launch secrets live in `space_secrets`.
+const VERSION_FORTY_FOUR_STATEMENTS: [&str; 3] = [
+    "CREATE TABLE IF NOT EXISTS background_processes (\
+         computer_id TEXT NOT NULL, session_id TEXT NOT NULL, \
+         bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, \
+         origin_message_id TEXT NOT NULL, acting_user_id TEXT NOT NULL, \
+         owner_key TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', \
+         command_summary TEXT NOT NULL, cwd TEXT NOT NULL, \
+         pty INTEGER NOT NULL, notify_on_exit INTEGER NOT NULL, \
+         watch_id INTEGER, watch_idle_secs INTEGER, watch_max_secs INTEGER, \
+         consecutive_auto_wakes INTEGER NOT NULL DEFAULT 0, \
+         status TEXT NOT NULL, exit_code INTEGER, \
+         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, \
+         exited_at INTEGER, expires_at INTEGER, \
+         PRIMARY KEY(computer_id, session_id))",
+    "CREATE INDEX IF NOT EXISTS background_processes_owner \
+      ON background_processes(bot_id, owner_key)",
+    "CREATE INDEX IF NOT EXISTS background_processes_chat \
+      ON background_processes(chat_id, thread_id)",
+];
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -810,6 +851,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_ONE_STATEMENTS,
     &VERSION_FORTY_TWO_STATEMENTS,
     &VERSION_FORTY_THREE_STATEMENTS,
+    &VERSION_FORTY_FOUR_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -941,6 +983,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     // A database created before version 43 keeps NULL for a Run that ended
     // before the column existed; a reader treats that end as tainted.
     ensure_v43_tainted_column(connection).await?;
+    ensure_v44_tables(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1147,7 +1190,7 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
          AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23'))",
+                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24'))",
     )
     .execute(&mut *connection)
     .await?;
@@ -1181,7 +1224,7 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
             "DELETE FROM meta WHERE key IN \
              ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
              AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23'))",
+                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24'))",
         )
         .execute(&mut *connection)
         .await?;
@@ -1255,6 +1298,30 @@ async fn ensure_v42_tables(connection: &mut SqliteConnection) -> Result<(), Sche
         return Ok(());
     }
     for statement in VERSION_FORTY_TWO_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the schema 44 background-process table idempotently.
+///
+/// The table extends a database that already reached the schema 42 external
+/// channel tables; a restored pre-42 backup is left for the normal migration
+/// path. Re-running the statements repairs a database whose table or index was
+/// dropped after it reached 44.
+async fn ensure_v44_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_v42: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'channel_connections'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_v42 == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FORTY_FOUR_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
             .await?;

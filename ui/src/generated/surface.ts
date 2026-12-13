@@ -3445,4 +3445,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 33;
+export const PROTOCOL_VERSION = 34;

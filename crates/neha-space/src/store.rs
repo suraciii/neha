@@ -24,6 +24,7 @@ use crate::ownership::OwnershipGuard;
 use crate::postgres::lease::SpaceLease;
 use crate::projection::ProjectionMetadata;
 use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
+use background::BackgroundProcessRow;
 use rows::{
     ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
 };
@@ -31,6 +32,7 @@ use rows::{
 mod append;
 pub(crate) mod append_rules;
 pub(crate) mod auxiliary;
+pub(crate) mod background;
 pub(crate) mod billing;
 pub(crate) mod channel;
 #[cfg(feature = "postgres")]
@@ -1003,6 +1005,109 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>>;
 
+    /// Reports whether this backend may persist background processes yet.
+    ///
+    /// SQLite is always ready because one process owns its database. A
+    /// PostgreSQL Space becomes ready only after `--contract` raised
+    /// `min_reader_version`, so an N-1 Pod never sees a wake event it cannot
+    /// project; the answer latches for the process lifetime.
+    fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Inserts or replaces one background process.
+    fn insert_background_process(
+        &self,
+        row: BackgroundProcessRow,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Returns one background process, when this Space records it.
+    fn background_process(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<Option<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process one owner holds in one Bot.
+    fn background_processes_for_owner(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process one Bot started.
+    fn background_processes_for_bot(
+        &self,
+        bot: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process one Computer holds.
+    fn background_processes_for_computer(
+        &self,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process this Space records.
+    fn background_processes_all(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Records that one background process exited.
+    fn mark_background_process_exited(
+        &self,
+        computer: Id,
+        session: String,
+        exit_code: Option<i32>,
+        exited_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Replaces one background process's armed silence watch.
+    fn update_background_process_watch(
+        &self,
+        computer: Id,
+        session: String,
+        watch_id: Option<u64>,
+        watch_idle_secs: Option<u32>,
+        watch_max_secs: Option<u32>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Increments one process's automatic-wake count and returns the new value.
+    fn bump_background_process_auto_wakes(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<u32, StoreError>>;
+    /// Clears one armed silence watch when it is still `watch_id`, and
+    /// returns how many rows changed.
+    fn clear_background_process_watch(
+        &self,
+        computer: Id,
+        session: String,
+        watch_id: u64,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
+    /// Clears the automatic-wake budget of every running process one owner
+    /// holds in one Bot, and returns how many rows changed.
+    fn reset_background_process_auto_wakes(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
+    /// Removes one background process.
+    fn delete_background_process(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes every background process one owner holds in one Bot.
+    fn delete_background_processes_for_owner(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes every background process one Bot started.
+    fn delete_background_processes_for_bot(&self, bot: Id)
+    -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes every background process of one Conversation.
+    fn delete_background_processes_for_chat(
+        &self,
+        chat: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes every background process of one Group Thread.
+    fn delete_background_processes_for_thread(
+        &self,
+        chat: Id,
+        thread: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>>;
     fn save_push_subscriptions(
         &self,
@@ -1592,6 +1697,17 @@ pub struct Store {
     database_path: Option<PathBuf>,
     #[cfg(any(test, feature = "test-support"))]
     projected: OnceLock<Weak<ProjectedStore>>,
+}
+
+/// Set by a test to make the next background-row write fail.
+#[cfg(any(test, feature = "test-support"))]
+static REFUSE_BACKGROUND_INSERT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the next background-row insert fail once, for a test.
+#[cfg(test)]
+pub(crate) fn refuse_next_background_insert_for_test() {
+    REFUSE_BACKGROUND_INSERT.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 impl Store {
@@ -2265,6 +2381,213 @@ impl Store {
         user: Id,
     ) -> Result<Vec<Id>, StoreError> {
         self.backend.delete_channel_connections_for_user(user).await
+    }
+
+    // The background-process methods are called by the persistent-terminal
+    // runtime slice. Until that slice lands, the store contract tests are their
+    // only callers, so the crate would otherwise flag them as dead code.
+
+    /// Reports whether this backend may persist background processes yet.
+    #[allow(dead_code)]
+    pub(crate) async fn background_processes_ready(&self) -> Result<bool, StoreError> {
+        self.backend.background_processes_ready().await
+    }
+
+    /// Inserts or replaces one background process.
+    #[allow(dead_code)]
+    pub(crate) async fn insert_background_process(
+        &self,
+        row: BackgroundProcessRow,
+    ) -> Result<(), StoreError> {
+        // A test can make the next durable write fail to prove that a start
+        // which cannot be recorded is stopped again instead of running as an
+        // orphan no read, cascade, or wake can reach.
+        #[cfg(any(test, feature = "test-support"))]
+        if REFUSE_BACKGROUND_INSERT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::Corrupt(
+                "a test refused this background row".to_owned(),
+            ));
+        }
+        self.backend.insert_background_process(row).await
+    }
+
+    /// Returns one background process, when this Space records it.
+    #[allow(dead_code)]
+    pub(crate) async fn background_process(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> Result<Option<BackgroundProcessRow>, StoreError> {
+        self.backend.background_process(computer, session).await
+    }
+
+    /// Returns every background process one owner holds in one Bot.
+    #[allow(dead_code)]
+    pub(crate) async fn background_processes_for_owner(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+        self.backend
+            .background_processes_for_owner(bot, owner_key)
+            .await
+    }
+
+    /// Returns every background process one Bot started.
+    #[allow(dead_code)]
+    pub(crate) async fn background_processes_for_bot(
+        &self,
+        bot: Id,
+    ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+        self.backend.background_processes_for_bot(bot).await
+    }
+
+    /// Returns every background process one Computer holds.
+    #[allow(dead_code)]
+    pub(crate) async fn background_processes_for_computer(
+        &self,
+        computer: Id,
+    ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+        self.backend
+            .background_processes_for_computer(computer)
+            .await
+    }
+
+    /// Returns every background process this Space records.
+    #[allow(dead_code)]
+    pub(crate) async fn background_processes_all(
+        &self,
+    ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+        self.backend.background_processes_all().await
+    }
+
+    /// Records that one background process exited.
+    #[allow(dead_code)]
+    pub(crate) async fn mark_background_process_exited(
+        &self,
+        computer: Id,
+        session: String,
+        exit_code: Option<i32>,
+        exited_at: i64,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .mark_background_process_exited(computer, session, exit_code, exited_at)
+            .await
+    }
+
+    /// Replaces one background process's armed silence watch.
+    #[allow(dead_code)]
+    pub(crate) async fn update_background_process_watch(
+        &self,
+        computer: Id,
+        session: String,
+        watch_id: Option<u64>,
+        watch_idle_secs: Option<u32>,
+        watch_max_secs: Option<u32>,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .update_background_process_watch(
+                computer,
+                session,
+                watch_id,
+                watch_idle_secs,
+                watch_max_secs,
+            )
+            .await
+    }
+
+    /// Increments one process's automatic-wake count and returns the new value.
+    #[allow(dead_code)]
+    pub(crate) async fn bump_background_process_auto_wakes(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> Result<u32, StoreError> {
+        self.backend
+            .bump_background_process_auto_wakes(computer, session)
+            .await
+    }
+
+    /// Clears one armed silence watch when it is still `watch_id`.
+    #[allow(dead_code)]
+    pub(crate) async fn clear_background_process_watch(
+        &self,
+        computer: Id,
+        session: String,
+        watch_id: u64,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .clear_background_process_watch(computer, session, watch_id)
+            .await
+    }
+
+    /// Clears the automatic-wake budget of every running process one owner
+    /// holds in one Bot.
+    #[allow(dead_code)]
+    pub(crate) async fn reset_background_process_auto_wakes(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .reset_background_process_auto_wakes(bot, owner_key)
+            .await
+    }
+
+    /// Removes one background process.
+    #[allow(dead_code)]
+    pub(crate) async fn delete_background_process(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .delete_background_process(computer, session)
+            .await
+    }
+
+    /// Removes every background process one owner holds in one Bot.
+    #[allow(dead_code)]
+    pub(crate) async fn delete_background_processes_for_owner(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .delete_background_processes_for_owner(bot, owner_key)
+            .await
+    }
+
+    /// Removes every background process one Bot started.
+    #[allow(dead_code)]
+    pub(crate) async fn delete_background_processes_for_bot(
+        &self,
+        bot: Id,
+    ) -> Result<(), StoreError> {
+        self.backend.delete_background_processes_for_bot(bot).await
+    }
+
+    /// Removes every background process of one Conversation.
+    #[allow(dead_code)]
+    pub(crate) async fn delete_background_processes_for_chat(
+        &self,
+        chat: Id,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .delete_background_processes_for_chat(chat)
+            .await
+    }
+
+    /// Removes every background process of one Group Thread.
+    #[allow(dead_code)]
+    pub(crate) async fn delete_background_processes_for_thread(
+        &self,
+        chat: Id,
+        thread: Id,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .delete_background_processes_for_thread(chat, thread)
+            .await
     }
 
     /// Returns every stored Web Push subscription.

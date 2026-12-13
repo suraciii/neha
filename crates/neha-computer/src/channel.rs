@@ -47,8 +47,15 @@ use neha::folder::PathStyle;
 /// `wait_for_exit` (plus waits up to five minutes) on [`HostFrame::ProcessRead`],
 /// and retires `AccessFrame::cli_bridges`. A Space accepts version 17 and
 /// version 16 during a rolling upgrade and refuses `cwd` or `wait_for_exit` on
-/// a version 16 Computer instead of silently dropping them.
-pub const CHANNEL_VERSION: u32 = 17;
+/// a version 16 Computer instead of silently dropping them. Version 18 adds
+/// persistent background sessions, the rendered terminal screen, the one-shot
+/// silence watch, and the reconnect synchronization frames. A Space accepts
+/// version 18 and version 17 during a rolling upgrade; it refuses a background
+/// start, a screen read, or a watch on a version 17 Computer instead of
+/// silently dropping the request, and drops a
+/// [`HostFrame::ProcessStopScope`] it cannot send instead of closing the
+/// channel.
+pub const CHANNEL_VERSION: u32 = 18;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -86,6 +93,84 @@ pub const SECRET_SCREEN_VERSION: u32 = 16;
 /// A Space refuses those options on an older Computer so a session never runs
 /// silently in the wrong directory or ignores `wait_for_exit`.
 pub const PROCESS_CWD_WAIT_VERSION: u32 = 17;
+
+/// The channel version that first carries persistent background sessions.
+///
+/// A background start, a rendered screen read, a one-shot watch, a reconnect
+/// synchronization frame, and the ownership fields on the process frames all
+/// arrive with this version. A Space refuses those options on an older
+/// Computer instead of silently dropping the request, and never sends a
+/// [`HostFrame::ProcessStopScope`] to one: an older daemon would reject the
+/// unknown frame and drop the whole channel.
+pub const PROCESS_BACKGROUND_VERSION: u32 = 18;
+
+/// How a [`HostFrame::ProcessRead`] renders its answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessReadView {
+    /// The raw output streams, read by cursor.
+    #[default]
+    Stream,
+    /// The rendered terminal screen as logical lines.
+    ///
+    /// Only a terminal session has a screen. A read of a pipe session that
+    /// asks for one is refused with a message that names the stream view.
+    Screen,
+}
+
+impl ProcessReadView {
+    /// Whether this view answers the raw streams.
+    #[must_use]
+    pub const fn is_stream(&self) -> bool {
+        matches!(self, Self::Stream)
+    }
+}
+
+/// Whether a cursor is at its default zero, so a frame omits it.
+///
+/// A screen read names no cursor; leaving the two zeros out keeps that frame
+/// honest and its bytes small, and every reader defaults a missing cursor to
+/// zero.
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Why a one-shot silence watch fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchReason {
+    /// The session stayed silent for the watch's idle window after activity.
+    Idle,
+    /// The watch reached its maximum wait before the session settled.
+    Timeout,
+}
+
+/// One background session as a Computer lists it after a reconnect.
+///
+/// The Space keys its sessions by the Computer's own id and keeps a withheld
+/// output tail per stream. Without the cursors it stopped reading at, a Space
+/// restart could not continue the same session without a cursor mismatch, so
+/// the synchronization frame carries them instead of the output itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedProcessSession {
+    /// The Bot whose folder and access the session uses.
+    pub bot: String,
+    /// The deterministic ownership key the session belongs to.
+    pub owner_key: String,
+    /// The session id.
+    pub session: String,
+    /// Whether the session runs on a terminal.
+    pub pty: bool,
+    /// Whether the process is still running.
+    pub running: bool,
+    /// The exit code, when the process exited normally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// The first stdout byte the Space has not read.
+    pub stdout_cursor: u64,
+    /// The first stderr byte the Space has not read.
+    pub stderr_cursor: u64,
+}
 
 pub use neha::record::PlatformPermission;
 
@@ -315,6 +400,41 @@ pub enum HostFrame {
         /// How long the answer may wait for the first output, in milliseconds.
         #[serde(default)]
         wait_ms: u64,
+        /// Whether this session outlives its Run and the channel that started
+        /// it. A background session belongs to an `owner_key` instead of a
+        /// Run, and is reachable only with that key.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
+        /// The deterministic ownership key a background session belongs to.
+        ///
+        /// The Space derives it from the Conversation, its Thread, and the
+        /// acting User; a model cannot choose it. Absent on a Run-bound
+        /// session and in a frame a Space wrote before the field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_key: Option<String>,
+        /// A short human-readable label the Space's UI shows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// Whether the Space is woken when the session exits. Only a
+        /// background session may ask for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        notify_on_exit: bool,
+        /// Arm a one-shot silence watch for this many seconds after the
+        /// session's last substantive change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch_idle_secs: Option<u32>,
+        /// The longest a one-shot watch may stay armed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch_max_secs: Option<u32>,
+        /// The longest this background session may run, for a Hosted Computer
+        /// whose runtime is billed by the second.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_ttl_secs: Option<u64>,
+        /// How long a background session with no watch and no output may run
+        /// before the Computer ends it, so a forgotten `npm run dev` cannot
+        /// keep a Hosted Computer awake forever.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unwatched_idle_ttl_secs: Option<u64>,
     },
     /// Reads one session's output from two cursors.
     ProcessRead {
@@ -327,10 +447,10 @@ pub enum HostFrame {
         /// The session the start answer named.
         session: String,
         /// The first stdout byte the caller has not seen.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
         stdout_cursor: u64,
         /// The first stderr byte the caller has not seen.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
         stderr_cursor: u64,
         /// How long the answer may wait for output or the session's end.
         #[serde(default)]
@@ -339,6 +459,15 @@ pub enum HostFrame {
         /// instead of returning as soon as any output arrives.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         wait_for_exit: bool,
+        /// The ownership key of a background session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_key: Option<String>,
+        /// Whether to answer the raw streams or the rendered screen.
+        #[serde(default, skip_serializing_if = "ProcessReadView::is_stream")]
+        view: ProcessReadView,
+        /// Arm or re-arm a one-shot silence watch. Zero disarms it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch_idle_secs: Option<u32>,
     },
     /// Writes text, or one signal, into a session.
     ProcessWrite {
@@ -356,6 +485,12 @@ pub enum HostFrame {
         /// The signal to deliver, when this write delivers one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signal: Option<ProcessSignal>,
+        /// The ownership key of a background session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_key: Option<String>,
+        /// Arm or re-arm a one-shot silence watch. Zero disarms it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch_idle_secs: Option<u32>,
     },
     /// Stops one session and its whole process tree.
     ProcessStop {
@@ -374,6 +509,9 @@ pub enum HostFrame {
         /// The first stderr byte the caller has not seen.
         #[serde(default)]
         stderr_cursor: u64,
+        /// The ownership key of a background session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_key: Option<String>,
     },
     /// Lists the sessions one Run owns on this Computer.
     ProcessList {
@@ -383,6 +521,33 @@ pub enum HostFrame {
         bot: String,
         /// The Run whose sessions these are.
         run: String,
+        /// The ownership key of background sessions to list alongside the
+        /// Run's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_key: Option<String>,
+        /// Whether to list every background session this Computer holds for
+        /// the Bot, whichever owner started it. A Space calibration sweep
+        /// uses this to reconcile what the Computer really runs.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_all_background: bool,
+    },
+    /// Ends background sessions without naming a request.
+    ///
+    /// The Space sends it from a cascade that is not an answer to a Run's
+    /// tool call: a Bot deleted or moved, a grant narrowed, a member removed,
+    /// a Board archived, or a Computer reset. A Computer that speaks an older
+    /// version never receives it; the Space drops it instead of sending a
+    /// frame that would end the channel.
+    ProcessStopScope {
+        /// The Bot whose sessions these are.
+        bot: String,
+        /// The owner whose background sessions end. Absent ends every
+        /// background session of the Bot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_key: Option<String>,
+        /// One session to end. Absent ends every session the scope names.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     /// Ends every session one Run owns on this Computer.
     ///
@@ -485,6 +650,7 @@ impl HostFrame {
             | Self::QueryPermissions
             | Self::Cancel { .. }
             | Self::ProcessStopRun { .. }
+            | Self::ProcessStopScope { .. }
             | Self::ScreenOpen { .. }
             | Self::ScreenClose { .. }
             | Self::ControlMode { .. }
@@ -735,6 +901,52 @@ pub enum DeviceFrame {
         run: String,
         /// The session that ended.
         session: String,
+        /// The owner of a background session; absent for a Run-bound one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_key: Option<String>,
+        /// The exit code, when the process exited normally.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// The name of the signal that ended the process, if one did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<String>,
+        /// Why the Computer ended the session, when it was not the process
+        /// itself: for example a Hosted Computer's lifetime limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<String>,
+        /// The session's last output, at most a read's worth, for the Space to
+        /// scrub before it shows what the wake answers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<String>,
+    },
+    /// Reports that a one-shot silence watch fired.
+    ///
+    /// The watch is spent: the Computer disarmed it before sending this frame,
+    /// so a later write or read must arm a new one.
+    ProcessWatchFired {
+        /// The Bot whose session the watch belongs to.
+        bot: String,
+        /// The owner of the background session.
+        owner_key: String,
+        /// The session that went quiet.
+        session: String,
+        /// The watch's generation, so a late duplicate is ignored.
+        watch_id: u64,
+        /// Whether the session went quiet or the watch ran out of time.
+        reason: WatchReason,
+        /// The rendered screen or the raw tail, at most a read's worth, for
+        /// the Space to scrub before it shows it to the Model.
+        snapshot: String,
+    },
+    /// Lists the background sessions this Computer holds after a reconnect.
+    ///
+    /// A Computer sends it once, after the Space acknowledged its greeting and
+    /// before it flushes any event a disconnected channel left buffered. It
+    /// carries metadata and cursors only: an offline event or a whole screen
+    /// would exceed the channel's byte budget.
+    ProcessSync {
+        /// Every background session the Computer still holds.
+        sessions: Vec<SyncedProcessSession>,
     },
     /// Answers [`HostFrame::Ping`].
     Pong,
@@ -833,8 +1045,9 @@ mod tests {
 
     use super::{
         CANCEL_VERSION, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
-        MAX_CHANNEL_FRAME_BYTES, PROCESS_CWD_WAIT_VERSION, PROCESS_VERSION, ProcessSignal,
-        SECRET_SCREEN_VERSION, WireAction, WirePicture,
+        MAX_CHANNEL_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
+        PROCESS_VERSION, ProcessReadView, ProcessSignal, SECRET_SCREEN_VERSION,
+        SyncedProcessSession, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
 
@@ -843,16 +1056,18 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_seventeen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 17);
+    fn the_channel_is_pinned_to_version_eighteen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 18);
         assert_eq!(CANCEL_VERSION, 12);
         assert_eq!(PROCESS_VERSION, 14);
         assert_eq!(SECRET_SCREEN_VERSION, 16);
         assert_eq!(PROCESS_CWD_WAIT_VERSION, 17);
+        assert_eq!(PROCESS_BACKGROUND_VERSION, 18);
         const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
         const { assert!(PROCESS_VERSION <= CHANNEL_VERSION) };
         const { assert!(SECRET_SCREEN_VERSION <= CHANNEL_VERSION) };
         const { assert!(PROCESS_CWD_WAIT_VERSION <= CHANNEL_VERSION) };
+        const { assert!(PROCESS_BACKGROUND_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -1331,6 +1546,14 @@ mod tests {
                     env: vec![("TERM".to_owned(), "xterm-256color".to_owned())],
                     secret_files: Vec::new(),
                     wait_ms: 250,
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    max_ttl_secs: None,
+                    unwatched_idle_ttl_secs: None,
                 },
                 json!({
                     "type": "process_start",
@@ -1346,6 +1569,48 @@ mod tests {
                 }),
             ),
             (
+                // Version 18: a background session that outlives its Run,
+                // carries a label and an ownership key, and arms a watch.
+                HostFrame::ProcessStart {
+                    id: 37,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    command: "codex exec build the app".to_owned(),
+                    pty: true,
+                    working_dir: None,
+                    cwd: None,
+                    access: super::AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    wait_ms: 0,
+                    background: true,
+                    owner_key: Some("owner-1".to_owned()),
+                    label: Some("Codex build".to_owned()),
+                    notify_on_exit: true,
+                    watch_idle_secs: Some(30),
+                    watch_max_secs: Some(600),
+                    max_ttl_secs: Some(7200),
+                    unwatched_idle_ttl_secs: Some(1800),
+                },
+                json!({
+                    "type": "process_start",
+                    "id": 37,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "command": "codex exec build the app",
+                    "pty": true,
+                    "wait_ms": 0,
+                    "background": true,
+                    "owner_key": "owner-1",
+                    "label": "Codex build",
+                    "notify_on_exit": true,
+                    "watch_idle_secs": 30,
+                    "watch_max_secs": 600,
+                    "max_ttl_secs": 7200,
+                    "unwatched_idle_ttl_secs": 1800,
+                }),
+            ),
+            (
                 HostFrame::ProcessRead {
                     id: 32,
                     bot: "bot-1".to_owned(),
@@ -1355,6 +1620,9 @@ mod tests {
                     stderr_cursor: 0,
                     wait_ms: 1000,
                     wait_for_exit: true,
+                    owner_key: None,
+                    view: ProcessReadView::Stream,
+                    watch_idle_secs: None,
                 },
                 json!({
                     "type": "process_read",
@@ -1363,9 +1631,36 @@ mod tests {
                     "run": "run-1",
                     "session": "session-1",
                     "stdout_cursor": 40,
-                    "stderr_cursor": 0,
                     "wait_ms": 1000,
                     "wait_for_exit": true,
+                }),
+            ),
+            (
+                // Version 18: a rendered screen read names the owner and
+                // re-arms a watch instead of naming cursors.
+                HostFrame::ProcessRead {
+                    id: 38,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    stdout_cursor: 0,
+                    stderr_cursor: 0,
+                    wait_ms: 0,
+                    wait_for_exit: false,
+                    owner_key: Some("owner-1".to_owned()),
+                    view: ProcessReadView::Screen,
+                    watch_idle_secs: Some(20),
+                },
+                json!({
+                    "type": "process_read",
+                    "id": 38,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                    "wait_ms": 0,
+                    "owner_key": "owner-1",
+                    "view": "screen",
+                    "watch_idle_secs": 20,
                 }),
             ),
             (
@@ -1376,6 +1671,8 @@ mod tests {
                     session: "session-1".to_owned(),
                     input: Some("yes\n".to_owned()),
                     signal: None,
+                    owner_key: None,
+                    watch_idle_secs: None,
                 },
                 json!({
                     "type": "process_write",
@@ -1394,6 +1691,8 @@ mod tests {
                     session: "session-1".to_owned(),
                     input: None,
                     signal: Some(ProcessSignal::Interrupt),
+                    owner_key: None,
+                    watch_idle_secs: None,
                 },
                 json!({
                     "type": "process_write",
@@ -1412,6 +1711,7 @@ mod tests {
                     session: "session-1".to_owned(),
                     stdout_cursor: 40,
                     stderr_cursor: 0,
+                    owner_key: None,
                 },
                 json!({
                     "type": "process_stop",
@@ -1428,12 +1728,26 @@ mod tests {
                     id: 36,
                     bot: "bot-1".to_owned(),
                     run: "run-1".to_owned(),
+                    owner_key: None,
+                    include_all_background: false,
                 },
                 json!({
                     "type": "process_list",
                     "id": 36,
                     "bot": "bot-1",
                     "run": "run-1",
+                }),
+            ),
+            (
+                HostFrame::ProcessStopScope {
+                    bot: "bot-1".to_owned(),
+                    owner_key: Some("owner-1".to_owned()),
+                    session: None,
+                },
+                json!({
+                    "type": "process_stop_scope",
+                    "bot": "bot-1",
+                    "owner_key": "owner-1",
                 }),
             ),
             (
@@ -1566,6 +1880,93 @@ mod tests {
                     session: "session-1".to_owned(),
                 },
                 json!({ "type": "screen_stopped", "session": "session-1" }),
+            ),
+            (
+                // A version 17 daemon's exit notice carries no owner; the
+                // newer fields default to absent.
+                DeviceFrame::ProcessEnded {
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    owner_key: None,
+                    exit_code: None,
+                    signal: None,
+                    stop_reason: None,
+                    snapshot: None,
+                },
+                json!({
+                    "type": "process_ended",
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                }),
+            ),
+            (
+                DeviceFrame::ProcessEnded {
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    owner_key: Some("owner-1".to_owned()),
+                    exit_code: Some(2),
+                    signal: None,
+                    stop_reason: Some("hosted_background_ttl".to_owned()),
+                    snapshot: Some("build failed\n".to_owned()),
+                },
+                json!({
+                    "type": "process_ended",
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                    "owner_key": "owner-1",
+                    "exit_code": 2,
+                    "stop_reason": "hosted_background_ttl",
+                    "snapshot": "build failed\n",
+                }),
+            ),
+            (
+                DeviceFrame::ProcessWatchFired {
+                    bot: "bot-1".to_owned(),
+                    owner_key: "owner-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    watch_id: 3,
+                    reason: WatchReason::Idle,
+                    snapshot: "$ ".to_owned(),
+                },
+                json!({
+                    "type": "process_watch_fired",
+                    "bot": "bot-1",
+                    "owner_key": "owner-1",
+                    "session": "session-1",
+                    "watch_id": 3,
+                    "reason": "idle",
+                    "snapshot": "$ ",
+                }),
+            ),
+            (
+                DeviceFrame::ProcessSync {
+                    sessions: vec![SyncedProcessSession {
+                        bot: "bot-1".to_owned(),
+                        owner_key: "owner-1".to_owned(),
+                        session: "session-1".to_owned(),
+                        pty: true,
+                        running: true,
+                        exit_code: None,
+                        stdout_cursor: 40,
+                        stderr_cursor: 0,
+                    }],
+                },
+                json!({
+                    "type": "process_sync",
+                    "sessions": [{
+                        "bot": "bot-1",
+                        "owner_key": "owner-1",
+                        "session": "session-1",
+                        "pty": true,
+                        "running": true,
+                        "stdout_cursor": 40,
+                        "stderr_cursor": 0,
+                    }],
+                }),
             ),
             (DeviceFrame::Pong, json!({ "type": "pong" })),
             (

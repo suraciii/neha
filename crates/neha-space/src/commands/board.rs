@@ -1529,6 +1529,11 @@ async fn stop_board_and_append(
     for run in runs {
         context.runs.release_first_use_for_run(run.id);
     }
+    // An archived or deleted Board keeps no background process: its Thread is
+    // no longer addressable, so a surviving process could never wake anyone.
+    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+        cleanup.chat(board).await;
+    }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

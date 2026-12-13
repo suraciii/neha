@@ -38,7 +38,9 @@ where
         // their own command and never join the Handoff chain.
         && !matches!(
             data.origin,
-            neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery
+            neha::record::RunOrigin::Subagent
+                | neha::record::RunOrigin::SubagentDelivery
+                | neha::record::RunOrigin::ProcessEvent
         )
         && (data.command != handoff.command
             || !message.runs.contains(&data.run)
@@ -60,12 +62,15 @@ where
         }
     }
     let source_message = optional(state.message(data.message, data.chat))?;
-    let thread_id = source_message.and_then(|message| message.thread_id);
+    let thread_id = source_message
+        .and_then(|message| message.thread_id)
+        .or_else(|| process_wake_thread(&data));
     let attended = !matches!(
         data.origin,
         neha::record::RunOrigin::StandingWork
             | neha::record::RunOrigin::Subagent
             | neha::record::RunOrigin::SubagentDelivery
+            | neha::record::RunOrigin::ProcessEvent
     ) && source_message
         .is_some_and(|message| matches!(message.author, Author::User(_)));
     let app_context = source_message.and_then(|message| {
@@ -135,6 +140,24 @@ where
     }
     state.begin_run(data.run)?;
     Ok(())
+}
+
+/// The Thread a process wake recorded in its own input.
+///
+/// Hot state keeps no Message history, so a wake whose anchor Message is cold
+/// cannot derive its Thread from [`RunQueued::message`]. The wake writes the
+/// Thread into a marker line of its recorded input instead, which replays the
+/// same routing after a restart without adding a wire field an older reader
+/// would refuse.
+pub(super) fn process_wake_thread(data: &neha::record::RunQueued) -> Option<Id> {
+    if data.origin != neha::record::RunOrigin::ProcessEvent {
+        return None;
+    }
+    let line = data.input.as_deref()?.lines().next()?;
+    line.strip_prefix("[neha-wake] thread=")?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Projects one `RunStarted` event into its Run and Conversation state.
@@ -920,7 +943,10 @@ impl State {
     pub fn run_has_visible_side_effect(&self, run: Id) -> bool {
         self.runs.get(&run).is_some_and(|view| {
             view.actions.iter().any(|action| {
-                action.server.is_some() || !Self::action_has_no_visible_effect(&action.tool)
+                action.server.is_some()
+                    || !(Self::action_has_no_visible_effect(&action.tool)
+                        || (view.origin == neha::record::RunOrigin::ProcessEvent
+                            && action.tool == neha_loop::tools::PROCESS_WRITE))
             })
         }) || self.run_deleted_credential(run)
     }
@@ -998,6 +1024,10 @@ impl State {
                 | neha_loop::tools::REQUEST_TAKEOVER
                 // A meta tool that only loads tool schemas from the Space.
                 | neha_loop::tools::LOAD_MCP_TOOLS
+                // Reading a process adds no observable change; a ProcessEvent
+                // Run's watch renewal must be able to stay silent.
+                | neha_loop::tools::PROCESS_READ
+                | neha_loop::tools::PROCESS_LIST
         )
     }
 

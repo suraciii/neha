@@ -2760,6 +2760,15 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             let code = DrainCode::for_refusal(&refusal);
                             let reason = compute_drain_reason(&refusal);
                             runtime.mark_draining_with_code(computer, &reason, code);
+                            // An exhausted or paused Worker stops under the
+                            // processes it runs. Reap their durable rows and
+                            // send each owner one terminal notice now, so no
+                            // retry can wake a stopped Worker.
+                            let server = Arc::clone(&server);
+                            let reason = reason.clone();
+                            tokio::spawn(async move {
+                                server.reap_drained_background(computer, &reason).await;
+                            });
                         }
                     }
                     pass = Some(PassTrigger::Event);
@@ -2789,6 +2798,11 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             let code = DrainCode::for_refusal(&refusal);
                             let reason = compute_drain_reason(&refusal);
                             runtime.mark_draining_with_code(computer, &reason, code);
+                            let server = Arc::clone(&server);
+                            let reason = reason.clone();
+                            tokio::spawn(async move {
+                                server.reap_drained_background(computer, &reason).await;
+                            });
                             just_refused.insert(computer);
                             runtime.notify_demand();
                         }

@@ -235,6 +235,12 @@ async fn remove_account_inner(
     // Stop every Run that acts for the departing Member or runs on one of
     // their Bots before any resource cleanup can yield to another operation.
     stop_member_runs(&context, account.id, generation).await?;
+    // Background processes the Member started can outlive their Run and even
+    // live on another Member's Bot, so stop them by acting User before any
+    // resource they write to is disposed.
+    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(&context) {
+        cleanup.acting_user(account.id).await;
+    }
     #[cfg(feature = "test-support")]
     pause_member_leave(account.id).await;
 

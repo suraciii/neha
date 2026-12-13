@@ -536,7 +536,7 @@ pub fn period_start_micros(period: UsagePeriod, now: Timestamp) -> Option<i64> {
 #[must_use]
 pub const fn call_kind_for_run(origin: RunOrigin, is_group: bool) -> UsageCallKind {
     match origin {
-        RunOrigin::User => {
+        RunOrigin::User | RunOrigin::ProcessEvent => {
             if is_group {
                 UsageCallKind::Group
             } else {

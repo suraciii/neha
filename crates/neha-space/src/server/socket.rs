@@ -10,8 +10,8 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    ClientFrame, CommandCall, MAX_FRAME_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
-    SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
+    ClientFrame, CommandCall, MAX_FRAME_BYTES, MIN_PROTOCOL_VERSION, PROCESS_EVENTS_CAPABILITY,
+    PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
     protocol_version_supported,
 };
 use tokio::sync::mpsc;
@@ -593,6 +593,14 @@ async fn handle_socket(
                                 _ => None,
                             }
                         };
+                        // A client that predates process wakes reads them as
+                        // the ordinary unattended Run its vocabulary knows.
+                        let process_events_projection = !capabilities
+                            .contains(PROCESS_EVENTS_CAPABILITY)
+                            && matches!(
+                                &command,
+                                CommandCall::RunList(_) | CommandCall::RunTrace(_)
+                            );
                         let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
@@ -639,6 +647,9 @@ async fn handle_socket(
                         };
                         if let Some(projection) = secure_forms_projection {
                             project_vault_secure_forms_response(projection, &mut result);
+                        }
+                        if process_events_projection {
+                            degrade_process_event_origins(&mut result);
                         }
                         if send(&out, ServerFrame::Confirmed { id, result }).await.is_err() {
                             break;
@@ -803,14 +814,64 @@ fn project_vault_secure_forms_response(
     }
 }
 
+/// Rewrites a process-woken Run's origin for a client that cannot decode it.
+///
+/// The closed `RunOrigin` of an older client has no `process_event` value, so
+/// a listing or a trace would fail to parse. The older vocabulary's
+/// `subagent_delivery` names an ordinary unattended Run there, which keeps
+/// every other field meaningful. The record keeps the real origin.
+fn degrade_process_event_origins(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if object
+                .get("origin")
+                .is_some_and(|origin| origin == "process_event")
+            {
+                object.insert(
+                    "origin".to_owned(),
+                    serde_json::Value::String("subagent_delivery".to_owned()),
+                );
+            }
+            for child in object.values_mut() {
+                degrade_process_event_origins(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                degrade_process_event_origins(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame, VaultSecureFormsProjection,
-        negotiate_hello, project_vault_secure_forms_response, stopping_close,
+        degrade_process_event_origins, negotiate_hello, project_vault_secure_forms_response,
+        stopping_close,
     };
     use axum::extract::ws::Message;
     use serde_json::json;
+
+    #[test]
+    fn an_older_client_reads_a_process_wake_as_a_delivery() {
+        // The listing and trace answers carry the Run's origin; an older
+        // client's closed enum cannot decode `process_event`, so the answer
+        // rewrites it for that reader alone.
+        let mut result = json!({
+            "runs": [
+                {"run": "r1", "origin": "process_event"},
+                {"run": "r2", "origin": "user"},
+            ],
+            "run": {"origin": "process_event"},
+        });
+        degrade_process_event_origins(&mut result);
+        assert_eq!(result["runs"][0]["origin"], json!("subagent_delivery"));
+        assert_eq!(result["runs"][1]["origin"], json!("user"));
+        assert_eq!(result["run"]["origin"], json!("subagent_delivery"));
+    }
 
     #[test]
     fn a_draining_space_answers_the_restart_close_code() {

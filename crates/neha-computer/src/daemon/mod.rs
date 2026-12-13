@@ -21,6 +21,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use rand::RngExt as _;
 
+use crate::ProcessManager;
 use crate::local::ReadIsolation;
 use crate::resident::Runtimes;
 use crate::signals;
@@ -137,6 +138,11 @@ pub fn stopped_by_request(error: &anyhow::Error) -> bool {
 ///
 /// Each Space gets its own runtime cache and backoff, so one Space going away,
 /// or refusing this machine's credential, never disturbs another.
+///
+/// One process manager serves the whole daemon, not one connection: a
+/// background session outlives the WebSocket that started it, and the next
+/// connection must find it again. Its scope carries a random boot id minted
+/// here, so a restarted daemon never mints a session id an earlier boot used.
 pub async fn serve_space(
     config: Config,
     worker: bool,
@@ -154,11 +160,16 @@ pub async fn serve_space(
         normalized_worker_url(&config.space_url).context("the worker Space URL is not usable")?;
     }
     let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+    let boot_id = boot_token();
+    let processes: Arc<ProcessManager> = Arc::new(ProcessManager::with_scope(format!(
+        "{}-{boot_id}",
+        config.computer
+    )));
     let mut retry = RECONNECT_MIN;
     let mut consecutive_failures = 0_u32;
-    loop {
+    let outcome: Result<()> = loop {
         if *stopped.borrow_and_update() {
-            return Ok(());
+            break Ok(());
         }
         let acknowledged = Arc::new(AtomicBool::new(false));
         // One channel attempt at a time. A stop delivered while the channel is
@@ -171,11 +182,12 @@ pub async fn serve_space(
             &isolation,
             worker,
             Arc::clone(&runtimes),
+            Arc::clone(&processes),
             &acknowledged,
             channel_stop.clone(),
             machine.clone(),
         ));
-        let served = tokio::select! {
+        let (served, stop_asked) = tokio::select! {
             () = stop_requested(&mut stopped) => {
                 // The connect future may already have started DNS on Tokio's
                 // blocking pool. Always join its ordinary cancellation path
@@ -187,11 +199,14 @@ pub async fn serve_space(
                 // The error keeps its type: the Worker and the Local Computer
                 // tell an asked-for stop from a tree that did not confirm its
                 // exit by it, and stringifying it here would hide both.
-                return serving.await;
+                (serving.await, true)
             }
-            served = &mut serving => served,
+            served = &mut serving => (served, false),
         };
-        let served = match served {
+        if stop_asked {
+            break served;
+        }
+        let failed = match served {
             Ok(()) => None,
             Err(error) => {
                 // A tree that could not confirm its exit is not a lost
@@ -207,7 +222,7 @@ pub async fn serve_space(
                         error_kind = "unconfirmed_trees",
                         "managed sessions did not confirm their exit; not reconnecting"
                     );
-                    return Err(error);
+                    break Err(error);
                 }
                 if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
                     tracing::error!(
@@ -221,7 +236,7 @@ pub async fn serve_space(
                         retry_ms = 0,
                         "the Worker channel panicked; exiting for the Supervisor"
                     );
-                    return Err(error);
+                    break Err(error);
                 }
                 // A Space that rejected this machine's credential will keep
                 // rejecting it until the machine pairs again; retrying forever
@@ -237,7 +252,7 @@ pub async fn serve_space(
                         error_kind = if channel::refused_by_proxy(&error) { "proxy" } else { "credential" },
                         "the Local Computer's pairing was refused and will not be retried"
                     );
-                    return Err(error);
+                    break Err(error);
                 }
                 Some(error)
             }
@@ -249,7 +264,7 @@ pub async fn serve_space(
             consecutive_failures = consecutive_failures.saturating_add(1);
         }
         let (base, next_retry) = next_reconnect_delay(worker, consecutive_failures, retry);
-        if let Some(error) = served {
+        if let Some(error) = failed {
             tracing::warn!(
                 target: "neha::computer",
                 event = "computer.connect.failed",
@@ -263,11 +278,30 @@ pub async fn serve_space(
         }
         let delay = base + Duration::from_millis(rand::rng().random_range(0..250));
         tokio::select! {
-            () = stop_requested(&mut stopped) => return Ok(()),
+            () = stop_requested(&mut stopped) => break Ok(()),
             () = tokio::time::sleep(delay) => {}
         }
         retry = next_retry;
+    };
+    // Every exit path waits for the trees this daemon started before the
+    // process ends, so a stop command never leaves an orphan. A tree the
+    // platform could not confirm is reported as the same typed error the
+    // channel uses, never silently forgotten.
+    let unconfirmed = processes.shutdown_and_wait().await;
+    if unconfirmed > 0 {
+        return Err(channel::UnconfirmedTrees(unconfirmed).into());
     }
+    outcome
+}
+
+/// Mints the random generation one daemon process is scoped by.
+///
+/// A 128-bit random value cannot repeat across daemon restarts, so a
+/// restarted daemon never reuses a session id the Space still remembers from
+/// the previous boot. Unlike a connection token it is minted once for the
+/// whole process, so a reconnect keeps every live background session's id.
+fn boot_token() -> String {
+    format!("{:032x}", rand::random::<u128>())
 }
 
 /// Waits until the shared stop channel asks this Space's channel to end.
@@ -302,7 +336,17 @@ fn stop(reason: std::io::Result<signals::StopReason>) {
 mod tests {
     use std::time::Duration;
 
-    use super::{RECONNECT_MIN, next_reconnect_delay};
+    use super::{RECONNECT_MIN, boot_token, next_reconnect_delay};
+
+    /// One daemon process mints its boot id once; two daemons must never share
+    /// one, or a restart could reuse an id the Space still remembers.
+    #[test]
+    fn a_boot_generation_never_repeats() {
+        let first = boot_token();
+        let second = boot_token();
+        assert_eq!(first.len(), 32, "a 128-bit value in hex: {first}");
+        assert_ne!(first, second, "two boots share a generation");
+    }
 
     #[test]
     fn local_reconnect_delays_keep_the_exponential_sequence() {

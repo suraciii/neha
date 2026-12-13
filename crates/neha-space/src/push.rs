@@ -1348,6 +1348,13 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     if run.quiet || run.subagent.is_some() {
         return None;
     }
+    // A process wake that chose NO_REPLY changed nothing a person can see: it
+    // renewed a watch or kept waiting. Only a real reply reaches the User's
+    // notifications, or every quiet poll would buzz a phone.
+    let process_event = run.origin == RunOrigin::ProcessEvent;
+    if process_event && data.reply.or(run.reply).is_none() {
+        return None;
+    }
     // A Subagent's finish is the parent's data, not a User-facing event: the
     // parent's later reply is what reaches the Notification.
     let kind = match data.status {
@@ -1376,6 +1383,12 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     let container = state.container_kind(run.chat)?;
     let account = if run.origin == RunOrigin::StandingWork {
         state.standing_work_for_run(run.id)?.creator
+    } else if process_event {
+        // The wake was delivered to the acting User's own Conversation, and
+        // its reply may come long after the anchoring Message. It follows the
+        // Run's acting User instead of that Message's mentions, so a Board
+        // Thread whose root never addressed the Bot still reaches them.
+        run.acting
     } else if container != ContainerKind::Chat {
         let Author::User(author) = source.author else {
             return None;

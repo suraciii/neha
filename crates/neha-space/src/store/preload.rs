@@ -1218,8 +1218,8 @@ mod tests {
     /// rebuild instead of hydrating stale or incompatible rows.
     #[test]
     fn the_writer_manifest_covers_board_dto_and_delete_cleanup() {
-        assert_eq!(HOT_STATE_MANIFEST_VERSION, "23");
-        for older in ["18", "19", "20", "21", "22"] {
+        assert_eq!(HOT_STATE_MANIFEST_VERSION, "24");
+        for older in ["18", "19", "20", "21", "22", "23"] {
             assert!(
                 projection_snapshot(Some("1"), Some(older)).is_err(),
                 "an older writer's snapshot is untrusted"

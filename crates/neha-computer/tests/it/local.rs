@@ -4654,13 +4654,20 @@ async fn a_hosted_terminal_session_reads_its_input_and_opens_dev_tty() {
                 wait: Duration::from_secs(5),
                 env: &[],
                 secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
             },
         )
         .await
         .expect("the terminal session starts");
     assert!(started.pty, "the session runs on a terminal");
     manager
-        .write(owner, &started.session, Some("hello\n"), None)
+        .write(owner, &started.session, Some("hello\n"), None, None)
         .await
         .expect("the session receives input");
     let mut cursors = ProcessCursors {
@@ -4677,6 +4684,8 @@ async fn a_hosted_terminal_session_reads_its_input_and_opens_dev_tty() {
                 cursors,
                 Duration::from_secs(5),
                 false,
+                neha_computer::channel::ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("the session reads");
@@ -4729,6 +4738,11 @@ async fn a_process_local_computer_serves_its_own_sessions() {
                 cwd: None,
                 pty: false,
                 wait_ms: 1_000,
+                background: false,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
             },
             ProcessCursors::default(),
         )
@@ -4755,6 +4769,8 @@ async fn a_process_local_computer_serves_its_own_sessions() {
                     stderr_cursor: cursors.stderr,
                     wait_ms: 5_000,
                     wait_for_exit: false,
+                    view: neha_computer::channel::ProcessReadView::Stream,
+                    watch_idle_secs: None,
                 },
                 cursors,
             )

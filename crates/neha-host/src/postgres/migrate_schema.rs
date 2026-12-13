@@ -8,7 +8,7 @@ use neha_space::postgres::schema::{
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, column_exists, configured_runtime_role,
     event_guard_finalized, expand_space_in_tx, finalize_event_delete_guard,
     preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
-    v38_tables_present, v40_tables_present, v42_tables_present,
+    v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -331,12 +331,13 @@ async fn verify_contract_objects_present(
         || !v38_tables_present(connection).await?
         || !v40_tables_present(connection).await?
         || !v42_tables_present(connection).await?
+        || !v44_tables_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
         || !host_v13_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, and Host schema 11/12/13 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, and Host schema 11/12/13 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -470,7 +471,7 @@ mod tests {
 
     use neha_space::postgres::PostgresError;
     use neha_space::postgres::schema::{RETIRED_SPACE_TABLES, SPACE_TABLES};
-    use neha_space::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES};
+    use neha_space::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES};
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
 
@@ -1018,6 +1019,7 @@ mod tests {
             .copied()
             .chain(V38_TABLES)
             .chain(V40_TABLES)
+            .chain(V44_TABLES)
             .chain(["space_worker_cleanups"])
         {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1177,7 +1179,12 @@ mod tests {
             .unwrap();
             assert_eq!(stale_triggers, 0, "{table} kept a stale assignment trigger");
         }
-        for table in V37_TABLES.into_iter().chain(V38_TABLES).chain(V40_TABLES) {
+        for table in V37_TABLES
+            .into_iter()
+            .chain(V38_TABLES)
+            .chain(V40_TABLES)
+            .chain(V44_TABLES)
+        {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
                 .fetch_one(&mut *transaction)

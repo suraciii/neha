@@ -5507,16 +5507,9 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         assert_eq!(entry["installed"], json!(false));
         assert_eq!(entry["installed_version"], json!(null));
         assert_eq!(entry["update_available"], json!(false));
-        // A Skill-only coding-agent partner ships no icon; every other
-        // official entry names its SVG.
-        match entry["icon"].as_str() {
-            Some(icon) => assert!(icon.starts_with("data:image/svg+xml;base64,")),
-            None => assert!(
-                matches!(package.name, "codex" | "pi" | "claude-code"),
-                "{} carries an icon",
-                package.name
-            ),
-        }
+        // Every official entry names its own SVG.
+        let icon = entry["icon"].as_str().expect("an official icon");
+        assert!(icon.starts_with("data:image/svg+xml;base64,"));
     }
 
     let before_preview = space.plane.store.last_seq().await.unwrap();

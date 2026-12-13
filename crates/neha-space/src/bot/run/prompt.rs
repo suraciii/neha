@@ -1000,6 +1000,14 @@ pub(crate) fn history_messages_from_snapshot(
     let thread = run_message
         .and_then(|run_message| snapshot.message(run_message))
         .and_then(|message| message.thread_id);
+    // A process wake reads output a program produced, not a Message a person
+    // wrote. Its text is a new User turn at the end of the Conversation; it is
+    // never spliced into the Message that anchors the Run, which would break
+    // the cached prefix and leave the turn's order confusing.
+    let process_event = snapshot
+        .runs
+        .get(&snapshot.run)
+        .is_some_and(|run| run.origin == neha::record::RunOrigin::ProcessEvent);
     let (summary, messages) = history_parts(snapshot, thread);
     let mut history = Vec::with_capacity(messages.len() + 1);
     let mut trigger_index = None;
@@ -1042,6 +1050,7 @@ pub(crate) fn history_messages_from_snapshot(
     // without a recorded trigger Message (Standing Work) reads the same
     // sections as a final User turn instead.
     if run_message.is_some()
+        && !process_event
         && let Some(trigger) = run_trigger_prompt(state, snapshot.run, prerequisite_previews)
     {
         match trigger_index.map(|index| &mut history[index]) {
@@ -1054,6 +1063,14 @@ pub(crate) fn history_messages_from_snapshot(
             }
             _ => history.push(LoopMessage::user(trigger)),
         }
+    }
+    if process_event
+        && let Some(input) = snapshot
+            .runs
+            .get(&snapshot.run)
+            .and_then(|run| run.input.clone())
+    {
+        history.push(LoopMessage::user(input));
     }
 
     history
@@ -1662,6 +1679,77 @@ mod tests {
             Some(run_message),
             &HashMap::new(),
         )
+    }
+
+    #[test]
+    fn a_process_wake_appends_its_input_as_the_last_user_turn() {
+        let mut fixture = fixture(false, false);
+        let anchor = Id::new();
+        apply(
+            &mut fixture.state,
+            EventKind::MessageAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "message": anchor,
+                "chat": fixture.chat,
+                "text": "Make me a tiny app.",
+            }),
+            8,
+        );
+        {
+            let run = fixture.state.runs.get_mut(&fixture.run).unwrap();
+            run.origin = neha::record::RunOrigin::ProcessEvent;
+            run.message = anchor;
+            run.input = Some("[background process s1]\nIt exited.".to_owned());
+        }
+        let request = HistoryRequest {
+            run: fixture.run,
+            chat: fixture.chat,
+            thread: None,
+            group: false,
+            bot: fixture.bot,
+            acting: fixture.owner,
+            after: Seq::ZERO,
+            cutoff: Seq::from_i64(20).unwrap(),
+            run_seq: Seq::from_i64(20).unwrap(),
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        };
+        let snapshot = HistorySnapshot::from_state(request, &fixture.state);
+        let history = history_messages_from_snapshot(
+            &snapshot,
+            &fixture.state,
+            Some(anchor),
+            &HashMap::new(),
+        );
+        let last = history.last().expect("a wake turn");
+        assert_eq!(last.role, LoopRole::User);
+        assert_eq!(
+            last.content.as_deref(),
+            Some("[background process s1]\nIt exited."),
+            "the wake reads as its own latest turn"
+        );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|message| message
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| content.contains("background process s1")))
+                .count(),
+            1,
+            "the wake is never spliced into the anchor Message"
+        );
+        assert!(
+            history.iter().any(|message| message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("Make me a tiny app."))),
+            "the Conversation history still precedes the wake"
+        );
     }
 
     #[test]

@@ -2610,3 +2610,64 @@ async fn a_board_address_reaches_its_grantees_and_everyone_but_not_outsiders() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].account, stranger);
 }
+
+#[test]
+fn a_process_wake_notifies_only_when_it_answers() {
+    // A silent process wake (NO_REPLY) only renewed a watch or kept waiting:
+    // it must not buzz the User's phone. A real answer does reach them.
+    let (mut state, user, bot, _chat, run) = state();
+    let reply = state.runs[&run].reply.expect("the fixture reply");
+    {
+        let view = state.runs.get_mut(&run).unwrap();
+        view.origin = neha::record::RunOrigin::ProcessEvent;
+        view.reply = None;
+    }
+    let silent = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    assert!(
+        super::finished(&silent, &state, &projections_from_state(&state)).is_none(),
+        "a silent wake sends no notification"
+    );
+
+    state.runs.get_mut(&run).unwrap().reply = Some(reply);
+    let answered = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+    );
+    let notice = super::finished(&answered, &state, &projections_from_state(&state))
+        .expect("an answered wake notifies its User");
+    assert_eq!(notice.account, user);
+    assert_eq!(notice.bot, Some(bot));
+}
+
+#[test]
+fn a_process_wake_answers_in_a_board_thread_without_addressing_the_bot() {
+    // The wake's anchor Message never mentioned the Bot, which is exactly why
+    // a Board Thread would drop an ordinary notice. The wake follows its acting
+    // User instead, so the answer still reaches them.
+    let (mut state, owner, bot, board, run, _root) = board_state();
+    let reply = Id::new();
+    state
+        .messages
+        .push(board_message(reply, board, Author::Bot(bot), Vec::new()));
+    {
+        let view = state.runs.get_mut(&run).unwrap();
+        view.origin = neha::record::RunOrigin::ProcessEvent;
+        view.reply = Some(reply);
+    }
+    let answered = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+    );
+    let notice = super::finished(&answered, &state, &projections_from_state(&state))
+        .expect("the acting User is notified in the Board Thread");
+    assert_eq!(notice.account, owner);
+    assert!(
+        matches!(notice.scope, NotificationScope::Board { board: notified } if notified == board)
+    );
+}

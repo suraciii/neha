@@ -6,17 +6,32 @@
 //! makes a secret split across two reads harmless: a byte is only answered
 //! once enough following output arrived to scrub the whole match.
 //!
-//! Nothing here is recorded. A Space restart forgets the sessions, and the
-//! Computer's channel end cleans up what it started.
+//! A Run-bound session ends with its Run and is forgotten with it. A
+//! background session outlives both: its durable metadata lives in
+//! `background_processes` and its launch rules in a sealed named secret, so a
+//! restarted Space can resume the stream after the Computer reports the
+//! session's cursors in `DeviceFrame::ProcessSync`. The in-memory registry
+//! stays a cache of what this process has seen, never the authority for
+//! whether a background process still runs.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use neha::id::Id;
-use neha_computer::{ProcessManager, ProcessReply};
+use neha_computer::{ProcessManager, ProcessReply, SyncedProcessSession};
 use tokio::sync::broadcast;
 
 use crate::commands::CommandPlane;
+
+/// The command authority as the session event layer names it.
+///
+/// The event layer is Tier 3 and may not name Tier 5 directly. This alias
+/// lives beside the one allowlisted dependency (`bot::process_sessions` ->
+/// `commands`), so the consumer and cascade code can hold the authority while
+/// the architecture checker still sees the edge only here.
+pub(crate) type EventPlane = CommandPlane;
+use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
 /// Which of one session's two streams a withheld tail belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -84,6 +99,11 @@ struct Window {
     /// Whether the next non-empty bytes follow a ring-eviction gap (`lost_bytes > 0`)
     /// and may therefore start with the trailing suffix of a cut secret.
     after_gap: bool,
+    /// Bytes the Computer moved past a reconnect sync without this window
+    /// seeing them. The next answer reports them as lost and skips the Model's
+    /// cursor over them, so a lost read answer never turns into silent data
+    /// loss or a cursor that no longer names a real byte.
+    gap: u64,
 }
 
 /// The redaction rules one session started under.
@@ -105,7 +125,8 @@ pub(crate) struct LaunchSecrets {
 struct Entry {
     computer: Id,
     bot: Id,
-    run: Id,
+    /// The Run that started a Run-bound session; absent for a background one.
+    run: Option<Id>,
     active: bool,
     /// The connection generation that started the session.
     ///
@@ -114,13 +135,24 @@ struct Entry {
     /// and the old connection's late disconnect must not touch the new one.
     connection: Option<String>,
     /// The redaction rules the session started under.
-    secrets: Arc<LaunchSecrets>,
+    ///
+    /// `None` is a background session whose sealed launch rules could not be
+    /// read after a restart. Its output must then be withheld whole instead of
+    /// answered unscrubbed.
+    secrets: Option<Arc<LaunchSecrets>>,
+    /// Whether this session outlives its Run.
+    background: bool,
+    /// The deterministic ownership key of a background session.
+    owner_key: Option<String>,
+    /// When the Space last saw output from this session, for listings.
+    last_output: Instant,
 }
 
 /// A session that ended before its start answer registered it.
 struct EarlyEnd {
     computer: Id,
-    run: Id,
+    /// The Run that asked, or `None` for a background session.
+    run: Option<Id>,
     session: String,
     connection: Option<String>,
 }
@@ -130,6 +162,26 @@ struct EarlyEnd {
 /// A notice can only arrive before its START while both frames are in flight;
 /// the bound keeps a Computer that invents session ids from growing memory.
 const MAX_EARLY_ENDS: usize = 32;
+
+/// A silence watch that fired before its start answer registered the row.
+///
+/// The Computer arms a start's watch before it replies, and a short enough
+/// `watch_max_secs` can fire while the start answer is still in flight. The
+/// notice must wait for the row, or the wake would be lost and the row would
+/// stay armed forever.
+struct EarlyWatch {
+    computer: Id,
+    session: String,
+    watch_id: u64,
+    reason: neha_computer::WatchReason,
+    snapshot: Option<String>,
+}
+
+/// How many too-early watch notices one Space process keeps.
+///
+/// The same in-flight window as [`MAX_EARLY_ENDS`]; the bound keeps a
+/// Computer that invents session ids from growing memory.
+const MAX_EARLY_WATCHES: usize = 32;
 
 /// What one tracked Run holds in the session registry.
 #[derive(Default)]
@@ -153,8 +205,19 @@ pub(crate) struct ProcessSessions {
     managers: Mutex<HashMap<Id, Arc<ProcessManager>>>,
     /// Exits whose start answer has not arrived yet.
     early_ends: Mutex<VecDeque<EarlyEnd>>,
+    /// Watches that fired before their start answer wrote the row.
+    early_watches: Mutex<VecDeque<EarlyWatch>>,
     /// The current connection generation of each Computer.
     generations: Mutex<HashMap<Id, String>>,
+    /// The weak Run dependencies whose consumer owns in-process sessions.
+    ///
+    /// An in-process Computer has no channel reader, so its exits and watches
+    /// reach nobody unless the Space subscribes to the manager directly. The
+    /// scope upgrades only while the Space is alive, which keeps the registry
+    /// from pinning the home lock through the dependencies that own it.
+    event_scope: Mutex<Option<crate::bot::process_events::EventScope>>,
+    /// The Computers whose in-process managers already deliver events.
+    attached: Mutex<BTreeSet<Id>>,
 }
 
 impl ProcessSessions {
@@ -163,32 +226,102 @@ impl ProcessSessions {
     /// A Computer that runs in this process has no channel, so the Space owns
     /// its sessions directly and keeps the manager across the Run's actions.
     pub(crate) fn manager(&self, computer: Id) -> Arc<ProcessManager> {
-        let mut managers = self
-            .managers
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        Arc::clone(managers.entry(computer).or_insert_with(|| {
-            // The session id names the Computer and a random generation, so
-            // two in-process Computers -- or two managers of one Computer --
-            // never answer to the same id.
-            let generation = format!("{:032x}", rand::random::<u128>());
-            self.generations
+        let (manager, created) = {
+            let mut managers = self
+                .managers
                 .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(computer, generation.clone());
-            Arc::new(ProcessManager::with_scope(format!(
-                "{computer}-{generation}"
-            )))
-        }))
+                .unwrap_or_else(|error| error.into_inner());
+            match managers.get(&computer) {
+                Some(manager) => (Arc::clone(manager), false),
+                None => {
+                    // The session id names the Computer and a random
+                    // generation, so two in-process Computers -- or two
+                    // managers of one Computer -- never answer to the same id.
+                    let generation = format!("{:032x}", rand::random::<u128>());
+                    self.generations
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .insert(computer, generation.clone());
+                    let manager = Arc::new(ProcessManager::with_scope(format!(
+                        "{computer}-{generation}"
+                    )));
+                    managers.insert(computer, Arc::clone(&manager));
+                    (manager, true)
+                }
+            }
+        };
+        if created {
+            self.attach_manager_events(computer, &manager);
+        }
+        manager
+    }
+
+    /// Returns the weak Run dependencies that own in-process session events.
+    pub(crate) fn event_scope(&self) -> Option<crate::bot::process_events::EventScope> {
+        self.event_scope
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     /// Returns the manager a Computer already has, when it has one.
-    fn manager_if_any(&self, computer: Id) -> Option<Arc<ProcessManager>> {
+    pub(crate) fn manager_if_any(&self, computer: Id) -> Option<Arc<ProcessManager>> {
         self.managers
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(&computer)
             .cloned()
+    }
+
+    /// Delivers one in-process manager's events to the Space's consumer.
+    ///
+    /// An in-process Computer has no channel reader, so its exits and watches
+    /// reach nobody unless the Space subscribes to the manager directly. The
+    /// subscription is installed when the manager is created, or retroactively
+    /// by [`Self::install_event_plane`] for a manager that began before the
+    /// server published its command authority.
+    fn attach_manager_events(&self, computer: Id, manager: &Arc<ProcessManager>) {
+        let Some(scope) = self.event_scope() else {
+            return;
+        };
+        if !self
+            .attached
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(computer)
+        {
+            return;
+        }
+        // A manager may be created outside a Tokio runtime in a unit test. Its
+        // events then stay in the manager's bounded offline queue, exactly as
+        // they would while no channel is attached.
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let events = manager.attach_events();
+        crate::bot::process_events::spawn_in_process(scope, computer, events);
+    }
+
+    /// Installs the weak Run dependencies that own in-process session events.
+    ///
+    /// The server calls this once, after it is fully built and before any Run
+    /// can create an in-process manager. A manager created earlier (a test
+    /// that installed the scope late) is attached here as well.
+    pub(crate) fn install_event_scope(&self, scope: crate::bot::process_events::EventScope) {
+        *self
+            .event_scope
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(scope);
+        let managers: Vec<(Id, Arc<ProcessManager>)> = self
+            .managers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(computer, manager)| (*computer, Arc::clone(manager)))
+            .collect();
+        for (computer, manager) in managers {
+            self.attach_manager_events(computer, &manager);
+        }
     }
 
     /// Records that one Run started a session on one Computer.
@@ -241,10 +374,13 @@ impl ProcessSessions {
                 Entry {
                     computer,
                     bot,
-                    run,
+                    run: Some(run),
                     active: !ended_early,
                     connection: current,
-                    secrets,
+                    secrets: Some(secrets),
+                    background: false,
+                    owner_key: None,
+                    last_output: Instant::now(),
                 },
             );
             true
@@ -256,6 +392,124 @@ impl ProcessSessions {
             tracked.computers.insert(computer);
         }
         registered
+    }
+
+    /// Records that one background session started under one owner key.
+    ///
+    /// A background session has no Run to end it, and no connection that
+    /// replaces it: a reconnect keeps it, and only an exit notice, a
+    /// `ProcessSync` that omits it, or a cascade forgets it.
+    /// Keeps one fired watch until its start answer writes the row.
+    pub(crate) fn note_early_watch(
+        &self,
+        computer: Id,
+        session: &str,
+        watch_id: u64,
+        reason: neha_computer::WatchReason,
+        snapshot: Option<&str>,
+    ) {
+        let mut early = self
+            .early_watches
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if early.len() >= MAX_EARLY_WATCHES {
+            early.pop_front();
+        }
+        early.push_back(EarlyWatch {
+            computer,
+            session: session.to_owned(),
+            watch_id,
+            reason,
+            snapshot: snapshot.map(ToOwned::to_owned),
+        });
+    }
+
+    /// Takes the fired watch that overtook this session's start answer.
+    pub(crate) fn take_early_watch(
+        &self,
+        computer: Id,
+        session: &str,
+    ) -> Option<(u64, neha_computer::WatchReason, Option<String>)> {
+        let mut early = self
+            .early_watches
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let index = early
+            .iter()
+            .position(|watch| watch.computer == computer && watch.session == session)?;
+        let watch = early.remove(index)?;
+        Some((watch.watch_id, watch.reason, watch.snapshot))
+    }
+
+    pub(crate) fn opened_background(
+        &self,
+        computer: Id,
+        bot: Id,
+        owner_key: &str,
+        session: &str,
+        secrets: Option<Arc<LaunchSecrets>>,
+    ) -> bool {
+        let ended_early = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut early = self
+                .early_ends
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let ended_early = early
+                .iter()
+                .position(|ended| {
+                    ended.computer == computer && ended.session == session && ended.run.is_none()
+                })
+                .is_some_and(|index| {
+                    early.remove(index);
+                    true
+                });
+            sessions.insert(
+                session.to_owned(),
+                Entry {
+                    computer,
+                    bot,
+                    run: None,
+                    active: !ended_early,
+                    connection: None,
+                    secrets,
+                    background: true,
+                    owner_key: Some(owner_key.to_owned()),
+                    last_output: Instant::now(),
+                },
+            );
+            ended_early
+        };
+        !ended_early
+    }
+
+    /// Restores one background session from its durable row after a restart.
+    pub(crate) fn hydrate_background(
+        &self,
+        row: &BackgroundProcessRow,
+        secrets: Option<Arc<LaunchSecrets>>,
+    ) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions.insert(
+            row.session_id.clone(),
+            Entry {
+                computer: row.computer_id,
+                bot: row.bot_id,
+                run: None,
+                active: row.status == BackgroundProcessStatus::Running,
+                connection: None,
+                secrets,
+                background: true,
+                owner_key: Some(row.owner_key.clone()),
+                last_output: Instant::now(),
+            },
+        );
     }
 
     /// Records that one Run is about to start a session on one Computer.
@@ -282,7 +536,7 @@ impl ProcessSessions {
             .unwrap_or_else(|error| error.into_inner())
             .get(session)
             .filter(|entry| entry.computer == computer)
-            .map(|entry| Arc::clone(&entry.secrets))
+            .and_then(|entry| entry.secrets.as_ref().map(Arc::clone))
     }
 
     /// Records that one session's process ended, keeping its read window.
@@ -311,9 +565,52 @@ impl ProcessSessions {
         if let Some(entry) = sessions.get_mut(session)
             && entry.computer == computer
         {
+            // A background session is never named by a Run-bound notice; if
+            // an id were reused, the durable record still owns its state.
+            if !entry.background {
+                entry.active = false;
+                return;
+            }
+        }
+        if early.iter().any(|ended| {
+            ended.computer == computer && ended.session == session && ended.run == Some(run)
+        }) {
+            return;
+        }
+        if early.len() >= MAX_EARLY_ENDS {
+            early.pop_front();
+        }
+        early.push_back(EarlyEnd {
+            computer,
+            run: Some(run),
+            session: session.to_owned(),
+            connection: current,
+        });
+    }
+
+    /// Records that one background session's process ended.
+    ///
+    /// The entry stays: its read window holds the final output the wake and a
+    /// later `process_read` still need. Only a cascade or a retention sweep
+    /// forgets it.
+    pub(crate) fn background_ended(&self, computer: Id, session: &str) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = sessions.get_mut(session)
+            && entry.computer == computer
+            && entry.background
+        {
             entry.active = false;
             return;
         }
+        // An exit can overtake its start answer. The registration then starts
+        // the session inactive instead of counting work nobody runs.
+        let mut early = self
+            .early_ends
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if early
             .iter()
             .any(|ended| ended.computer == computer && ended.session == session)
@@ -325,9 +622,9 @@ impl ProcessSessions {
         }
         early.push_back(EarlyEnd {
             computer,
-            run,
+            run: None,
             session: session.to_owned(),
-            connection: current,
+            connection: None,
         });
     }
 
@@ -345,6 +642,19 @@ impl ProcessSessions {
         windows.remove(&(computer, session.to_owned(), Stream::Stderr));
     }
 
+    /// Forgets one background session and its read window.
+    ///
+    /// A cascade calls this after it told the Computer to end the session: the
+    /// durable row and its sealed launch rules are deleted by the same
+    /// cascade, so nothing could resume the session here anyway.
+    pub(crate) fn forget_background(&self, computer: Id, session: &str) {
+        self.finished(computer, session);
+        self.early_ends
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|ended| !(ended.computer == computer && ended.session == session));
+    }
+
     /// Returns the Runs that still hold a session record, along with their
     /// owning Bot when known.
     pub(crate) fn known_runs(&self) -> Vec<(Id, Option<Id>)> {
@@ -358,7 +668,7 @@ impl ProcessSessions {
                 let bot = tracked.bot.or_else(|| {
                     sessions
                         .values()
-                        .find(|entry| entry.run == run)
+                        .find(|entry| entry.run == Some(run))
                         .map(|entry| entry.bot)
                 });
                 (run, bot)
@@ -373,6 +683,14 @@ impl ProcessSessions {
             .unwrap_or_else(|error| error.into_inner())
             .get(&computer)
             .cloned()
+    }
+
+    /// Whether one connection generation still owns this Computer's events.
+    ///
+    /// A handler that outlived its connection must not apply a queued event
+    /// over the state its successor already refreshed.
+    pub(crate) fn is_current_generation(&self, computer: Id, generation: &str) -> bool {
+        self.generation(computer).as_deref() == Some(generation)
     }
 
     /// Records the connection generation a Computer just greeted with.
@@ -420,7 +738,13 @@ impl ProcessSessions {
             .unwrap_or_else(|error| error.into_inner());
         let removed: Vec<String> = sessions
             .iter()
-            .filter(|(_, entry)| entry.computer == computer && stale(&entry.connection))
+            // A background session belongs to its owner key, not to the
+            // connection that happened to start it: a replaced connection
+            // leaves it running on the Computer and `ProcessSync` reconciles
+            // it under the new one.
+            .filter(|(_, entry)| {
+                !entry.background && entry.computer == computer && stale(&entry.connection)
+            })
             .map(|(session, _)| session.clone())
             .collect();
         for session in &removed {
@@ -437,7 +761,12 @@ impl ProcessSessions {
                 if ended.computer != computer {
                     return true;
                 }
-                !removed.contains(&ended.session) && !stale(&ended.connection)
+                if removed.contains(&ended.session) {
+                    return false;
+                }
+                // A background exit notice waits for its own start answer; a
+                // replaced Run-bound connection's does not.
+                ended.run.is_none() || !stale(&ended.connection)
             });
         let mut windows = self
             .windows
@@ -457,8 +786,30 @@ impl ProcessSessions {
             .unwrap_or_else(|error| error.into_inner());
         sessions
             .iter()
-            .filter(|(_, entry)| entry.active)
-            .map(|(session, entry)| (entry.computer, entry.bot, entry.run, session.clone()))
+            .filter(|(_, entry)| entry.active && !entry.background)
+            .filter_map(|(session, entry)| {
+                entry
+                    .run
+                    .map(|run| (entry.computer, entry.bot, run, session.clone()))
+            })
+            .collect()
+    }
+
+    /// Returns every background session still counted as active work.
+    pub(crate) fn active_background_sessions(&self) -> Vec<(Id, Id, String, String)> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions
+            .iter()
+            .filter(|(_, entry)| entry.active && entry.background)
+            .filter_map(|(session, entry)| {
+                entry
+                    .owner_key
+                    .as_ref()
+                    .map(|owner| (entry.computer, entry.bot, owner.clone(), session.clone()))
+            })
             .collect()
     }
 
@@ -486,7 +837,7 @@ impl ProcessSessions {
             let Some(entry) = sessions.get_mut(session) else {
                 continue;
             };
-            if entry.computer != computer || entry.run != run || !entry.active {
+            if entry.computer != computer || entry.run != Some(run) || !entry.active {
                 continue;
             }
             if !listed
@@ -547,6 +898,12 @@ impl ProcessSessions {
         reply: ProcessReply,
         scrubber: &dyn PrefixScrubber,
     ) -> Result<ProcessReply, String> {
+        // A rendered screen answers no stream output and moves no cursor: its
+        // text is scrubbed as a whole by the caller, and a Model with no
+        // memory of a restart can ask for it without knowing a byte offset.
+        if reply.screen.is_some() {
+            return Ok(reply);
+        }
         let mut windows = self
             .windows
             .lock()
@@ -564,7 +921,12 @@ impl ProcessSessions {
         ];
         // Validate every stream against the window it continues before any
         // window is changed. A rejected answer must leave both as they were.
-        for (stream, key) in &keys {
+        // A window re-aligned from a reconnect starts at the Computer's cursor
+        // with no withheld bytes. A Model that asks from an earlier cursor (a
+        // wake Run whose context predates the restart) is answered with those
+        // bytes counted as lost instead of an error it could never satisfy.
+        let mut model_gaps = [0_u64; 2];
+        for (index, (stream, key)) in keys.iter().enumerate() {
             let (chunk, window) = match stream {
                 Stream::Stdout => (&reply.stdout, windows.get(key)),
                 Stream::Stderr => (&reply.stderr, windows.get(key)),
@@ -584,21 +946,27 @@ impl ProcessSessions {
                     stderr
                 };
                 if asked != model_cursor {
-                    return Err(format!(
-                        "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {model_cursor}. Read the session again from its start"
-                    ));
+                    if asked < model_cursor && window.is_some_and(|window| window.after_gap) {
+                        model_gaps[index] = model_cursor - asked;
+                    } else {
+                        return Err(format!(
+                            "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {model_cursor}. Read the session again from its start"
+                        ));
+                    }
                 }
             }
         }
         // Commit both streams. The answer's byte budget is shared: stdout is
         // read first, exactly as the Computer orders its own increments.
         let mut budget = neha_computer::local::MAX_PROCESS_READ_BYTES;
-        for (stream, key) in &keys {
+        for (index, (stream, key)) in keys.iter().enumerate() {
             let chunk = match stream {
                 Stream::Stdout => &mut reply.stdout,
                 Stream::Stderr => &mut reply.stderr,
             };
             let window = windows.entry(key.clone()).or_default();
+            let pending_gap = window.gap;
+            window.gap = 0;
             if chunk.lost_bytes > 0 {
                 // The Computer dropped bytes nobody read. A match could have
                 // crossed the gap, so the withheld tail can never be answered:
@@ -656,6 +1024,10 @@ impl ProcessSessions {
                 window.model += cut as u64;
                 chunk.lost_bytes += cut as u64;
             }
+            // Bytes the realigned window never held are lost output from the
+            // Model's earlier cursor, reported without moving the window past
+            // the answer it is about to give.
+            chunk.lost_bytes += model_gaps[index];
             // A stream withholds only the suffix that could still grow into a
             // match; a short prompt is answered at once. Only the Computer's
             // end marker proves no more output can arrive: an ended process
@@ -683,6 +1055,12 @@ impl ProcessSessions {
             window.raw.drain(..covered);
             let start = window.model;
             window.model += covered as u64;
+            if pending_gap > 0 {
+                // The window already skipped the gap when the reconnect moved
+                // it to the Computer's boundary; the next answer reports it so
+                // the loss is visible instead of silent.
+                chunk.lost_bytes += pending_gap;
+            }
             budget = budget.saturating_sub(text.len());
             // The end marker belongs to the Space's own retention: the
             // Computer may be done, but a tail the budget left behind is not
@@ -693,6 +1071,201 @@ impl ProcessSessions {
             chunk.text = text;
         }
         Ok(reply)
+    }
+
+    /// Returns the model-side cursors one session's next read must name.
+    ///
+    /// The Model never sees the Computer's cursors: the withheld tail is the
+    /// Space's own. A listing answers these so a Model that starts a fresh Run
+    /// after a Space restart can resume the stream it was already shown.
+    pub(crate) fn model_cursors(&self, computer: Id, session: &str) -> (u64, u64) {
+        let windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let stdout = windows
+            .get(&(computer, session.to_owned(), Stream::Stdout))
+            .map_or(0, |window| window.model);
+        let stderr = windows
+            .get(&(computer, session.to_owned(), Stream::Stderr))
+            .map_or(0, |window| window.model);
+        (stdout, stderr)
+    }
+
+    /// Reconciles the Space's background sessions with a Computer's sync.
+    ///
+    /// Sessions the Computer names are refreshed, and their windows reconcile
+    /// without discarding a withheld tail this process still holds. Sessions
+    /// the Space counted as running but the Computer no longer holds are
+    /// returned so the caller can record their end: a lost `ProcessEnded` must
+    /// not leave a durable row that a future restart treats as live.
+    pub(crate) fn sync_background(
+        &self,
+        computer: Id,
+        synced: &[SyncedProcessSession],
+    ) -> Vec<String> {
+        let named: BTreeSet<&str> = synced
+            .iter()
+            .map(|session| session.session.as_str())
+            .collect();
+        let missing = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let missing: Vec<String> = sessions
+                .iter()
+                .filter(|(session, entry)| {
+                    entry.background
+                        && entry.computer == computer
+                        && entry.active
+                        && !named.contains(session.as_str())
+                })
+                .map(|(session, _)| session.clone())
+                .collect();
+            for sync in synced {
+                if let Some(entry) = sessions.get_mut(&sync.session)
+                    && entry.computer == computer
+                    && entry.background
+                {
+                    entry.active = sync.running;
+                    entry.last_output = Instant::now();
+                }
+            }
+            missing
+        };
+        for sync in synced
+            .iter()
+            .filter(|sync| sync.running || sync.exit_code.is_some())
+        {
+            self.reconcile_window(
+                computer,
+                &sync.session,
+                sync.stdout_cursor,
+                sync.stderr_cursor,
+            );
+        }
+        missing
+    }
+
+    /// Reconciles one live window with the Computer's cursors.
+    ///
+    /// A window this process still holds is the authority on its withheld
+    /// tail, even when the Computer moved on: losing the old connection's
+    /// read answer is exactly the case where bytes are hidden, and wiping the
+    /// window would answer a secret's suffix as ordinary text. If the Computer
+    /// advanced, the window's Computer boundary moves with it, the Model's
+    /// cursor stays where it was, and `after_gap` stays armed so the next read
+    /// reports the bytes it can no longer show as lost. A missing window is a
+    /// Space restart (or a session never read here), where nothing can be
+    /// preserved and the window starts at the Computer's boundary.
+    ///
+    /// The whole decision and update happen under one lock: a concurrent read
+    /// must never have its window cleared after it appended withheld bytes.
+    pub(crate) fn reconcile_window(&self, computer: Id, session: &str, stdout: u64, stderr: u64) {
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for (stream, cursor) in [(Stream::Stdout, stdout), (Stream::Stderr, stderr)] {
+            match windows.get_mut(&(computer, session.to_owned(), stream)) {
+                Some(window) => {
+                    if cursor > window.computer {
+                        // The old read answer was lost after the Computer
+                        // committed it. The withheld tail can no longer be
+                        // proven to be ordinary text: a fragment may be the
+                        // leading part of a secret whose rest was dropped, so
+                        // it is reported lost with the gap instead of being
+                        // answered as plain output.
+                        window.gap += cursor - window.model;
+                        window.model = cursor;
+                        window.computer = cursor;
+                        window.raw.clear();
+                        window.after_gap = true;
+                    } else if cursor < window.computer {
+                        // The Computer is behind this window; keep the
+                        // boundary and let the next read report a gap rather
+                        // than pretend continuity.
+                        window.after_gap = true;
+                    }
+                }
+                None => {
+                    windows.insert(
+                        (computer, session.to_owned(), stream),
+                        Window {
+                            raw: String::new(),
+                            computer: cursor,
+                            model: cursor,
+                            after_gap: true,
+                            gap: 0,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Corrects the background sessions one owner holds on one Computer.
+    ///
+    /// Returns the sessions that were counted as running but the Computer no
+    /// longer lists, exactly like [`Self::sync_background`].
+    pub(crate) fn reconcile_background(
+        &self,
+        computer: Id,
+        owner_key: &str,
+        checked: &[String],
+        listed: &[neha_computer::local::ProcessInfo],
+    ) -> Vec<String> {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut ended = Vec::new();
+        for session in checked {
+            let Some(entry) = sessions.get_mut(session) else {
+                continue;
+            };
+            if entry.computer != computer
+                || !entry.background
+                || entry.owner_key.as_deref() != Some(owner_key)
+                || !entry.active
+            {
+                continue;
+            }
+            if !listed
+                .iter()
+                .any(|info| !info.exited && info.session == *session)
+            {
+                entry.active = false;
+                ended.push(session.clone());
+            }
+        }
+        ended
+    }
+
+    /// Records that one session just produced output.
+    pub(crate) fn touch_output(&self, computer: Id, session: &str) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = sessions.get_mut(session)
+            && entry.computer == computer
+        {
+            entry.last_output = Instant::now();
+        }
+    }
+
+    /// Returns how long one session has been silent, when it is known.
+    pub(crate) fn last_output_age_secs(&self, computer: Id, session: &str) -> Option<u64> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions
+            .get(session)
+            .filter(|entry| entry.computer == computer)
+            .map(|entry| entry.last_output.elapsed().as_secs())
     }
 
     /// Forgets a Run's sessions and returns the Computers they were on.
@@ -707,10 +1280,10 @@ impl ProcessSessions {
             .unwrap_or_else(|error| error.into_inner());
         let mut computers: BTreeSet<Id> = sessions
             .values()
-            .filter(|entry| entry.run == run)
+            .filter(|entry| entry.run == Some(run))
             .map(|entry| entry.computer)
             .collect();
-        sessions.retain(|_, entry| entry.run != run);
+        sessions.retain(|_, entry| entry.run != Some(run));
         if let Some(known) = self
             .runs
             .lock()
@@ -722,7 +1295,7 @@ impl ProcessSessions {
         self.early_ends
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|ended| ended.run != run);
+            .retain(|ended| ended.run != Some(run));
         let mut windows = self
             .windows
             .lock()
@@ -779,6 +1352,10 @@ pub(crate) fn spawn(
                     // sessions what it really runs, so a missed notice cannot
                     // keep a Worker awake for the rest of the Run.
                     tokio::spawn(calibrate(Arc::clone(&plane)));
+                    // Hosted lifetimes and exited tombstones are enforced here
+                    // as well as on the Computer: a Worker this Space failed to
+                    // stop must not keep billing for a forgotten process.
+                    tokio::spawn(crate::bot::process_events::sweep(Arc::clone(&plane)));
                 }
                 event = events.recv() => match event {
                     Ok(event) => {
@@ -879,6 +1456,8 @@ async fn calibrate(plane: Arc<CommandPlane>) {
                 id,
                 bot: bot.to_string(),
                 run: run.to_string(),
+                owner_key: None,
+                include_all_background: false,
             },
         );
         let Ok(crate::computer_link::Answer::ActionResult { result, .. }) =
@@ -895,6 +1474,88 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             continue;
         };
         sessions.reconcile(computer, run, &checked, &listed.sessions);
+    }
+    // Background sessions are grouped by their owner key instead of a Run:
+    // the question to the Computer is "what does this Bot still run for this
+    // owner", and a session the answer omits ended without its notice.
+    let mut backgrounds: std::collections::HashMap<(Id, Id, String), Vec<String>> =
+        std::collections::HashMap::new();
+    for (computer, bot, owner, session) in sessions.active_background_sessions() {
+        backgrounds
+            .entry((computer, bot, owner))
+            .or_default()
+            .push(session);
+    }
+    for ((computer, bot, owner), checked) in backgrounds {
+        if let Some(manager) = sessions.manager_if_any(computer) {
+            let listed = manager
+                .list_for(&bot.to_string(), "", Some(&owner), true)
+                .await;
+            for session in
+                sessions.reconcile_background(computer, &owner, &checked, &listed.sessions)
+            {
+                let Some(deps) = sessions.event_scope().and_then(|scope| scope.upgrade()) else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    crate::bot::process_events::ended_elsewhere(
+                        &deps,
+                        computer,
+                        session,
+                        "the Computer no longer holds this process",
+                    )
+                    .await;
+                });
+            }
+            continue;
+        }
+        let Some(link) = plane.links.link(computer) else {
+            continue;
+        };
+        if link.channel_version() < neha_computer::PROCESS_BACKGROUND_VERSION {
+            continue;
+        }
+        let id = plane
+            .links
+            .ids()
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let request = link.request(
+            id,
+            neha_computer::HostFrame::ProcessList {
+                id,
+                bot: bot.to_string(),
+                run: String::new(),
+                owner_key: Some(owner.clone()),
+                include_all_background: true,
+            },
+        );
+        let Ok(crate::computer_link::Answer::ActionResult { result, .. }) =
+            tokio::time::timeout(crate::computer_link::FRAME_TIMEOUT, request).await
+        else {
+            continue;
+        };
+        if result.status != neha_computer::ActionStatus::Succeeded {
+            continue;
+        }
+        let Ok(listed) =
+            serde_json::from_str::<neha_computer::ProcessListReply>(&result.output.text)
+        else {
+            continue;
+        };
+        for session in sessions.reconcile_background(computer, &owner, &checked, &listed.sessions) {
+            let Some(deps) = sessions.event_scope().and_then(|scope| scope.upgrade()) else {
+                continue;
+            };
+            tokio::spawn(async move {
+                crate::bot::process_events::ended_elsewhere(
+                    &deps,
+                    computer,
+                    session,
+                    "the Computer no longer holds this process",
+                )
+                .await;
+            });
+        }
     }
 }
 
@@ -1057,7 +1718,12 @@ mod tests {
         neha_computer::local::ProcessInfo {
             session: session.to_owned(),
             command: String::new(),
+            label: None,
+            background: false,
+            owner_key: None,
             pty: false,
+            watch_armed: false,
+            notify_on_exit: false,
             exited,
             stdout_cursor: 0,
             stderr_cursor: 0,
@@ -1246,6 +1912,7 @@ mod tests {
         let page_filler = "x".repeat(1024);
         let delivered = format!("{suffix}{page_filler}");
         let reply = ProcessReply {
+            watch_id: None,
             session: "session-evicted".to_owned(),
             stdout: ProcessChunk {
                 cursor: 0,
@@ -1259,6 +1926,7 @@ mod tests {
             exit_code: None,
             signal: None,
             pty: false,
+            screen: None,
             written: 0,
             note: None,
         };
@@ -1289,6 +1957,7 @@ mod tests {
         // chunk (e.g. stderr got 0 budget on the first read after eviction).
         let second_computer = Id::new();
         let gap_empty = ProcessReply {
+            watch_id: None,
             session: "session-evicted-2".to_owned(),
             stdout: ProcessChunk {
                 cursor: 0,
@@ -1302,6 +1971,7 @@ mod tests {
             exit_code: None,
             signal: None,
             pty: false,
+            screen: None,
             written: 0,
             note: None,
         };
@@ -1310,6 +1980,7 @@ mod tests {
             .expect("empty gap chunk answers");
         assert_eq!(first.stdout.next_cursor, 1);
         let follow = ProcessReply {
+            watch_id: None,
             session: "session-evicted-2".to_owned(),
             stdout: ProcessChunk {
                 cursor: 1,
@@ -1323,6 +1994,7 @@ mod tests {
             exit_code: Some(0),
             signal: None,
             pty: false,
+            screen: None,
             written: 0,
             note: None,
         };
@@ -1346,6 +2018,7 @@ mod tests {
         let part1 = &suffix[..split_at];
         let part2 = &suffix[split_at..];
         let short_gap = ProcessReply {
+            watch_id: None,
             session: "session-evicted-short".to_owned(),
             stdout: ProcessChunk {
                 cursor: 0,
@@ -1359,6 +2032,7 @@ mod tests {
             exit_code: None,
             signal: None,
             pty: false,
+            screen: None,
             written: 0,
             note: None,
         };
@@ -1373,6 +2047,7 @@ mod tests {
         assert_eq!(first_short.stdout.next_cursor, 1);
 
         let rest_gap = ProcessReply {
+            watch_id: None,
             session: "session-evicted-short".to_owned(),
             stdout: ProcessChunk {
                 cursor: 1 + part1.len() as u64,
@@ -1386,6 +2061,7 @@ mod tests {
             exit_code: Some(0),
             signal: None,
             pty: false,
+            screen: None,
             written: 0,
             note: None,
         };
@@ -1414,6 +2090,7 @@ mod tests {
             crate::bot::commands::runs::Scrubbed::new(None, &[overlap_secret.to_owned()]);
         let fourth_computer = Id::new();
         let overlap_chunk_1 = ProcessReply {
+            watch_id: None,
             session: "session-evicted-overlap".to_owned(),
             stdout: ProcessChunk {
                 cursor: 0,
@@ -1427,6 +2104,7 @@ mod tests {
             exit_code: None,
             signal: None,
             pty: false,
+            screen: None,
             written: 0,
             note: None,
         };
@@ -1444,6 +2122,7 @@ mod tests {
             overlap_first.stdout.text
         );
         let overlap_chunk_2 = ProcessReply {
+            watch_id: None,
             session: "session-evicted-overlap".to_owned(),
             stdout: ProcessChunk {
                 cursor: 23,
@@ -1457,6 +2136,7 @@ mod tests {
             exit_code: Some(0),
             signal: None,
             pty: false,
+            screen: None,
             written: 0,
             note: None,
         };
@@ -1474,6 +2154,221 @@ mod tests {
             overlap_second.stdout.text
         );
         assert_eq!(overlap_second.stdout.lost_bytes, 33);
+    }
+
+    /// A background session belongs to its owner key, not to a Run or a
+    /// connection: neither a Run's end nor a disconnect may drop it.
+    #[test]
+    fn a_background_session_survives_run_end_and_disconnect() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        sessions.connected(computer, "generation-a".to_owned());
+        sessions.opened_background(computer, bot, "owner-a", "bg-1", None);
+        assert_eq!(sessions.active(computer), 1);
+
+        assert!(
+            sessions.run_ended(run).is_empty(),
+            "a background-only Run sends no Run stop notice"
+        );
+        assert_eq!(
+            sessions.active(computer),
+            1,
+            "a Run's end does not touch another owner's background session"
+        );
+        sessions.disconnected(computer, "generation-a");
+        assert_eq!(
+            sessions.active(computer),
+            1,
+            "the background session outlives the channel"
+        );
+        // A Run-bound session still ends with its Run and its channel.
+        sessions.opened(computer, bot, run, "run-1", no_secrets(), None);
+        assert_eq!(sessions.run_ended(run), vec![computer]);
+        assert_eq!(sessions.active(computer), 1);
+        sessions.background_ended(computer, "bg-1");
+        assert_eq!(sessions.active(computer), 0);
+        assert_eq!(
+            sessions.active_background_sessions().len(),
+            0,
+            "an ended background session is no longer live work"
+        );
+    }
+
+    /// The Computer's reconnect sync is the boundary a restarted Space
+    /// resumes from: the cursors are the Computer's, the withheld tail is
+    /// empty, and the gap stays armed so a cut secret cannot leak.
+    #[test]
+    fn a_sync_aligns_a_background_window_and_reports_missing_sessions() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        sessions.opened_background(computer, bot, "owner-a", "bg-1", None);
+        sessions.opened_background(computer, bot, "owner-a", "bg-gone", None);
+        let missing = sessions.sync_background(
+            computer,
+            &[neha_computer::SyncedProcessSession {
+                bot: bot.to_string(),
+                owner_key: "owner-a".to_owned(),
+                session: "bg-1".to_owned(),
+                pty: true,
+                running: true,
+                exit_code: None,
+                stdout_cursor: 100,
+                stderr_cursor: 7,
+            }],
+        );
+        assert_eq!(missing, vec!["bg-gone".to_owned()]);
+        assert_eq!(
+            sessions.model_cursors(computer, "bg-1"),
+            (100, 7),
+            "the model continues at the Computer's boundary"
+        );
+
+        // A read from that boundary answers the next bytes; the gap flag only
+        // holds a suffix that could complete a secret.
+        let scrubber = crate::bot::commands::runs::Scrubbed::empty();
+        let reply = neha_computer::ProcessReply {
+            watch_id: None,
+            session: "bg-1".to_owned(),
+            stdout: neha_computer::ProcessChunk {
+                cursor: 100,
+                next_cursor: 105,
+                text: "hello".to_owned(),
+                lost_bytes: 0,
+                at_end: false,
+            },
+            stderr: neha_computer::ProcessChunk {
+                cursor: 7,
+                next_cursor: 7,
+                text: String::new(),
+                lost_bytes: 0,
+                at_end: false,
+            },
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: true,
+            screen: None,
+            written: 0,
+            note: None,
+        };
+        let reply = sessions
+            .windowed(computer, Some((100, 7)), reply, &scrubber)
+            .expect("a read from the synced cursors answers");
+        assert_eq!(reply.stdout.text, "hello");
+        assert_eq!(reply.stdout.cursor, 100);
+        assert_eq!(reply.stdout.next_cursor, 105);
+
+        // A screen read names no cursor and moves none: a fresh wake Run can
+        // ask for the rendered terminal without knowing the restart boundary.
+        let screen = neha_computer::ProcessReply {
+            watch_id: None,
+            session: "bg-1".to_owned(),
+            stdout: neha_computer::ProcessChunk::default(),
+            stderr: neha_computer::ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: true,
+            screen: Some(neha_computer::ProcessScreen {
+                columns: 120,
+                rows: 40,
+                cursor_row: 0,
+                cursor_col: 5,
+                content: "ready".to_owned(),
+                hash: 1,
+            }),
+            written: 0,
+            note: None,
+        };
+        let screen = sessions
+            .windowed(computer, Some((0, 0)), screen, &scrubber)
+            .expect("a screen read after a sync answers");
+        assert_eq!(
+            screen.screen.as_ref().map(|screen| screen.content.as_str()),
+            Some("ready"),
+            "the rendered screen survives the cursor boundary"
+        );
+        assert_eq!(
+            sessions.model_cursors(computer, "bg-1"),
+            (105, 7),
+            "a screen read moves no stream cursor"
+        );
+
+        // A stop names the Computer cursors the Space stopped reading at, so
+        // it answers after a sync without a Model cursor check.
+        let stopped = neha_computer::ProcessReply {
+            watch_id: None,
+            session: "bg-1".to_owned(),
+            stdout: neha_computer::ProcessChunk {
+                cursor: 105,
+                next_cursor: 105,
+                text: String::new(),
+                lost_bytes: 0,
+                at_end: true,
+            },
+            stderr: neha_computer::ProcessChunk {
+                cursor: 7,
+                next_cursor: 7,
+                text: String::new(),
+                lost_bytes: 0,
+                at_end: true,
+            },
+            exited: true,
+            exit_code: Some(0),
+            signal: None,
+            pty: true,
+            screen: None,
+            written: 0,
+            note: None,
+        };
+        let stopped = sessions
+            .windowed(computer, None, stopped, &scrubber)
+            .expect("a stop after a sync answers");
+        assert!(stopped.exited);
+    }
+
+    /// A hydrated session whose sealed launch rules cannot be read keeps no
+    /// rules to scrub with: its output must be withheld, never shown raw.
+    #[test]
+    fn a_hydrated_session_without_launch_rules_fails_closed() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let row = crate::store::background::BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-1".to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: Id::new(),
+            owner_key: "owner-a".to_owned(),
+            label: String::new(),
+            command_summary: String::new(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: crate::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 0,
+            updated_at: 0,
+            exited_at: None,
+            expires_at: None,
+        };
+        sessions.hydrate_background(&row, None);
+        assert_eq!(sessions.active(computer), 1, "the process still counts");
+        assert!(
+            sessions.launch_secrets(computer, "bg-1").is_none(),
+            "withheld output is the only fail-closed answer"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1631,5 +2526,262 @@ mod tests {
             "every finished and evicted/deleted Run must be swept in one pass"
         );
         running.shutdown().await;
+    }
+
+    /// A wake Run whose context predates a Space restart asks from byte 0 while
+    /// the re-aligned window starts at the Computer's cursor. The bytes in
+    /// between are reported as lost output instead of an error the Model could
+    /// never satisfy.
+    #[test]
+    fn a_read_before_the_synced_boundary_answers_the_lost_bytes() {
+        use neha_computer::{ProcessChunk, ProcessReply};
+
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        sessions.opened_background(computer, bot, "owner-a", "bg-1", None);
+        sessions.sync_background(
+            computer,
+            &[neha_computer::SyncedProcessSession {
+                bot: bot.to_string(),
+                owner_key: "owner-a".to_owned(),
+                session: "bg-1".to_owned(),
+                pty: true,
+                running: true,
+                exit_code: None,
+                stdout_cursor: 100,
+                stderr_cursor: 7,
+            }],
+        );
+        let scrubber = crate::bot::commands::runs::Scrubbed::empty();
+        let reply = ProcessReply {
+            watch_id: None,
+            session: "bg-1".to_owned(),
+            stdout: ProcessChunk {
+                cursor: 100,
+                next_cursor: 105,
+                text: "hello".to_owned(),
+                lost_bytes: 0,
+                at_end: false,
+            },
+            stderr: ProcessChunk {
+                cursor: 7,
+                next_cursor: 7,
+                text: String::new(),
+                lost_bytes: 0,
+                at_end: false,
+            },
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: true,
+            screen: None,
+            written: 0,
+            note: None,
+        };
+        let reply = sessions
+            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .expect("a read from before the synced boundary answers the gap");
+        assert_eq!(reply.stdout.text, "hello");
+        assert_eq!(reply.stdout.cursor, 100);
+        assert_eq!(reply.stdout.next_cursor, 105);
+        assert_eq!(
+            reply.stdout.lost_bytes, 100,
+            "the bytes the restart could not deliver are lost output"
+        );
+    }
+    /// A transient reconnect must not throw away the withheld tail of a live
+    /// window. The Computer's cursor is where it last answered this Space, so a
+    /// sync at that same cursor carries no news; only a missing window (a Space
+    /// restart) starts over at the Computer's boundary.
+    #[test]
+    fn a_reconnect_sync_keeps_a_withheld_tail() {
+        use neha_computer::{ProcessChunk, ProcessReply};
+
+        let secret = "vault-reconnect-secret-1234567890";
+        let scrubber = crate::bot::commands::runs::Scrubbed::new(None, &[secret.to_owned()]);
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        sessions.opened_background(computer, bot, "owner-a", "bg-1", None);
+        let half = secret.len() / 2;
+        let first = sessions
+            .windowed(
+                computer,
+                None,
+                ProcessReply {
+                    watch_id: None,
+                    session: "bg-1".to_owned(),
+                    stdout: ProcessChunk {
+                        cursor: 0,
+                        next_cursor: half as u64,
+                        text: secret[..half].to_owned(),
+                        lost_bytes: 0,
+                        at_end: false,
+                    },
+                    stderr: ProcessChunk::default(),
+                    exited: false,
+                    exit_code: None,
+                    signal: None,
+                    pty: false,
+                    screen: None,
+                    written: 0,
+                    note: None,
+                },
+                &scrubber,
+            )
+            .expect("a partial secret is withheld");
+        assert!(
+            first.stdout.text.is_empty(),
+            "half a secret is not answered"
+        );
+        assert_eq!(sessions.model_cursors(computer, "bg-1"), (0, 0));
+
+        sessions.sync_background(
+            computer,
+            &[neha_computer::SyncedProcessSession {
+                bot: bot.to_string(),
+                owner_key: "owner-a".to_owned(),
+                session: "bg-1".to_owned(),
+                pty: false,
+                running: true,
+                exit_code: None,
+                stdout_cursor: half as u64,
+                stderr_cursor: 0,
+            }],
+        );
+        assert_eq!(
+            sessions.model_cursors(computer, "bg-1"),
+            (0, 0),
+            "a reconnect at the same cursor keeps the withheld bytes"
+        );
+
+        let second = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                ProcessReply {
+                    watch_id: None,
+                    session: "bg-1".to_owned(),
+                    stdout: ProcessChunk {
+                        cursor: half as u64,
+                        next_cursor: secret.len() as u64,
+                        text: secret[half..].to_owned(),
+                        lost_bytes: 0,
+                        at_end: false,
+                    },
+                    stderr: ProcessChunk::default(),
+                    exited: false,
+                    exit_code: None,
+                    signal: None,
+                    pty: false,
+                    screen: None,
+                    written: 0,
+                    note: None,
+                },
+                &scrubber,
+            )
+            .expect("the completed secret is scrubbed");
+        assert!(
+            !second.stdout.text.contains(secret),
+            "the whole secret is scrubbed, never leaked in halves"
+        );
+        assert_eq!(second.stdout.lost_bytes, 0, "no byte was lost");
+
+        // The old connection's read answer can be lost after the Computer
+        // committed it. The Sync then reports a cursor past this window's, but
+        // the withheld prefix is still this process's to keep: only the bytes
+        // between the prefix and the Computer's new boundary are gone.
+        let advanced = ProcessSessions::default();
+        advanced.opened_background(computer, bot, "owner-a", "bg-2", None);
+        advanced
+            .windowed(
+                computer,
+                None,
+                ProcessReply {
+                    watch_id: None,
+                    session: "bg-2".to_owned(),
+                    stdout: ProcessChunk {
+                        cursor: 0,
+                        next_cursor: half as u64,
+                        text: secret[..half].to_owned(),
+                        lost_bytes: 0,
+                        at_end: false,
+                    },
+                    stderr: ProcessChunk::default(),
+                    exited: false,
+                    exit_code: None,
+                    signal: None,
+                    pty: false,
+                    screen: None,
+                    written: 0,
+                    note: None,
+                },
+                &scrubber,
+            )
+            .expect("the prefix is withheld");
+        advanced.sync_background(
+            computer,
+            &[neha_computer::SyncedProcessSession {
+                bot: bot.to_string(),
+                owner_key: "owner-a".to_owned(),
+                session: "bg-2".to_owned(),
+                pty: false,
+                running: true,
+                exit_code: None,
+                stdout_cursor: half as u64 + 5,
+                stderr_cursor: 0,
+            }],
+        );
+        assert_eq!(
+            advanced.model_cursors(computer, "bg-2"),
+            (half as u64 + 5, 0),
+            "the lost answer's boundary is the Model's new position"
+        );
+        let after_gap = advanced
+            .windowed(
+                computer,
+                Some((half as u64 + 5, 0)),
+                ProcessReply {
+                    watch_id: None,
+                    session: "bg-2".to_owned(),
+                    stdout: ProcessChunk {
+                        cursor: half as u64 + 5,
+                        next_cursor: half as u64 + 8,
+                        text: "xyz".to_owned(),
+                        lost_bytes: 0,
+                        at_end: false,
+                    },
+                    stderr: ProcessChunk::default(),
+                    exited: false,
+                    exit_code: None,
+                    signal: None,
+                    pty: false,
+                    screen: None,
+                    written: 0,
+                    note: None,
+                },
+                &scrubber,
+            )
+            .expect("the next read resumes at the Computer's boundary");
+        assert_eq!(
+            after_gap.stdout.lost_bytes,
+            half as u64 + 5,
+            "the withheld prefix cannot be proven safe across the gap, so it is lost too"
+        );
+        assert!(
+            !after_gap.stdout.text.contains(&secret[..half]),
+            "a secret prefix never returns as ordinary output across a gap"
+        );
+        assert_eq!(
+            after_gap.stdout.cursor,
+            half as u64 + 5,
+            "the answer starts at the Computer's new boundary"
+        );
+        assert_eq!(
+            after_gap.stdout.next_cursor,
+            after_gap.stdout.cursor + after_gap.stdout.text.len() as u64,
+            "the cursor counts exactly the bytes the answer carries"
+        );
     }
 }

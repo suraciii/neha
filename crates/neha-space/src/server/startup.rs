@@ -1013,6 +1013,14 @@ impl SpaceServer {
         {
             server.links.set_public_host(Some(host.trim().to_owned()));
         }
+        // Background sessions survive this process. Hydrate their launch
+        // rules and read windows from the record now, before any Run can
+        // create an in-process manager, and hand the session registry the
+        // authority its event consumer needs.
+        server.plane.process_sessions().install_event_scope(
+            crate::bot::process_events::EventScope::from_deps(&server.run_deps()),
+        );
+        crate::bot::process_events::startup_reconcile(&server.plane).await?;
         Ok(server)
     }
 
@@ -1131,6 +1139,17 @@ impl SpaceServer {
     /// Starts due background work after a cold Space is activated.
     pub(crate) fn wake(&self) {
         self.runs.wake_all_deps(&self.run_deps());
+    }
+
+    /// Reaps the background processes of a Worker that is going away.
+    ///
+    /// A drain or a Compute refusal stops the machine the processes run on, so
+    /// their rows cannot be resumed by any reconnect. This Tier 5 entry keeps
+    /// the Worker manager from depending upward on the Bot context; both call
+    /// sites in the manager and the channel handshake use it.
+    pub(crate) async fn reap_drained_background(&self, computer: Id, reason: &str) {
+        let deps = self.run_deps();
+        crate::bot::process_events::reap_computer(&deps, computer, reason).await;
     }
 
     /// Returns the narrow capabilities a Run pump owns.

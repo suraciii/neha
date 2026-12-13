@@ -311,6 +311,7 @@ pub mod test_support {
         };
         pub use super::super::schema::{
             RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+            V44_TABLES,
         };
 
         /// Exercises Space credential invalidation inside an existing PostgreSQL transaction.

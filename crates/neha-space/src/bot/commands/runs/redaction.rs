@@ -585,6 +585,7 @@ mod tests {
         lost_bytes: u64,
     ) -> ProcessReply {
         ProcessReply {
+            watch_id: None,
             session: "process-1".to_owned(),
             stdout: ProcessChunk {
                 cursor,
@@ -598,6 +599,7 @@ mod tests {
             exit_code: None,
             signal: None,
             pty: false,
+            screen: None,
             written: 0,
             note: None,
         }

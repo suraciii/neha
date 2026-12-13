@@ -146,41 +146,58 @@ pub(super) struct FrameContext<'a> {
 /// How long a daemon waits for the Space to acknowledge its greeting.
 const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Starts the task that turns one channel's session exits into frames.
+/// Turns one session event into the frame the Space reads.
+fn event_frame(event: crate::local::SessionEvent) -> DeviceFrame {
+    match event {
+        crate::local::SessionEvent::Ended(ended) => DeviceFrame::ProcessEnded {
+            bot: ended.bot,
+            run: ended.run,
+            session: ended.session,
+            owner_key: ended.owner_key,
+            exit_code: ended.exit_code,
+            signal: ended.signal,
+            stop_reason: ended.stop_reason,
+            snapshot: ended.snapshot,
+        },
+        crate::local::SessionEvent::WatchFired(fired) => DeviceFrame::ProcessWatchFired {
+            bot: fired.bot,
+            owner_key: fired.owner_key,
+            session: fired.session,
+            watch_id: fired.watch_id,
+            reason: fired.reason,
+            snapshot: fired.snapshot,
+        },
+    }
+}
+
+/// Starts the task that turns the manager's session events into frames.
 ///
-/// A natural exit has no request to answer, so it cannot travel as a result.
-/// The task forwards the notice through the same answer queue, which keeps the
-/// channel's byte budget and its back-pressure: a full queue simply waits
-/// instead of dropping the notice.
-fn spawn_exit_notice(
+/// A natural exit or a fired watch has no request to answer, so it cannot
+/// travel as a result. The task forwards each event through the same answer
+/// queue, which keeps the channel's byte budget and its back-pressure. It
+/// ends when the manager detaches: the sender is dropped, so every event that
+/// was already delivered is drained before the task returns.
+fn spawn_event_forwarder(
+    events: mpsc::UnboundedReceiver<crate::local::SessionEvent>,
     answers: mpsc::Sender<(String, usize)>,
     outbound: Arc<AtomicUsize>,
     stop: watch::Sender<bool>,
-) -> (
-    mpsc::UnboundedSender<crate::local::SessionEnded>,
-    tokio::task::JoinHandle<()>,
-) {
-    let (ended, mut exits) = mpsc::unbounded_channel::<crate::local::SessionEnded>();
-    let task = tokio::spawn(async move {
-        while let Some(exit) = exits.recv().await {
-            let frame = DeviceFrame::ProcessEnded {
-                bot: exit.bot,
-                run: exit.run,
-                session: exit.session,
-            };
-            match queue_frame(&answers, &outbound, &frame).await {
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut events = events;
+        while let Some(event) = events.recv().await {
+            match queue_frame(&answers, &outbound, &event_frame(event)).await {
                 Ok(()) => {}
-                // A notice the byte budget cannot take must not be dropped:
-                // closing the channel ends the sessions and makes the Space
-                // correct their count on disconnect.
+                // A notice the byte budget cannot take must not be dropped
+                // silently: closing the channel leaves the event in the
+                // manager's offline queue for the next connection.
                 Err(QueueError::TooLarge) | Err(QueueError::Broken) => {
                     let _ = stop.send(true);
                     break;
                 }
             }
         }
-    });
-    (ended, task)
+    })
 }
 
 /// A reader, writer, or action task panicked. The payload is deliberately not
@@ -381,6 +398,7 @@ pub(super) async fn connect_and_serve(
     isolation: &ReadIsolation,
     worker: bool,
     runtimes: Runtimes,
+    processes: Arc<crate::ProcessManager>,
     acknowledged: &AtomicBool,
     stop: watch::Sender<bool>,
     machine: Option<MachineControls>,
@@ -508,8 +526,8 @@ pub(super) async fn connect_and_serve(
         isolation,
         worker,
         socket,
-        connection,
         runtimes,
+        processes,
         local_apps,
         local_control,
         stop,
@@ -585,8 +603,8 @@ pub(super) async fn serve_channel(
     isolation: &ReadIsolation,
     worker: bool,
     socket: Socket,
-    connection: String,
     runtimes: Runtimes,
+    processes: Arc<crate::ProcessManager>,
     local_apps: Arc<LocalApps>,
     local_control: bool,
     stop: watch::Sender<bool>,
@@ -595,6 +613,23 @@ pub(super) async fn serve_channel(
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
     let (answers, mut outgoing) = mpsc::channel::<(String, usize)>(CHANNEL_QUEUE);
+    // A reconnect first learns what survived the previous connection: the
+    // background sessions' metadata and the boundary each stream stopped at.
+    // The frame is queued before the writer starts and before any event can
+    // be forwarded, so the Space reads it first.
+    let sync = serde_json::to_string(&DeviceFrame::ProcessSync {
+        sessions: processes.sync_sessions(),
+    })
+    .context("cannot describe the background sessions")?;
+    let size = sync.len();
+    let announced = within_byte_budget(&outbound_bytes, OUTBOUND_QUEUE_BYTES, size)
+        && answers.try_send((sync, size)).is_ok();
+    if !announced {
+        release_bytes(&outbound_bytes, size);
+        return Err(anyhow::anyhow!(
+            "the Computer could not announce its background sessions"
+        ));
+    }
     let writer_failed = Arc::new(AtomicBool::new(false));
     let mut writer = tokio::spawn({
         let outbound_bytes = Arc::clone(&outbound_bytes);
@@ -639,24 +674,35 @@ pub(super) async fn serve_channel(
     // starts its desktop through it, so the held-desktop bound cannot be
     // exceeded by two starts that both saw room.
     let desktop_starts: Arc<tokio::sync::Mutex<()>> = Arc::new(tokio::sync::Mutex::new(()));
-    // The managed sessions this channel started. They outlive the frames that
-    // started them and end with the channel, like every other command (Law 7).
-    // One channel's session ids carry the Computer and this connection's
-    // generation, so a reconnected daemon never reuses an id the Space still
-    // remembers from the previous connection.
-    let (exit_notices, exit_task) =
-        spawn_exit_notice(answers.clone(), Arc::clone(&outbound_bytes), stop.clone());
+    // The manager outlives this channel: it began with the daemon process, and
+    // it keeps the background sessions a previous connection started. This
+    // channel attaches to its events after the greeting, so nothing published
+    // between two connections is lost.
+    let events = processes.attach_events();
+    // Exited background sessions keep their output for the retention window so
+    // a wake can still be read. Without a start or a reconnect nothing else
+    // would ever reclaim them, so the channel that owns this daemon's lifetime
+    // runs the timeout while it is connected.
+    let background_reaper = tokio::spawn({
+        let processes = Arc::clone(&processes);
+        async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                processes.reclaim_expired_background();
+            }
+        }
+    });
+    let mut event_task = spawn_event_forwarder(
+        events,
+        answers.clone(),
+        Arc::clone(&outbound_bytes),
+        stop.clone(),
+    );
     let process_tasks: Arc<super::process::ProcessTasks> =
         Arc::new(super::process::ProcessTasks::default());
     let reader_process_tasks = Arc::clone(&process_tasks);
-    // A session id names its Computer and this connection's random
-    // generation. Two connections of one Computer can never mint the same id,
-    // so a reconnect cannot overwrite a record the Space still holds for the
-    // connection it replaced.
-    let processes: Arc<crate::ProcessManager> = Arc::new(
-        crate::ProcessManager::with_scope(format!("{}-{}", config.computer, connection))
-            .with_exit_notice(exit_notices),
-    );
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
     // The runtime of the action the worker is running, so the worker can stop
@@ -839,6 +885,7 @@ pub(super) async fn serve_channel(
                                 | HostFrame::ProcessWrite { .. }
                                 | HostFrame::ProcessStop { .. }
                                 | HostFrame::ProcessList { .. }
+                                | HostFrame::ProcessStopScope { .. }
                                 | HostFrame::ProcessStopRun { .. }),
                             ) => {
                                 super::process::spawn(
@@ -1051,6 +1098,16 @@ pub(super) async fn serve_channel(
     // output must not outlive the channel it would answer, and its ticket
     // then kills the process it made.
     process_tasks.abort_and_join().await;
+    background_reaper.abort();
+    // The manager keeps running for the next connection. Detaching drops its
+    // sender, so this channel's forwarder drains the events it already holds
+    // and then ends; anything published afterwards waits for the next channel
+    // instead of being dropped.
+    processes.detach_events();
+    let joined = finish_channel_task(&mut event_task).await;
+    if matches!(&joined, Err(error) if error.is_panic()) {
+        panic = true;
+    }
     let mut completed_result = Some(completed_result);
     let mut reader_result = if index == 0 {
         completed_result.take()
@@ -1070,11 +1127,6 @@ pub(super) async fn serve_channel(
             panic = true;
         }
     }
-    // The exit-notice task holds an answer sender of its own. Stop it first,
-    // or the writer would wait for that sender while the sessions it reports
-    // are still alive; the Space corrects their count on disconnect anyway.
-    exit_task.abort();
-    let _ = exit_task.await;
     // The reader and worker have dropped their senders. Closing the original
     // sender lets the writer observe EOF immediately instead of waiting for
     // its cancellation timeout on every normal channel shutdown.
@@ -1087,9 +1139,10 @@ pub(super) async fn serve_channel(
     }
 
     shutdown_screens(&desktops, &screens, &draining, &controls).await;
-    // Every session this channel started ends with it: a Space that left must
-    // not leave a dev server or an interactive CLI running on the machine.
-    let unconfirmed = processes.shutdown_and_wait().await;
+    // Every Run-bound session this channel started ends with it: a Space that
+    // left must not leave that Run's command running. The background sessions
+    // keep running, because their whole point is to outlive the connection.
+    let unconfirmed = processes.stop_run_bound_and_wait().await;
     if unconfirmed > 0 {
         // The runtime is about to stop scheduling, so a tree this Computer
         // could not confirm ended is reported instead of silently forgotten.
@@ -1364,6 +1417,9 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             message: "managed process sessions are not supported by this Computer".to_owned(),
         },
         HostFrame::ProcessStopRun { .. } => DeviceFrame::Pong,
+        // A scope stop is a notice the reader serves before this path, like a
+        // Run's end: there is nothing to answer.
+        HostFrame::ProcessStopScope { .. } => DeviceFrame::Pong,
         HostFrame::Action {
             id,
             bot,
@@ -1970,5 +2026,243 @@ mod tests {
         let (mut socket, _) = super::connect_websocket(request, None, true).await.unwrap();
         let _ = socket.close(None).await;
         server.await.unwrap();
+    }
+}
+
+#[cfg(all(test, unix, feature = "test-support"))]
+mod background_channel_tests {
+    //! One real channel over a loopback socket: a disconnect must end the
+    //! Run-bound sessions, keep the background one, and the next connection
+    //! must announce the survivor before replaying what happened offline.
+
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::Message;
+
+    use crate::channel::AccessFrame;
+    use crate::resident::Runtimes;
+    use crate::{DeviceFrame, HostFrame, ProcessManager, ProcessReply};
+
+    use super::super::test_support::config as test_config;
+
+    /// One start frame for a long-running session.
+    fn start(bot: &str, id: u64, run: &str, background: bool) -> HostFrame {
+        HostFrame::ProcessStart {
+            id,
+            bot: bot.to_owned(),
+            run: run.to_owned(),
+            command: if background {
+                "sleep 0.2; exit 5".to_owned()
+            } else {
+                "sleep 30".to_owned()
+            },
+            pty: false,
+            working_dir: None,
+            cwd: None,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            wait_ms: 0,
+            background,
+            owner_key: background.then(|| "owner-1".to_owned()),
+            label: background.then(|| "a background session".to_owned()),
+            notify_on_exit: background,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            max_ttl_secs: None,
+            unwatched_idle_ttl_secs: None,
+        }
+    }
+
+    /// Serves one channel on an accepted loopback socket.
+    async fn serve(
+        config: &super::super::Config,
+        stream: tokio::net::TcpStream,
+        processes: Arc<ProcessManager>,
+    ) -> anyhow::Result<()> {
+        let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
+        let socket = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("the test channel upgrades");
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let (stop, _) = tokio::sync::watch::channel(false);
+        super::serve_channel(
+            config,
+            &[],
+            &[],
+            &crate::local::ReadIsolation::none(),
+            true,
+            socket,
+            runtimes,
+            processes,
+            Arc::new(crate::screen_backend::LocalApps::default()),
+            false,
+            stop,
+            None,
+        )
+        .await
+    }
+
+    /// Opens one client side of the test channel, on a fresh loopback
+    /// listener and with a manager the caller names.
+    async fn connect_with(
+        processes: Arc<ProcessManager>,
+        config: super::super::Config,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listening socket");
+        let address = listener.local_addr().expect("a bound address");
+        let server_processes = Arc::clone(&processes);
+        let server_config = config.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("a test connection");
+            serve(&server_config, stream, server_processes).await
+        });
+        let tcp = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("the test client connects");
+        let stream = tokio_tungstenite::MaybeTlsStream::Plain(tcp);
+        let (client, _) = tokio_tungstenite::client_async("ws://localhost/socket", stream)
+            .await
+            .expect("the test client upgrades");
+        (client, server)
+    }
+
+    /// Reads the frames a client expects, in order.
+    async fn next_device(
+        client: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> DeviceFrame {
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(10), client.next())
+                .await
+                .expect("a frame arrives")
+                .expect("the channel stays open")
+                .expect("the frame reads");
+            if let Message::Text(text) = message {
+                return serde_json::from_str(text.as_str()).expect("a device frame");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_disconnect_ends_run_bound_sessions_keeps_background_ones_and_announces_them_again() {
+        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
+        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-boot"));
+        let bot = neha::id::Id::new().to_string();
+        let (mut client, server) = connect_with(Arc::clone(&processes), config.clone()).await;
+
+        // The first frame of every connection is the synchronization list.
+        let DeviceFrame::ProcessSync { sessions } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        assert!(sessions.is_empty());
+
+        for (id, run, background) in [(1, "run-1", false), (2, "run-1", true)] {
+            let frame = serde_json::to_string(&start(&bot, id, run, background)).expect("a frame");
+            client
+                .send(Message::Text(frame.into()))
+                .await
+                .expect("the start is sent");
+            let answer = next_device(&mut client).await;
+            let DeviceFrame::Result { output, .. } = answer else {
+                panic!("the start failed: {answer:?}");
+            };
+            let reply: ProcessReply = serde_json::from_str(&output.text).expect("a reply");
+            assert!(!reply.exited, "the session keeps running");
+        }
+        let background = processes.background_sessions();
+        assert_eq!(background.len(), 1);
+        let background_id = background[0].session.clone();
+
+        // The Space goes away: the channel ends, and with it the Run-bound
+        // session, while the background one keeps running.
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+        assert!(
+            processes
+                .list(crate::local::ProcessOwner {
+                    bot: &bot,
+                    run: "run-1",
+                })
+                .await
+                .sessions
+                .is_empty(),
+            "the Run-bound session died with the channel"
+        );
+        // The background command exits while no channel reads its events.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let ended = processes
+                .background_sessions()
+                .first()
+                .is_some_and(|session| session.exited);
+            assert!(
+                ended || tokio::time::Instant::now() < deadline,
+                "the background session exits while offline"
+            );
+            if ended {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(processes.sync_sessions()[0].exit_code, Some(5));
+
+        // A reconnect announces the survivor (metadata and cursors) before it
+        // replays the exit event that happened while nothing was attached.
+        // The reconnect reuses the same manager the daemon owns.
+        let (mut client, server) = connect_with(Arc::clone(&processes), config.clone()).await;
+        let DeviceFrame::ProcessSync { sessions } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session, background_id);
+        assert_eq!(sessions[0].owner_key, "owner-1");
+        assert!(!sessions[0].running);
+        assert_eq!(sessions[0].exit_code, Some(5));
+        // The queue may also hold the Run-bound session's exit: its tree was
+        // ended by the disconnect, and the Space ignores a notice for a Run
+        // whose record it already dropped. The background session's own exit
+        // must arrive too.
+        let mut replayed = None;
+        for _ in 0..4 {
+            let DeviceFrame::ProcessEnded {
+                session,
+                owner_key,
+                exit_code,
+                ..
+            } = next_device(&mut client).await
+            else {
+                panic!("the offline exit event is replayed");
+            };
+            if session == background_id {
+                replayed = Some((owner_key, exit_code));
+                break;
+            }
+        }
+        let (owner_key, exit_code) = replayed.expect("the background session's exit is replayed");
+        assert_eq!(owner_key.as_deref(), Some("owner-1"));
+        assert_eq!(exit_code, Some(5));
+
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the second channel ends")
+            .expect("the second channel task ends");
+        assert_eq!(processes.shutdown_and_wait().await, 0);
     }
 }

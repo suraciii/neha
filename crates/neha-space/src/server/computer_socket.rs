@@ -28,7 +28,7 @@ use neha::id::Id;
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
     CANCEL_VERSION, CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
-    MAX_SCREEN_FRAME_BYTES, SECRET_FILES_VERSION,
+    MAX_SCREEN_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -337,6 +337,16 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
     true
 }
 
+/// Whether one background-era frame may reach a Computer of `version`.
+///
+/// A `ProcessStopScope` answers no request, so it is the one frame a version
+/// check can only drop: an older daemon closes the whole channel on a frame
+/// it does not know. Every other background field rides on a frame whose
+/// request id lets the writer report the refusal instead.
+fn process_frame_reaches(version: u32, frame: &HostFrame) -> bool {
+    !matches!(frame, HostFrame::ProcessStopScope { .. }) || version >= PROCESS_BACKGROUND_VERSION
+}
+
 /// Enforces the `< PROCESS_CWD_WAIT_VERSION` wire boundary on managed process
 /// frames before serialization.
 ///
@@ -345,6 +355,61 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
 /// the legacy 30-second ceiling.
 fn guard_process_frame_for_version(frame: &mut HostFrame, version: u32) -> Option<(u64, String)> {
     match frame {
+        // A background start, an owned lookup, a rendered screen, or a
+        // silence watch reached the wire only in `PROCESS_BACKGROUND_VERSION`.
+        // These checks come before the older-field checks: a version 16
+        // Computer ignores the unknown fields and would answer a screen read
+        // as a stream read, which is worse than a clear upgrade refusal.
+        HostFrame::ProcessStart {
+            id,
+            background,
+            owner_key,
+            label,
+            notify_on_exit,
+            watch_idle_secs,
+            watch_max_secs,
+            max_ttl_secs,
+            unwatched_idle_ttl_secs,
+            ..
+        } if *background
+            || owner_key.is_some()
+            || label.is_some()
+            || *notify_on_exit
+            || watch_idle_secs.is_some()
+            || watch_max_secs.is_some()
+            || max_ttl_secs.is_some()
+            || unwatched_idle_ttl_secs.is_some() =>
+        {
+            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
+        }
+        HostFrame::ProcessRead {
+            id,
+            owner_key,
+            view,
+            watch_idle_secs,
+            ..
+        } if owner_key.is_some() || !view.is_stream() || watch_idle_secs.is_some() => {
+            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
+        }
+        HostFrame::ProcessWrite {
+            id,
+            owner_key,
+            watch_idle_secs,
+            ..
+        } if owner_key.is_some() || watch_idle_secs.is_some() => {
+            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
+        }
+        HostFrame::ProcessStop { id, owner_key, .. } if owner_key.is_some() => {
+            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
+        }
+        HostFrame::ProcessList {
+            id,
+            owner_key,
+            include_all_background,
+            ..
+        } if owner_key.is_some() || *include_all_background => {
+            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
+        }
         HostFrame::ProcessStart {
             id, cwd: Some(_), ..
         } => crate::remote::process_cwd_version_refusal(version).map(|reason| (*id, reason)),
@@ -363,7 +428,6 @@ fn guard_process_frame_for_version(frame: &mut HostFrame, version: u32) -> Optio
         _ => None,
     }
 }
-
 /// Removes file credentials an adjacent-version Computer cannot receive.
 ///
 /// A version 12 Computer ignores the unknown field, so the action would run
@@ -840,6 +904,13 @@ async fn handle_computer_socket(
                             // an adjacent-version rolling upgrade.
                             continue;
                         }
+                        if !process_frame_reaches(version, &frame) {
+                            // StopScope answers no request, so dropping it is
+                            // the only safe choice: an older daemon would close
+                            // the whole channel on the unknown frame. The
+                            // cascade still deletes the Space-side rows.
+                            continue;
+                        }
                         // A version N - 1 Computer would silently ignore the
                         // field and run without the credential, so drop it and
                         // say so instead of pretending it arrived.
@@ -994,6 +1065,26 @@ async fn handle_computer_socket(
     // The writer is running now, so it is told every screen a User still
     // holds; each notice is sent under its screen's control guard.
     restate_controls(&server, &link, computer).await;
+    // Session events leave this read loop through one bounded queue per
+    // Computer. The worker is the only place that touches the record or the
+    // Vault, so a slow write can never delay a Pong or an action result; a
+    // full queue drops soft observations and reports the loss.
+    let (session_events, session_receiver) = mpsc::channel::<
+        crate::bot::process_events::PendingEvent,
+    >(crate::bot::process_events::EVENT_QUEUE);
+    let mut session_worker = tokio::spawn({
+        let scope = crate::bot::process_events::EventScope::from_deps(&server.run_deps());
+        let generation = generation.clone();
+        async move {
+            crate::bot::process_events::run_computer_worker(
+                scope,
+                computer,
+                generation,
+                session_receiver,
+            )
+            .await;
+        }
+    });
     let mut ping =
         tokio::time::interval_at(tokio::time::Instant::now() + COMPUTER_PING, COMPUTER_PING);
     let mut last_pong = Instant::now();
@@ -1072,16 +1163,102 @@ async fn handle_computer_socket(
                     }
                     // A managed session may end while nothing is reading it.
                     // The Space stops counting it as active work at once, so it
-                    // cannot keep a Worker awake for the rest of the Run.
-                    Ok(DeviceFrame::ProcessEnded { bot: _, run, session }) => {
-                        let run = run.parse::<Id>().ok();
-                        if let Some(run) = run {
-                            // The report belongs to this connection: one that
-                            // arrives after a replacement is stale and the
-                            // registry ignores it.
-                            server
-                                .process_sessions()
-                                .ended(computer, run, &session, Some(&generation));
+                    // cannot keep a Worker awake for the rest of the Run. A
+                    // Run-bound end is registry-only work and stays inline; a
+                    // background end owns a durable row and a wake, so it goes
+                    // through the serial worker.
+                    Ok(DeviceFrame::ProcessEnded {
+                        bot,
+                        run,
+                        session,
+                        owner_key,
+                        exit_code,
+                        signal,
+                        stop_reason,
+                        snapshot,
+                    }) => {
+                        if owner_key.is_none() {
+                            if let Ok(run) = run.parse::<Id>() {
+                                // The report belongs to this connection: one
+                                // that arrives after a replacement is stale and
+                                // the registry ignores it.
+                                server.process_sessions().ended(
+                                    computer,
+                                    run,
+                                    &session,
+                                    Some(&generation),
+                                );
+                            }
+                            continue;
+                        }
+                        let event =
+                            crate::bot::process_events::PendingEvent::Ended(
+                                neha_computer::SessionEnded {
+                                    bot,
+                                    run,
+                                    session,
+                                    owner_key,
+                                    exit_code,
+                                    signal,
+                                    stop_reason,
+                                    snapshot,
+                                },
+                            );
+                        if session_events.try_send(event).is_err() {
+                            // An exit is the one event whose loss would strand
+                            // a durable row as running. The read loop still
+                            // must not await a write, so the event is dropped
+                            // with a report: the calibration sweep asks the
+                            // Computer what it really runs and records the end
+                            // from its absence within one sweep interval.
+                            tracing::warn!(
+                                target: "neha::process",
+                                event = "process.event_queue_full",
+                                computer = %computer,
+                                "a Computer's session event queue is full; applying an exit off-queue"
+                            );
+                        }
+                    }
+                    Ok(DeviceFrame::ProcessWatchFired {
+                        bot,
+                        owner_key,
+                        session,
+                        watch_id,
+                        reason,
+                        snapshot,
+                    }) => {
+                        let event = crate::bot::process_events::PendingEvent::WatchFired(
+                            neha_computer::WatchFired {
+                                bot,
+                                owner_key,
+                                session,
+                                watch_id,
+                                reason,
+                                snapshot,
+                            },
+                        );
+                        if session_events.try_send(event).is_err() {
+                            tracing::warn!(
+                                target: "neha::process",
+                                event = "process.event_dropped",
+                                computer = %computer,
+                                kind = "watch",
+                                "a Computer's session event queue is full; a soft watch observation was dropped"
+                            );
+                        }
+                    }
+                    Ok(DeviceFrame::ProcessSync { sessions }) => {
+                        if session_events
+                            .try_send(crate::bot::process_events::PendingEvent::Sync(sessions))
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                target: "neha::process",
+                                event = "process.event_dropped",
+                                computer = %computer,
+                                kind = "sync",
+                                "a Computer's session event queue is full; a reconnect sync was dropped and the calibration sweep will reconcile"
+                            );
                         }
                     }
                     Ok(frame) => {
@@ -1099,6 +1276,24 @@ async fn handle_computer_socket(
                 }
             }
         }
+    }
+
+    // The session worker drains what the read loop already queued. Waiting for
+    // it here keeps a Computer's final exit or sync in the durable state before
+    // the handler reports the disconnect that reconciliation keys on.
+    drop(session_events);
+    if tokio::time::timeout(computer_link::FRAME_TIMEOUT, &mut session_worker)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.worker_timeout",
+            computer = %computer,
+            "a Computer's session event worker did not drain before the channel ended"
+        );
+        session_worker.abort();
+        let _ = session_worker.await;
     }
 
     // The Computer ends every session it started when its channel ends.
@@ -1122,11 +1317,17 @@ async fn handle_computer_socket(
         if let Some(refusal) = refusal
             && let Some(runtime) = &server.worker_runtime
         {
+            let reason = crate::workers::compute_drain_reason(&refusal);
             runtime.mark_draining_with_code(
                 computer,
-                &crate::workers::compute_drain_reason(&refusal),
+                &reason,
                 crate::workers::DrainCode::for_refusal(&refusal),
             );
+            // The Worker is going away, so the processes it ran can never be
+            // resumed. Reap their rows and wake each owner once, after the
+            // channel's own disconnect.
+            let deps = server.run_deps();
+            crate::bot::process_events::reap_computer(&deps, computer, &reason).await;
             runtime.notify_demand();
         }
     }
@@ -1160,6 +1361,11 @@ async fn refuse_reconnecting_compute(
     session_id: Option<&str>,
 ) {
     runtime.mark_draining_with_code(computer, reason, code);
+    // The refused Worker stops, and its background processes stop with it.
+    // The notice is queued while the new channel still exists; the rows are
+    // deleted even if the channel closes before the frame flushes.
+    let deps = server.run_deps();
+    crate::bot::process_events::reap_computer(&deps, computer, reason).await;
     // Close the channel before the stop: no Action can leave after the refusal
     // and every pending request fails instead of waiting for a Worker that is
     // about to go away.
@@ -1468,8 +1674,8 @@ mod tests {
 #[cfg(test)]
 mod version_tests {
     use super::{
-        SECRET_FILES_VERSION, cancel_reaches, guard_process_frame_for_version,
-        strip_unsupported_secret_files,
+        PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
+        guard_process_frame_for_version, process_frame_reaches, strip_unsupported_secret_files,
     };
     use neha_computer::channel::{CANCEL_VERSION, HostFrame, PROCESS_CWD_WAIT_VERSION, WireAction};
 
@@ -1554,6 +1760,14 @@ mod version_tests {
             env: Vec::new(),
             secret_files: Vec::new(),
             wait_ms: 1_000,
+            background: false,
+            owner_key: None,
+            label: None,
+            notify_on_exit: false,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            max_ttl_secs: None,
+            unwatched_idle_ttl_secs: None,
         };
         let refused = guard_process_frame_for_version(&mut start, PROCESS_CWD_WAIT_VERSION - 1);
         assert!(matches!(refused, Some((7, ref msg)) if msg.contains("cwd")));
@@ -1568,6 +1782,9 @@ mod version_tests {
             stderr_cursor: 0,
             wait_ms: 120_000,
             wait_for_exit: true,
+            owner_key: None,
+            view: neha_computer::channel::ProcessReadView::Stream,
+            watch_idle_secs: None,
         };
         let refused = guard_process_frame_for_version(&mut wait_read, PROCESS_CWD_WAIT_VERSION - 1);
         assert!(matches!(refused, Some((8, ref msg)) if msg.contains("wait_for_exit")));
@@ -1584,6 +1801,9 @@ mod version_tests {
             stderr_cursor: 0,
             wait_ms: 180_000,
             wait_for_exit: false,
+            owner_key: None,
+            view: neha_computer::channel::ProcessReadView::Stream,
+            watch_idle_secs: None,
         };
         assert!(
             guard_process_frame_for_version(&mut plain_read, PROCESS_CWD_WAIT_VERSION - 1)
@@ -1593,5 +1813,83 @@ mod version_tests {
             panic!("expected ProcessRead");
         };
         assert_eq!(wait_ms, crate::remote::LEGACY_PROCESS_READ_WAIT_MS);
+    }
+
+    #[test]
+    fn a_v17_wire_guard_refuses_background_screen_and_watch_but_v18_accepts_them() {
+        let v17 = PROCESS_BACKGROUND_VERSION - 1;
+        let mut start = HostFrame::ProcessStart {
+            id: 1,
+            bot: "b1".to_owned(),
+            run: "r1".to_owned(),
+            command: "pwd".to_owned(),
+            pty: false,
+            working_dir: None,
+            cwd: None,
+            access: neha_computer::channel::AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            wait_ms: 1_000,
+            background: true,
+            owner_key: Some("owner".to_owned()),
+            label: Some("dev server".to_owned()),
+            notify_on_exit: true,
+            watch_idle_secs: Some(30),
+            watch_max_secs: Some(600),
+            max_ttl_secs: None,
+            unwatched_idle_ttl_secs: None,
+        };
+        assert!(
+            guard_process_frame_for_version(&mut start, v17)
+                .is_some_and(|(_, reason)| reason.contains("background")),
+            "a v17 Computer refuses a background start"
+        );
+        assert!(guard_process_frame_for_version(&mut start, PROCESS_BACKGROUND_VERSION).is_none());
+
+        let mut screen = HostFrame::ProcessRead {
+            id: 2,
+            bot: "b1".to_owned(),
+            run: "r1".to_owned(),
+            session: "s1".to_owned(),
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+            wait_ms: 0,
+            wait_for_exit: false,
+            owner_key: None,
+            view: neha_computer::channel::ProcessReadView::Screen,
+            watch_idle_secs: None,
+        };
+        assert!(guard_process_frame_for_version(&mut screen, v17).is_some());
+        assert!(guard_process_frame_for_version(&mut screen, PROCESS_BACKGROUND_VERSION).is_none());
+        let mut watch = HostFrame::ProcessWrite {
+            id: 3,
+            bot: "b1".to_owned(),
+            run: "r1".to_owned(),
+            session: "s1".to_owned(),
+            input: Some("q".to_owned()),
+            signal: None,
+            owner_key: None,
+            watch_idle_secs: Some(30),
+        };
+        assert!(guard_process_frame_for_version(&mut watch, v17).is_some());
+        assert!(guard_process_frame_for_version(&mut watch, PROCESS_BACKGROUND_VERSION).is_none());
+
+        // A stop scope has no request to refuse, so an older Computer must
+        // simply never receive it, while a current one does.
+        let stop_scope = HostFrame::ProcessStopScope {
+            bot: "b1".to_owned(),
+            owner_key: None,
+            session: None,
+        };
+        assert!(!process_frame_reaches(v17, &stop_scope));
+        assert!(process_frame_reaches(
+            PROCESS_BACKGROUND_VERSION,
+            &stop_scope
+        ));
+        let run_end = HostFrame::ProcessStopRun {
+            bot: "b1".to_owned(),
+            run: "r1".to_owned(),
+        };
+        assert!(process_frame_reaches(v17, &run_end));
     }
 }

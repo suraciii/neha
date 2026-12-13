@@ -15,6 +15,7 @@ pub(crate) mod canvas;
 mod execute;
 pub(crate) mod journal;
 mod lifecycle;
+pub(crate) mod process_wake;
 mod prompt;
 pub(crate) mod queue;
 pub(crate) use queue::*;

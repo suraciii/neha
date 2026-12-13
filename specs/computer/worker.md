@@ -8,6 +8,7 @@ In Hosted Deployments, Bots need real Linux environments with files, browsers, a
 
 - **Supervisor separation**: Splitting Worker lifecycle into a narrow Supervisor (`Docker` for Standalone, `Kubernetes` for Cluster) keeps container and cluster privileges strictly out of the Space process.
 - **Scale to zero with durable Workspaces**: Idle Workers sleep automatically while preserving their persistent Workspace volume, waking on demand when the next Run needs the Computer.
+- **Background work is bounded**: A background process counts as active work while it runs, so scale-to-zero waits for it. Two limits bound it: a maximum lifetime, and an unwatched idle limit that ends a forgotten development server before it can bill without bound.
 - **Admission before waking**: Hosted Compute checks Deployment credit and Member quotas before starting a Worker and drains running Workers cleanly without destroying Workspace files if budget runs out.
 
 ## Principles
@@ -16,6 +17,7 @@ In Hosted Deployments, Bots need real Linux environments with files, browsers, a
 - **Epoch-fenced lifecycle**: Every Supervisor mutation checks the Space's monotonic fencing epoch so stale owners cannot stop or resurrect newer Workers. Purging a Space leaves a durable tombstone blocking delayed recreation.
 - **Space never touches Worker disks directly**: All file exchange crosses the authenticated Computer channel or Bot CLI rather than mounting Worker storage into the Space.
 - **Graceful upgrades and resets**: Running Workers finish live work before picking up new Worker images on cold start; Workspace reset runs only when no Run is active or queued.
+- **Background limits hold on both ends**: The Worker enforces the lifetime and idle limits even while its channel is down. The Space enforces them again from the process's expiry, so a lost channel cannot turn a forgotten process into an unbounded bill.
 
 ## Gaps
 

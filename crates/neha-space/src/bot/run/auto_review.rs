@@ -213,6 +213,7 @@ pub(crate) fn action_taints(tool: &str, server: Option<Id>) -> bool {
     tool == neha_loop::tools::SHELL
         || tool == neha_loop::tools::PROCESS_START
         || tool == neha_loop::tools::PROCESS_READ
+        || tool == neha_loop::tools::PROCESS_STOP
         || tool == neha_loop::tools::READ_FILE
         || tool == neha_loop::tools::RUN_SKILL_SCRIPT
         || neha_loop::tools::is_screen(tool)
@@ -352,6 +353,13 @@ fn scan_hot_taint_inner(
     // text is read, so a projection gap cannot make a Watcher Run look like a
     // Schedule Run.
     if watcher_trigger(run) {
+        tainted = true;
+    }
+    // A process wake reads a terminal snapshot or process output the Bot did
+    // not write. Its whole input is external text, so the Run is tainted
+    // before it calls any tool; a prompt-injection attempt printed by a
+    // program must never turn into an unreviewed write.
+    if run.origin == neha::record::RunOrigin::ProcessEvent {
         tainted = true;
     }
     // A Subagent continuation turn reads the private history the earlier turns
@@ -1401,7 +1409,9 @@ mod tests {
         // Steering a session writes to the machine; it reads nothing back.
         assert!(!action_taints(neha_loop::tools::PROCESS_WRITE, None));
         assert!(!action_taints(neha_loop::tools::PROCESS_LIST, None));
-        assert!(!action_taints(neha_loop::tools::PROCESS_STOP, None));
+        // Stopping answers the session's last output, so it reads external
+        // text back like a read does.
+        assert!(action_taints(neha_loop::tools::PROCESS_STOP, None));
     }
 
     #[test]

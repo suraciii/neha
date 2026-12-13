@@ -52,31 +52,7 @@ fn package(
     }
 }
 
-/// Builds one package that carries Skills only.
-///
-/// A coding-agent partner needs no MCP server: it drives a CLI the Owner
-/// installed on the Computer, and the Skill is the whole integration. The
-/// package therefore ships no icon and no `mcp.json`.
-fn skill_package(
-    name: &'static str,
-    version: &'static str,
-    description: &'static str,
-    category: &'static str,
-    keywords: &'static [&'static str],
-    files: &'static [(&'static str, &'static [u8])],
-) -> BuiltinPackage {
-    BuiltinPackage {
-        name,
-        version,
-        description,
-        category,
-        keywords,
-        icon: String::new(),
-        files,
-    }
-}
-
-static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 7]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -239,57 +215,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
                 ),
             ],
         ),
-        skill_package(
-            "codex",
-            "1.0.0",
-            "Build and verify a small app end to end by driving the installed OpenAI Codex CLI in an isolated worktree.",
-            "coding",
-            &["codex", "coding-agent", "worktree", "build", "verify"],
-            &[
-                (
-                    "plugin.json",
-                    include_bytes!("../data/plugins/codex/plugin.json"),
-                ),
-                (
-                    "skills/codex/SKILL.md",
-                    include_bytes!("../data/plugins/codex/skills/codex/SKILL.md"),
-                ),
-            ],
-        ),
-        skill_package(
-            "pi",
-            "1.0.0",
-            "Build and verify a small app end to end by driving the installed Pi coding agent in an isolated worktree.",
-            "coding",
-            &["pi", "coding-agent", "worktree", "build", "verify"],
-            &[
-                (
-                    "plugin.json",
-                    include_bytes!("../data/plugins/pi/plugin.json"),
-                ),
-                (
-                    "skills/pi/SKILL.md",
-                    include_bytes!("../data/plugins/pi/skills/pi/SKILL.md"),
-                ),
-            ],
-        ),
-        skill_package(
-            "claude-code",
-            "1.0.0",
-            "Build and verify a small app end to end by driving the installed Claude Code CLI in an isolated worktree.",
-            "coding",
-            &["claude-code", "coding-agent", "worktree", "build", "verify"],
-            &[
-                (
-                    "plugin.json",
-                    include_bytes!("../data/plugins/claude-code/plugin.json"),
-                ),
-                (
-                    "skills/claude-code/SKILL.md",
-                    include_bytes!("../data/plugins/claude-code/skills/claude-code/SKILL.md"),
-                ),
-            ],
-        ),
     ]
 });
 
@@ -342,20 +267,14 @@ mod tests {
             assert_eq!(find(package.name), Some(package));
             let package_files = files(package);
             let mail = matches!(package.name, "fastmail" | "gmail");
-            // A coding-agent partner is a Skill-only package: it drives a CLI
-            // the Owner installed, so it carries no MCP server and no icon.
-            let coding = matches!(package.name, "codex" | "pi" | "claude-code");
             let skill_name = match package.name {
                 "fastmail" => Some("fastmail-inbox-manager"),
                 "gmail" => Some("gmail-inbox-manager"),
-                "codex" | "pi" | "claude-code" => Some(package.name),
                 _ => None,
             };
             let mut expected_files = BTreeSet::from(["plugin.json".to_owned()]);
-            if !coding {
-                expected_files.insert("mcp.json".to_owned());
-                expected_files.insert("assets/icon.svg".to_owned());
-            }
+            expected_files.insert("mcp.json".to_owned());
+            expected_files.insert("assets/icon.svg".to_owned());
             if let Some(skill_name) = skill_name {
                 expected_files.insert(format!("skills/{skill_name}/SKILL.md"));
             }
@@ -394,54 +313,43 @@ mod tests {
                 package.name
             );
 
-            if coding {
-                assert!(
-                    loaded.servers.is_empty(),
-                    "{} is a Skill-only package",
-                    package.name
-                );
-                assert_eq!(loaded.skills.len(), 1, "{} carries one Skill", package.name);
-                assert!(package.icon.is_empty(), "{} ships no icon", package.name);
-                assert_eq!(loaded.icon, None);
-            } else {
-                assert_eq!(
-                    loaded.icon.as_ref().map(|icon| icon.path.as_str()),
-                    Some("assets/icon.svg")
-                );
+            assert_eq!(
+                loaded.icon.as_ref().map(|icon| icon.path.as_str()),
+                Some("assets/icon.svg")
+            );
 
-                let icon = package
-                    .icon
-                    .strip_prefix("data:image/svg+xml;base64,")
-                    .unwrap();
-                assert_eq!(
-                    STANDARD.decode(icon).unwrap(),
-                    package_files["assets/icon.svg"]
-                );
-                assert_eq!(
-                    loaded.servers.len(),
-                    1,
-                    "{} brings one server",
-                    package.name
-                );
-                let server = &loaded.servers[0];
-                assert_eq!(server.key, "mcp");
-                assert_eq!(server.name, format!("{}-mcp", package.name));
-                let PackageTransport::Http { url, headers } = &server.transport else {
-                    panic!("{} is not an HTTP MCP package", package.name);
-                };
-                assert!(headers.is_empty());
-                let address = reqwest::Url::parse(url).unwrap();
-                assert_eq!(address.scheme(), "https");
-                assert!(address.has_host());
-                assert!(address.query().is_none());
-                assert!(address.fragment().is_none());
-                assert_eq!(
-                    server.auth_required,
-                    package.name == "gmail",
-                    "{} declares lazy auth exactly when its endpoint needs it",
-                    package.name
-                );
-            }
+            let icon = package
+                .icon
+                .strip_prefix("data:image/svg+xml;base64,")
+                .unwrap();
+            assert_eq!(
+                STANDARD.decode(icon).unwrap(),
+                package_files["assets/icon.svg"]
+            );
+            assert_eq!(
+                loaded.servers.len(),
+                1,
+                "{} brings one server",
+                package.name
+            );
+            let server = &loaded.servers[0];
+            assert_eq!(server.key, "mcp");
+            assert_eq!(server.name, format!("{}-mcp", package.name));
+            let PackageTransport::Http { url, headers } = &server.transport else {
+                panic!("{} is not an HTTP MCP package", package.name);
+            };
+            assert!(headers.is_empty());
+            let address = reqwest::Url::parse(url).unwrap();
+            assert_eq!(address.scheme(), "https");
+            assert!(address.has_host());
+            assert!(address.query().is_none());
+            assert!(address.fragment().is_none());
+            assert_eq!(
+                server.auth_required,
+                package.name == "gmail",
+                "{} declares lazy auth exactly when its endpoint needs it",
+                package.name
+            );
             assert_eq!(
                 digest(&package_files),
                 digest(&files(package)),
@@ -460,25 +368,9 @@ mod tests {
                 assert_eq!(skill.directory, skill_name);
                 assert_eq!(skill.name, skill_name);
                 assert!(skill.scripts.is_empty());
-                if mail {
-                    assert!(skill.body.contains("Draft replies first"));
-                    assert!(skill.body.contains("Daily briefing Schedule"));
-                } else {
-                    // The coding-agent Skill fixes the four phases: alignment,
-                    // worktree isolation, process driving, and verification.
-                    for phrase in [
-                        "Align before coding",
-                        "git worktree",
-                        "process_start",
-                        "Verify, fix, deliver",
-                    ] {
-                        assert!(
-                            skill.body.contains(phrase),
-                            "{} Skill states {phrase}",
-                            package.name
-                        );
-                    }
-                }
+                assert!(mail, "only the mail packages carry a Skill");
+                assert!(skill.body.contains("Draft replies first"));
+                assert!(skill.body.contains("Daily briefing Schedule"));
                 skill_bodies.insert(skill.body.clone());
                 skill_names.insert(skill.name.clone());
             } else {
@@ -488,31 +380,25 @@ mod tests {
         assert_eq!(
             names,
             BTreeSet::from([
-                "claude-code",
-                "codex",
                 "context7",
                 "excalidraw",
                 "fastmail",
                 "gmail",
                 "linear",
                 "notion",
-                "pi",
                 "sentry",
             ])
         );
         assert_eq!(
             skill_bodies.len(),
-            5,
-            "the mail packages and the coding-agent partners each carry their own Skill"
+            2,
+            "the mail packages each carry their own Skill"
         );
         assert_eq!(
             skill_names,
             BTreeSet::from([
-                "claude-code".to_owned(),
-                "codex".to_owned(),
                 "fastmail-inbox-manager".to_owned(),
                 "gmail-inbox-manager".to_owned(),
-                "pi".to_owned(),
             ])
         );
         assert_eq!(find("github"), None);
