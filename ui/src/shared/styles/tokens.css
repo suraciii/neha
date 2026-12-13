@@ -95,8 +95,9 @@
     --success-soft: #eaf6ee;
     --success-line: #bde5ca;
 
-    /* The dimmed ground a dialog covers the client with, and the two shadows the
-     client raises: a popover's and the dialog's. */
+    /* Content cards sit just above the conversation, below popovers and dialogs. */
+    --card-surface: #ffffff;
+    --shadow-card: 0 1px 4px rgb(0 0 0 / 10%), 0 6px 16px rgb(0 0 0 / 8%);
     --scrim: rgba(0, 0, 0, 0.25);
     --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
     --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
@@ -255,6 +256,8 @@
     --bav-c-violet: #905afb;
     --bav-c-yellow: #f69412;
 
+    --card-surface: #282828;
+    --shadow-card: 0 2px 5px rgb(0 0 0 / 27%), 0 6px 16px rgb(0 0 0 / 32%);
     --scrim: rgba(0, 0, 0, 0.6);
     --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
     --dialog-shadow: 0 24px 64px rgb(0 0 0 / 60%);

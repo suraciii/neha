@@ -33,19 +33,15 @@
     max-width: 100%;
     margin-top: 6px;
     padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-2);
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--raised);
     color: var(--ink);
     text-decoration: none;
     transition:
-      border-color 140ms var(--ease-soft),
       background 140ms var(--ease-soft),
       transform 140ms var(--ease-soft);
   }
 
-  .file-card:hover {
-    border-color: var(--line-strong);
+  a.file-card:hover {
+    background: var(--accent-wash);
   }
 
   .file-card__icon {
@@ -191,10 +187,6 @@
   .app-card {
     display: block;
     max-width: 100%;
-    margin-top: var(--sp-2);
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
     overflow: hidden;
   }
 
@@ -240,7 +232,7 @@
     gap: var(--sp-2);
     padding: 4px 8px;
     border-bottom: 1px solid var(--line);
-    background: var(--raised);
+    background: inherit;
   }
 
   .app-card--fullscreen .app-card__bar {
@@ -305,11 +297,7 @@
     display: flex;
     align-items: baseline;
     gap: var(--sp-2);
-    margin: var(--sp-2) 0 0;
     padding: 10px var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
     color: var(--ink-3);
     font-size: var(--text-sm);
   }
@@ -335,11 +323,7 @@
     gap: var(--sp-3);
     width: min(100%, 420px);
     max-width: 100%;
-    margin: var(--sp-2) 0 0;
     padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
     color: var(--ink);
     text-align: left;
   }
@@ -347,12 +331,10 @@
   button.page-card {
     transition:
       background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
       transform 140ms var(--ease-soft);
   }
 
   button.page-card:hover {
-    border-color: var(--line-strong);
     background: var(--accent-wash);
   }
 
@@ -726,13 +708,11 @@
       min-height: var(--h-ctl-md);
     }
 
-    /* The File a Message carries takes the phone card's 16px corner, as the
-     Approval, Credential, and activity cards do. */
     .file-card {
-      border-radius: 16px;
+      border-radius: var(--r-card-phone);
     }
     .file-card--preview .file-card__preview {
-      border-radius: 16px 16px 0 0;
+      border-radius: var(--r-card-phone) var(--r-card-phone) 0 0;
     }
     .file-card__download {
       width: 44px;

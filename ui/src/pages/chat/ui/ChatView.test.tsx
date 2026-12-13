@@ -851,8 +851,7 @@ describe("ChatView", () => {
     expect(row.querySelector(".chat__bubble")).toBeNull();
     expect(element(row, "[data-question] h2").textContent).toBe("Pick one");
 
-    // A File keeps its own bubble: only the question's text is carried by the
-    // Card.
+    // A File stays downloadable alongside the Question without repeating its text.
     const withFile = view({
       questions: { q1: question },
       messages: [
@@ -864,8 +863,8 @@ describe("ChatView", () => {
       ],
     });
     const fileRow = element<HTMLElement>(withFile.container, '[data-message="m1"]');
-    expect(fileRow.querySelector(".chat__bubble")).toBeTruthy();
-    expect(fileRow.querySelector(".chat__text")).toBeNull();
+    expect(element(fileRow, "a[download]").getAttribute("href")).toBe("/api/files/f1");
+    expect(fileRow.querySelector(".chat__bubble")).toBeNull();
   });
 
   it("folds the next card's summary when the reader moves through the stack", () => {

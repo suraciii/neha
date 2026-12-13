@@ -85,6 +85,12 @@ const TEXT_PAIRS: [string, string][] = [
   ["--ink-4", "--bg"],
   ["--ink-4", "--raised"],
   ["--ink-4", "--sunken"],
+  // Cards use a lighter sheet than other raised surfaces in dark mode.
+  ["--ink", "--card-surface"],
+  ["--ink-2", "--card-surface"],
+  ["--ink-3", "--card-surface"],
+  ["--ink-4", "--card-surface"],
+  ["--danger", "--card-surface"],
   // The quiet time and day label: the lightest grey that keeps the text floor
   // on the Chat ground, lighter than quaternary ink.
   ["--ink-time", "--bg"],
@@ -136,6 +142,7 @@ const BOUNDARY_PAIRS: [string, string][] = [
   ["--control-line", "--bg"],
   ["--accent", "--bg"],
   ["--attention", "--raised"],
+  ["--attention", "--card-surface"],
 ];
 
 // The product's eleven picture colours stand on the ground.

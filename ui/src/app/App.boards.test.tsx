@@ -581,7 +581,7 @@ describe("a standalone Board", () => {
     const view = await openBoardTask();
     await waitFor(() => expect(element(view, ".board-thread__requests .question")).toBeTruthy());
 
-    flush(() => fireEvent.click(button(view, "Staging")));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Staging" })));
     flush(() => fireEvent.click(button(view, "Send")));
     await waitFor(() =>
       expect(space.questionDecisions).toContainEqual({

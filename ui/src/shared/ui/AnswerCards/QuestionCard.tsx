@@ -19,9 +19,15 @@ interface QuestionCardProps {
   onDecide: (question: QuestionView, decision: QuestionDecision) => void;
 }
 
+const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
+
 export default function QuestionCard(props: QuestionCardProps) {
   const [option, setOption] = createSignal<number | null>(null);
+  const [draftOpen, setDraftOpen] = createSignal(false);
   const [text, setText] = createSignal("");
+  let textField: HTMLTextAreaElement | undefined;
+  const options = () => props.question.input.options ?? [];
+  const hasOptions = () => options().length > 0;
   const mine = () => !props.readOnly && (props.canAnswer ?? props.question.acting === props.viewer);
   const answered = () =>
     props.question.expired !== true && props.question.decision?.kind === "answered";
@@ -32,6 +38,30 @@ export default function QuestionCard(props: QuestionCardProps) {
   // own falls back to the Question's recorded input; with neither, the head
   // renders no empty heading.
   const heading = () => props.text.trim() || props.question.input.text.trim();
+  // Choices are the fast path; a Question with no choices has no other way to
+  // answer, so its field stays in view.
+  const showText = () => !hasOptions() || draftOpen();
+  // A field with words never folds away: Send must not carry text the Card
+  // stops showing. The control can fold the empty field the User just opened.
+  const showToggle = () => hasOptions() && text().trim() === "";
+  const toggleLabel = () => {
+    if (draftOpen()) return t("chat.question.collapse");
+    return option() === null ? t("chat.question.writeAnswer") : t("chat.question.addNote");
+  };
+  const toggleDraft = () => {
+    const open = !draftOpen();
+    setDraftOpen(open);
+    if (open) queueMicrotask(() => textField?.focus());
+  };
+  // An answer picked from the recorded choices keeps the letter the Card's
+  // rows use; a typed answer, or an index the record no longer holds, keeps
+  // the check mark.
+  const answerLetter = () => {
+    const decision = props.question.decision;
+    if (decision?.kind !== "answered" || typeof decision.option !== "number") return null;
+    if (decision.option < 0 || decision.option >= options().length) return null;
+    return optionLetter(decision.option);
+  };
   const answer = (decision: QuestionDecision) => {
     if (!mine() || !waiting() || props.pending) return;
     props.onDecide(props.question, decision);
@@ -41,7 +71,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     const typed = text().trim();
     const picked = option();
     if (typed === "" && picked === null) return;
-    const chosen = picked === null ? null : props.question.input.options?.[picked];
+    const chosen = picked === null ? null : options()[picked];
     answer({
       kind: "answered",
       text: [chosen, typed].filter((part) => part !== null && part !== "").join("\n"),
@@ -86,7 +116,13 @@ export default function QuestionCard(props: QuestionCardProps) {
       </Show>
       <Show when={answered()}>
         <p class="approval__outcome" role="status">
-          <Icon name="check" size="sm" />
+          <Show when={answerLetter()} fallback={<Icon name="check" size="sm" />}>
+            {(letter) => (
+              <span class="question__key" aria-hidden="true">
+                {letter()}
+              </span>
+            )}
+          </Show>
           <span class="question__answer">
             {props.question.decision?.kind === "answered" ? props.question.decision.text : ""}
           </span>
@@ -111,53 +147,75 @@ export default function QuestionCard(props: QuestionCardProps) {
       </Show>
       <Show when={waiting() && mine()}>
         <form class="question__form" onSubmit={send}>
-          <Show when={(props.question.input.options?.length ?? 0) > 0}>
-            <fieldset class="question__options">
+          <Show when={hasOptions()}>
+            <fieldset class="question__options" disabled={props.pending}>
               <legend class="sr-only">{t("chat.question.options")}</legend>
-              <For each={props.question.input.options ?? []}>
+              <For each={options()}>
                 {(choice, index) => (
                   <button
-                    class={`btn question__option${option() === index() ? " btn--primary" : " btn--quiet"}`}
+                    class="question__option"
                     type="button"
                     aria-pressed={option() === index() ? "true" : "false"}
                     onClick={() => setOption(option() === index() ? null : index())}
                   >
-                    {choice}
+                    <span class="question__key" aria-hidden="true">
+                      {optionLetter(index())}
+                    </span>
+                    <span class="question__label">{choice}</span>
+                    <Show when={option() === index()}>
+                      <Icon name="check" size="sm" />
+                    </Show>
                   </button>
                 )}
               </For>
             </fieldset>
           </Show>
-          <label class="field">
-            <span class="field__label">{t("chat.question.answer")}</span>
-            <textarea
-              class="input question__text"
-              name="question_answer"
-              rows={2}
-              value={text()}
-              onInput={(event) => setText(event.currentTarget.value)}
-            />
-          </label>
+          <Show when={showText()}>
+            <label class="field">
+              <span class="field__label">{t("chat.question.answer")}</span>
+              <textarea
+                ref={textField}
+                class="input question__text"
+                name="question_answer"
+                rows={2}
+                disabled={props.pending}
+                value={text()}
+                onInput={(event) => setText(event.currentTarget.value)}
+              />
+            </label>
+          </Show>
           <Show when={remaining() !== null}>
             <p class="question__time" role="status">
               {t("chat.question.remaining", { minutes: remaining() ?? 0 })}
             </p>
           </Show>
           <div class="approval__actions">
+            <Show when={showToggle()}>
+              <button
+                class="btn btn--ghost question__toggle"
+                type="button"
+                disabled={props.pending}
+                aria-expanded={draftOpen() ? "true" : "false"}
+                onClick={toggleDraft}
+              >
+                <Icon name={draftOpen() ? "chevron-up" : "edit"} size="sm" />
+                {toggleLabel()}
+              </button>
+            </Show>
+            <button
+              class="btn btn--ghost"
+              type="button"
+              disabled={props.pending}
+              onClick={() => answer({ kind: "skipped" })}
+            >
+              {t("chat.question.skip")}
+            </button>
             <button
               class="btn btn--primary"
               type="submit"
               disabled={props.pending || (text().trim() === "" && option() === null)}
             >
               {t("chat.question.send")}
-            </button>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.pending}
-              onClick={() => answer({ kind: "skipped" })}
-            >
-              {t("chat.question.skip")}
             </button>
           </div>
         </form>
