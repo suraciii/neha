@@ -77,9 +77,6 @@ export interface RouteDeps {
   // and for a Local Space. The window title names the Space this browser
   // serves, so it follows this as well as the desktop shell's label.
   hostedSpaceName: () => string | null;
-  // Whether a Search result's place is a Board, so a Message or File inside
-  // one opens the Board instead of being dropped.
-  isBoard: (conversation: string) => boolean;
   shell: {
     account: { is_admin: boolean } | null;
     providers: unknown[];
@@ -242,7 +239,6 @@ export function createRoute(deps: RouteDeps) {
   // Opens a Task's Thread inside the Board as its own phone history step, so
   // the system Back returns to the Board rather than to the roster.
   function openBoardTask(task: string) {
-    if (board() === null) return;
     setBoardTask(task);
     if (isMobile()) history.pushState({ ...screen(), boardTask: task }, "");
   }
@@ -512,6 +508,7 @@ export function createRoute(deps: RouteDeps) {
       section: settingsSection(),
       bot: chat().pageBotId(),
       board: board(),
+      boardTask: board() === null ? null : boardTask(),
     });
   }
 
@@ -607,32 +604,17 @@ export function createRoute(deps: RouteDeps) {
       return true;
     }
     // A Board result names its Board in `place`, so it opens the Board
-    // container instead of borrowing a Chat or Group surface.
+    // container instead of borrowing a Chat or Group surface. A Board Canvas
+    // hit names the document after "Board / "; the result carries no other
+    // field, so that suffix is the only place the document is named.
     if (kind === "board") {
       const id = result.place ?? result.id;
-      leaveSearchForBoard(id);
+      const at = result.title?.lastIndexOf(" / ") ?? -1;
+      const doc = at > 0 ? result.title!.slice(at + 3) : null;
+      leaveSearchForBoard(id, doc === null ? null : { tab: "canvas", doc });
       return true;
     }
-    // A Board's Messages and Files search under their own kinds while their
-    // place is the Board. Open the Board and name the Thread or File the result
-    // lives in; only a place this page knows is a Board takes this path, so a
-    // stale Chat result keeps its own handling.
     const place = result.place ?? null;
-    if (
-      place !== null &&
-      deps.isBoard(place) &&
-      (kind === "message" || kind === "file" || kind === "canvas")
-    ) {
-      leaveSearchForBoard(
-        place,
-        kind === "file"
-          ? { file: result.id, tab: "outputs" }
-          : kind === "canvas"
-            ? { tab: "canvas" }
-            : { message: result.message ?? null },
-      );
-      return true;
-    }
     const found = chatState.chats.find((known) => known.id === result.place);
     const group = chatState.groups.find((known) => known.id === result.place);
     if (group && (kind === "group" || kind === "message" || kind === "file" || kind === "canvas")) {
@@ -643,11 +625,27 @@ export function createRoute(deps: RouteDeps) {
       void chat().selectGroup(group, null, result.message);
       return true;
     }
-    if (found === undefined) return false;
-    leaveSearchForChat(found.id);
-    void chat().selectChat(found, null, result.message);
-
-    return true;
+    if (found !== undefined) {
+      leaveSearchForChat(found.id);
+      void chat().selectChat(found, null, result.message);
+      return true;
+    }
+    // A place that is neither a Chat nor a Group can be a Board whose list has
+    // not answered, or whose read failed. The Boards list is not the authority
+    // for Search: the Space returns Board Messages and Files whatever this page
+    // has loaded, and the Board surface handles a missing or unreadable id.
+    if (place !== null && (kind === "message" || kind === "file" || kind === "canvas")) {
+      leaveSearchForBoard(
+        place,
+        kind === "file"
+          ? { file: result.id, tab: "outputs" }
+          : kind === "canvas"
+            ? { tab: "canvas" }
+            : { message: result.message ?? null },
+      );
+      return true;
+    }
+    return false;
   }
 
   // Runs one shortcut the keyboard layer names. Every shortcut has a visible
@@ -730,6 +728,7 @@ export function createRoute(deps: RouteDeps) {
           section: next,
           bot: chat().pageBotId(),
           board: board(),
+          boardTask: board() === null ? null : boardTask(),
         },
         "",
       );

@@ -6,6 +6,8 @@ export interface BoardFocus {
   message?: string | null;
   file?: string | null;
   task?: string | null;
+  // A Canvas document a Board Search result names.
+  doc?: string | null;
   tab?: "tasks" | "canvas" | "outputs";
 }
 
@@ -39,14 +41,17 @@ export function canManageBoard(board: BoardView | null | undefined, account: Acc
   return boardRole(board, account) === "manage";
 }
 
-// A Task's owner or a Board manager may change it; the Board's Grants decide
-// the manager half.
+// A Task's owner or a Board manager may change it, but only while the Board
+// still grants the reader Post: the Space's task write path runs through
+// `group_post`, so a demoted owner cannot edit or cancel either.
 export function canManageBoardTask(
   board: BoardView | null | undefined,
   account: Account,
   task: { owner: string },
 ): boolean {
-  return task.owner === account.id || canManageBoard(board, account);
+  return (
+    canPostBoard(board, account) && (task.owner === account.id || canManageBoard(board, account))
+  );
 }
 
 // The Bots a Board Task may name: Board Bot Grants with Post, offered only

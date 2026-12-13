@@ -22,7 +22,11 @@ afterEach(() => {
 });
 
 function runtime(
-  options: { state?: Partial<ReturnType<typeof emptyChatState>>; groups?: Group[] } = {},
+  options: {
+    state?: Partial<ReturnType<typeof emptyChatState>>;
+    groups?: Group[];
+    boards?: string[];
+  } = {},
 ) {
   const command = vi.fn(async (name: string) => {
     if (name === "notification_list") return { mutes: [] };
@@ -43,6 +47,8 @@ function runtime(
     supportsStandingWork: () => true,
   } as unknown as Commands;
   const readComputers = vi.fn(async () => []);
+  const setBoardEvents = vi.fn();
+  const setBoardContentEvents = vi.fn();
   const [chatState, setChatState] = createStore({
     ...emptyChatState(),
     ...options.state,
@@ -67,9 +73,9 @@ function runtime(
       setProviderEvents: vi.fn(),
       setComputerEvents: vi.fn(),
       setTaskEvents: vi.fn(),
-      setBoardEvents: vi.fn(),
-      setBoardContentEvents: vi.fn(),
-      isBoardConversation: () => false,
+      setBoardEvents,
+      setBoardContentEvents,
+      isBoardConversation: (conversation) => options.boards?.includes(conversation) ?? false,
       setView: vi.fn(),
       settingsOpen: () => false,
       searchOpen: () => false,
@@ -86,7 +92,16 @@ function runtime(
     };
   });
   disposers.push(dispose);
-  return { value, command, readComputers, chatState, handlers: () => handlers };
+  return {
+    value,
+    command,
+    readComputers,
+    chatState,
+    handlers: () => handlers,
+    record: () => record,
+    setBoardEvents,
+    setBoardContentEvents,
+  };
 }
 
 function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "2"): RecordEvent {
@@ -223,5 +238,25 @@ describe("the runtime's Group approval expiry", () => {
     expect(chatState.groups[0]?.status).toBe("waiting");
     expect(chatState.activeGroup?.status).toBe("waiting");
     expect(command).not.toHaveBeenCalledWith("group_list");
+  });
+});
+
+describe("the runtime's Board event split", () => {
+  it("sends a Board Message to Board content and a Board event to the lists", async () => {
+    const { record, setBoardEvents, setBoardContentEvents } = runtime({ boards: ["board1"] });
+    record().handleRecordEvent(event("neha.message.added", { chat: "board1", message: "m1" }));
+    expect(setBoardContentEvents).toHaveBeenCalledTimes(1);
+    expect(setBoardEvents).not.toHaveBeenCalled();
+
+    record().handleRecordEvent(event("neha.board.updated", { board: "board1", name: "Launch" }));
+    expect(setBoardEvents).toHaveBeenCalledTimes(1);
+    expect(setBoardContentEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a Chat Message out of the Board content counter", async () => {
+    const { record, setBoardEvents, setBoardContentEvents } = runtime();
+    record().handleRecordEvent(event("neha.message.added", { chat: "h1", message: "m1" }));
+    expect(setBoardContentEvents).not.toHaveBeenCalled();
+    expect(setBoardEvents).not.toHaveBeenCalled();
   });
 });

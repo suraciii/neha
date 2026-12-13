@@ -150,6 +150,7 @@ const app = {
   "boards.threadArchived": "Archived Boards cannot receive Messages. Restore the Board to reply.",
   "boards.threadEmpty": "No replies yet. Reply to start the work log.",
   "boards.threadOwner": "Owned by {name}",
+  "boards.thread.openBotChat": "View the Screen in the Bot's Chat",
   "boards.thread.controlScreen": "Open the Bot's Chat to see its Screen after you take control.",
   "boards.threadPlaceholder": "Reply to this Task",
   "boards.thread.requests": "Waiting for you",

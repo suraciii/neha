@@ -412,8 +412,6 @@ export default function App() {
     hostedSpaceName: () =>
       hostedSpace()?.name ??
       (!isLocalDeployment(deployment()) ? (deployment()?.space_name ?? null) : null),
-    isBoard: (conversation) =>
-      [...boards.active(), ...boards.archived()].some((board) => board.board === conversation),
     updateChat,
     updateSettings,
     ready: () => session?.ready() ?? false,
@@ -548,8 +546,22 @@ export default function App() {
     setTaskEvents: route.setTaskEvents,
     setBoardEvents: route.setBoardEvents,
     setBoardContentEvents: route.setBoardContentEvents,
-    isBoardConversation: (conversation) =>
-      [...boards.active(), ...boards.archived()].some((board) => board.board === conversation),
+    isBoardConversation: (conversation) => {
+      if (
+        [...boards.active(), ...boards.archived()].some((board) => board.board === conversation)
+      ) {
+        return true;
+      }
+      // The Board list can still be loading or refused while its Messages and
+      // Files arrive. A conversation this page holds as neither a Chat nor a
+      // Group is treated as a Board: the Board read decides whether it opens.
+      return (
+        !chatState.chats.some((chat) => chat.id === conversation) &&
+        !chatState.groups.some((group) => group.id === conversation) &&
+        chatState.activeChat?.id !== conversation &&
+        chatState.activeGroup?.id !== conversation
+      );
+    },
     account: () => shellState.account,
     providers: () => shellState.providers,
     // The record feed is created just below, once this runtime exists: it owns
@@ -1398,10 +1410,11 @@ export default function App() {
   async function openTask(task: TaskView) {
     const group = chatState.groups.find((known) => known.id === task.group);
     if (!group) {
-      // A standalone Board's Task opens in its Board, at the Task's Thread. The
-      // Board read answers whether the container still exists; the row must
-      // not become inert while the Board list is still loading.
-      openBoard(task.group, { focus: { task: task.task } });
+      // A standalone Board's Task opens in its Board first, then the Task's
+      // Thread as a second phone step. Back returns to the Board's Tasks, not
+      // all the way to the All Tasks list.
+      openBoard(task.group);
+      openBoardTask(task.task);
       return;
     }
     setView("chats");
@@ -1658,6 +1671,10 @@ export default function App() {
                               credentials={() => Object.values(chatState.requests)}
                               vaultEntries={() => settingsState.vault}
                               onVaultChanged={refreshVault}
+                              onOpenBotChat={(bot) => {
+                                const known = chatState.bots.find((row) => row.id === bot);
+                                if (known) void openBotChat(known);
+                              }}
                               events={() => boardEvents() + boardContentEvents() + taskEvents()}
                               openings={boardOpenings}
                               pageEvents={pageEvents}

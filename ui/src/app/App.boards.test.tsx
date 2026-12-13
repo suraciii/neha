@@ -20,6 +20,7 @@ import {
   element,
   mobile,
   openChat,
+  openSettingsSection,
   record,
   renderApp,
   rosterRow,
@@ -1133,5 +1134,243 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(element(view, ".board-view__tabs")).toBeTruthy());
     expect(history.state?.boardTask ?? null).toBeNull();
     expect(history.state?.view).toBe("board");
+  });
+  it("opens a Board Message from Search while the Board list is still in flight", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    let release!: () => void;
+    space.holds.board_list = [new Promise<void>((resolve) => (release = resolve))];
+    space.searchAnswers.launch = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            {
+              id: "m1",
+              place: "board1",
+              message: "m1",
+              snippet: "Prep launch",
+              at: "2026-01-01T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(entry!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "launch" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__body")?.textContent).toContain("Messages"),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+          known.textContent?.includes("Prep launch"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread .page__titles h1")).toBeTruthy());
+    release();
+    await drain();
+  });
+
+  it("opens a Board Message from Search while the Board list is unavailable", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
+    space.searchAnswers.launch = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            {
+              id: "m1",
+              place: "board1",
+              message: "m1",
+              snippet: "Prep launch",
+              at: "2026-01-01T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(entry!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "launch" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__body")?.textContent).toContain("Messages"),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+          known.textContent?.includes("Prep launch"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread .page__titles h1")).toBeTruthy());
+    expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Prep launch");
+  });
+
+  it("opens a Board Canvas Search result at its document", async () => {
+    space.boards = [boardFixture()];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Overview",
+          revision: 1,
+          content: "# Plan",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    space.searchAnswers.plan = {
+      groups: [
+        {
+          kind: "board",
+          more: false,
+          results: [
+            {
+              id: "board1",
+              place: "board1",
+              title: "Launch Board / Overview",
+              snippet: "Plan",
+              at: "2026-01-01T08:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(entry!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "plan" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__row")?.textContent).toContain("Overview"),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+          known.textContent?.includes("Overview"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
+    expect(element(view, ".board-view__tabs [aria-pressed=true]").textContent).toBe("Canvas");
+  });
+
+  it("keeps a Board Thread when Settings closes over it", async () => {
+    mobile();
+    waitingBoard();
+    const view = await openBoardTask();
+    await openSettingsSection(view, "Account");
+    await waitFor(() => expect(document.querySelector(".settings")).toBeTruthy());
+    expect(history.state?.boardTask).toBe("t1");
+    history.back();
+    await waitFor(() => expect(document.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    expect(history.state?.boardTask).toBe("t1");
+  });
+
+  it("marks a Board whose Run waits for a takeover in the roster", async () => {
+    space.boards = [boardFixture()];
+    space.extraBots = [space.otherBot];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1", claimed_by: "b2" })];
+    space.waiting.r1 = {
+      reason: "takeover",
+      text: "Open the payment window",
+      answer: null,
+      request: "req1",
+    };
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    await waitFor(() =>
+      expect(rosterRow(view, "Launch Board").textContent).toContain("Waiting on you"),
+    );
+  });
+
+  it("hides Board Task actions from an owner demoted to Read", async () => {
+    space.boards = [
+      boardFixture({
+        owner: "u2",
+        members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+      }),
+    ];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "completed", { owner: "u1" })];
+    const view = await openBoard();
+    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    const labels = [...view.container.querySelectorAll("button")].map((known) =>
+      known.textContent?.trim(),
+    );
+    expect(labels).not.toContain("Edit Task");
+    expect(labels).not.toContain("Cancel Task");
+    expect(labels).not.toContain("Reopen Task");
+  });
+
+  it("opens the Bot's Chat from a Control request", async () => {
+    waitingBoard(taskFixture("t1", "m1", "blocked", { active_run: "r1", claimed_by: "b2" }));
+    space.extraBots = [space.otherBot];
+    space.runs.r1 = { status: "waiting" };
+    space.waiting.r1 = {
+      reason: "takeover",
+      text: "Open the payment window",
+      answer: null,
+      request: "req1",
+    };
+    const view = await openBoardTask();
+    await waitFor(() => expect(element(view, ".board-thread__requests .takeover")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "View the Screen in the Bot's Chat")));
+    await waitFor(() => expect(space.chatOpens).toContain("b2"));
+    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());
+  });
+
+  it("returns through the Board when an All Tasks Thread goes Back on a phone", async () => {
+    mobile();
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    const view = renderApp();
+    await waitFor(() => expect(foot(view, "All Tasks")).toBeTruthy());
+    flush(() => fireEvent.click(foot(view, "All Tasks")));
+    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    expect(history.state?.boardTask).toBe("t1");
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
+    await waitFor(() => expect(element(view, ".board-view__tabs")).toBeTruthy());
+    expect(history.state?.view).toBe("board");
+    history.back();
+    await waitFor(() => expect(history.state?.view).toBe("all-tasks"));
   });
 });

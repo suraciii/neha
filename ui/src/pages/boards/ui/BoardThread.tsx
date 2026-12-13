@@ -56,6 +56,8 @@ interface BoardThreadProps {
   vaultEntries: VaultEntry[];
   // Re-reads the User's Vault after a saved or granted entry.
   onVaultChanged: () => void;
+  // Opens the Bot's own Chat, where its Screen is shown.
+  onOpenBotChat: (bot: string) => void;
   // The Board's Tasks and Thread previews, for an owner's Task edit.
   tasks: TaskView[];
   titles: Record<string, string>;
@@ -466,7 +468,9 @@ export default function BoardThread(props: BoardThreadProps) {
     props.task.state !== "failed" &&
     props.task.state !== "canceled";
   const reopenable = () =>
-    props.task.owner === props.account.id && props.task.state === "completed";
+    canPostBoard(props.board, props.account) &&
+    props.task.owner === props.account.id &&
+    props.task.state === "completed";
 
   async function cancelTask(): Promise<void> {
     if (taskBusy()) return;
@@ -708,6 +712,17 @@ export default function BoardThread(props: BoardThreadProps) {
                       onDecide={(takeControl) => void decideTakeover(takeControl)}
                     />
                     <p class="board-thread__note">{t("boards.thread.controlScreen")}</p>
+                    <Show when={taskBot()}>
+                      {(bot) => (
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          onClick={() => props.onOpenBotChat(bot().id)}
+                        >
+                          {t("boards.thread.openBotChat")}
+                        </button>
+                      )}
+                    </Show>
                   </>
                 )}
               </Show>

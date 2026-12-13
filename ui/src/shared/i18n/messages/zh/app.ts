@@ -161,6 +161,7 @@ const app: Record<AppKey, string> = {
   "boards.threadArchived": "已归档的看板无法接收消息。恢复看板后即可回复。",
   "boards.threadEmpty": "还没有回复。回复即可开始工作日志。",
   "boards.threadOwner": "所有者：{name}",
+  "boards.thread.openBotChat": "在 Bot 的对话中查看屏幕",
   "boards.thread.controlScreen": "接管后请打开该 Bot 的聊天以查看其屏幕。",
   "boards.threadPlaceholder": "回复此任务",
   "boards.thread.requests": "等待你处理",

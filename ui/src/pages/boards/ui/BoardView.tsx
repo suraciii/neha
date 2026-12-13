@@ -54,6 +54,8 @@ interface BoardViewProps {
   vaultEntries: VaultEntry[];
   // Re-reads the User's Vault after a Board Credential Card answers.
   onVaultChanged: () => void;
+  // Opens the Bot's own Chat, where a Control request's Screen is shown.
+  onOpenBotChat: (bot: string) => void;
   commands: Commands;
   // Moves when a Board, Task, Canvas, or Message event arrives.
   events: () => number;
@@ -82,8 +84,9 @@ export default function BoardView(props: BoardViewProps) {
   const [threadSnapshot, setThreadSnapshot] = createSignal<TaskView | null>(null);
   const [taskFormOpen, setTaskFormOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
-  // The File a Search result landed on in Outputs.
+  // The File or Canvas document a Search result landed on.
   const [outputFocus, setOutputFocus] = createSignal<string | null>(null);
+  const [canvasFocus, setCanvasFocus] = createSignal<string | null>(null);
   let appliedFocus = 0;
   const [archiveArmed, setArchiveArmed] = createSignal(false);
   const [deleteArmed, setDeleteArmed] = createSignal(false);
@@ -200,6 +203,10 @@ export default function BoardView(props: BoardViewProps) {
         setTab("outputs");
         setOutputFocus(focus.file);
       }
+      if (focus.doc !== null && focus.doc !== undefined) {
+        setTab("canvas");
+        setCanvasFocus(focus.doc);
+      }
       if (focus.task !== null && focus.task !== undefined) {
         setTab("tasks");
         return;
@@ -259,6 +266,7 @@ export default function BoardView(props: BoardViewProps) {
         setTaskFormOpen(false);
         setActionBusy(false);
         setOutputFocus(null);
+        setCanvasFocus(null);
         appliedFocus = 0;
       }
       void loadBoard();
@@ -478,6 +486,7 @@ export default function BoardView(props: BoardViewProps) {
                   credentials={props.credentials}
                   vaultEntries={props.vaultEntries}
                   onVaultChanged={props.onVaultChanged}
+                  onOpenBotChat={props.onOpenBotChat}
                   files={files()}
                   tasks={tasks()}
                   titles={titles()}
@@ -559,6 +568,7 @@ export default function BoardView(props: BoardViewProps) {
               <Show when={tab() === "canvas"}>
                 <BoardCanvas
                   board={current()}
+                  focusDoc={canvasFocus()}
                   account={props.account}
                   users={props.users}
                   bots={props.bots}

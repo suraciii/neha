@@ -25,6 +25,8 @@ interface BoardCanvasProps {
   bots: Bot[];
   commands: Commands;
   events: number;
+  // The document a Board Search result named, selected once the list loads.
+  focusDoc?: string | null;
 }
 
 const MAX_DOCUMENTS = 16;
@@ -47,6 +49,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   const [creating, setCreating] = createSignal(false);
   const [newName, setNewName] = createSignal("");
   const [createError, setCreateError] = createSignal<string | null>(null);
+  const [pendingDoc, setPendingDoc] = createSignal<string | null>(null);
   let docsGeneration = 0;
   let docGeneration = 0;
   let saveGeneration = 0;
@@ -71,10 +74,19 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       const rows = Array.isArray(answer) ? answer : [];
       setSummaries(rows);
       setDocsError(null);
-      // The selected document may have gone away; keep it while it exists.
-      setSelected((chosen) =>
-        chosen !== null && rows.some((row) => row.doc === chosen) ? chosen : (rows[0]?.doc ?? null),
-      );
+      // A focused document takes precedence once the list proves it exists.
+      const wanted = pendingDoc() ?? props.focusDoc ?? null;
+      if (wanted !== null && rows.some((row) => row.doc === wanted)) {
+        setPendingDoc(null);
+        setSelected(wanted);
+      } else {
+        // The selected document may have gone away; keep it while it exists.
+        setSelected((chosen) =>
+          chosen !== null && rows.some((row) => row.doc === chosen)
+            ? chosen
+            : (rows[0]?.doc ?? null),
+        );
+      }
     } catch (reason) {
       if (current !== docsGeneration) return;
       setDocsError(boardCommandError(reason));
@@ -119,9 +131,21 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         setConflict(null);
         setSaveError(null);
         setCreating(false);
+        setPendingDoc(props.focusDoc ?? null);
         setDocsLoading(true);
       }
       void readDocs();
+    },
+  );
+
+  // A focus that arrives after the Canvas rendered selects the document the
+  // Search result named.
+  createEffect(
+    () => props.focusDoc ?? null,
+    (name) => {
+      if (name === null) return;
+      setPendingDoc(name);
+      if (summaries().some((row) => row.doc === name)) setSelected(name);
     },
   );
 

@@ -53,6 +53,8 @@ interface BoardsPageProps {
   vaultEntries: () => VaultEntry[];
   // Re-reads the User's Vault after a Board Credential Card saves or grants.
   onVaultChanged: () => void;
+  // Opens the Bot's own Chat, where a Control request's Screen is shown.
+  onOpenBotChat: (bot: string) => void;
   groups: () => Group[];
   notificationMuted: (scope: NotificationScope) => boolean;
   notificationBusy: (scope: NotificationScope) => boolean;
@@ -85,6 +87,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             credentials={props.credentials()}
             vaultEntries={props.vaultEntries()}
             onVaultChanged={props.onVaultChanged}
+            onOpenBotChat={props.onOpenBotChat}
             commands={props.commands}
             events={props.events}
             openings={props.openings()}

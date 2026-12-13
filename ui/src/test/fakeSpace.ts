@@ -1159,6 +1159,9 @@ function requireTaskManager(task: TaskView): void {
   requireTask(task);
   const group = space.groups.find((known) => known.id === task.group);
   const role = group ? groupRole(group) : boardRole(boardFor(task.group)!);
+  if (!group && role !== "post" && role !== "manage") {
+    throw refuseCommand("forbidden", "the User cannot post in the Board");
+  }
   if (task.owner !== account.id && role !== "manage") {
     throw refuseCommand("forbidden", "only the Task owner or a Group manager changes it");
   }
@@ -2761,12 +2764,16 @@ export class FakeCommands {
         for (const [run, wait] of Object.entries(space.waiting)) {
           if (!wait || wait.reason !== "takeover" || wait.answer === "not_now") continue;
           const chat = space.chats.find((known) => space.activeRuns[known.id] === run);
-          if (!chat) continue;
+          const boardTask = space.tasks.find(
+            (known) =>
+              known.active_run === run && space.boards.some((board) => board.board === known.group),
+          );
+          if (!chat && !boardTask) continue;
           items.push({
             kind: "takeover",
-            conversation: chat.id,
-            conversation_kind: "chat",
-            bot: chat.bot,
+            conversation: chat?.id ?? boardTask!.group,
+            conversation_kind: chat ? "chat" : "board",
+            bot: chat?.bot ?? boardTask!.claimed_by ?? boardTask!.assignee ?? "b2",
             run,
             id: wait.request ?? run,
             created_at: at,

@@ -421,14 +421,17 @@ export default function Roster(props: RosterProps) {
   // A Board is not a Chat or Group, so the attention entries keep no resolved
   // Conversation for it. The request they carry still names its Board, which is
   // enough to mark the row that waits.
-  const boardConversation = (entry: AttentionEntry): string | null => {
-    if (entry.kind === "question") return entry.question.chat;
-    if (entry.kind === "approval") {
-      return "conversation" in entry.approval ? entry.approval.conversation : entry.approval.chat;
-    }
-    if (entry.kind === "credential") return entry.request.chat;
-    return entry.conversation?.id ?? null;
-  };
+  const boardConversation = (entry: AttentionEntry): string | null =>
+    entry.conversationId ??
+    (entry.kind === "question"
+      ? entry.question.chat
+      : entry.kind === "approval"
+        ? "conversation" in entry.approval
+          ? entry.approval.conversation
+          : entry.approval.chat
+        : entry.kind === "credential"
+          ? entry.request.chat
+          : (entry.conversation?.id ?? null));
   const boardWaiting = (id: string): boolean =>
     props.attention.some((entry) => boardConversation(entry) === id);
   let botMenuTrigger: HTMLElement | undefined;
