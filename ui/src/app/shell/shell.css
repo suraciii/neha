@@ -8,9 +8,11 @@
   .app {
     height: var(--viewport-height, 100%);
     display: grid;
-    grid-template-columns: 316px minmax(0, 1fr);
+    grid-template-columns: var(--roster-width, 316px) minmax(0, 1fr);
     padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
     background: var(--bg);
+    /* The column separators are positioned against the shell, not in its grid. */
+    position: relative;
   }
 
   .main {
@@ -135,12 +137,6 @@
     margin: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
-  }
-
-  @media (max-width: 1080px) {
-    .app {
-      grid-template-columns: 288px minmax(0, 1fr);
-    }
   }
 
   @media (max-width: 900px) {

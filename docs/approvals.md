@@ -300,4 +300,4 @@ The list is derived from the record's live state and records nothing. Answering,
 
 - The other actions that always ask, such as paying or filling a saved credential, are not available.
 - Cancelling an approval and undoing a decision are not available.
-- The Bot's details panel does not show approvals yet.
+- The Bot's settings page shows Approval rules to the owner, not the Approvals that wait for an answer; answer those in the Chat.

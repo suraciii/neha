@@ -34,10 +34,11 @@ import {
   sshState,
   sshStateWithReason,
 } from "../model/computer";
-import { planProgress, runningTool } from "../model/runs";
+import { planProgress } from "../model/runs";
 import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
 import { SubagentList } from "./chat/ChatHeader";
 import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
+import SidebarSchedule, { type SidebarScheduleProps } from "./SidebarSchedule";
 import "./ComputerPanel.css";
 
 // The viewport that gives the Chat its third column: the roster and the panel
@@ -71,6 +72,10 @@ interface ComputerPanelProps {
   // Whether the Chat's Screen is open over the conversation. The static
   // preview collapses while it is, so one Computer never shows two screens.
   screenOpen?: boolean;
+  // The Bot overview's scheduled tasks. The Chat page owns the read and the
+  // writes; the panel is handed the record as one group so a standalone panel
+  // (or a Group's panel) simply leaves the section out.
+  schedule?: SidebarScheduleProps;
 }
 
 // The Chat's current state in the reader's language. A wait names the User it
@@ -80,6 +85,13 @@ function statusOf(status: ChatStatus): string {
   if (status === "waiting") return t("roster.waiting");
   if (status === "failed") return t("chat.failed");
   return t("bot.activity.status.idle");
+}
+
+// How one plan entry stands, in the reader's language.
+function planStateOf(state: RunActivity["plan"][number]["state"]): string {
+  if (state === "done") return t("chat.activity.plan.done");
+  if (state === "doing") return t("chat.activity.plan.doing");
+  return t("chat.activity.plan.pending");
 }
 
 // One Computer the panel can show: the Bot's Home Computer, or a Local
@@ -201,8 +213,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     props.status === "working" || props.status === "waiting" || props.status === "failed";
   const plan = () =>
     activeWork() ? planProgress(props.activity?.plan ?? []) : { done: 0, total: 0 };
-  const step = () => (activeWork() ? (props.activity?.step ?? 0) : 0);
-  const tool = () => (activeWork() ? runningTool(props.activity?.actions ?? []) : null);
+  // What still has to happen: a finished entry is already counted above and
+  // needs no row, so the overview names only the work the reader is waiting on.
+  const openPlan = () =>
+    activeWork() ? (props.activity?.plan ?? []).filter((entry) => entry.state !== "done") : [];
   // The Computer the reader picked from the selector. It stays picked until the
   // Chat changes, so a Run that moves to another machine does not pull the
   // panel away from the reader's choice.
@@ -477,33 +491,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     <>
       {/* An idle Chat has no work line: the tab stays quiet until a Run gives
           it something to show. A live Run keeps the state, the plan's progress,
-          and the step it is on. */}
+          and the steps still open; a tool log belongs to the Run's own record,
+          not to the Bot overview. */}
       <Show when={activeWork()}>
         <section class="computer__work" aria-labelledby="computer-work-title">
           <h3 class="computer__work-title" id="computer-work-title">
             {t("computer.work.title")}
           </h3>
           <p class={`computer__state computer__state--${props.status}`}>{statusOf(props.status)}</p>
-          <Show
-            when={plan().total > 0}
-            fallback={
-              <Show when={step() > 0}>
-                <p class="computer__now">
-                  <span>{t("chat.activity.step", { count: step() })}</span>
-                  <Show when={tool()}>
-                    {(name) => (
-                      <>
-                        <span class="computer__dot" aria-hidden="true">
-                          ·
-                        </span>
-                        <span class="computer__tool">{name()}</span>
-                      </>
-                    )}
-                  </Show>
-                </p>
-              </Show>
-            }
-          >
+          <Show when={plan().total > 0}>
             <div class="computer__progress">
               <span
                 class="computer__bar"
@@ -524,6 +520,19 @@ export default function ComputerPanel(props: ComputerPanelProps) {
               </span>
             </div>
           </Show>
+          <Show when={openPlan().length > 0}>
+            <ol class="computer__plan" aria-label={t("bot.activity.plan")}>
+              <For each={openPlan()}>
+                {(entry) => (
+                  <li class={`computer__plan-entry computer__plan-entry--${entry.state}`}>
+                    <span class="computer__plan-mark" aria-hidden="true" />
+                    <span class="computer__plan-title">{entry.title}</span>
+                    <span class="computer__plan-state">{planStateOf(entry.state)}</span>
+                  </li>
+                )}
+              </For>
+            </ol>
+          </Show>
         </section>
       </Show>
 
@@ -539,6 +548,16 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             onChanged={refreshRecent}
           />
         </section>
+      </Show>
+
+      <Show when={props.schedule}>
+        {(schedule) => (
+          <SidebarSchedule
+            schedule={schedule()}
+            accountId={props.accountId}
+            ownerId={props.bot?.owner ?? null}
+          />
+        )}
       </Show>
 
       {/* A Bot that may use more than its Home Computer picks the machine the

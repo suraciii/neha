@@ -359,7 +359,7 @@ describe("App roster", () => {
     expect(
       view.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"] [role="menuitem"]`)
         ?.textContent,
-    ).toBe("Details");
+    ).toBe("Bot settings");
     await drain();
   });
 
@@ -638,6 +638,8 @@ describe("App roster", () => {
     expect(view.baseElement.querySelector(".attention__row")).toBeNull();
     expect(maybeButton(view, "Needs attention")).toBeNull();
     expect(rowState(view, "Quill")).toContain("Waiting on you");
+    flush(() => fireEvent.click(rosterRow(view, "Quill")));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-approval")).toBe("a-r2"));
     await drain();
   });
 
@@ -662,18 +664,14 @@ describe("App roster", () => {
     await drain();
   });
 
-  it("opens the Bot page from the Chat header and comes back", async () => {
+  it("returns from the Bot overview to the same Chat", async () => {
     const view = await openChat();
-    // The header names the Bot, and its name is the page's entry.
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     fireEvent.click(element(view, ".chat__name"));
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
-    );
-
-    // Back leaves the page for the Chat it was opened from.
-    fireEvent.click(element(view, ".page__back"));
-    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".computer__bot-name").textContent).toBe("Scout"));
+    fireEvent.click(element(view, ".computer__close"));
+    await waitFor(() => expect(view.container.querySelector(".computer")).toBeNull());
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
   });
 
   it("closes the account menu with Escape and gives focus back to its button", async () => {

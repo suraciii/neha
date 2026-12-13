@@ -66,6 +66,13 @@ describe("the Android root-state contract", () => {
     expect(history.state?.chat).toBe(space.chat.id);
     // The entry names the Chat, so Back returns to the list instead of leaving.
     expect(androidSaysRoot()).toBe(false);
+
+    fireEvent.click(await waitFor(() => element(view, ".chat__name")));
+    await waitFor(() => expect(history.state?.view).toBe("bot-overview"));
+    expect(androidSaysRoot()).toBe(false);
+    fireEvent.click(element(view, ".computer__settings"));
+    await waitFor(() => expect(history.state?.view).toBe("bots"));
+    expect(androidSaysRoot()).toBe(false);
   });
 
   it("treats an open Board as a step inside the app", async () => {

@@ -5,9 +5,11 @@ import type { Model } from "@/shared/api";
 import { formatBytes, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
+import { panelText } from "@/test/view";
 import {
   anyPanelText,
   askRule,
+  botMenuItem,
   button,
   choose,
   drain,
@@ -23,6 +25,7 @@ import {
   openaiPreview,
   openaiVendor,
   openBotLoading,
+  openBotMenu,
   openBotPanel,
   openBots,
   openBotTab,
@@ -44,7 +47,10 @@ import {
   record,
   renderApp,
   rowValue,
+  saveInstructions,
+  saveName,
   sends,
+  settingsName,
   settingsSection,
   thinker,
   thinkingItem,
@@ -136,7 +142,7 @@ describe("App management", () => {
   it("lets the Bot owner set the Group response mode", async () => {
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
+    await openBotTab(view, "share");
     const group = element(view, 'fieldset[aria-label="Group response mode"]');
     const modes = () => Array.from(group.querySelectorAll<HTMLButtonElement>("button"));
     expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
@@ -151,14 +157,8 @@ describe("App management", () => {
     space.primaryBot = space.bot.id;
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
-    const danger = view.baseElement.querySelector<HTMLElement>(".bot-section--danger");
-    if (!danger) throw new Error("no Danger section");
-    const deleteButton = [...danger.querySelectorAll<HTMLButtonElement>("button")].find(
-      (known) => known.textContent === "Delete Bot",
-    );
-    if (!deleteButton) throw new Error("no Delete Bot control");
-    flush(() => fireEvent.click(deleteButton));
+    openBotMenu(view);
+    flush(() => fireEvent.click(botMenuItem("Delete Bot")));
     const dialog = element<HTMLElement>(view, ".delete-bot-dialog");
     expect(dialog.textContent).toContain("Delete Scout?");
     expect(space.botDeletes).toEqual([]);
@@ -180,60 +180,65 @@ describe("App management", () => {
 
   it("names a Bot again", async () => {
     const view = await openBots();
-    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout");
+    expect(settingsName(view)).toBe("Scout");
 
     type(view, "bot_name", "Nova");
-    await waitFor(() => expect(button(view, "Save name").disabled).toBe(false));
-    press(view, "Save name");
+    saveName(view);
 
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", name: "Nova" });
-    // The page and the sidebar both show the new name.
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Nova"),
-    );
+    // The setting and the sidebar both show the new name.
+    await waitFor(() => expect(settingsName(view)).toBe("Nova"));
     await waitFor(() => expect(element(view, ".roster__name").textContent).toBe("Nova"));
-    // An empty name saves nothing.
+    // An empty name saves nothing, and the field says it is required.
+    await waitFor(() => expect(field<HTMLInputElement>(view, "bot_name").disabled).toBe(false));
     type(view, "bot_name", "");
-    await waitFor(() => expect(button(view, "Save name").disabled).toBe(true));
+    saveName(view);
+    await drain();
+    expect(space.updates).toHaveLength(1);
+    expect(field<HTMLInputElement>(view, "bot_name").getAttribute("aria-invalid")).toBe("true");
   });
 
   it("saves and clears a Bot's instructions from Info", async () => {
     space.bot.instructions = "Keep answers brief.";
     const view = await openBots();
-    await openBotTab(view, "info");
     const instructions = field<HTMLTextAreaElement>(view, "bot_instructions");
     expect(instructions.value).toBe("Keep answers brief.");
-    expect(button(view, "Save instructions").disabled).toBe(true);
-    // Padding spaces alone do not count as a change.
+    const saves = () => space.frames.filter((frame) => frame.name === "bot_update");
+
+    // Padding spaces alone do not count as a change, so leaving the field
+    // writes nothing.
     type(view, "bot_instructions", "  Keep answers brief.  ");
-    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
+    saveInstructions(view);
+    await drain();
+    expect(saves()).toHaveLength(0);
 
     type(view, "bot_instructions", "Keep answers brief.\nUse one example.");
-    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(false));
-    press(view, "Save instructions");
+    saveInstructions(view);
     await waitFor(() =>
-      expect(space.frames.filter((frame) => frame.name === "bot_update").at(-1)).toEqual({
+      expect(saves().at(-1)).toEqual({
         name: "bot_update",
         args: { bot: "b1", instructions: "Keep answers brief.\nUse one example." },
       }),
     );
-    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
+    await waitFor(() =>
+      expect(element(view, "[data-bot-instructions-saved]").textContent).toBe("Saved"),
+    );
 
     type(view, "bot_instructions", "");
-    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(false));
-    press(view, "Save instructions");
+    saveInstructions(view);
     await waitFor(() =>
-      expect(space.frames.filter((frame) => frame.name === "bot_update").at(-1)).toEqual({
+      expect(saves().at(-1)).toEqual({
         name: "bot_update",
         args: { bot: "b1", clear_instructions: true },
       }),
     );
     await waitFor(() => expect(instructions.value).toBe(""));
-    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
     // Whitespace-only input on an already empty instructions field saves nothing.
     type(view, "bot_instructions", "   ");
-    await waitFor(() => expect(button(view, "Save instructions").disabled).toBe(true));
+    saveInstructions(view);
+    await drain();
+    expect(saves()).toHaveLength(2);
   });
 
   it("saves the Model a Bot uses and how much it thinks", async () => {
@@ -295,7 +300,6 @@ describe("App management", () => {
       },
     ];
     const view = await openBots();
-    await openBotTab(view, "info");
 
     await waitFor(() => expect(modelTrigger(view).textContent).toBe("Space default · runs at Low"));
     const picker = openModelPicker(view);
@@ -312,7 +316,6 @@ describe("App management", () => {
   it("closes the Model chooser with Escape before the Bot page", async () => {
     space.models = [thinker];
     const view = await openBots();
-    await openBotTab(view, "info");
 
     // The value says the chooser is open, and the chooser is the dialog it
     // promised.
@@ -367,6 +370,7 @@ describe("App management", () => {
   it("grants a folder and takes the grant away", async () => {
     space.bot.grants = ["/data"];
     const view = await openBots();
+    await openBotTab(view, "computer");
 
     expect(anyPanelText(view, "What it may do")).toContain("/data");
 
@@ -391,6 +395,7 @@ describe("App management", () => {
     space.bot.grants = ["/data"];
     space.bot.read_grants = ["/data/reference"];
     const view = await openBots();
+    await openBotTab(view, "computer");
 
     // The two access levels are named apart, so a reader cannot mistake a
     // read-only grant for a write grant.
@@ -422,6 +427,7 @@ describe("App management", () => {
 
   it("asks twice before it lets a Bot write everywhere", async () => {
     const view = await openBots();
+    await openBotTab(view, "computer");
     const fullAccess = field<HTMLInputElement>(view, "full_access");
     const fullAccessStatus = () => fullAccess.closest(".switch")?.textContent ?? "";
 
@@ -481,6 +487,7 @@ describe("App management", () => {
   it("asks twice before it resets a Hosted Computer's Workspace", async () => {
     space.computer.kind = "hosted";
     const view = await openBots();
+    await openBotTab(view, "computer");
     await waitFor(() => expect(button(view, "Reset Workspace")).toBeTruthy());
 
     // A Hosted Computer takes no granted folder and no full access: its
@@ -506,6 +513,7 @@ describe("App management", () => {
     space.otherComputer.name = "Twin";
     space.hostedComputer.name = "Twin";
     const view = await openBots();
+    await openBotTab(view, "computer");
     const target = field<HTMLSelectElement>(view, "move_target");
     const labels = Array.from(target.options).map((option) => option.textContent ?? "");
     expect(labels[1]).toBe(`Twin · ${space.otherComputer.id}`);
@@ -514,6 +522,7 @@ describe("App management", () => {
 
   it("moves a Bot to another Computer", async () => {
     const view = await openBots();
+    await openBotTab(view, "computer");
     // The page names the Computer by its name, and says who may use it.
     expect(rowValue(view, "Computer", "Name")).toBe("Workstation");
     expect(rowValue(view, "Computer", "Sharing")).toBe("Shared");
@@ -546,6 +555,7 @@ describe("App management", () => {
   it("moves a Bot from a Hosted Computer", async () => {
     space.computer.kind = "hosted";
     const view = await openBots();
+    await openBotTab(view, "computer");
     // A Hosted Bot moves like any other: the control is here, and the copy says
     // a move carries no files.
     await waitFor(() => expect(field<HTMLSelectElement>(view, "move_target")).toBeTruthy());
@@ -561,6 +571,7 @@ describe("App management", () => {
   it("adds a rule and takes it away", async () => {
     space.rules = [{ ...askRule(), command_prefix: null, effect: "allow" }];
     const view = await openBots();
+    await openBotTab(view, "rules");
 
     expect(anyPanelText(view, "Approval rules")).toContain("Allow");
     expect(anyPanelText(view, "Approval rules")).toContain("Shell command");
@@ -611,6 +622,7 @@ describe("App management", () => {
       },
     ];
     const view = await openBots();
+    await openBotTab(view, "rules");
 
     await waitFor(() =>
       expect(element(view, ".rows .row__meta").textContent).toBe(
@@ -630,6 +642,7 @@ describe("App management", () => {
       { ...askRule(), rule: "rule2", tool: "search", command_prefix: null, server: "s2" },
     ];
     const view = await openBots();
+    await openBotTab(view, "rules");
 
     const rows = () => Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row"));
     await waitFor(() => expect(rows()).toHaveLength(2));
@@ -669,6 +682,7 @@ describe("App management", () => {
     });
     space.memories = { b1: [rule, note] };
     const view = await openBots();
+    await openBotTab(view, "memory");
 
     const memory = () => memoryPanel(view).textContent ?? "";
     // The two kinds sit in one list, rules first, each with the room it has
@@ -748,6 +762,7 @@ describe("App management", () => {
       b1: [userRule, secondUserRule, ownerRule, secondOwnerRule, ownerNote],
     };
     const view = await openBots();
+    await openBotTab(view, "memory");
 
     const memory = () => memoryPanel(view).textContent ?? "";
     const scopeCapacity = (title: string) =>
@@ -801,6 +816,7 @@ describe("App management", () => {
       ],
     };
     const view = await openBots();
+    await openBotTab(view, "memory");
 
     const removable = memoryRow(view, "The owner may clear this.");
     const retained = memoryRow(view, "The owner may not clear this.");
@@ -830,6 +846,7 @@ describe("App management", () => {
       ],
     };
     const view = await openBots();
+    await openBotTab(view, "memory");
 
     // The owner audits the entry without reading it: its scope, author, source,
     // and size, and no text.
@@ -847,7 +864,7 @@ describe("App management", () => {
 
   it("offers the add form with no entry and names what each kind may hold", async () => {
     const view = await openBots();
-    await openBotTab(view, "rules");
+    await openBotTab(view, "memory");
 
     // With no entry, the page still offers the form that adds one, and says
     // what each kind may hold.
@@ -870,7 +887,7 @@ describe("App management", () => {
 
   it("adds an owner memory entry and reads the list again", async () => {
     const view = await openBots();
-    await openBotTab(view, "rules");
+    await openBotTab(view, "memory");
 
     type(view, "memory_text", "Always answer briefly.");
     flush(() => fireEvent.click(button(view, "Add memory")));
@@ -896,7 +913,7 @@ describe("App management", () => {
 
   it("sends no memory write for text that is only space", async () => {
     const view = await openBots();
-    await openBotTab(view, "rules");
+    await openBotTab(view, "memory");
 
     type(view, "memory_text", "   \n  ");
     const add = button(view, "Add memory");
@@ -913,7 +930,7 @@ describe("App management", () => {
     space.bot.access = { kind: "named", users: ["u1"] };
     try {
       const view = await openBots();
-      await openBotTab(view, "rules");
+      await openBotTab(view, "memory");
 
       type(view, "memory_text", "Keep replies short.");
       flush(() => fireEvent.click(button(view, "Add memory")));
@@ -949,7 +966,7 @@ describe("App management", () => {
       ],
     };
     const view = await openBots();
-    await openBotTab(view, "rules");
+    await openBotTab(view, "memory");
 
     const row = memoryRow(view, "Keep replies short.");
     flush(() => fireEvent.click(row.querySelector(".row__edit")!));
@@ -983,7 +1000,7 @@ describe("App management", () => {
       b1: [memoryOf({ memory: "mem5", text: "Keep replies short." })],
     };
     const view = await openBots();
-    await openBotTab(view, "rules");
+    await openBotTab(view, "memory");
     flush(() =>
       fireEvent.click(memoryRow(view, "Keep replies short.").querySelector(".row__edit")!),
     );
@@ -1003,7 +1020,7 @@ describe("App management", () => {
 
   it("clears an accepted add draft when the follow-up read fails", async () => {
     const view = await openBots();
-    await openBotTab(view, "rules");
+    await openBotTab(view, "memory");
     type(view, "memory_text", "Always answer briefly.");
     space.refuse.memory_list = new ProtocolError("internal", "The list is unavailable.");
     flush(() => fireEvent.click(button(view, "Add memory")));
@@ -1016,6 +1033,7 @@ describe("App management", () => {
 
   it("shows a memory entry another client wrote", async () => {
     const view = await openBots();
+    await openBotTab(view, "memory");
     const memory = () => memoryPanel(view).textContent ?? "";
     expect(memory()).toContain("Ask the Bot in a Chat to remember something.");
 
@@ -1059,9 +1077,11 @@ describe("App management", () => {
     space.releaseMemoryRead(1);
     await drain();
     space.releaseMemoryRead(0);
-    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
-    await waitFor(() => expect(anyPanelText(view, "Memory")).toContain("New rule."));
-    expect(anyPanelText(view, "Memory")).not.toContain("Old rule.");
+    space.releaseMemories();
+    await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+    await openBotTab(view, "memory");
+    await waitFor(() => expect(panelText(view, "Memory")).toContain("New rule."));
+    expect(panelText(view, "Memory")).not.toContain("Old rule.");
   });
 
   it("does not lose a memory entry that lands while the page is opening", async () => {
@@ -1083,9 +1103,10 @@ describe("App management", () => {
     // The rules answer lets the page finish. The event's read fills memory in,
     // so the entry is not lost with the page's first answer.
     space.releaseRules();
-    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
-    await waitFor(() => expect(anyPanelText(view, "Memory")).toContain("New rule."));
-    expect(anyPanelText(view, "Memory")).not.toContain("Old rule.");
+    await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+    await openBotTab(view, "memory");
+    await waitFor(() => expect(panelText(view, "Memory")).toContain("New rule."));
+    expect(panelText(view, "Memory")).not.toContain("Old rule.");
   });
 
   it("says why the Space refused a change", async () => {
@@ -1093,7 +1114,7 @@ describe("App management", () => {
     const view = await openBots();
 
     type(view, "bot_name", "Nova");
-    press(view, "Save name");
+    saveName(view);
 
     // The page names the refusal where the change was asked for, and keeps the
     // Bot's own name.
@@ -1103,9 +1124,11 @@ describe("App management", () => {
         "This Space does not allow that change.",
       ),
     );
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
-    );
+    // The Space still holds the Bot's own name, the roster keeps saying so,
+    // and the field puts the name the Space holds back.
+    expect(space.bot.name).toBe("Scout");
+    await waitFor(() => expect(element(view, ".roster__name").textContent).toBe("Scout"));
+    await waitFor(() => expect(field<HTMLInputElement>(view, "bot_name").value).toBe("Scout"));
   });
 
   it("keeps the Model the Space still holds when it refuses a choice", async () => {
@@ -1957,11 +1980,9 @@ describe("App management", () => {
     // The roster reads the record too, so its row names the new Bot, and the
     // page the header opens does the same.
     await waitFor(() => expect(element(view, ".roster__name").textContent).toBe("Renamed"));
-    flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Renamed"),
-    );
-    flush(() => fireEvent.click(element(view, ".page__back")));
+    await openBotPanel(view);
+    await waitFor(() => expect(settingsName(view)).toBe("Renamed"));
+    flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     await drain();
   });
@@ -2068,12 +2089,10 @@ describe("App management", () => {
     await waitFor(() => expect(view.baseElement.querySelectorAll(".roster__row")).toHaveLength(2));
     flush(() => fireEvent.click(element(view, ".roster__row")));
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(space.bot.name),
-    );
+    await openBotPanel(view);
+    await waitFor(() => expect(settingsName(view)).toBe(space.bot.name));
     type(view, "bot_name", "Nova");
-    press(view, "Save name");
+    saveName(view);
     await waitFor(() => expect(space.asked).toContain("bot_update"));
 
     // The answer lands after the User opened another Bot's page.
@@ -2082,7 +2101,7 @@ describe("App management", () => {
 
     // The write the first page asked for never reaches the page now open: its
     // name is the one the second Bot's page holds.
-    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(space.otherBot.name);
+    expect(settingsName(view)).toBe(space.otherBot.name);
     expect(view.baseElement.querySelector('[name="bot_name"]')).toHaveProperty(
       "value",
       space.otherBot.name,
@@ -2094,6 +2113,7 @@ describe("App management", () => {
   it("offers no Reset for the built-in Space Computer, but does for a created Hosted one", async () => {
     space.bot.computer = "p5";
     const view = await openBots();
+    await openBotTab(view, "computer");
     await waitFor(() => expect(rowValue(view, "Computer", "Kind")).toBe("Hosted Computer"));
     // The Space Computer names itself apart from a created Hosted Computer.
     expect(rowValue(view, "Computer", "Default Computer")).toBe("Yes");
@@ -2103,6 +2123,7 @@ describe("App management", () => {
     // The same record marked as a created Hosted Computer does offer the Reset.
     space.hostedComputer.space = false;
     const created = await openBots();
+    await openBotTab(created, "computer");
     await waitFor(() => expect(button(created, "Reset Workspace")).toBeTruthy());
   });
 
@@ -2206,7 +2227,6 @@ describe("App management", () => {
     space.bot.model_name = "Atlas";
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
     await waitFor(() =>
       expect(element(view, ".bot-model__trigger").textContent).toBe("Atlas · No longer available"),
     );
@@ -2294,6 +2314,7 @@ describe("App management", () => {
 
     // The Bot page reads the same mapping, so the level the Model gained is
     // offered and the Bot may choose it.
+    cleanup();
     const bots = await openBots();
     pickModel(bots, "Atlas");
     await waitFor(() => expect(modelTrigger(bots).disabled).toBe(false));
@@ -2964,6 +2985,7 @@ describe("App management", () => {
     space.computer.kind = "hosted";
     space.rules = [askRule()];
     const view = await openBots();
+    await openBotTab(view, "rules");
 
     // The rules the Bot still holds are listed, and can be taken away.
     expect(anyPanelText(view, "Approval rules")).toContain("Shell command");
@@ -2989,6 +3011,7 @@ describe("App management", () => {
     space.computer.supports_grants = false;
     space.computer.supports_full_access = false;
     const view = await openBots();
+    await openBotTab(view, "computer");
 
     expect(anyPanelText(view, "What it may do")).toContain(
       "What this Computer allows is decided by its machine.",
@@ -3052,11 +3075,11 @@ describe("App management", () => {
     // Close leaves the dialog, and the panel is still the surface: the roster
     // stays beside it, and the account menu takes the keyboard back.
     const view = await openBots();
-    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout");
+    expect(settingsName(view)).toBe("Scout");
     await openSettingsSurface(view);
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
-    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout");
+    expect(settingsName(view)).toBe("Scout");
     expect(view.baseElement.querySelector(".chat")).toBeNull();
     expect(view.baseElement.querySelector(".roster")).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
@@ -3111,6 +3134,7 @@ describe("App management", () => {
     space.computer.supports_grants = false;
     space.bot.grants = ["/data/one", "/data/two"];
     const view = await openBots();
+    await openBotTab(view, "computer");
 
     // The folders are listed, each with the way back.
     expect(anyPanelText(view, "What it may do")).toContain("/data/one");
@@ -3131,6 +3155,7 @@ describe("App management", () => {
     space.computer.supports_full_access = false;
     space.bot.full_access = true;
     const view = await openBots();
+    await openBotTab(view, "computer");
 
     // The switch is there, it is not asking, and it says full access is on.
     const box = field<HTMLInputElement>(view, "full_access");
@@ -3164,15 +3189,13 @@ describe("App management", () => {
 
     // The User opens another Bot while the answer is still in flight.
     await openOtherBot(view);
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill"),
-    );
+    await waitFor(() => expect(settingsName(view)).toBe("Quill"));
 
     // The held read answers now. It belongs to the Bot the User left, so the
     // page it would write is gone: the page still names the Bot that is open.
     space.releaseRules();
     await drain();
-    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill");
+    expect(settingsName(view)).toBe("Quill");
     await drain();
   });
 
@@ -3185,6 +3208,7 @@ describe("App management", () => {
       { ...askRule(), rule: "rule2", bot: "b2", tool: "write_file", command_prefix: null },
     ];
     const view = await openBots();
+    await openBotTab(view, "rules");
     expect(element(view, ".rows .row__name").textContent).toBe("Shell command");
 
     // The write goes out, and the read that would bring the rules back is held.
@@ -3194,15 +3218,15 @@ describe("App management", () => {
 
     // The User opens another Bot while the answer is still in flight.
     await openOtherBot(view);
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill"),
-    );
+    await waitFor(() => expect(settingsName(view)).toBe("Quill"));
+    await openBotTab(view, "rules");
     expect(element(view, ".rows .row__name").textContent).toBe("Write file");
 
     // The held read answers now. It belongs to the Bot the User left, so the
     // page it would write is gone.
     space.releaseRules();
     await drain();
+    // The rules page's own heading is the Bot it belongs to.
     expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill");
     expect(element(view, ".rows .row__name").textContent).toBe("Write file");
     expect(anyPanelText(view, "Approval rules")).not.toContain("No rule is set.");
@@ -3212,6 +3236,7 @@ describe("App management", () => {
   it("drops a Bot page read that answers after Back closed it", async () => {
     space.bot.grants = ["/data"];
     const view = await openBots();
+    await openBotTab(view, "computer");
     expect(anyPanelText(view, "What it may do")).toContain("/data");
 
     // The write goes out, and the read that would fill the page back in is held.
@@ -3220,7 +3245,12 @@ describe("App management", () => {
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", grant_remove: "/data" });
 
-    // Back closes the page while the answer is still in flight.
+    // Back returns to the settings home, and Back there closes the page while
+    // the answer is still in flight.
+    flush(() => fireEvent.click(element(view, "[data-bot-back]")));
+    await waitFor(() =>
+      expect(element<HTMLElement>(view, ".bot-panel").dataset.botSection).toBe("info"),
+    );
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
 
@@ -3234,6 +3264,7 @@ describe("App management", () => {
 
   it("names a rule's tool from the set every Bot has", async () => {
     const view = await openBots();
+    await openBotTab(view, "rules");
     const tools = field<HTMLSelectElement>(view, "rule_tool");
 
     // The tools are the ones the execution side runs, and nothing else.

@@ -652,15 +652,29 @@ describe("the mobile client", () => {
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r1"]));
     expect(space.decisions).toEqual([]);
 
-    // The name pill opens the Bot's details, and its Back returns to the Chat.
+    // The name opens the overview without reading the settings page. A gear
+    // pushes settings above that overview; system Back restores each surface.
     flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__identity .page__titles h1").textContent).toBe(
-        "Scout",
-      ),
-    );
+    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
+    expect(view.container.querySelector(".bot-panel")).toBeNull();
+    expect(history.state.view).toBe("bot-overview");
+    expect(element(view, ".chat-pane").hasAttribute("inert")).toBe(true);
+    flush(() => fireEvent.click(element(view, ".computer__settings")));
+    await waitFor(() => expect(element(view, ".bot-panel .page__back")).toBeTruthy());
+    const memory = await waitFor(() => element(view, '[data-bot-tab="memory"]'));
+    flush(() => fireEvent.click(memory));
+    await waitFor(() => expect(element(view, '[data-bot-page="memory"]')).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+    history.forward();
+    await waitFor(() => expect(element(view, '[data-bot-page="memory"]')).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
-    await waitFor(() => expect(element(view, ".chat__back")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
+    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".computer")).toBeNull());
+    expect(element(view, ".chat-pane").hasAttribute("inert")).toBe(false);
 
     // Back returns to the roster, which is the phone's home surface.
     flush(() => fireEvent.click(element(view, ".chat__back")));

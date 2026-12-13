@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import type { Account, BoardView, Bot, Commands, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -10,6 +10,8 @@ import type { BotPanelEntry } from "./BotPanel";
 
 const tabs = ["activity", "library"] as const;
 
+export type SidebarTab = (typeof tabs)[number];
+
 export default function ChatSidebar(props: {
   bot: Bot;
   account: Account;
@@ -18,21 +20,28 @@ export default function ChatSidebar(props: {
   commands: Commands;
   pageEvents: number;
   fileEvents: number;
-  automations: boolean;
+  // The overview's tab is the page's: a compact overview is a navigation step,
+  // so Back must restore the tab the reader left instead of remounting Activity.
+  tab: SidebarTab;
+  onTab: (tab: SidebarTab) => void;
   onBot: (tab: BotPanelEntry) => void;
   onClose: () => void;
   children: JSX.Element;
 }) {
-  const [tab, setTab] = createSignal<(typeof tabs)[number]>("activity");
+  const select = (name: SidebarTab) => props.onTab(name);
 
   return (
-    <aside class="computer" aria-label={t("bot.panel.aria", { name: props.bot.name })}>
+    <aside
+      class="computer"
+      id="bot-overview"
+      aria-label={t("bot.panel.aria", { name: props.bot.name })}
+    >
       <header class="computer__head computer__head--identity">
         <button
           class="icon-btn computer__settings"
           type="button"
-          aria-label={t("roster.menu.detailsFor", { name: props.bot.name })}
-          title={t("roster.menu.detailsFor", { name: props.bot.name })}
+          aria-label={t("bot.settings.title")}
+          title={t("bot.settings.title")}
           onClick={() => props.onBot("info")}
         >
           <Icon name="gear" />
@@ -61,10 +70,10 @@ export default function ChatSidebar(props: {
               role="tab"
               class="tab-pill"
               id={`sidebar-${name}`}
-              aria-selected={tab() === name ? "true" : "false"}
+              aria-selected={props.tab === name ? "true" : "false"}
               aria-controls={`sidebar-panel-${name}`}
-              tabindex={tab() === name ? 0 : -1}
-              onClick={() => setTab(name)}
+              tabindex={props.tab === name ? 0 : -1}
+              onClick={() => select(name)}
               onKeyDown={(event) => {
                 if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
                 event.preventDefault();
@@ -72,7 +81,7 @@ export default function ChatSidebar(props: {
                   event.key === "Home" || (event.key !== "End" && name === "library")
                     ? "activity"
                     : "library";
-                setTab(next);
+                select(next);
                 document.getElementById(`sidebar-${next}`)?.focus();
               }}
             >
@@ -85,31 +94,17 @@ export default function ChatSidebar(props: {
         role="tabpanel"
         id="sidebar-panel-activity"
         aria-labelledby="sidebar-activity"
-        hidden={tab() !== "activity"}
+        hidden={props.tab !== "activity"}
       >
-        <div class="computer__shortcuts">
-          <Show when={props.automations}>
-            <button type="button" onClick={() => props.onBot("standing")}>
-              <Icon name="clock" />
-              {t("bot.tab.standing")}
-              <Icon name="chevron-right" size="sm" />
-            </button>
-          </Show>
-          <button type="button" onClick={() => props.onBot("rules")}>
-            <Icon name="book" />
-            {t("bot.tab.rules")}
-            <Icon name="chevron-right" size="sm" />
-          </button>
-        </div>
         {props.children}
       </div>
       <div
         role="tabpanel"
         id="sidebar-panel-library"
         aria-labelledby="sidebar-library"
-        hidden={tab() !== "library"}
+        hidden={props.tab !== "library"}
       >
-        <Show when={tab() === "library"}>
+        <Show when={props.tab === "library"}>
           <BotLibrary
             bot={props.bot}
             account={props.account}

@@ -8,12 +8,15 @@ import type {
   Commands,
   Computer,
   RunActivity,
+  StandingWorkView,
   ToolAction,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
+import type { StandingWorkState } from "../model/standing";
 import ComputerPanel from "./ComputerPanel";
 import { preloadScreenPanel } from "./preloadScreenPanel";
+import type { SidebarScheduleProps } from "./SidebarSchedule";
 
 // The preload is a chunk download, not the panel's own work: the tests check
 // when the panel asks for it, and leave the download to the browser.
@@ -148,6 +151,7 @@ function view(
     accountId?: string;
     activity?: RunActivity | null;
     computers?: Computer[];
+    schedule?: SidebarScheduleProps;
   } = {},
 ) {
   const onWatch = vi.fn();
@@ -169,6 +173,7 @@ function view(
       status={options.status ?? "idle"}
       activity={options.activity ?? null}
       screenOpen={options.screenOpen}
+      schedule={options.schedule}
       onWatch={onWatch}
     />
   ));
@@ -186,6 +191,29 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   const found = container.querySelector<T>(selector);
   if (!found) throw new Error(`no ${selector} in the view`);
   return found;
+}
+
+function scheduleProps(standing: Partial<StandingWorkState> = {}): SidebarScheduleProps {
+  return {
+    standing: {
+      supported: true,
+      spacePaused: false,
+      botId: "b1",
+      rows: [],
+      loaded: true,
+      loading: false,
+      error: null,
+      busy: null,
+      history: {},
+      historyLoading: {},
+      historyErrors: {},
+      ...standing,
+    },
+    onPause: vi.fn(),
+    onLoad: vi.fn(),
+    onCreate: vi.fn(),
+    onBot: vi.fn(),
+  };
 }
 
 afterEach(() => {
@@ -394,10 +422,92 @@ describe("ComputerPanel activity and details", () => {
       status: "working",
       activity: activityAt("p1"),
     });
-    const work = element(working.container, ".computer__work");
+    const work = element<HTMLElement>(working.container, ".computer__work");
     const machine = element(working.container, ".computer__machine");
     expect(work.textContent).toContain("Working");
     expect(work.compareDocumentPosition(machine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps only unfinished plan steps in the work section, without tool logs", () => {
+    const working = view({}, null, bot, {
+      status: "working",
+      activity: {
+        run: "r1",
+        step: 4,
+        actions: [
+          {
+            action: "a1",
+            step: 4,
+            tool: "shell",
+            server: null,
+            status: "running",
+            error: null,
+            image: null,
+          } as ToolAction,
+        ],
+        plan: [
+          { title: "Read the folder", state: "done" },
+          { title: "Summarize the interviews", state: "doing" },
+          { title: "Send the brief", state: "pending" },
+        ],
+        files: [],
+        error: null,
+        usage: null,
+      },
+    });
+    const work = element<HTMLElement>(working.container, ".computer__work");
+    expect(element(work, ".computer__state").textContent).toBe("Working");
+    expect(element(work, ".computer__count").textContent).toBe("1 / 3");
+    expect(
+      [...work.querySelectorAll(".computer__plan-title")].map((entry) => entry.textContent),
+    ).toEqual(["Summarize the interviews", "Send the brief"]);
+    expect(
+      [...work.querySelectorAll(".computer__plan-state")].map((entry) => entry.textContent),
+    ).toEqual(["In progress", "Pending"]);
+    // A tool name and the step counter belong to the Run's record, not here.
+    expect(work.textContent).not.toContain("shell");
+    expect(work.textContent).not.toContain("Step");
+  });
+
+  it("places scheduled tasks between the background work and the Computer", () => {
+    const panel = view({}, null, bot, { schedule: scheduleProps() });
+    const schedule = element(panel.container, ".computer__schedule");
+    const machine = element(panel.container, ".computer__machine");
+    expect(
+      schedule.compareDocumentPosition(machine) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(schedule.textContent).toContain("New scheduled task");
+
+    // A Group's panel or a standalone panel has no schedule read, so the
+    // section is absent rather than rendered empty.
+    expect(view().container.querySelector(".computer__schedule")).toBeNull();
+  });
+
+  it("hands the schedule the Bot owner and reader so a member cannot pause", () => {
+    const work: StandingWorkView = {
+      work: "w1",
+      bot: "b1",
+      conversation: "h1",
+      creator: "someone-else",
+      name: "Collect interviews",
+      trigger: { kind: "schedule", weekly: { weekdays: ["fri"], time: "17:00" } },
+      prompt: "Collect the interviews",
+      time_zone: "UTC",
+      paused: false,
+      done: false,
+      next_due: "2026-12-18T17:00:00.000Z",
+      failures: 0,
+      seq: "1",
+    };
+    // bot.owner is u1; the row omits can_manage as a read-only member's does.
+    const panel = view({}, null, bot, {
+      accountId: "u2",
+      schedule: scheduleProps({ rows: [work] }),
+    });
+    expect(
+      panel.container.querySelector<HTMLInputElement>(".computer__schedule input[role='switch']")
+        ?.disabled,
+    ).toBe(true);
   });
 
   it("keeps the record facts and Workspace folded in a native disclosure", () => {

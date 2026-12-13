@@ -73,22 +73,23 @@ describe("the Bot row menu", () => {
 
     flush(() => fireEvent.contextMenu(shared, { button: 2 }));
     expect(menuItems(view).map((item) => item.textContent?.trim())).toEqual([
-      "Details",
+      "Bot settings",
       "Mute notifications",
     ]);
-    expect(menuItems(view)[0]?.getAttribute("aria-label")).toBe("Details for Aria");
+    expect(menuItems(view)[0]?.getAttribute("aria-label")).toBe("Bot settings for Aria");
     expect(view.baseElement.querySelector("[data-delete-action='b4']")).toBeNull();
-    const details = menuItems(view)[0];
-    if (!details) throw new Error("no Details item");
-    flush(() => fireEvent.click(details));
+    const settings = menuItems(view)[0];
+    if (!settings) throw new Error("no Bot settings item");
+    flush(() => fireEvent.click(settings));
     await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Aria"),
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Bot settings"),
     );
+    await waitFor(() => expect(element(view, ".bot-settings__name-text").textContent).toBe("Aria"));
 
     flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
     const owned = menuItems(view);
     expect(owned.map((item) => item.textContent?.trim())).toEqual([
-      "Details",
+      "Bot settings",
       "Mute notifications",
       "Set as Primary Bot",
       "Delete Quill",
@@ -195,7 +196,7 @@ describe("the Bot row menu", () => {
       flush(() => fireEvent.click(mute));
       await waitFor(() => expect(mute.disabled).toBe(true));
       const details = menuItems(view)[0];
-      if (!details) throw new Error("no Details item");
+      if (!details) throw new Error("no Bot settings item");
       details.focus();
       flush(() => fireEvent.keyDown(details, { key: "ArrowDown" }));
       expect(document.activeElement?.textContent).toContain("Set as Primary Bot");
@@ -377,7 +378,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    flush(() => fireEvent.click(element(view, ".chat__name")));
+    flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Plugins")));
     await waitFor(() =>
@@ -480,7 +481,7 @@ describe("the Bot row menu", () => {
 
     flush(() => fireEvent.keyDown(scout, { key: "ContextMenu" }));
     await drain();
-    expect(document.activeElement?.textContent).toContain("Details");
+    expect(document.activeElement?.textContent).toContain("Bot settings");
     const active = () => {
       const node = document.activeElement;
       if (!(node instanceof HTMLElement)) throw new Error("no focused menu item");
@@ -491,7 +492,7 @@ describe("the Bot row menu", () => {
     flush(() => fireEvent.keyDown(active(), { key: "End" }));
     expect(document.activeElement?.textContent).toContain("Delete Scout");
     flush(() => fireEvent.keyDown(active(), { key: "Home" }));
-    expect(document.activeElement?.textContent).toContain("Details");
+    expect(document.activeElement?.textContent).toContain("Bot settings");
     flush(() => fireEvent.keyDown(active(), { key: "Escape" }));
     await drain();
     expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
@@ -503,11 +504,15 @@ describe("the Bot row menu", () => {
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() => expect(element(view, ".bot-panel [role='tablist']")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, '[data-bot-tab="info"]')));
-    flush(() => fireEvent.click(element(view, ".bot-section--danger .btn--danger")));
+    await waitFor(() => expect(element(view, ".chat__bot-settings")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
+    await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-bot-more] button")));
+    const deleteItem = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.trim() === "Delete Bot");
+    if (!deleteItem) throw new Error("no Delete Bot item in the settings menu");
+    flush(() => fireEvent.click(deleteItem));
     const dialog = element<HTMLElement>(view, ".delete-bot-dialog");
     expect(dialog.textContent).toContain("Delete Scout?");
     const confirm = dialog.querySelector<HTMLButtonElement>(".btn--danger");

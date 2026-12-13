@@ -6,7 +6,6 @@ import { space } from "@/test/fakeSpace";
 import {
   element,
   openBotPanel,
-  openBotTab,
   openChat,
   openPlugins,
   openSettingsSection,
@@ -74,14 +73,11 @@ describe("notification mutes", () => {
   it("shows Bot notifications as receiving and mutes them from the details panel", async () => {
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
     const toggle = element<HTMLInputElement>(view, '[name="bot_notifications"]');
     expect(toggle.getAttribute("role")).toBe("switch");
     expect(toggle.checked).toBe(true);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(panelText(view, "Identity")).toContain(
-      "Receive this Bot's notifications on all your devices.",
-    );
+    expect(toggle.getAttribute("aria-label")).toBe("Notifications for Scout");
 
     flush(() => fireEvent.click(toggle));
     await waitFor(() =>
@@ -107,7 +103,6 @@ describe("notification mutes", () => {
     const releaseSecond = space.holdCommand("notification_mute");
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
     const toggle = element<HTMLInputElement>(view, '[name="bot_notifications"]');
     expect(toggle.checked).toBe(true);
 

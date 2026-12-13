@@ -12,7 +12,7 @@
     overscroll-behavior: contain;
     padding: 0 var(--sp-4) var(--sp-6);
     border-left: 1px solid var(--line);
-    background: var(--raised);
+    background: var(--sidebar);
   }
 
   /* One 52px header aligned horizontally with the Chat header and Roster top
@@ -32,7 +32,7 @@
     margin: 0 -16px;
     padding: 0 16px;
     border-bottom: 1px solid var(--line);
-    background: var(--raised);
+    background: var(--sidebar);
   }
 
   .computer__title {
@@ -67,6 +67,11 @@
     height: var(--h-ctl-md);
     border: 1px solid var(--line);
     border-radius: 50%;
+    background: var(--raised);
+  }
+
+  .computer__head--identity .icon-btn:hover:not(:disabled) {
+    border-color: var(--line-strong);
   }
 
   .computer__settings {
@@ -88,7 +93,7 @@
   }
 
   .computer__identity .bav {
-    --bav-size: 72px;
+    --bav-size: 76px;
   }
 
   .computer__bot-name {
@@ -117,36 +122,6 @@
 
   .computer .bot-library__filters {
     justify-self: center;
-  }
-
-  .computer__shortcuts {
-    display: grid;
-    gap: var(--sp-1);
-    margin-bottom: var(--sp-2);
-  }
-
-  .computer__shortcuts button {
-    display: flex;
-    gap: var(--sp-3);
-    align-items: center;
-    min-height: var(--h-ctl-lg);
-    padding-inline: var(--sp-3);
-    border-radius: var(--r-md);
-    color: var(--ink-2);
-    font-size: var(--text-md);
-  }
-
-  .computer__shortcuts button:hover {
-    background: var(--ink-hover-soft);
-  }
-
-  .computer__shortcuts button:active {
-    background: var(--sunken);
-  }
-
-  .computer__shortcuts .icon:last-child {
-    margin-inline-start: auto;
-    color: var(--ink-4);
   }
 
   /* The selector above the Computer's card: one pill per Computer the Bot may
@@ -614,8 +589,8 @@
     color: var(--danger);
   }
 
-  /* The Chat's current work: its state, and the plan's progress or the step and
-   tool the Run works with now. */
+  /* The Chat's current work: its state, the plan's progress, and the steps still
+   open. A tool log belongs to the Run's record, never to this overview. */
 
   .computer__work,
   .computer__subagents {
@@ -678,27 +653,230 @@
     white-space: nowrap;
   }
 
-  .computer__now {
+  .computer__plan {
     display: flex;
-    align-items: baseline;
-    gap: 6px;
-    min-width: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
+    flex-direction: column;
+    gap: 2px;
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
   }
 
-  .computer__dot {
+  .computer__plan-entry {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding: 5px 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computer__plan-mark {
+    flex: none;
+    width: 5px;
+    height: 5px;
+    border: 1px solid var(--control-line);
+    border-radius: 50%;
+    transform: translateY(-2px);
+  }
+
+  .computer__plan-entry--doing .computer__plan-mark {
+    border-color: var(--accent-2);
+    background: var(--accent-2);
+  }
+
+  .computer__plan-title {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .computer__plan-state {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .computer__plan-entry--doing .computer__plan-state {
+    color: var(--ink-2);
+  }
+
+  /* The Bot's scheduled tasks: the same Standing Work rows the Automations
+   settings read, each with its schedule, its next run, and an in-place switch.
+   The plus writes a Chat draft; it never creates a task by itself. */
+
+  .computer__schedule {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .computer__section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer__schedule-add {
+    margin-inline-end: -6px;
+  }
+
+  .computer__schedule-list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    list-style: none;
+  }
+
+  .computer__schedule-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    padding: 8px 6px 8px 12px;
+  }
+
+  .computer__schedule-row + .computer__schedule-row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .computer__schedule-main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    margin: -3px -4px;
+    padding: 3px 4px;
+    border-radius: var(--r-sm);
+    text-align: start;
+    transition: background-color 140ms var(--ease-soft);
+  }
+
+  .computer__schedule-main:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .computer__schedule-main:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  .computer__schedule-head {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .computer__schedule-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .computer__schedule-chev {
     flex: none;
     color: var(--ink-4);
   }
 
-  .computer__tool {
-    min-width: 0;
+  .computer__schedule-when,
+  .computer__schedule-next {
     overflow: hidden;
-    color: var(--ink-2);
-    font-family: var(--font-mono);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .computer__schedule-next {
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .computer__schedule-next--paused,
+  .computer__schedule-next--done {
+    color: var(--ink-4);
+  }
+
+  .computer__schedule-switch {
+    flex: none;
+    margin-inline-end: -4px;
+  }
+
+  .computer__schedule-empty {
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--raised);
+  }
+
+  .computer__schedule-action {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    padding: 10px 12px;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    text-align: start;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .computer__schedule-action + .computer__schedule-action {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .computer__schedule-action :where(.icon) {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .computer__schedule-action:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .computer__schedule-action:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: -2px;
+  }
+
+  .computer__schedule-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer__schedule-error-text {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-wrap: pretty;
   }
 
   /* Hosted Compute stays quiet beside the Computer card: the rate is a fact,

@@ -269,8 +269,41 @@ export async function openBotChat(view: View, name: string) {
   await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(name));
 }
 
-// Opens one Bot's page from the Chat header, which is the page's only entry.
-// `which` names the Bot in the roster, so a test can start on a later one.
+// The name the Bot settings page shows: the owner edits it in place, while a
+// reader the Bot is shared with sees it as text.
+export function settingsName(view: View): string {
+  const input = view.container.querySelector<HTMLInputElement>('input[name="bot_name"]');
+  if (input) return input.value;
+  return view.container.querySelector(".bot-settings__name-text")?.textContent?.trim() ?? "";
+}
+
+// Saves the in-place name field the way a reader does: leaving it.
+export function saveName(view: View) {
+  const input = field<HTMLInputElement>(view, "bot_name");
+  flush(() => fireEvent.blur(input));
+}
+
+// Saves in-place instructions by leaving the field.
+export function saveInstructions(view: View) {
+  const textarea = field<HTMLTextAreaElement>(view, "bot_instructions");
+  flush(() => fireEvent.blur(textarea));
+}
+
+// Opens the Bot settings page's More actions menu and returns one item.
+export function botMenuItem(label: string): HTMLButtonElement {
+  const item = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!item) throw new Error(`no ${label} item in the Bot settings menu`);
+  return item;
+}
+
+export function openBotMenu(view: View) {
+  flush(() => fireEvent.click(element(view, "[data-bot-more] button")));
+}
+
+// Opens one Bot's settings home from its Chat. `which` names the Bot in the
+// roster, so a test can start on a later one.
 export async function openBots(which = 0): Promise<View> {
   const view = renderApp();
   await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
@@ -278,12 +311,10 @@ export async function openBots(which = 0): Promise<View> {
   await waitFor(() => expect(rows().length).toBeGreaterThan(which));
   const name = rows()[which]?.querySelector(".roster__name")?.textContent ?? space.bot.name;
   if (which > 0) flush(() => fireEvent.click(rows()[which]!));
-  // The header's name is the entry once the Chat's reads name the Bot.
   await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(name));
-  flush(() => fireEvent.click(element(view, ".chat__name")));
-  // The panel mounts while its read is in flight; its content is there once
-  // the Space answers.
-  await waitFor(() => expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(name));
+  await openBotPanel(view);
+  await waitFor(() => expect(element(view, ".bot-settings[data-bot-home]")).toBeTruthy());
+  await waitFor(() => expect(settingsName(view)).toBe(name));
   return view;
 }
 
@@ -294,7 +325,8 @@ export async function openBotLoading(): Promise<View> {
   // The Chat's reads name the Bot, and then the page's own reads follow.
   await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
   await waitFor(() => expect(space.handlers).not.toBeNull());
-  flush(() => fireEvent.click(element(view, ".chat__name")));
+  const gear = await waitFor(() => element(view, ".chat__bot-settings, .computer__settings"));
+  flush(() => fireEvent.click(gear));
   return view;
 }
 
@@ -322,12 +354,12 @@ export function openProvider(view: View, name: string) {
   flush(() => fireEvent.click(action));
 }
 
-// Opens the Bot the test names: its Chat from the roster, then its page from
-// the Chat header.
+// Opens the Bot the test names: its Chat from the roster, then its settings.
 export async function openBotNamed(view: View, name: string) {
   await openBotChat(view, name);
-  flush(() => fireEvent.click(element(view, ".chat__name")));
-  await waitFor(() => expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(name));
+  await openBotPanel(view);
+  await waitFor(() => expect(element(view, ".bot-settings[data-bot-home]")).toBeTruthy());
+  await waitFor(() => expect(settingsName(view)).toBe(name));
 }
 
 export async function openOtherBot(view: View) {

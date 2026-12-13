@@ -208,6 +208,7 @@ function isLibraryEvent(kind: string): boolean {
 // The shell views the chat's route callbacks name.
 export type ChatView =
   | "chats"
+  | "bot-overview"
   | "bots"
   | "plugins"
   | "boards"
@@ -5245,8 +5246,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     await botPage.selectPageBot(bot);
   }
 
-  async function renameBot(name: string) {
-    await botPage.updateBot({ name });
+  function renameBot(name: string) {
+    return botPage.updateBot({ name });
   }
 
   async function saveBotInstructions(text: string): Promise<boolean> {
@@ -5678,6 +5679,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     loadWorkspace: (selectTarget?: boolean) => record().loadWorkspace(selectTarget),
     loadStandingHistory: standingWork.loadHistory,
     loadStandingWork: standingWork.load,
+    previewStandingWork: standingWork.preview,
     loadMutes: notifications.loadMutes,
     moveBotTo: botPage.moveBotTo,
     notificationBusy: notifications.busy,

@@ -55,6 +55,7 @@ import "./Roster.css";
 // The views beside the roster. Settings opens over the current view.
 export type ShellView =
   | "chats"
+  | "bot-overview"
   | "bots"
   | "plugins"
   | "boards"
@@ -145,8 +146,8 @@ interface RosterProps {
     instructions?: string,
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
-  onChat: (chat: Chat) => void;
-  onGroup?: (group: Group) => void;
+  onChat: (chat: Chat, waiting?: AttentionEntry) => void;
+  onGroup?: (group: Group, waiting?: AttentionEntry) => void;
   onCreateGroup?: (
     name: string,
     users: string[],
@@ -656,9 +657,13 @@ export default function Roster(props: RosterProps) {
     return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");
   }
 
-  function open(bot: Bot, chat: Chat | null) {
-    if (chat === null) props.onStart(bot);
-    else props.onChat(chat);
+  function open(bot: Bot, chat: Chat | null, waiting?: AttentionEntry) {
+    // A Bot can be waiting for this reader in a Group even if they have never
+    // opened a private Chat. Follow the row's request, not a new empty Chat.
+    if (waiting?.conversation && isGroup(waiting.conversation) && props.onGroup) {
+      props.onGroup(waiting.conversation, waiting);
+    } else if (chat === null) props.onStart(bot);
+    else props.onChat(chat, waiting);
   }
 
   function openBotMenu(bot: Bot, row: HTMLElement) {
@@ -937,7 +942,7 @@ export default function Roster(props: RosterProps) {
   );
 
   return (
-    <aside class="roster" aria-label={t("roster.list")}>
+    <aside id="bot-roster" class="roster" aria-label={t("roster.list")}>
       <header class="roster__head">
         <Show when={spaces}>
           <button
@@ -1219,7 +1224,7 @@ export default function Roster(props: RosterProps) {
                             event.stopPropagation();
                             return;
                           }
-                          open(bot, chat());
+                          open(bot, chat(), entry());
                         }}
                         onMouseDown={(event) => {
                           if (longPressMouseDown !== event.currentTarget) return;
@@ -1468,7 +1473,12 @@ export default function Roster(props: RosterProps) {
                     preview={props.previews[group.id]}
                     unread={props.unread[group.id] === true}
                     waitingOn={props.groupWaitingOn?.(group)}
-                    onOpen={() => props.onGroup?.(group)}
+                    onOpen={() =>
+                      props.onGroup?.(
+                        group,
+                        props.attention.find((entry) => entry.conversation?.id === group.id),
+                      )
+                    }
                   />
                 )}
               </For>

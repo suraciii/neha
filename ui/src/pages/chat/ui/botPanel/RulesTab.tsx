@@ -56,6 +56,14 @@ interface RulesTabProps {
   // BotPanelProps.onMemorySave: adds one entry, or replaces one with new text,
   // and answers whether the Space accepted it.
   onMemorySave: (write: MemorySave) => Promise<boolean>;
+  // Which part of the page this mount owns: the approval rules, the memory
+  // entries, or both. The settings home opens each on its own page, so one
+  // component keeps the two halves' behavior in one place; the default keeps
+  // the combined page every other caller reads.
+  parts?: "all" | "rules" | "memory";
+  // A sentence under the Memory heading, so the Memory page can say what the
+  // entries are for without a second component.
+  memoryNote?: string;
 }
 
 // The tools every Bot has. A rule names one of these, so the panel offers the
@@ -259,7 +267,7 @@ export default function RulesTab(props: RulesTabProps) {
       {/* The rules are the owner's: a User the Bot is shared with
           sees no rules and adds none. Their memory entries stay
           theirs, and the section below lists only those. */}
-      <Show when={props.isOwner()}>
+      <Show when={props.isOwner() && (props.parts ?? "all") !== "memory"}>
         <section class="bot-section" aria-label={t("bot.section.rules")}>
           <h2 class="bot-section__title">{t("bot.section.rules")}</h2>
           <Show
@@ -398,192 +406,197 @@ export default function RulesTab(props: RulesTabProps) {
         </section>
       </Show>
 
-      <section class="bot-section" aria-label={t("bot.section.memory")}>
-        <h2 class="bot-section__title">{t("bot.section.memory")}</h2>
-        {/* An empty memory still shows how much each kind may hold, so
+      <Show when={(props.parts ?? "all") !== "rules"}>
+        <section class="bot-section" aria-label={t("bot.section.memory")}>
+          <h2 class="bot-section__title">{t("bot.section.memory")}</h2>
+          <Show when={props.memoryNote}>{(note) => <p class="bot-section__note">{note()}</p>}</Show>
+          {/* An empty memory still shows how much each kind may hold, so
             the panel names the room before the Bot keeps anything. */}
-        <Show when={props.memories().entries.length === 0}>
-          <p class="rows__empty">{t("bot.memory.empty")}</p>
-        </Show>
-        <div class="memory">
-          <For each={KINDS}>
-            {(kind) => (
-              <div class="memory__group">
-                <div class="memory__head">
-                  <h3 class="memory__kind">{t(`bot.memory.${kind}s`)}</h3>
-                  <span class="memory__capacity">
-                    {t("bot.memory.capacity", {
-                      used: formatBytes(usedOf(kind)),
-                      limit: formatBytes(limitOf(kind)),
-                    })}
-                  </span>
-                </div>
-                {/* One group per scope the kind holds entries in;
+          <Show when={props.memories().entries.length === 0}>
+            <p class="rows__empty">{t("bot.memory.empty")}</p>
+          </Show>
+          <div class="memory">
+            <For each={KINDS}>
+              {(kind) => (
+                <div class="memory__group">
+                  <div class="memory__head">
+                    <h3 class="memory__kind">{t(`bot.memory.${kind}s`)}</h3>
+                    <span class="memory__capacity">
+                      {t("bot.memory.capacity", {
+                        used: formatBytes(usedOf(kind)),
+                        limit: formatBytes(limitOf(kind)),
+                      })}
+                    </span>
+                  </div>
+                  {/* One group per scope the kind holds entries in;
                     a scope with none stays off the panel. */}
-                <For each={SCOPES}>
-                  {(scope) => (
-                    <For each={scopeGroupsOf(kind, scope)}>
-                      {(group) => (
-                        <div class="memory__scope">
-                          <div class="memory__head">
-                            <h4 class="memory__scope-title">{scopeTitle(kind, scope, group.id)}</h4>
-                            <span class="memory__capacity">
-                              {t("bot.memory.scopeCapacity", {
-                                used: formatBytes(groupUsedOf(group.entries)),
-                                limit: formatBytes(limitOf(kind)),
-                              })}
-                            </span>
-                          </div>
-                          <div class="rows">
-                            <For each={group.entries}>
-                              {(entry) => (
-                                <div class="row">
-                                  <span class="chip">{t(`bot.memory.scope.${entry.scope}`)}</span>
-                                  <span class="row__text">
-                                    {/* A User who does not read an entry
+                  <For each={SCOPES}>
+                    {(scope) => (
+                      <For each={scopeGroupsOf(kind, scope)}>
+                        {(group) => (
+                          <div class="memory__scope">
+                            <div class="memory__head">
+                              <h4 class="memory__scope-title">
+                                {scopeTitle(kind, scope, group.id)}
+                              </h4>
+                              <span class="memory__capacity">
+                                {t("bot.memory.scopeCapacity", {
+                                  used: formatBytes(groupUsedOf(group.entries)),
+                                  limit: formatBytes(limitOf(kind)),
+                                })}
+                              </span>
+                            </div>
+                            <div class="rows">
+                              <For each={group.entries}>
+                                {(entry) => (
+                                  <div class="row">
+                                    <span class="chip">{t(`bot.memory.scope.${entry.scope}`)}</span>
+                                    <span class="row__text">
+                                      {/* A User who does not read an entry
                                       sees its metadata only, the way
                                       the Space answers it. */}
-                                    <Show when={entry.readable}>
-                                      <span class="row__name memory__text">{entry.text}</span>
-                                    </Show>
-                                    <span class="row__meta">
-                                      {`${authorOf(entry)} · ${sourceOf(entry)} · ${formatBytes(entry.size)}`}
+                                      <Show when={entry.readable}>
+                                        <span class="row__name memory__text">{entry.text}</span>
+                                      </Show>
+                                      <span class="row__meta">
+                                        {`${authorOf(entry)} · ${sourceOf(entry)} · ${formatBytes(entry.size)}`}
+                                      </span>
                                     </span>
-                                  </span>
-                                  <Show when={entry.removable}>
-                                    <div class="row__actions">
-                                      {/* Only an entry the User reads has text to
+                                    <Show when={entry.removable}>
+                                      <div class="row__actions">
+                                        {/* Only an entry the User reads has text to
                                         start from, so only that one edits. All
                                         its metadata stays clear either way. */}
-                                      <Show when={entry.readable}>
+                                        <Show when={entry.readable}>
+                                          <button
+                                            class="row__edit"
+                                            type="button"
+                                            aria-expanded={
+                                              editing() === entry.memory ? "true" : "false"
+                                            }
+                                            aria-label={t("bot.memory.edit")}
+                                            title={t("bot.memory.edit")}
+                                            disabled={props.busy()}
+                                            onClick={() => startEdit(entry)}
+                                          >
+                                            <Icon name="edit" size="sm" />
+                                          </button>
+                                        </Show>
                                         <button
-                                          class="row__edit"
+                                          class="row__remove"
                                           type="button"
-                                          aria-expanded={
-                                            editing() === entry.memory ? "true" : "false"
-                                          }
-                                          aria-label={t("bot.memory.edit")}
-                                          title={t("bot.memory.edit")}
+                                          aria-label={t("bot.memory.remove")}
+                                          title={t("bot.memory.remove")}
                                           disabled={props.busy()}
-                                          onClick={() => startEdit(entry)}
+                                          onClick={() => void props.onMemoryRemove(entry.memory)}
                                         >
-                                          <Icon name="edit" size="sm" />
-                                        </button>
-                                      </Show>
-                                      <button
-                                        class="row__remove"
-                                        type="button"
-                                        aria-label={t("bot.memory.remove")}
-                                        title={t("bot.memory.remove")}
-                                        disabled={props.busy()}
-                                        onClick={() => void props.onMemoryRemove(entry.memory)}
-                                      >
-                                        <Icon name="x" size="sm" />
-                                      </button>
-                                    </div>
-                                  </Show>
-                                  <Show when={editing() === entry.memory}>
-                                    <form
-                                      class="row__editor"
-                                      onSubmit={(event) => {
-                                        event.preventDefault();
-                                        void saveEdit(entry);
-                                      }}
-                                    >
-                                      <label class="field">
-                                        <span class="field__label">{t("bot.memory.text")}</span>
-                                        <textarea
-                                          class="input"
-                                          name="memory_edit_text"
-                                          rows={3}
-                                          value={editText()}
-                                          disabled={props.busy()}
-                                          onInput={(event) =>
-                                            setEditText(event.currentTarget.value)
-                                          }
-                                        />
-                                      </label>
-                                      <div class="row__actions">
-                                        <button
-                                          class="btn btn--quiet"
-                                          type="button"
-                                          disabled={props.busy()}
-                                          onClick={() => setEditing(null)}
-                                        >
-                                          {t("bot.memory.cancel")}
-                                        </button>
-                                        <button
-                                          class="btn btn--primary"
-                                          type="submit"
-                                          disabled={props.busy() || editText().trim() === ""}
-                                        >
-                                          {t("bot.memory.save")}
+                                          <Icon name="x" size="sm" />
                                         </button>
                                       </div>
-                                    </form>
-                                  </Show>
-                                </div>
-                              )}
-                            </For>
+                                    </Show>
+                                    <Show when={editing() === entry.memory}>
+                                      <form
+                                        class="row__editor"
+                                        onSubmit={(event) => {
+                                          event.preventDefault();
+                                          void saveEdit(entry);
+                                        }}
+                                      >
+                                        <label class="field">
+                                          <span class="field__label">{t("bot.memory.text")}</span>
+                                          <textarea
+                                            class="input"
+                                            name="memory_edit_text"
+                                            rows={3}
+                                            value={editText()}
+                                            disabled={props.busy()}
+                                            onInput={(event) =>
+                                              setEditText(event.currentTarget.value)
+                                            }
+                                          />
+                                        </label>
+                                        <div class="row__actions">
+                                          <button
+                                            class="btn btn--quiet"
+                                            type="button"
+                                            disabled={props.busy()}
+                                            onClick={() => setEditing(null)}
+                                          >
+                                            {t("bot.memory.cancel")}
+                                          </button>
+                                          <button
+                                            class="btn btn--primary"
+                                            type="submit"
+                                            disabled={props.busy() || editText().trim() === ""}
+                                          >
+                                            {t("bot.memory.save")}
+                                          </button>
+                                        </div>
+                                      </form>
+                                    </Show>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </For>
-                  )}
-                </For>
-              </div>
-            )}
-          </For>
-        </div>
-        {/* The form adds an entry where the User writes it: the owner writes an
+                        )}
+                      </For>
+                    )}
+                  </For>
+                </div>
+              )}
+            </For>
+          </div>
+          {/* The form adds an entry where the User writes it: the owner writes an
             owner entry, another User writes the entry for their Chat. Its kind
             is the User's choice; the scope follows the reader, and the form
             offers no Group scope, which only the Bot's tools write. */}
-        <form
-          class="bot-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void addMemory();
-          }}
-        >
-          <div class="field-row">
-            <div class="field">
-              <span class="field__label">{t("bot.memory.kind")}</span>
-              <SegmentedControl<MemoryKind>
-                label={t("bot.memory.kind")}
-                value={addKind()}
-                items={KINDS.map((kind) => ({
-                  value: kind,
-                  label: t(`bot.memory.${kind}s`),
-                }))}
-                onChange={setAddKind}
-              />
+          <form
+            class="bot-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void addMemory();
+            }}
+          >
+            <div class="field-row">
+              <div class="field">
+                <span class="field__label">{t("bot.memory.kind")}</span>
+                <SegmentedControl<MemoryKind>
+                  label={t("bot.memory.kind")}
+                  value={addKind()}
+                  items={KINDS.map((kind) => ({
+                    value: kind,
+                    label: t(`bot.memory.${kind}s`),
+                  }))}
+                  onChange={setAddKind}
+                />
+              </div>
             </div>
-          </div>
-          <label class="field">
-            <span class="field__label">{t("bot.memory.text")}</span>
-            <textarea
-              class="input"
-              name="memory_text"
-              rows={3}
-              placeholder={t("bot.memory.placeholder")}
-              value={addText()}
-              disabled={props.busy()}
-              onInput={(event) => setAddText(event.currentTarget.value)}
-            />
-          </label>
-          <div class="bot-section__foot">
-            <button
-              class="btn btn--primary"
-              type="submit"
-              disabled={props.busy() || addText().trim() === ""}
-            >
-              {t("bot.memory.add")}
-            </button>
-          </div>
-          <span class="field__hint">{t("bot.memory.add.hint")}</span>
-        </form>
-      </section>
+            <label class="field">
+              <span class="field__label">{t("bot.memory.text")}</span>
+              <textarea
+                class="input"
+                name="memory_text"
+                rows={3}
+                placeholder={t("bot.memory.placeholder")}
+                value={addText()}
+                disabled={props.busy()}
+                onInput={(event) => setAddText(event.currentTarget.value)}
+              />
+            </label>
+            <div class="bot-section__foot">
+              <button
+                class="btn btn--primary"
+                type="submit"
+                disabled={props.busy() || addText().trim() === ""}
+              >
+                {t("bot.memory.add")}
+              </button>
+            </div>
+            <span class="field__hint">{t("bot.memory.add.hint")}</span>
+          </form>
+        </section>
+      </Show>
     </>
   );
 }

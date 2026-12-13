@@ -87,7 +87,7 @@ A User can mute Notifications within one scope.
 
 | Scope | Where to change it |
 | --- | --- |
-| One Bot | The Bot's details panel or roster row menu |
+| One Bot | **Notifications** in the Bot's settings, or the roster row menu |
 | One Group | The Group header |
 | The whole Space | Settings → Personal → Notifications |
 

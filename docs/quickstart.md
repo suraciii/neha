@@ -157,7 +157,7 @@ The CLI prints the Bot's reply and the run that produced it. Read the whole Chat
 target/debug/neha chat read "$CHAT_ID"
 ```
 
-Give the Bot its instructions in its details, then ask it in the Chat for the lasting Guidelines it should follow. [Memory](memory.md) covers the instructions, Guidelines, and Notes it keeps, and how to read or clear them.
+Give the Bot its instructions under **Working instructions** in its settings, then ask it in the Chat for the lasting Guidelines it should follow. [Memory](memory.md) covers the instructions, Guidelines, and Notes it keeps, and how to read or clear them.
 
 A long Chat is summarized as it grows: the Chat keeps every Message and shows the marker **Earlier Messages were compacted** where a compacted part ends. [Memory](memory.md#long-chats-and-groups) covers it.
 
@@ -243,11 +243,13 @@ The Bot works in its own directory on the machine, `~/.neha/computer-workspaces/
 
 Choose **Search** or **+** at the top of the roster to find a conversation or create a Bot. Your name at the bottom opens the account menu and **Settings**.
 
-Choose a Bot to open its Chat. Select its picture or name in the header for full details. On a wide screen, **Show activity and library** opens a sidebar without leaving the Chat. **Activity** shows work in progress and shortcuts to the Bot's settings. **Library** lists the Bot's Pages and Files you can read. Closing the sidebar keeps your draft.
+Choose a Bot to open its Chat. On a wide screen, the Bot's overview opens beside the Chat. Select the Bot's name in the header to hide or show it. On a narrow screen, the name opens the overview as its own layer. Close the overview to return to the Chat; closing it keeps your draft. **Activity** shows the current work when there is any, the Bot's Automations or a shortcut to create one, and its Computer; the Computer card shows its name and online state, and **Details** below it shows its kind, sharing, and Workspace. **Library** lists the Pages and Files you can read, grouped by date, with pinned items first.
+
+Drag a divider beside the roster or the overview to resize the columns; double-click a divider to restore its width, and this browser remembers the widths.
 
 Settings → Personal → Preferences → Appearance offers System, Light, and Dark for this browser. System follows the device's light or dark setting and follows it when it changes; Light and Dark pin the client. The choice applies at once, applies before the client paints when it opens again, and stays in the browser without changing the record.
 
-The roster offers New Bot. Name the Bot there, choose its shape and colour if you want more than the name's picture, and pick its Computer: the choice defaults to your Default Computer and lists the Local Computers you paired; one that is offline cannot be picked.
+The roster offers New Bot. Name the Bot there, choose its shape and color if you want more than the name's picture, and pick its Computer: the choice defaults to your Default Computer and lists the Local Computers you paired; one that is offline cannot be picked.
 
 The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
 
@@ -256,19 +258,21 @@ target/debug/neha bot create "Scout Two"
 target/debug/neha bot create Runner --computer local
 ```
 
-The panel shows the Bot's name, its picture (chosen at creation or drawn from its name), its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name in the Info tab. Pick another die color and roll a new picture there. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. A Model that is no longer available stays named and marked, and you choose another there. Move the Bot to another Computer you own from the Computer tab.
+The gear in the Chat header, the gear at the top of the overview, and **Bot settings** in the Bot's roster menu open the Bot's settings. The page shows the Bot's name and picture, and the owner changes either one there. The common items come first: **Working instructions**, **Memory**, **Model**, **Notifications**, and **Who can use it**. **Advanced settings** holds **Computer & permissions**, **Tools & credentials**, **Usage & runs**, and **Automations**. The owner also gets an **Approval rules** page. Back returns one page at a time, to the Chat or the overview it came from.
 
-For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Rules & memory tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
+Choose another Model or thinking level in **Model**. Without one the Bot uses the Space's default, and clearing one puts it back on that default. A Model that is no longer available stays named and marked, and you choose another there. Move the Bot to another Computer you own from **Advanced settings → Computer & permissions**.
+
+For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the folders the Bot may read or write and whether it has full access. Grant a folder there, or turn full access on. Turning full access on states the risk and asks you to confirm before it changes. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
 Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Personal Computers shows the Computers you added or created with each one's name, kind, sharing, and state. On a worker-backed Space it starts with the Hosted Default Computer, which offers Wake and Stop; a Local Deployment without a Hosted sandbox lists the default Local Computer instead, with **Connect this computer** to pair or retry the daemon without a `neha` command on `PATH`. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
 
-Notifications are opt-in for each installed browser. You can mute one Bot from its details panel or roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
+Notifications are opt-in for each installed browser. You can mute one Bot under **Notifications** in its settings or from its roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 
 Desktop activity can skip push notifications while you use a desktop client. [Notifications](notifications.md) explains which notices are skipped and which still arrive.
 
 On a Space that runs worker-backed Hosted Computers ([container](container.md)), create one in Settings → Personal → Personal Computers, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-User and per-Space Hosted Computer quotas in Settings → Space → Space Computers. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Space → Models.
 
-A Hosted Computer you created offers a reset in Settings → Personal → Personal Computers; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
+A Hosted Computer you created offers a reset in Settings → Personal → Personal Computers; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves under **Advanced settings → Computer & permissions** in its settings.
 
 The CLI does the same work. Read the ids from the lists, then rename a Bot and set the default Model:
 
@@ -300,7 +304,7 @@ target/debug/neha invitation revoke <invitation-id>
 
 The invited person opens the link in an app or a browser, chooses a username and password, and joins as a Member. An existing Account signs in and accepts the invitation. A used or revoked Space invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 
-On a Space that already has a default Model, the join also creates Neha on the Member's own Default Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its details panel, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Space → General, so joining creates no Bot.
+On a Space that already has a default Model, the join also creates Neha on the Member's own Default Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its settings page, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Space → General, so joining creates no Bot.
 
 The Space Owner can make the new Member an Admin in Settings → Space → Members, or from the CLI:
 
@@ -313,7 +317,7 @@ target/debug/neha user role <name> admin
 
 ## Share a Bot with the new Member
 
-Only a Bot's owner shares it. In the browser, open the Bot's details panel, choose Info, and set who may use the Bot: only you, everyone in the Space, or the Users you pick. From the CLI:
+Only a Bot's owner shares it. In the browser, open the Bot's settings and choose **Who can use it**, then set who may use the Bot: only you, everyone in the Space, or the Users you pick. From the CLI:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone
@@ -434,8 +438,8 @@ Signing in saves the Deployment credential on this machine, so a second terminal
 - A Vault entry reaches a Bot's shell and skill scripts on a Local Computer and a Hosted Computer. The file tools receive no Vault value. In a Local Space a Hosted Computer runs in the Space process and has no Screen, while a worker-backed Hosted Computer has a Screen its User can watch and take control of. [Approvals](approvals.md) covers the gate.
 - Boards are outside this guide. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.
 - Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions are outside this guide.
-- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals, Questions, and Credential requests that wait, plus Tasks, search, the Bot details panel, the Settings dialog, and the Personal and Space Computers sections. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
+- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals, Questions, and Credential requests that wait, plus Tasks, search, the Bot settings page, the Settings dialog, and the Personal and Space Computers sections. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client previews PNG, JPEG, WebP, and GIF Files in the Message and in the image viewer; every other file type, and every download control, downloads the File.
-- The Bot's details panel shows a Bot's picture and who can use it. The owner can choose another picture color and roll a new result in the Info tab. Other Users read the picture.
-- A Bot on a worker-backed Hosted Computer does not ask before screen actions; an Ask rule it has for a screen tool still asks, and its details panel lists and removes its Approval rules for a Skill's script or an MCP server's tool.
+- The Bot's settings page shows a Bot's picture and who can use it. The owner can choose another picture color and roll a new result there. Other Users read the picture.
+- A Bot on a worker-backed Hosted Computer does not ask before screen actions; an Ask rule it has for a screen tool still asks. **Advanced settings → Approval rules** in its settings lists and removes those rules for a Skill's script or an MCP server's tool.
 - The browser client does not stream a reply. It shows a working state while the Run works, and one activity card starts collapsed. A Run with a plan shows a progress bar and the count of done lines in its title row, and the plan appears when the card expands. A Run without a plan keeps the state, the step, and the tools in use in its title row. An action appears when it starts and updates with its result, and a failed Run expands the card to its reason.

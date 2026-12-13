@@ -2,7 +2,7 @@
 // reader may read, narrowed by kind and grouped by when the Space last reported
 // them. A pin is the reader's own preference and stays in this browser.
 
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type {
   Account,
   BoardView,
@@ -132,8 +132,38 @@ export default function BotLibrary(props: BotLibraryProps) {
     return pins().has(itemKey(item));
   }
 
+  // In a phone overview, the Page is one step above the Library. Keep that
+  // step separate from MessageTimeline's own Page viewer and its Thread.
+  function recordedPage(): string | null {
+    const state = history.state;
+    return state?.view === "bot-overview" &&
+      state.libraryBot === props.bot.id &&
+      typeof state.libraryPage === "string"
+      ? state.libraryPage
+      : null;
+  }
+
+  function showPage(id: string) {
+    if (history.state?.view === "bot-overview") {
+      history.pushState({ ...history.state, libraryBot: props.bot.id, libraryPage: id }, "");
+    }
+    setOpenPage(id);
+  }
+
+  onSettled(() => {
+    const restore = () => {
+      const next = recordedPage(),
+        previous = openPage();
+      if (next) setOpenPage(next);
+      else if (previous) closePage(previous);
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  });
+
   // A refresh can replace or remove the row while its Page covers the Library.
   function closePage(id: string) {
+    if (recordedPage() === id) return history.back();
     setOpenPage(null);
     queueMicrotask(() => {
       if (!root?.isConnected) return;
@@ -153,7 +183,7 @@ export default function BotLibrary(props: BotLibraryProps) {
         type="button"
         data-library-page={page.id}
         aria-label={t("page.card.open", { title: page.title })}
-        onClick={() => setOpenPage(page.id)}
+        onClick={() => showPage(page.id)}
       >
         <span class="bot-library__glyph">
           <Icon name="presentation" size="sm" />

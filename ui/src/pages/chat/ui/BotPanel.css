@@ -52,130 +52,503 @@
 
   /* ------------------------------------------------- Bot details panel --- */
 
-  /* A Bot's details are a surface of the main area, not a dialog: the roster and
-   the Chat behind it stay where they were, and Back returns to the Chat. */
+  /* A Bot's settings are a surface of the main area, not a dialog: the roster
+   and the Chat behind it stay where they were, and Back returns to the Chat.
+   The ground is the quieter sidebar grey so the settings cards read as paper
+   laid on it rather than a second page of cards. */
 
   .bot-panel {
     flex: 1;
     min-height: 0;
     overflow: hidden;
-    background: var(--bg);
+    background: var(--sidebar);
   }
 
-  /* The Bot's profile head: Back above the picture, then a large picture and
-   the Bot's name on the tabs' own measure. The second line states who may use
-   the Bot and which Computer it works on; it is not a status bar. */
+  /* One head across the page's own reading measure: Back on the left, the page
+   title centred, and More actions on the right. The title states the page, so
+   a narrow viewport still names where Back leaves from. */
 
   .bot-panel__head {
     flex: none;
-    min-height: 0;
-    padding: var(--sp-2) max(22px, calc((100% - 720px) / 2)) var(--sp-2);
+    min-height: 64px;
+    padding: 0 max(var(--gutter-page), calc((100% - 642px) / 2));
     border-bottom: 0;
-    background: var(--bg);
+    background: var(--sidebar);
   }
 
   .bot-panel__head .page__head-inner {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: auto auto;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    column-gap: var(--sp-5);
-    row-gap: var(--sp-2);
+    gap: var(--sp-3);
+    width: min(100%, 642px);
+    margin-inline: auto;
   }
 
   .bot-panel__head .page__back {
-    grid-row: 1;
     grid-column: 1;
     justify-self: start;
   }
 
-  .bot-panel__avatar {
-    --bav-size: 72px;
-    grid-row: 2;
-    grid-column: 1;
+  .bot-panel__back {
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink-2);
+  }
+
+  .bot-panel__back:hover:not(:disabled) {
+    border-color: var(--line-strong);
   }
 
   .bot-panel__head .page__titles {
-    grid-row: 2;
     grid-column: 2;
+    min-width: 0;
+    max-width: min(60vw, 420px);
+    text-align: center;
   }
-
-  /* The name carries the page; the scope and the Computer stay quiet. */
 
   .bot-panel__head .page__titles h1 {
     overflow: hidden;
+    font-size: var(--text-title);
+    line-height: 1.35;
+    font-weight: 600;
+    letter-spacing: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-display);
-    line-height: 1.2;
-    font-weight: 600;
-    letter-spacing: -0.02em;
   }
 
-  .bot-panel__head .page__sub {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--sp-1);
-    margin-top: 6px;
+  .bot-panel__head .page__actions {
+    grid-column: 3;
+    justify-self: end;
+  }
+
+  .bot-panel__head .page__actions .icon-btn {
+    border: 1px solid var(--line);
+    background: var(--raised);
+    color: var(--ink-2);
+  }
+
+  .bot-panel__head .page__actions .icon-btn:hover:not(:disabled) {
+    border-color: var(--line-strong);
+  }
+
+  /* The settings column is the page's one measure and the page's only scroll
+   container, so a deep page and the home share one scroll position owner. */
+
+  .bot-panel .page__body {
+    display: block;
+    flex: 1;
+    width: min(100% - 44px, 642px);
+    min-height: 0;
+    margin: 0 auto;
+    padding: var(--sp-4) 0 var(--sp-8);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .bot-settings {
+    display: grid;
+    align-content: start;
+    gap: 0;
+    min-width: 0;
+  }
+
+  /* The Bot's centred identity: a large picture with the owner's edit mark,
+   and the name itself as an invisible field that only shows its border while
+   it takes the keyboard. A reader shared the Bot sees the name as text. */
+
+  .bot-settings__who {
+    display: grid;
+    justify-items: center;
+    gap: 9px;
+    margin: 10px auto 28px;
+    max-width: 100%;
+    border-radius: var(--r-xl);
+    text-align: center;
+  }
+
+  .bot-settings__photo {
+    position: relative;
+    display: flex;
+  }
+
+  .bot-settings__avatar {
+    --bav-size: 84px;
+  }
+
+  .bot-settings__edit-picture {
+    position: absolute;
+    right: -2px;
+    bottom: 0;
+    display: grid;
+    place-items: center;
+    width: 27px;
+    height: 27px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink-2);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft);
+  }
+
+  .bot-settings__edit-picture:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .bot-settings__name,
+  .bot-settings__name-text {
+    width: min(100%, 420px);
+    margin: 0;
+    padding: 2px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.35;
+    text-align: center;
+  }
+
+  .bot-settings__name {
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft);
+  }
+
+  .bot-settings__name:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+  }
+
+  .bot-settings__name:focus {
+    border-color: var(--line-strong);
+    background: var(--raised);
+    outline: none;
+  }
+
+  /* The instructions label and its save state share one quiet line; the field
+   itself is a paper card that darkens its border while it has focus. */
+
+  .bot-settings__note {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .bot-settings__note-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-height: 22px;
+    padding-inline: 14px;
+  }
+
+  .bot-settings__label {
     color: var(--ink-3);
     font-size: var(--text-md);
   }
 
-  .bot-panel__access,
-  .bot-panel__machine {
+  .bot-settings__feedback {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .bot-panel__access {
-    color: var(--ink-2);
-    font-weight: 500;
-  }
-
-  .bot-panel__access .icon {
-    flex: none;
-  }
-
-  .bot-panel__machine {
-    color: var(--ink-4);
+    gap: var(--sp-3);
     font-size: var(--text-sm);
   }
 
-  /* The five sections of the Bot: one strip of tabs above one scrolling pane. */
-
-  .bot-panel__tabs-wrap {
-    flex: none;
-    width: min(100% - 44px, 720px);
-    margin: 0 auto;
-    padding-top: var(--sp-4);
+  .bot-settings__saved {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 20px;
+    color: var(--ink-3);
   }
 
-  .bot-panel .page__body {
+  .bot-settings__saved .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .bot-settings__undo {
+    position: relative;
+    min-height: 32px;
+    padding: 0 2px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .bot-settings__undo:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  .bot-settings__edit-note {
     display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+    cursor: text;
+    transition:
+      border-color 160ms var(--ease-soft),
+      box-shadow 160ms var(--ease-soft);
+  }
+
+  .bot-settings__edit-note:hover {
+    border-color: var(--line-strong);
+  }
+
+  .bot-settings__edit-note:focus-within {
+    border-color: var(--ink-3);
+  }
+
+  .bot-settings__instructions {
     flex: 1;
-    min-height: 0;
     width: 100%;
+    min-height: 49px;
+    max-height: 320px;
     padding: 0;
-  }
-
-  .bot-tabpanel {
-    display: grid;
-    align-content: start;
-    width: 100%;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-md);
+    line-height: 1.7;
     overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: var(--sp-4) max(22px, calc((100% - 720px) / 2)) var(--sp-8);
-    gap: var(--sp-6);
+    field-sizing: content;
+    resize: none;
   }
 
-  /* A pane that is not the chosen tab stays mounted, so switching tabs loses no
-   draft, and it takes no space and no focus. */
+  .bot-settings__instructions::placeholder {
+    color: var(--ink-4);
+    opacity: 1;
+  }
 
-  .bot-tabpanel[hidden] {
-    display: none;
+  .bot-settings__pencil {
+    flex: none;
+    padding-top: 3px;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .bot-settings__edit-note:focus-within .bot-settings__pencil {
+    visibility: hidden;
+  }
+
+  .bot-settings__read {
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  /* One card of settings rows. The rows are hairlines inside it, never cards of
+   their own, and the whole row is the target where the row opens a page. */
+
+  .bot-settings__group {
+    margin-top: 18px;
+    padding: 0 15px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
+  .bot-settings__group + .bot-settings__group {
+    margin-top: 16px;
+  }
+
+  .bot-settings__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: 56px;
+    padding: 8px 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: 15px;
+    text-align: start;
+  }
+
+  .bot-settings__row + .bot-settings__row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  button.bot-settings__row {
+    border-radius: var(--r-sm);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  button.bot-settings__row:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+  }
+
+  .bot-settings__row > .icon:first-child {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .bot-settings__row-label {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    font-weight: 400;
+  }
+
+  label.bot-settings__row-label {
+    cursor: pointer;
+  }
+
+  .bot-settings__row-value {
+    display: flex;
+    justify-content: flex-end;
+    max-width: 55%;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    text-align: end;
+  }
+
+  .bot-settings__row-value > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-settings__model {
+    flex: 0 1 auto;
+  }
+
+  .bot-settings__model .bot-model {
+    display: flex;
+    justify-content: flex-end;
+    max-width: 100%;
+  }
+
+  .bot-settings__model-text {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+    text-align: end;
+  }
+
+  .bot-settings__row-note {
+    display: block;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    white-space: normal;
+  }
+
+  .bot-settings__chevron {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .bot-settings__row--switch {
+    cursor: default;
+  }
+
+  .bot-settings__row--manage {
+    align-items: flex-start;
+    padding-block: 12px;
+  }
+
+  .bot-settings__row--manage > .icon:first-child {
+    margin-top: 2px;
+  }
+
+  .bot-settings__row-text {
+    display: grid;
+    flex: 1;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .bot-settings__row-text .bot-settings__row-label {
+    flex: none;
+  }
+
+  .bot-settings__row--switch .switch {
+    flex: none;
+  }
+
+  .bot-settings__error,
+  .bot-settings__hint {
+    margin: 6px 4px 0;
+    padding-inline: 12px;
+    font-size: var(--text-sm);
+  }
+
+  .bot-settings__hint {
+    color: var(--ink-3);
+  }
+
+  /* Advanced settings: one quiet disclosure under the cards, opening the rows
+   the everyday owner rarely changes. */
+
+  .bot-settings__disclose {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    justify-self: start;
+    min-height: 40px;
+    margin: 12px 0 0 8px;
+    padding: 4px 9px;
+    border-radius: var(--r-md);
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .bot-settings__disclose:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .bot-settings__disclose .icon {
+    transition: transform 180ms var(--ease-soft);
+  }
+
+  .bot-settings__disclose[aria-expanded="true"] .icon {
+    transform: rotate(180deg);
+  }
+
+  .bot-settings__disclose + .bot-settings__group {
+    margin-top: var(--sp-1);
+  }
+
+  /* A detail page states one thing. It keeps the components' own section
+   headings, raised to the detail page's title size, with the home's cards and
+   the settings measure around them. */
+
+  .bot-settings--detail {
+    gap: var(--sp-6);
+    padding-top: var(--sp-5);
+  }
+
+  .bot-settings--detail .bot-section__title {
+    font-size: 20px;
+    letter-spacing: -0.01em;
   }
 
   /* One section of the panel: a body heading and its rows. It owns no card. */
@@ -208,22 +581,6 @@
     display: flex;
     justify-content: flex-end;
     padding-top: var(--sp-1);
-  }
-
-  /* The Info row's channel state keeps a clear gap to the Settings jump, and
-     wraps under it rather than crowding the state at a narrow viewport. */
-
-  .bot-info-channel {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--sp-3);
-    min-width: 0;
-  }
-
-  .bot-panel__empty {
-    padding-top: var(--sp-3);
   }
 
   /* The Library: kind filters over hairline rows, grouped by when the Space last
@@ -420,27 +777,6 @@
   .bot-library__empty {
     color: var(--ink-4);
     font-size: var(--text-sm);
-  }
-
-  /* Instructions are prose: the editor takes the row's full width, with its Save
-   action below, and a shared reader keeps every line the owner wrote. */
-
-  .bot-instructions {
-    width: 100%;
-  }
-
-  .bot-instructions .input {
-    flex-basis: 100%;
-    resize: vertical;
-  }
-
-  .bot-instructions .btn {
-    margin-left: auto;
-  }
-
-  .bot-instructions__text {
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
   }
 
   .bot-usage__groups {
@@ -865,15 +1201,6 @@
     font-size: var(--text-sm);
   }
 
-  /* The separator between the Computer's kind and its state. */
-
-  .bot-panel__dot {
-    width: 2px;
-    height: 2px;
-    border-radius: 50%;
-    background: var(--ink-4);
-  }
-
   /* The form that adds a rule: fields on one row, then its action. */
 
   .bot-form {
@@ -883,16 +1210,6 @@
   }
 
   @media (max-width: 900px) {
-    .bot-panel__tabs-wrap {
-      width: 100%;
-      padding-inline: var(--gutter-page);
-    }
-    .bot-panel__tabs {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      overscroll-behavior-x: contain;
-      padding-block: 4px;
-    }
     /* The Library's pin keeps a finger's target; the row's own control spans the
      remaining width. */
     .bot-library__item {
@@ -902,59 +1219,58 @@
       width: 44px;
       height: 44px;
     }
-    /* The Bot's details pane is the phone's sheet: a white surface with rounded
-     top corners, a floating Back circle, and the Bot's identity as a pill. */
+    /* A phone shows the settings as the page itself: the same centred head and
+     cards, at the viewport's gutter and with finger-sized head controls. */
     .bot-panel {
-      margin-top: 6px;
-      border-radius: var(--r-sheet) var(--r-sheet) 0 0;
-      background: var(--raised);
+      margin-top: 0;
+      border-radius: 0;
+      background: var(--sidebar);
     }
     .bot-panel__head {
+      min-height: 58px;
       gap: 8px;
-      padding: 8px var(--gutter-page) 4px;
+      padding: 8px var(--gutter-page);
       border-bottom: 0;
-      background: transparent;
+      background: var(--sidebar);
     }
     .bot-panel__head .page__head-inner {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .bot-panel__head .page__identity {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex: 0 1 auto;
-      max-width: 100%;
-      min-width: 0;
-      height: 44px;
-      padding: 0 14px 0 6px;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      background: var(--raised);
-    }
-    .bot-panel__head .page__identity .bav {
-      --bav-size: 32px;
+      width: 100%;
     }
     .bot-panel__head .page__titles h1 {
       font-size: var(--text-lg);
-      font-weight: 500;
-      letter-spacing: -0.01em;
     }
-    /* The pill carries the name; the kind and online state stay in the tabs. */
-    .bot-panel__head .page__sub {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      margin: -1px;
-      padding: 0;
-      overflow: hidden;
-      clip: rect(0 0 0 0);
-      white-space: nowrap;
-      border: 0;
+    .bot-panel__back {
+      width: 40px;
+      height: 40px;
     }
-    .bot-tabpanel {
-      padding: var(--sp-4) 14px var(--sp-8);
+    .bot-panel__head .page__actions .icon-btn {
+      width: 40px;
+      height: 40px;
+    }
+    .bot-panel .page__body {
+      width: 100%;
+      padding: 12px var(--gutter-page) var(--sp-8);
+    }
+    .bot-settings__who {
+      margin: 6px auto 24px;
+    }
+    .bot-settings__avatar {
+      --bav-size: 78px;
+    }
+    .bot-settings__name,
+    .bot-settings__name-text {
+      font-size: 20px;
+    }
+    .bot-settings__edit-picture {
+      width: 29px;
+      height: 29px;
+    }
+    .bot-settings__instructions {
+      font-size: 16px;
+      line-height: 1.6;
+    }
+    .bot-settings__disclose {
+      margin-left: 6px;
     }
     .bot-section__foot .btn {
       width: 100%;
@@ -989,6 +1305,14 @@
       flex: 1 1 auto;
       min-width: 44px;
       min-height: var(--h-ctl-md);
+    }
+    .bot-settings__row-value {
+      max-width: 48%;
+      font-size: var(--text-sm);
+    }
+    .bot-settings__edit-note {
+      padding: 13px 14px;
+      gap: 4px;
     }
   }
 

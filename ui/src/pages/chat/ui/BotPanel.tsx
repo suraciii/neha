@@ -4,9 +4,11 @@ import {
   createSignal,
   createTrackedEffect,
   For,
+  Match,
   onCleanup,
   onSettled,
   Show,
+  Switch,
   untrack,
 } from "solid-js";
 import type {
@@ -29,26 +31,24 @@ import type {
   Rule,
   RunActivity,
   Skill,
-  SpaceSettings,
   StandingWorkView,
   ThinkingLevel,
   User,
 } from "@/shared/api";
-import { api, computerOffersScreen } from "@/shared/api";
+import { api } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
-import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
-import TabBar from "@/shared/ui/TabBar";
+import SwitchControl from "@/shared/ui/Switch";
 import type { MemorySave } from "../model/botPage";
 import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
-import { computerIsOwnMachine, sshState } from "../model/computer";
+import { computerIsOwnMachine } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
 import type { StandingWorkState } from "../model/standing";
-import BotLibrary from "./BotLibrary";
 import BotModelPicker from "./BotModelPicker";
 import BotStandingWork from "./BotStandingWork";
 import ActivityTab from "./botPanel/ActivityTab";
@@ -62,32 +62,37 @@ import RulesTab from "./botPanel/RulesTab";
 import VaultTab from "./botPanel/VaultTab";
 import "./BotPanel.css";
 
-// The sections of the Bot's details, in the order the tabs show them.
-// Activity says what it is doing, Computer where it works and what it may do
-// there, Vault the credentials it may use, Info who and what it is, and Rules &
-// memory the rules and memory it holds. Library is what the Bot made: its Pages
-// and the Files it delivered. Standing work is the schedules and Watchers the
-// current protocol adds.
-const BASE_TABS = ["activity", "computer", "vault", "info", "rules", "library"] as const;
-type Tab = (typeof BASE_TABS)[number] | "standing";
-export type BotPanelEntry = Extract<Tab, "info" | "rules" | "standing" | "activity">;
-// What each tab is called. Vault keeps the name the rest of the client uses for
-// the credentials surface; the catalog holds no Bot-tab key for it yet.
-const TAB_LABELS: Record<Tab, MessageKey> = {
-  activity: "bot.tab.activity",
-  computer: "bot.tab.computer",
-  vault: "vault.title",
-  info: "bot.tab.info",
-  rules: "bot.tab.rules",
-  library: "bot.tab.library",
-  standing: "bot.tab.standing",
-};
+// One page of the Bot's settings. `info` is the settings home: identity,
+// working instructions, and the links to everything else. A detail page states
+// one thing the owner changes, with Back returning to the home.
+const SECTIONS = [
+  "info",
+  "memory",
+  "share",
+  "computer",
+  "tools",
+  "activity",
+  "rules",
+  "standing",
+] as const;
+type Section = (typeof SECTIONS)[number];
+// The sections the home folds behind Advanced settings, and the entry a caller
+// may deep-link to. `info` is the home; `activity` is the usage and runs page.
+export type BotPanelEntry = Extract<Section, "info" | "memory" | "rules" | "standing" | "activity">;
+const ADVANCED = new Set<Section>(["computer", "tools", "activity", "rules", "standing"]);
 
 const ACCESS_CHOICES: readonly { value: BotAccess["kind"]; label: MessageKey }[] = [
   { value: "owner_only", label: "bot.access.ownerOnly" },
   { value: "everyone", label: "bot.access.everyone" },
   { value: "named", label: "bot.access.named" },
 ];
+
+// The page a deep link names, keeping the home for an entry the Space cannot
+// show (an older Space has no Automations to link to).
+function entrySection(entry: BotPanelEntry | undefined, standingSupported: boolean): Section {
+  const requested = entry ?? "info";
+  return requested === "standing" && !standingSupported ? "info" : requested;
+}
 
 function channelStateLabel(status: ChannelSummary["status"]): string {
   switch (status) {
@@ -104,17 +109,15 @@ function channelStateLabel(status: ChannelSummary["status"]): string {
 
 interface BotPanelProps {
   initialTab?: BotPanelEntry;
+  mobile?: boolean;
   account: Account;
   // The Boards the reader can see, so a Page shared through a Board names it.
   boards: BoardView[];
-  // The command transport and the record counters the Library reads through.
   commands: Commands;
-  pageEvents: number;
-  fileEvents: number;
   // How many Vault changes the page has heard, when it counts them: the Vault
-  // tab re-reads its list as they arrive, so a grant made in the Vault
+  // page re-reads its list as they arrive, so a grant made in the Vault
   // workspace reaches this Bot's page without closing it. A page that supplies
-  // none leaves the tab to its opening read and its own writes.
+  // none leaves the page to its opening read and its own writes.
   vaultEvents?: number;
   bot: Bot | null;
   computer: Computer | null;
@@ -131,8 +134,8 @@ interface BotPanelProps {
   // The Space's Users, so the owner row names the owner. A Space can be read by
   // a User who does not read the People list, so an unknown owner stays unnamed.
   users: User[];
-  // The skills and MCP servers the Space lists, so the Info tab names the ones
-  // this Bot has enabled.
+  // The skills and MCP servers the Space lists, so Tools names the ones this
+  // Bot has enabled.
   skills: Skill[];
   mcps: McpServer[];
   // What the Bot's Chat is doing now, and the Run the page follows.
@@ -142,7 +145,7 @@ interface BotPanelProps {
   busy: boolean;
   error: string | null;
   onClose: () => void;
-  onRename: (name: string) => void | Promise<void>;
+  onRename: (name: string) => Promise<boolean>;
   onInstructions: (text: string) => Promise<boolean>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
   onPrimaryBot: (bot: string) => Promise<boolean>;
@@ -178,7 +181,7 @@ interface BotPanelProps {
   onMemoryRemove: (memory: string) => void | Promise<void>;
   // Saves one memory entry, and answers whether the Space accepted it.
   onMemorySave: (write: MemorySave) => Promise<boolean>;
-  // The Standing work tab reads and changes the record through the runtime.
+  // The Automations page reads and changes the record through the runtime.
   standing: StandingWorkState;
   onStandingLoad: () => void;
   onStandingHistory: (work: string) => void;
@@ -198,15 +201,25 @@ interface BotPanelProps {
 }
 
 export default function BotPanel(props: BotPanelProps) {
-  const tabs = () => (props.standing.supported ? [...BASE_TABS, "standing" as const] : BASE_TABS);
   // The panel opens on what the Space says about this Bot. Reading it untracked
   // marks it a one-time snapshot: the effect below is what follows the Bot.
   const [draft, setDraft] = createSignal(untrack(() => draftOf(props.bot)));
-  const entryTab = () => {
-    const requested = props.initialTab ?? "activity";
-    return requested === "standing" && !props.standing.supported ? "activity" : requested;
-  };
-  const [tab, setTab] = createSignal<Tab>(untrack(entryTab));
+  // Only a settings entry for this Bot can restore a nested page. The shell
+  // keeps the underlying Chat and the Bot step; this page owns the drill-down.
+  function recordedSection(): Section | undefined {
+    if (!props.mobile || !props.bot) return undefined;
+    const state = history.state;
+    if (state?.view !== "bots" || state.bot !== props.bot.id) return undefined;
+    const saved = SECTIONS.find((page) => page === state.nehaBotSection);
+    if (saved === "rules" && props.bot.owner !== props.account.id) return "info";
+    if (saved === "standing" && !props.standing.supported) return "info";
+    return saved;
+  }
+  const entry = () => recordedSection() ?? entrySection(props.initialTab, props.standing.supported);
+  const [section, setSection] = createSignal<Section>(untrack(entry));
+  // Advanced settings start folded, so the home stays the short page the
+  // everyday owner needs; opening another Bot folds them again.
+  const [advanced, setAdvanced] = createSignal(false);
   const [settingsError, setSettingsError] = createSignal<"primary" | "manage" | null>(null);
   const [editingPicture, setEditingPicture] = createSignal(false);
   // The action stays disabled until the Space's projection answers, so a
@@ -214,22 +227,22 @@ export default function BotPanel(props: BotPanelProps) {
   const [pendingPrimary, setPendingPrimary] = createSignal(false);
   const [pendingManage, setPendingManage] = createSignal<boolean | null>(null);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
-  // Whether the WeChat channel posts to this Bot. A quiet read follows the Info
-  // tab, which is the only place the row shows.
+  // Whether the WeChat channel posts to this Bot. A quiet read follows the
+  // home, which is the only place the row shows.
   const [channelState, setChannelState] = createSignal<ChannelSummary | null>(null);
   let channelCheck = 0;
   onCleanup(() => {
     channelCheck += 1;
   });
   createEffect(
-    () => ({ tab: tab(), bot: props.bot?.id, settingsOpen: props.settingsOpen === true }),
-    ({ tab: shown, bot, settingsOpen }) => {
+    () => ({ page: section(), bot: props.bot?.id, settingsOpen: props.settingsOpen === true }),
+    ({ page, bot, settingsOpen }) => {
       channelCheck += 1;
       const check = channelCheck;
       // The row needs the shell's route to Settings; a panel mounted without
       // that route shows no dead link and asks the Space for nothing.
       if (
-        shown !== "info" ||
+        page !== "info" ||
         settingsOpen ||
         bot === undefined ||
         !untrack(() => props.onOpenChannels)
@@ -264,20 +277,62 @@ export default function BotPanel(props: BotPanelProps) {
         ? Promise.resolve(false)
         : props.onNotificationMute({ kind: "bot", bot: props.bot.id }, muted),
   });
+
+  // The instructions save themselves when the editor loses focus, so the home
+  // shows the result instead of a button. `instructionSaved` is the value the
+  // Space last accepted, `instructionUndo` the value before that save; the two
+  // swap when the owner presses Undo, so the press can be taken back again.
+  const [instructionSaved, setInstructionSaved] = createSignal(
+    untrack(() => props.bot?.instructions ?? ""),
+  );
+  const [instructionUndo, setInstructionUndo] = createSignal<string | null>(null);
+  // Whether the undo control now puts back the words the last press removed.
+  const [instructionRedo, setInstructionRedo] = createSignal(false);
+  const [instructionFlash, setInstructionFlash] = createSignal(false);
+  const [instructionError, setInstructionError] = createSignal(false);
+  const [saving, setSaving] = createSignal<Promise<boolean> | null>(null);
+  const editingBusy = () => props.busy || saving() !== null;
+  let nameBaseline = untrack(() => props.bot?.name ?? "");
+  let savedTimer: ReturnType<typeof setTimeout> | undefined;
+  const stopSavedTimer = () => {
+    if (savedTimer !== undefined) {
+      clearTimeout(savedTimer);
+      savedTimer = undefined;
+    }
+  };
+  onCleanup(stopSavedTimer);
+  function flashSaved() {
+    setInstructionFlash(true);
+    stopSavedTimer();
+    savedTimer = setTimeout(() => {
+      setInstructionFlash(false);
+      savedTimer = undefined;
+    }, 1800);
+  }
+
   // Another Bot was opened, so the panel starts from what the Space says. Only
-  // the Bot's own id moves the draft and the tab: a Bot the Space read again
+  // the Bot's own id moves the draft and the page: a Bot the Space read again
   // keeps what the User has typed since.
   let shown = untrack(() => props.bot?.id ?? null);
   createTrackedEffect(() => {
     const id = props.bot?.id ?? null;
     if (id === shown) return;
     shown = id;
+    setSaving(null);
+    nameBaseline = props.bot?.name ?? "";
     setDraft(draftOf(props.bot));
-    setTab(untrack(entryTab));
+    setSection(untrack(entry));
+    setAdvanced(false);
     setSettingsError(null);
     setEditingPicture(false);
     setPendingPrimary(false);
     setPendingManage(null);
+    setInstructionSaved(props.bot?.instructions ?? "");
+    setInstructionUndo(null);
+    setInstructionRedo(false);
+    setInstructionFlash(false);
+    setInstructionError(false);
+    stopSavedTimer();
   });
 
   // The Space resolves the thinking level a following Bot actually uses. The
@@ -313,16 +368,28 @@ export default function BotPanel(props: BotPanelProps) {
   onSettled(() => root?.focus());
 
   const patch = (write: Partial<Draft>) => setDraft((current) => ({ ...current, ...write }));
+  // A projection from another client updates clean fields. Untouched text must
+  // never be written back over a newer name or instructions on a later blur.
+  createEffect(
+    () => ({ id: props.bot?.id, name: props.bot?.name ?? "", text: props.bot?.instructions ?? "" }),
+    ({ id, name, text }) => {
+      if (!id || id !== shown) return;
+      const current = untrack(draft);
+      const saved = untrack(instructionSaved);
+      if (current.name === nameBaseline && name !== current.name) patch({ name });
+      nameBaseline = name;
+      if (current.instructions === saved && text !== saved) {
+        patch({ instructions: text });
+        setInstructionSaved(text);
+        setInstructionUndo(null);
+        setInstructionFlash(false);
+      }
+    },
+  );
   // A Hosted Computer works only in its own Workspace, so it takes no grant and
   // no full access. An SSH Computer takes no full access either, but it does
   // take Ask and Allow rules: the Space still answers its actions.
   const hosted = () => isHostedComputer(props.computer);
-  const renamed = () => {
-    const name = draft().name.trim();
-    return name !== "" && name !== (props.bot?.name ?? "");
-  };
-  const instructionsChanged = () =>
-    draft().instructions.trim() !== (props.bot?.instructions ?? "").trim();
   const ruleReady = () => draft().tool !== "";
   // The other Computers this User owns, which is where a Bot may move. A move
   // works between Hosted and Local Computers in either direction, so the list
@@ -369,7 +436,7 @@ export default function BotPanel(props: BotPanelProps) {
   }
 
   // Whether the reader owns the Bot. Only the owner changes it; another User
-  // the Bot is shared with reads the same panel read-only.
+  // the Bot is shared with reads the same page read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
 
   async function setPrimary() {
@@ -400,6 +467,14 @@ export default function BotPanel(props: BotPanelProps) {
       (id) => props.users.find((known) => known.id === id)?.display_name ?? id,
     );
     return t("bot.access.namedUsers", { names: names.join(", ") });
+  }
+
+  // The access the home row summarises. Naming every member would crowd one
+  // line, so a named access says how it is scoped and the detail page names them.
+  function accessRowLabel(): string {
+    const access = props.bot?.access;
+    if (access === undefined) return "";
+    return access.kind === "named" ? t("bot.access.named") : accessLabel(access);
   }
 
   function responseLabel(mode: ResponseMode): string {
@@ -502,9 +577,9 @@ export default function BotPanel(props: BotPanelProps) {
   function thinkingName(bot: Bot): string {
     if (bot.thinking !== null) return t(`level.${bot.thinking}`);
     const effective = effectiveThinkingFor(bot.model ?? "");
-    if (!effective) return t("bot.model.default");
+    if (!effective) return t("bot.model.thinking.follow");
     const runs = t("bot.model.thinking.runsAt", { level: t(`level.${effective}`) });
-    return bot.model === null ? `${t("bot.model.default")} · ${runs}` : runs;
+    return bot.model === null ? `${t("bot.model.thinking.follow")} · ${runs}` : runs;
   }
 
   // The skills and MCP servers the Bot has enabled, named by the Space's lists.
@@ -552,14 +627,77 @@ export default function BotPanel(props: BotPanelProps) {
     if (!saved) patch({ model: props.bot?.model ?? "", thinking: props.bot?.thinking ?? "" });
   }
 
-  async function saveName() {
-    if (draft().name.trim() === "" || props.busy) return;
-    await props.onRename(draft().name.trim());
+  // A click on Back first blurs the field. Wait for that same write before
+  // navigating, so a delayed rejection leaves the reader with the error.
+  function saveInline(save: () => Promise<boolean>) {
+    if (editingBusy() || !isOwner()) return;
+    const request = save();
+    setSaving(request);
+    void request.finally(() => {
+      setSaving((current) => (current === request ? null : current));
+    });
   }
 
-  async function saveInstructions() {
-    if (!isOwner() || props.busy || !instructionsChanged()) return;
-    await props.onInstructions(draft().instructions);
+  function afterSave(move: () => void) {
+    const request = saving();
+    if (!request) return move();
+    const id = props.bot?.id;
+    void request.then((saved) => {
+      if (saved && root?.isConnected && props.bot?.id === id) move();
+    });
+  }
+
+  async function saveName() {
+    const name = draft().name.trim();
+    const known = props.bot?.id;
+    const saved = await props.onRename(name);
+    if (known !== props.bot?.id) return false;
+    if (!saved && draft().name.trim() === name) patch({ name: props.bot?.name ?? "" });
+    return saved;
+  }
+
+  // Saving the instructions is what leaving the field means. A press that adds
+  // no words saves nothing, and a refused write keeps the text and says so.
+  async function commitInstructions() {
+    const bot = props.bot?.id;
+    const text = draft().instructions;
+    const before = instructionSaved();
+    const saved = await props.onInstructions(text);
+    if (props.bot?.id !== bot) return false;
+    if (!saved) {
+      setInstructionError(true);
+      return false;
+    }
+    setInstructionError(false);
+    setInstructionUndo(before);
+    setInstructionRedo(false);
+    setInstructionSaved(text);
+    flashSaved();
+    return true;
+  }
+
+  // Undo puts back the value the Bot held before the last save; the same
+  // control then reads Redo and puts the newer words back, so a mistaken Undo
+  // is one press away.
+  async function undoInstructions() {
+    const bot = props.bot?.id;
+    const target = instructionUndo();
+    if (target === null) return false;
+    const current = draft().instructions;
+    setInstructionError(false);
+    patch({ instructions: target });
+    const saved = await props.onInstructions(target);
+    if (props.bot?.id !== bot) return false;
+    if (!saved) {
+      patch({ instructions: current });
+      setInstructionError(true);
+      return false;
+    }
+    setInstructionSaved(target);
+    setInstructionUndo(current);
+    setInstructionRedo(!instructionRedo());
+    flashSaved();
+    return true;
   }
 
   async function grant() {
@@ -621,92 +759,153 @@ export default function BotPanel(props: BotPanelProps) {
     patch({ tool: "", command: "", path: "" });
   }
 
-  // Moving between tabs with the keyboard is the tablist's own contract: the
-  // arrows move along the tabs, and Home and End go to either end.
-  function onTabKey(event: KeyboardEvent, at: number) {
-    let next: number | null = null;
-    const available = tabs();
-    if (event.key === "ArrowRight") next = (at + 1) % available.length;
-    else if (event.key === "ArrowLeft") next = (at + available.length - 1) % available.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = available.length - 1;
-    if (next === null) return;
-    const chosen = available[next];
-    if (chosen === undefined) return;
-    event.preventDefault();
-    setTab(chosen);
-    root?.querySelector<HTMLButtonElement>(`[data-bot-tab="${chosen}"]`)?.focus();
+  // Moving between pages puts the keyboard on the Back control the new page
+  // starts with, and Back returns it to the row that opened the page.
+  let homeScroll = 0;
+  function openSection(next: Section) {
+    if (section() === next) return;
+    afterSave(() => {
+      if (props.mobile && history.state?.view === "bots" && history.state.bot === props.bot?.id) {
+        history.pushState({ ...history.state, nehaBotSection: next }, "");
+      }
+      showDetail(next);
+    });
   }
+
+  function showDetail(next: Section) {
+    const body = root?.querySelector<HTMLElement>(".page__body");
+    homeScroll = body?.scrollTop ?? 0;
+    if (body) body.scrollTop = 0;
+    setSection(next);
+    queueMicrotask(() => root?.querySelector<HTMLElement>("[data-bot-back]")?.focus());
+  }
+
+  function backToHome() {
+    const from = section();
+    if (from === "info") return;
+    setSection("info");
+    if (ADVANCED.has(from)) setAdvanced(true);
+    queueMicrotask(() => {
+      const body = root?.querySelector<HTMLElement>(".page__body");
+      if (body) body.scrollTop = homeScroll;
+      root?.querySelector<HTMLElement>(`[data-bot-tab="${from}"]`)?.focus();
+    });
+  }
+
+  onSettled(() => {
+    function restore() {
+      if (
+        !props.mobile ||
+        history.state?.view !== "bots" ||
+        history.state.bot !== props.bot?.id ||
+        history.state.settings ||
+        history.state.search
+      )
+        return;
+      const next = recordedSection() ?? "info";
+      if (next === section()) return;
+      if (next === "info") backToHome();
+      else showDetail(next);
+    }
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  });
+
+  function back() {
+    if (section() === "info") afterSave(props.onClose);
+    else if (recordedSection() === section()) history.back();
+    else backToHome();
+  }
+
+  // Escape steps a detail page back to the home. The home itself is closed by
+  // the shell's own layer, so this one exists only while a detail covers it and
+  // never answers for the whole panel.
+  createTrackedEffect(() => {
+    if (section() === "info") return;
+    return openShortcutLayer({ id: "bot-section", close: back });
+  });
+
+  const memoryValue = () => {
+    const count = props.memories.entries.length;
+    if (count === 0) return t("bot.settings.memory.empty");
+    if (count === 1) return t("bot.settings.memory.one");
+    return t("bot.settings.memory.count", { count });
+  };
+
+  const moreItems = (): ActionMenuItem[] => {
+    const known = props.bot;
+    if (known === null) return [];
+    const items: ActionMenuItem[] = [];
+    if (isOwner()) {
+      if (known.primary === true) {
+        items.push({
+          label: t("bot.primary.label"),
+          icon: "star",
+          disabled: true,
+          onSelect: () => undefined,
+        });
+      } else {
+        items.push({
+          label: t("bot.primary.set"),
+          icon: "star",
+          disabled: props.busy || pendingPrimary(),
+          onSelect: () => void setPrimary(),
+        });
+      }
+      items.push({
+        label: t("plugins.managePlugins"),
+        icon: "grid",
+        onSelect: props.onManagePlugins,
+      });
+    }
+    const channel = channelState();
+    if (channel !== null && props.onOpenChannels) {
+      items.push({
+        label: `${t("bot.settings.channel")} · ${channelStateLabel(channel.status)}`,
+        icon: "message",
+        onSelect: () => props.onOpenChannels?.(),
+      });
+    }
+    if (isOwner()) {
+      items.push({
+        label: t("bot.delete.action"),
+        icon: "trash",
+        danger: true,
+        disabled: props.busy,
+        onSelect: props.onRequestDelete,
+      });
+    }
+    return items;
+  };
 
   return (
     <section
       class="page bot-panel"
       aria-label={t("bot.panel.aria", { name: props.bot?.name ?? t("bot.loading") })}
+      aria-busy={props.bot === null ? "true" : "false"}
+      data-bot-section={section()}
       ref={root}
       tabindex="-1"
     >
       <PageHeader
         class="bot-panel__head"
         measure="full"
-        identity
-        backLabel={t("common.back")}
-        onBack={props.onClose}
-        start={
-          <Show when={props.bot}>
-            {(bot) => (
-              <BotAvatar
-                name={bot().name}
-                size="lg"
-                picture={bot().picture}
-                class="bot-panel__avatar"
-              />
-            )}
-          </Show>
+        backClass="bot-panel__back"
+        backDataAttr="data-bot-back"
+        backLabel={section() === "info" ? t("common.back") : t("bot.settings.backHome")}
+        onBack={back}
+        title={
+          section() === "info" ? t("bot.settings.title") : (props.bot?.name ?? t("bot.loading"))
         }
-        title={props.bot?.name}
-        sub={
-          <Show when={props.bot}>
-            {(bot) => (
-              <>
-                <span class="bot-panel__access">
-                  <Icon name={bot().access.kind === "owner_only" ? "lock" : "users"} size="sm" />
-                  <span>
-                    {bot().access.kind === "named"
-                      ? t("bot.access.named")
-                      : accessLabel(bot().access)}
-                  </span>
-                </span>
-                <Show when={props.computer}>
-                  {(computer) => {
-                    const hosted = () =>
-                      hostedWorkerState(computer(), computerOffersScreen(computer()));
-                    const stateClass = () => {
-                      const state = hosted();
-                      if (state === "failed") return "state-text state-text--danger";
-                      if (state === "awake" || (state === null && computer().online)) {
-                        return "state-text state-text--online";
-                      }
-                      return "state-text";
-                    };
-                    const stateText = () => {
-                      const state = hosted();
-                      if (state !== null) return hostedWorkerStateLabel(state);
-                      return (
-                        sshState(computer()) ??
-                        (computer().online ? t("chat.online") : t("chat.offline"))
-                      );
-                    };
-                    return (
-                      <span class="bot-panel__machine">
-                        <span>{kindLabel()}</span>
-                        <span class="bot-panel__dot" aria-hidden="true" />
-                        <span class={stateClass()}>{stateText()}</span>
-                      </span>
-                    );
-                  }}
-                </Show>
-              </>
-            )}
+        actions={
+          <Show when={section() === "info" && moreItems().length > 0}>
+            <div class="bot-panel__more" data-bot-more>
+              <ActionMenu
+                label={t("bot.settings.more")}
+                items={moreItems()}
+                actionClass="icon-btn icon-btn--circle icon-btn--outline"
+              />
+            </div>
           </Show>
         }
       />
@@ -727,302 +926,227 @@ export default function BotPanel(props: BotPanelProps) {
         }
       >
         {(bot) => (
-          <>
-            <div class="bot-panel__tabs-wrap">
-              <TabBar class="bot-panel__tabs" label={t("bot.tabs")}>
-                <For each={tabs()}>
-                  {(name, index) => (
-                    <button
-                      class="tab-pill"
-                      type="button"
-                      role="tab"
-                      id={`bot-tab-${name}`}
-                      data-bot-tab={name}
-                      aria-selected={tab() === name ? "true" : "false"}
-                      aria-controls={`bot-tabpanel-${name}`}
-                      tabindex={tab() === name ? 0 : -1}
-                      onClick={() => setTab(name)}
-                      onKeyDown={(event) => onTabKey(event, index())}
-                    >
-                      {t(TAB_LABELS[name])}
-                    </button>
-                  )}
-                </For>
-              </TabBar>
-            </div>
-
-            <div class="page__body">
-              <div
-                class="bot-tabpanel"
-                role="tabpanel"
-                id="bot-tabpanel-activity"
-                aria-labelledby="bot-tab-activity"
-                hidden={tab() !== "activity"}
-              >
-                <ActivityTab
-                  commands={props.commands}
-                  status={() => props.status}
-                  computer={() => props.computer}
-                  activity={() => props.activity}
-                  usage={() => bot().usage}
-                  active={tab() === "activity"}
-                  botId={() => bot().id}
-                  groupIds={props.groupIds}
-                  onOpenRun={props.onOpenRun}
-                />
-              </div>
-
-              <div
-                class="bot-tabpanel"
-                role="tabpanel"
-                id="bot-tabpanel-computer"
-                aria-labelledby="bot-tab-computer"
-                hidden={tab() !== "computer"}
-              >
-                <ComputerTab
-                  computer={() => props.computer}
-                  bot={bot}
-                  commands={props.commands}
-                  computers={() => props.computers}
-                  isOwner={isOwner}
-                  busy={() => props.busy}
-                  target={() => draft().target}
-                  armedMove={() => draft().armedMove}
-                  armedReset={() => draft().armedReset}
-                  armedFull={() => draft().armedFull}
-                  fullWanted={() => draft().fullWanted}
-                  grant={() => draft().grant}
-                  readGrant={() => draft().readGrant}
-                  patch={patch}
-                  move={move}
-                  reset={reset}
-                  fullAccess={fullAccess}
-                  addGrant={grant}
-                  addReadGrant={readGrant}
-                  onGrantRemove={props.onGrantRemove}
-                  onReadGrantRemove={props.onReadGrantRemove}
-                />
-              </div>
-
-              <div
-                class="bot-tabpanel"
-                role="tabpanel"
-                id="bot-tabpanel-vault"
-                aria-labelledby="bot-tab-vault"
-                hidden={tab() !== "vault"}
-              >
-                {/* The Vault is read when the tab opens, so a panel the reader
-                    is not looking at asks the Space for nothing. It follows
-                    Vault changes while it stays open. */}
-                <Show when={tab() === "vault"}>
-                  <VaultTab
-                    commands={props.commands}
-                    bot={bot}
-                    vaultEvents={() => props.vaultEvents}
-                  />
-                </Show>
-              </div>
-
-              {/* Info stays inline: its identity, Model, access, and Delete
-                  controls share 28 inputs with the panel's own draft, pending,
-                  error, and notification state. A component boundary would
-                  only widen the interface without separating that state. */}
-              <div
-                class="bot-tabpanel"
-                role="tabpanel"
-                id="bot-tabpanel-info"
-                aria-labelledby="bot-tab-info"
-                hidden={tab() !== "info"}
-              >
-                <section class="bot-section" aria-label={t("bot.info.identity")}>
-                  <h2 class="bot-section__title">{t("bot.info.identity")}</h2>
-                  <div class="detail-list">
-                    {/* Only the owner changes the Bot's name; a User it is
-                        shared with reads the same row as text. */}
-                    <Row label={t("bot.section.name")}>
-                      <Show when={isOwner()} fallback={<span>{bot().name}</span>}>
-                        <form
-                          class="detail-row__form"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void saveName();
-                          }}
+          <div class="page__body">
+            <Show
+              when={section() !== "info"}
+              fallback={
+                <div class="bot-settings" data-bot-home>
+                  <div class="bot-settings__who">
+                    <div class="bot-settings__photo">
+                      <BotAvatar
+                        name={bot().name}
+                        size="xl"
+                        picture={bot().picture}
+                        class="bot-settings__avatar"
+                      />
+                      <span class="sr-only" role="status" data-bot-picture-status>
+                        {describePicture(bot().picture, bot().name)}
+                      </span>
+                      <Show when={isOwner()}>
+                        <button
+                          class="bot-settings__edit-picture"
+                          type="button"
+                          data-bot-picture
+                          aria-label={t("bot.settings.picture")}
+                          title={t("bot.settings.picture")}
+                          disabled={props.busy}
+                          onClick={() => setEditingPicture(true)}
                         >
-                          <input
-                            class="input"
-                            name="bot_name"
-                            aria-label={t("bot.section.name")}
-                            maxlength={64}
-                            value={draft().name}
-                            onInput={(event) => patch({ name: event.currentTarget.value })}
-                          />
-                          <button
-                            class="btn btn--primary"
-                            type="submit"
-                            disabled={props.busy || !renamed()}
-                          >
-                            {props.busy ? t("bot.name.saving") : t("bot.name.save")}
-                          </button>
-                          <Show when={draft().name.trim() === ""}>
-                            <span class="field__hint field__hint--warn">
-                              {t("bot.name.required")}
+                          <Icon name="edit" size="sm" />
+                        </button>
+                      </Show>
+                    </div>
+                    <Show
+                      when={isOwner()}
+                      fallback={<h2 class="bot-settings__name-text">{bot().name}</h2>}
+                    >
+                      <input
+                        class="bot-settings__name"
+                        name="bot_name"
+                        aria-label={t("bot.section.name")}
+                        aria-invalid={draft().name.trim() === "" ? "true" : undefined}
+                        maxlength={64}
+                        autocomplete="off"
+                        value={draft().name}
+                        onInput={(event) => patch({ name: event.currentTarget.value })}
+                        disabled={editingBusy()}
+                        onBlur={() => {
+                          const name = draft().name.trim();
+                          if (name && name !== nameBaseline) saveInline(saveName);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.isComposing || event.keyCode === 229) return;
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                          } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            patch({ name: bot().name });
+                            event.currentTarget.blur();
+                          }
+                        }}
+                      />
+                    </Show>
+                    <Show when={isOwner() && draft().name.trim() === ""}>
+                      <span class="field__hint field__hint--warn">{t("bot.name.required")}</span>
+                    </Show>
+                  </div>
+
+                  <Show when={settingsError() === "primary"}>
+                    <p class="field__error" role="alert" data-bot-primary-error>
+                      {t("bot.primary.error")}
+                    </p>
+                  </Show>
+
+                  <div class="bot-settings__note">
+                    <div class="bot-settings__note-head">
+                      <label class="bot-settings__label" for="bot-instructions">
+                        {t("bot.settings.instructions")}
+                      </label>
+                      <span class="bot-settings__feedback">
+                        <span
+                          class="bot-settings__saved"
+                          role="status"
+                          aria-live="polite"
+                          data-bot-instructions-saved
+                        >
+                          <Show when={instructionFlash()}>
+                            <Icon name="check" size="sm" />
+                            {t("bot.settings.instructions.saved")}
+                          </Show>
+                          <Show when={instructionError()}>
+                            <span class="field__error" role="alert" data-bot-instructions-error>
+                              {t("bot.settings.instructions.error")}
                             </span>
                           </Show>
-                        </form>
-                      </Show>
-                    </Row>
-                    <Row label={t("bot.info.picture")}>
-                      <div class="detail-row__picture">
-                        <div class="detail-row__picture-value">
-                          <BotAvatar name={bot().name} size="md" picture={bot().picture} />
-                          <span
-                            class="detail-row__picture-summary"
-                            role="status"
-                            aria-live="polite"
-                          >
-                            {describePicture(bot().picture, bot().name)}
-                          </span>
-                        </div>
-                        <Show when={isOwner()}>
+                        </span>
+                        <Show when={instructionUndo() !== null}>
                           <button
-                            class="btn btn--quiet"
+                            class="bot-settings__undo"
                             type="button"
-                            disabled={props.busy}
-                            onClick={() => setEditingPicture(true)}
+                            data-bot-instructions-undo
+                            disabled={editingBusy()}
+                            onClick={() => saveInline(undoInstructions)}
                           >
-                            {t("bot.picture.change")}
+                            {instructionRedo()
+                              ? t("bot.settings.instructions.redo")
+                              : t("bot.settings.instructions.undo")}
                           </button>
                         </Show>
-                      </div>
-                      <Show when={editingPicture() && isOwner()}>
-                        <BotPictureDialog
-                          name={bot().name}
-                          initial={bot().picture}
-                          busy={props.busy}
-                          onClose={() => setEditingPicture(false)}
-                          onSave={(next) => props.onPicture(next)}
-                        />
-                      </Show>
-                    </Row>
-                    <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
-                      <span>{ownerName()}</span>
-                    </Row>
-                    <Show when={channelState()}>
-                      {(channel) => (
-                        <Row label={t("bot.info.channel")}>
-                          <div class="bot-info-channel">
-                            <span>{channelStateLabel(channel().status)}</span>
-                            <button
-                              class="link-btn"
-                              type="button"
-                              onClick={() => props.onOpenChannels?.()}
-                            >
-                              {t("bot.info.channel.open")}
-                            </button>
-                          </div>
-                        </Row>
-                      )}
-                    </Show>
-                    <Show when={isOwner()}>
-                      <Row label={t("bot.primary.label")} note={t("bot.primary.note")}>
+                      </span>
+                    </div>
+                    <Show
+                      when={isOwner()}
+                      fallback={
                         <Show
-                          when={bot().primary === true}
+                          when={bot().instructions}
                           fallback={
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
-                              data-primary-action={bot().id}
-                              disabled={props.busy || pendingPrimary()}
-                              onClick={() => void setPrimary()}
-                            >
-                              {t("bot.primary.set")}
-                            </button>
+                            <p class="bot-settings__read">{t("bot.info.instructions.none")}</p>
                           }
                         >
-                          <span>{t("roster.primary")}</span>
+                          {(instructions) => <div class="bot-settings__read">{instructions()}</div>}
                         </Show>
-                        <Show when={settingsError() === "primary"}>
-                          <p class="field__error" role="alert">
-                            {t("bot.primary.error")}
-                          </p>
-                        </Show>
-                      </Row>
-                      <CheckRow
-                        label={t("bot.manage.label")}
-                        note={t("bot.manage.note")}
-                        name="bot_manage_bots"
-                        checked={pendingManage() ?? bot().manage_bots}
-                        status={
-                          (pendingManage() ?? bot().manage_bots)
-                            ? t("settings.general.state.on")
-                            : t("settings.general.state.off")
-                        }
-                        disabled={props.busy}
-                        onChange={(checked) => void setManageBots(checked)}
-                      >
-                        <Show when={settingsError() === "manage"}>
-                          <p class="field__error" role="alert">
-                            {t("bot.manage.error")}
-                          </p>
-                        </Show>
-                      </CheckRow>
-                    </Show>
-                    <CheckRow
-                      label={t("notify.bot.label")}
-                      note={t("notify.bot.note")}
-                      name="bot_notifications"
-                      ariaLabel={t("notify.bot.switch", { name: bot().name })}
-                      checked={!botNotifications.muted()}
-                      status={
-                        botNotifications.muted() ? t("notify.scope.muted") : t("notify.scope.on")
                       }
-                      disabled={botNotifications.busy()}
-                      onChange={() => void botNotifications.toggle()}
                     >
-                      <Show when={botNotifications.errorText()}>
-                        {(message) => (
-                          <p class="field__error" role="alert">
-                            {message()}
-                          </p>
-                        )}
-                      </Show>
-                    </CheckRow>
-                  </div>
-                </section>
-
-                <section class="bot-section" aria-label={t("bot.section.model")}>
-                  <div class="detail-list">
-                    <Row label={t("bot.section.model")}>
-                      <Show when={isOwner()} fallback={<span>{modelName(bot())}</span>}>
-                        <BotModelPicker
-                          models={props.models}
-                          providers={props.providers}
-                          vendors={props.vendors}
-                          privateBot={bot().access.kind === "owner_only" && !props.inGroup}
-                          model={draft().model}
-                          modelName={props.bot?.model_name ?? undefined}
-                          thinking={draft().thinking}
-                          defaultThinking={effectiveThinkingFor(draft().model)}
-                          levels={levels()}
-                          busy={props.busy}
-                          onModel={(model) => void pickModel(model)}
-                          onThinking={(thinking) => void pickThinking(thinking)}
+                      <div class="bot-settings__edit-note">
+                        <textarea
+                          class="bot-settings__instructions"
+                          id="bot-instructions"
+                          name="bot_instructions"
+                          aria-label={t("bot.settings.instructions")}
+                          placeholder={t("bot.settings.instructions.placeholder")}
+                          rows={2}
+                          value={draft().instructions}
+                          disabled={editingBusy()}
+                          onInput={(event) => {
+                            patch({ instructions: event.currentTarget.value });
+                            setInstructionFlash(false);
+                            setInstructionError(false);
+                          }}
+                          onBlur={() => {
+                            if (draft().instructions.trim() !== instructionSaved().trim())
+                              saveInline(commitInstructions);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.isComposing || event.keyCode === 229) return;
+                            if (event.key === "Escape") {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            }
+                          }}
                         />
-                      </Show>
-                    </Row>
+                        <label
+                          class="bot-settings__pencil"
+                          for="bot-instructions"
+                          aria-hidden="true"
+                        >
+                          <Icon name="edit" size="sm" />
+                        </label>
+                      </div>
+                    </Show>
+                  </div>
+
+                  <div class="bot-settings__group">
+                    <button
+                      class="bot-settings__row"
+                      type="button"
+                      data-bot-tab="memory"
+                      onClick={() => openSection("memory")}
+                    >
+                      <Icon name="book" size="sm" />
+                      <span class="bot-settings__row-label">{t("bot.section.memory")}</span>
+                      <span class="bot-settings__row-value">{memoryValue()}</span>
+                      <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                    </button>
+                    <div class="bot-settings__row" data-bot-row="model">
+                      <Icon name="cpu" size="sm" />
+                      <span class="bot-settings__row-label">{t("bot.section.model")}</span>
+                      <div class="bot-settings__row-value bot-settings__model">
+                        <Show
+                          when={isOwner()}
+                          fallback={
+                            <span class="bot-settings__model-text">
+                              <span>{modelName(bot())}</span>
+                              <span class="bot-settings__row-note">{thinkingName(bot())}</span>
+                            </span>
+                          }
+                        >
+                          <BotModelPicker
+                            models={props.models}
+                            providers={props.providers}
+                            vendors={props.vendors}
+                            privateBot={bot().access.kind === "owner_only" && !props.inGroup}
+                            model={draft().model}
+                            modelName={props.bot?.model_name ?? undefined}
+                            thinking={draft().thinking}
+                            defaultThinking={effectiveThinkingFor(draft().model)}
+                            levels={levels()}
+                            busy={props.busy}
+                            onModel={(model) => void pickModel(model)}
+                            onThinking={(thinking) => void pickThinking(thinking)}
+                          />
+                        </Show>
+                      </div>
+                    </div>
                   </div>
                   <Show when={isOwner() && props.models.length === 0}>
-                    <p class="field__hint field__hint--warn">{t("bot.model.empty")}</p>
+                    <p class="field__hint field__hint--warn bot-settings__hint">
+                      {t("bot.model.empty")}
+                    </p>
                   </Show>
                   <Show when={isOwner() && modelGone()}>
-                    <p class="field__hint field__hint--warn">{t("bot.model.unavailable.hint")}</p>
+                    <p class="field__hint field__hint--warn bot-settings__hint">
+                      {t("bot.model.unavailable.hint")}
+                    </p>
                   </Show>
                   <Show when={isOwner() && props.models.length > 0 && needsDefault()}>
-                    <p class="field__hint field__hint--warn">{t("bot.model.noDefault.hint")}</p>
+                    <p class="field__hint field__hint--warn bot-settings__hint">
+                      {t("bot.model.noDefault.hint")}
+                    </p>
                   </Show>
                   <Show when={thinkingGap()}>
                     {(gap) => (
-                      <p class="field__hint field__hint--warn">
+                      <p class="field__hint field__hint--warn bot-settings__hint">
                         {t("bot.model.thinking.unavailable", {
                           level: t(`level.${gap().wanted as ThinkingLevel}`),
                           nearest: t(`level.${gap().nearest}`),
@@ -1030,183 +1154,273 @@ export default function BotPanel(props: BotPanelProps) {
                       </p>
                     )}
                   </Show>
-                  <Show when={!isOwner()}>
-                    <div class="detail-list">
-                      <Row label={t("bot.model.thinking")} note={t("bot.model.thinking.hint")}>
-                        <span>{thinkingName(bot())}</span>
-                      </Row>
-                      <Show when={chosen()}>
-                        {(model) => (
-                          <>
-                            <Row label={t("bot.info.context")}>
-                              <span>{model().context_limit.toLocaleString()}</span>
-                            </Row>
-                            <Row label={t("bot.info.output")}>
-                              <span>{model().max_output.toLocaleString()}</span>
-                            </Row>
-                            <Row label={t("bot.info.images")}>
-                              <span>
-                                {model().reads_images
-                                  ? t("bot.model.readsImages")
-                                  : t("bot.model.noImages")}
-                              </span>
-                            </Row>
-                            <Row label={t("bot.info.tools")}>
-                              <span>
-                                {model().tools ? t("bot.model.callsTools") : t("bot.model.noTools")}
-                              </span>
-                            </Row>
-                          </>
-                        )}
+
+                  <div class="bot-settings__group">
+                    <div class="bot-settings__row bot-settings__row--switch">
+                      <Icon name="bell" size="sm" />
+                      <label class="bot-settings__row-label" for="bot-notifications">
+                        {t("bot.settings.notifications")}
+                      </label>
+                      <SwitchControl
+                        embedded
+                        id="bot-notifications"
+                        name="bot_notifications"
+                        ariaLabel={t("notify.bot.switch", { name: bot().name })}
+                        checked={!botNotifications.muted()}
+                        disabled={botNotifications.busy()}
+                        onChange={() => void botNotifications.toggle()}
+                      />
+                    </div>
+                    <Show when={botNotifications.errorText()}>
+                      {(message) => (
+                        <p class="field__error bot-settings__error" role="alert">
+                          {message()}
+                        </p>
+                      )}
+                    </Show>
+                    <button
+                      class="bot-settings__row"
+                      type="button"
+                      data-bot-tab="share"
+                      onClick={() => openSection("share")}
+                    >
+                      <Icon name="users" size="sm" />
+                      <span class="bot-settings__row-label">{t("bot.settings.access")}</span>
+                      <span class="bot-settings__row-value">{accessRowLabel()}</span>
+                      <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                    </button>
+                  </div>
+
+                  <button
+                    class="bot-settings__disclose"
+                    type="button"
+                    data-bot-advanced
+                    aria-expanded={advanced() ? "true" : "false"}
+                    aria-controls="bot-advanced"
+                    onClick={() => setAdvanced(!advanced())}
+                  >
+                    {t("bot.settings.advanced")}
+                    <Icon name="chevron-down" size="sm" />
+                  </button>
+
+                  <Show when={advanced()}>
+                    <div id="bot-advanced" class="bot-settings__group" data-bot-advanced-panel>
+                      <button
+                        class="bot-settings__row"
+                        type="button"
+                        data-bot-tab="computer"
+                        onClick={() => openSection("computer")}
+                      >
+                        <Icon name="monitor" size="sm" />
+                        <span class="bot-settings__row-label">{t("bot.settings.computer")}</span>
+                        <span class="bot-settings__row-value">{kindLabel()}</span>
+                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                      </button>
+                      <button
+                        class="bot-settings__row"
+                        type="button"
+                        data-bot-tab="tools"
+                        onClick={() => openSection("tools")}
+                      >
+                        <Icon name="key" size="sm" />
+                        <span class="bot-settings__row-label">{t("bot.settings.tools")}</span>
+                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                      </button>
+                      <button
+                        class="bot-settings__row"
+                        type="button"
+                        data-bot-tab="activity"
+                        onClick={() => openSection("activity")}
+                      >
+                        <Icon name="chart" size="sm" />
+                        <span class="bot-settings__row-label">{t("bot.settings.usage")}</span>
+                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                      </button>
+                      <Show when={isOwner()}>
+                        <button
+                          class="bot-settings__row"
+                          type="button"
+                          data-bot-tab="rules"
+                          onClick={() => openSection("rules")}
+                        >
+                          <Icon name="shield" size="sm" />
+                          <span class="bot-settings__row-label">{t("bot.section.rules")}</span>
+                          <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                        </button>
+                      </Show>
+                      <Show when={props.standing.supported}>
+                        <button
+                          class="bot-settings__row"
+                          type="button"
+                          data-bot-tab="standing"
+                          onClick={() => openSection("standing")}
+                        >
+                          <Icon name="repeat" size="sm" />
+                          <span class="bot-settings__row-label">{t("bot.tab.standing")}</span>
+                          <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                        </button>
+                      </Show>
+                      <Show when={isOwner()}>
+                        <div class="bot-settings__row bot-settings__row--switch bot-settings__row--manage">
+                          <Icon name="users" size="sm" />
+                          <span class="bot-settings__row-text">
+                            <label class="bot-settings__row-label" for="bot-manage">
+                              {t("bot.manage.label")}
+                            </label>
+                            <span class="bot-settings__row-note">{t("bot.manage.note")}</span>
+                          </span>
+                          <SwitchControl
+                            embedded
+                            id="bot-manage"
+                            name="bot_manage_bots"
+                            checked={pendingManage() ?? bot().manage_bots}
+                            disabled={props.busy}
+                            onChange={(checked) => void setManageBots(checked)}
+                          />
+                        </div>
+                        <Show when={settingsError() === "manage"}>
+                          <p class="field__error bot-settings__error" role="alert">
+                            {t("bot.manage.error")}
+                          </p>
+                        </Show>
                       </Show>
                     </div>
                   </Show>
-                </section>
+                </div>
+              }
+            >
+              <div class="bot-settings bot-settings--detail" data-bot-page={section()}>
+                <Switch>
+                  <Match when={section() === "memory"}>
+                    <RulesTab
+                      bot={bot}
+                      computers={() => props.computers}
+                      boards={() => props.boards}
+                      isOwner={isOwner}
+                      rules={() => props.rules}
+                      memories={() => props.memories}
+                      hosted={hosted}
+                      busy={() => props.busy}
+                      effect={() => draft().effect}
+                      tool={() => draft().tool}
+                      command={() => draft().command}
+                      path={() => draft().path}
+                      patch={patch}
+                      addRule={addRule}
+                      onRuleRemove={props.onRuleRemove}
+                      onMemorySave={props.onMemorySave}
+                      onMemoryRemove={props.onMemoryRemove}
+                      parts="memory"
+                      memoryNote={t("bot.settings.memory.note", { name: bot().name })}
+                    />
+                  </Match>
 
-                <section class="bot-section" aria-label={t("bot.info.instructions")}>
-                  <h2 class="bot-section__title">{t("bot.info.instructions")}</h2>
-                  <Show
-                    when={isOwner()}
-                    fallback={
-                      <Show
-                        when={bot().instructions}
-                        fallback={
-                          <p class="bot-section__note">{t("bot.info.instructions.none")}</p>
-                        }
-                      >
-                        {(instructions) => (
-                          <div class="bot-instructions__text">{instructions()}</div>
-                        )}
-                      </Show>
-                    }
-                  >
-                    <form
-                      class="detail-row__form bot-instructions"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void saveInstructions();
-                      }}
-                    >
-                      <textarea
-                        class="input"
-                        name="bot_instructions"
-                        aria-label={t("bot.info.instructions")}
-                        rows={4}
-                        value={draft().instructions}
-                        disabled={props.busy}
-                        onInput={(event) => patch({ instructions: event.currentTarget.value })}
-                      />
-                      <button
-                        class="btn btn--primary"
-                        type="submit"
-                        disabled={props.busy || !instructionsChanged()}
-                      >
-                        {props.busy
-                          ? t("bot.info.instructions.saving")
-                          : t("bot.info.instructions.save")}
-                      </button>
-                    </form>
-                  </Show>
-                </section>
-
-                <section class="bot-section" aria-label={t("bot.section.access")}>
-                  <h2 class="bot-section__title">{t("bot.section.access")}</h2>
-                  <div class="detail-list">
-                    {/* The owner edits who may use the Bot; another User the
-                          Bot is shared with reads the same answer as text. */}
-                    <Show
-                      when={isOwner()}
-                      fallback={
-                        <Row label={t("bot.access.mode")}>
-                          <span>{accessLabel(bot().access)}</span>
-                        </Row>
-                      }
-                    >
-                      <div class="bot-form">
-                        <Show when={draft().access.kind !== "owner_only"}>
-                          <p class="detail-row__note">{t("bot.access.note")}</p>
-                        </Show>
-                        <Row label={t("bot.access.mode")}>
-                          <div
-                            class="bot-access__radios"
-                            role="radiogroup"
-                            aria-label={t("bot.access.mode")}
-                          >
-                            <For each={ACCESS_CHOICES}>
-                              {(choice) => (
-                                <label class="radio bot-access__choice">
-                                  <input
-                                    type="radio"
-                                    name="bot_access"
-                                    value={choice.value}
-                                    checked={draft().access.kind === choice.value}
-                                    disabled={props.busy}
-                                    onChange={() => setAccess(choice.value)}
-                                  />
-                                  <span class="bot-access__label">{t(choice.label)}</span>
-                                </label>
-                              )}
-                            </For>
-                          </div>
-                        </Row>
-                        <Show when={draft().access.kind === "named"}>
-                          <div class="detail-list">
-                            <span class="field__label">{t("bot.access.named.pick")}</span>
-                            <Show
-                              when={nameable().length > 0}
-                              fallback={<p class="rows__empty">{t("bot.access.named.empty")}</p>}
-                            >
-                              <div class="rows">
-                                <For each={nameable()}>
-                                  {(user) => (
-                                    <label class="check">
-                                      <input
-                                        type="checkbox"
-                                        name={`access_user_${user.id}`}
-                                        checked={namedUsers().includes(user.id)}
-                                        disabled={props.busy}
-                                        onChange={() => toggleNamed(user.id)}
-                                      />
-                                      <span>{user.display_name}</span>
-                                    </label>
-                                  )}
-                                </For>
-                              </div>
-                            </Show>
-                          </div>
-                        </Show>
-                        <div class="bot-section__foot">
-                          <button
-                            class="btn btn--primary"
-                            type="button"
-                            disabled={
-                              props.busy ||
-                              !accessChanged() ||
-                              (draft().access.kind === "named" && namedUsers().length === 0)
-                            }
-                            onClick={() => void saveAccess()}
-                          >
-                            {props.busy ? t("bot.access.saving") : t("bot.access.save")}
-                          </button>
-                        </div>
-                        {/* W96: opening a Bot on a Local Computer to other
-                              Users carries the machine risk, and the record
-                              cannot limit what they make it do there. */}
-                        <Show when={sharingRisk()}>
-                          <p class="bot-section__note">
-                            {t("bot.access.risk", { owner: props.account.display_name })}
-                          </p>
-                        </Show>
-                      </div>
-                    </Show>
-                    <Row
-                      label={t("bot.response.group")}
-                      note={t("bot.response.note")}
-                      inline={isOwner()}
-                    >
+                  <Match when={section() === "share"}>
+                    <section class="bot-section" aria-label={t("bot.settings.access")}>
+                      <h2 class="bot-section__title">{t("bot.settings.access")}</h2>
                       <Show
                         when={isOwner()}
-                        fallback={<span>{responseLabel(bot().response_mode ?? "mentions")}</span>}
+                        fallback={
+                          <div class="detail-list">
+                            <Row label={t("bot.access.mode")}>
+                              <span>{accessLabel(bot().access)}</span>
+                            </Row>
+                            <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
+                              <span>{ownerName()}</span>
+                            </Row>
+                          </div>
+                        }
+                      >
+                        <div class="bot-form">
+                          <Show when={draft().access.kind !== "owner_only"}>
+                            <p class="detail-row__note">{t("bot.access.note")}</p>
+                          </Show>
+                          <Row label={t("bot.access.mode")}>
+                            <div
+                              class="bot-access__radios"
+                              role="radiogroup"
+                              aria-label={t("bot.access.mode")}
+                            >
+                              <For each={ACCESS_CHOICES}>
+                                {(choice) => (
+                                  <label class="radio bot-access__choice">
+                                    <input
+                                      type="radio"
+                                      name="bot_access"
+                                      value={choice.value}
+                                      checked={draft().access.kind === choice.value}
+                                      disabled={props.busy}
+                                      onChange={() => setAccess(choice.value)}
+                                    />
+                                    <span class="bot-access__label">{t(choice.label)}</span>
+                                  </label>
+                                )}
+                              </For>
+                            </div>
+                          </Row>
+                          <Show when={draft().access.kind === "named"}>
+                            <div class="detail-list">
+                              <span class="field__label">{t("bot.access.named.pick")}</span>
+                              <Show
+                                when={nameable().length > 0}
+                                fallback={<p class="rows__empty">{t("bot.access.named.empty")}</p>}
+                              >
+                                <div class="rows">
+                                  <For each={nameable()}>
+                                    {(user) => (
+                                      <label class="check">
+                                        <input
+                                          type="checkbox"
+                                          name={`access_user_${user.id}`}
+                                          checked={namedUsers().includes(user.id)}
+                                          disabled={props.busy}
+                                          onChange={() => toggleNamed(user.id)}
+                                        />
+                                        <span>{user.display_name}</span>
+                                      </label>
+                                    )}
+                                  </For>
+                                </div>
+                              </Show>
+                            </div>
+                          </Show>
+                          <div class="bot-section__foot">
+                            <button
+                              class="btn btn--primary"
+                              type="button"
+                              disabled={
+                                props.busy ||
+                                !accessChanged() ||
+                                (draft().access.kind === "named" && namedUsers().length === 0)
+                              }
+                              onClick={() => void saveAccess()}
+                            >
+                              {props.busy ? t("bot.access.saving") : t("bot.access.save")}
+                            </button>
+                          </div>
+                          {/* W96: opening a Bot on a Local Computer to other
+                              Users carries the machine risk, and the record
+                              cannot limit what they make it do there. */}
+                          <Show when={sharingRisk()}>
+                            <p class="bot-section__note">
+                              {t("bot.access.risk", { owner: props.account.display_name })}
+                            </p>
+                          </Show>
+                          <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
+                            <span>{ownerName()}</span>
+                          </Row>
+                        </div>
+                      </Show>
+                    </section>
+                    <section class="bot-section" aria-label={t("bot.response.group")}>
+                      <h2 class="bot-section__title">{t("bot.response.group")}</h2>
+                      <Show
+                        when={isOwner()}
+                        fallback={
+                          <p class="bot-section__note">
+                            {responseLabel(bot().response_mode ?? "mentions")}
+                          </p>
+                        }
                       >
                         <SegmentedControl<ResponseMode>
                           label={t("bot.response.group")}
@@ -1218,113 +1432,122 @@ export default function BotPanel(props: BotPanelProps) {
                           ]}
                           onChange={(next) => void chooseResponseMode(next)}
                         />
+                        <p class="bot-section__note">{t("bot.response.note")}</p>
                       </Show>
-                    </Row>
-                    {/* The skills and MCP servers are the owner's library reads,
-                        so another User sees no rows that would say nothing. */}
-                    <Show when={isOwner()}>
-                      <Row label={t("bot.info.skills")}>
-                        <Show
-                          when={skillNames().length > 0}
-                          fallback={<span>{t("bot.info.skills.none")}</span>}
-                        >
-                          <span>{skillNames().join(", ")}</span>
-                        </Show>
-                      </Row>
-                      <Row label={t("bot.info.mcps")}>
-                        <Show
-                          when={mcpNames().length > 0}
-                          fallback={<span>{t("bot.info.mcps.none")}</span>}
-                        >
-                          <span>{mcpNames().join(", ")}</span>
-                        </Show>
-                      </Row>
-                      <button class="link-btn" type="button" onClick={props.onManagePlugins}>
-                        {t("plugins.managePlugins")}
-                      </button>
-                    </Show>
-                  </div>
-                </section>
-                <Show when={isOwner()}>
-                  <section
-                    class="bot-section bot-section--danger"
-                    aria-label={t("bot.delete.section")}
-                  >
-                    <div class="detail-list">
-                      <Row label={t("bot.delete.section")} note={t("bot.delete.note")}>
-                        <button
-                          class="btn btn--danger"
-                          type="button"
-                          disabled={props.busy}
-                          onClick={props.onRequestDelete}
-                        >
-                          {t("bot.delete.action")}
+                    </section>
+                  </Match>
+
+                  <Match when={section() === "computer"}>
+                    <ComputerTab
+                      computer={() => props.computer}
+                      bot={bot}
+                      commands={props.commands}
+                      computers={() => props.computers}
+                      isOwner={isOwner}
+                      busy={() => props.busy}
+                      target={() => draft().target}
+                      armedMove={() => draft().armedMove}
+                      armedReset={() => draft().armedReset}
+                      armedFull={() => draft().armedFull}
+                      fullWanted={() => draft().fullWanted}
+                      grant={() => draft().grant}
+                      readGrant={() => draft().readGrant}
+                      patch={patch}
+                      move={move}
+                      reset={reset}
+                      fullAccess={fullAccess}
+                      addGrant={grant}
+                      addReadGrant={readGrant}
+                      onGrantRemove={props.onGrantRemove}
+                      onReadGrantRemove={props.onReadGrantRemove}
+                    />
+                  </Match>
+
+                  <Match when={section() === "tools"}>
+                    <section class="bot-section" aria-label={t("bot.settings.tools")}>
+                      <h2 class="bot-section__title">{t("bot.settings.tools")}</h2>
+                      <p class="bot-section__note">
+                        {t("bot.settings.tools.note", { name: bot().name })}
+                      </p>
+                      {/* The skills and MCP servers are the owner's library
+                          reads, so another User sees no rows that would say
+                          nothing. */}
+                      <Show when={isOwner()}>
+                        <h3 class="bot-section__sub">{t("bot.info.tools")}</h3>
+                        <div class="detail-list">
+                          <Row label={t("bot.info.skills")}>
+                            <Show
+                              when={skillNames().length > 0}
+                              fallback={<span>{t("bot.info.skills.none")}</span>}
+                            >
+                              <span>{skillNames().join(", ")}</span>
+                            </Show>
+                          </Row>
+                          <Row label={t("bot.info.mcps")}>
+                            <Show
+                              when={mcpNames().length > 0}
+                              fallback={<span>{t("bot.info.mcps.none")}</span>}
+                            >
+                              <span>{mcpNames().join(", ")}</span>
+                            </Show>
+                          </Row>
+                        </div>
+                        <button class="link-btn" type="button" onClick={props.onManagePlugins}>
+                          {t("plugins.managePlugins")}
                         </button>
-                      </Row>
-                    </div>
-                  </section>
-                </Show>
-              </div>
+                      </Show>
+                    </section>
+                    {/* The Vault is read when the page opens, so a page the
+                        reader is not looking at asks the Space for nothing. It
+                        follows Vault changes while it stays open. */}
+                    <VaultTab
+                      commands={props.commands}
+                      bot={bot}
+                      vaultEvents={() => props.vaultEvents}
+                    />
+                  </Match>
 
-              <div
-                class="bot-tabpanel"
-                role="tabpanel"
-                id="bot-tabpanel-rules"
-                aria-labelledby="bot-tab-rules"
-                hidden={tab() !== "rules"}
-              >
-                <RulesTab
-                  bot={bot}
-                  computers={() => props.computers}
-                  boards={() => props.boards}
-                  isOwner={isOwner}
-                  rules={() => props.rules}
-                  memories={() => props.memories}
-                  hosted={hosted}
-                  busy={() => props.busy}
-                  effect={() => draft().effect}
-                  tool={() => draft().tool}
-                  command={() => draft().command}
-                  path={() => draft().path}
-                  patch={patch}
-                  addRule={addRule}
-                  onRuleRemove={props.onRuleRemove}
-                  onMemorySave={props.onMemorySave}
-                  onMemoryRemove={props.onMemoryRemove}
-                />
-              </div>
+                  <Match when={section() === "activity"}>
+                    <ActivityTab
+                      commands={props.commands}
+                      status={() => props.status}
+                      computer={() => props.computer}
+                      activity={() => props.activity}
+                      usage={() => bot().usage}
+                      active={section() === "activity"}
+                      botId={() => bot().id}
+                      groupIds={props.groupIds}
+                      onOpenRun={props.onOpenRun}
+                    />
+                  </Match>
 
-              <div
-                class="bot-tabpanel"
-                role="tabpanel"
-                id="bot-tabpanel-library"
-                aria-labelledby="bot-tab-library"
-                hidden={tab() !== "library"}
-              >
-                {/* The Library is read when the tab opens, so a panel the
-                    reader is not looking at asks the Space for nothing. */}
-                <Show when={tab() === "library"}>
-                  <BotLibrary
-                    bot={bot()}
-                    account={props.account}
-                    users={props.users}
-                    boards={props.boards}
-                    commands={props.commands}
-                    pageEvents={props.pageEvents}
-                    fileEvents={props.fileEvents}
-                  />
-                </Show>
-              </div>
+                  <Match when={section() === "rules"}>
+                    <RulesTab
+                      bot={bot}
+                      computers={() => props.computers}
+                      boards={() => props.boards}
+                      isOwner={isOwner}
+                      rules={() => props.rules}
+                      memories={() => props.memories}
+                      hosted={hosted}
+                      busy={() => props.busy}
+                      effect={() => draft().effect}
+                      tool={() => draft().tool}
+                      command={() => draft().command}
+                      path={() => draft().path}
+                      patch={patch}
+                      addRule={addRule}
+                      onRuleRemove={props.onRuleRemove}
+                      onMemorySave={props.onMemorySave}
+                      onMemoryRemove={props.onMemoryRemove}
+                      parts={isOwner() ? "rules" : "memory"}
+                      memoryNote={
+                        isOwner() ? undefined : t("bot.settings.memory.note", { name: bot().name })
+                      }
+                    />
+                  </Match>
 
-              <Show when={props.standing.supported}>
-                <div
-                  class="bot-tabpanel"
-                  role="tabpanel"
-                  id="bot-tabpanel-standing"
-                  aria-labelledby="bot-tab-standing"
-                  hidden={tab() !== "standing"}
-                >
-                  <Show when={tab() === "standing"}>
+                  <Match when={section() === "standing"}>
                     <BotStandingWork
                       bot={bot()}
                       account={props.account}
@@ -1337,11 +1560,21 @@ export default function BotPanel(props: BotPanelProps) {
                       onRemove={props.onStandingRemove}
                       onEdit={props.onStandingEdit}
                     />
-                  </Show>
-                </div>
-              </Show>
-            </div>
-          </>
+                  </Match>
+                </Switch>
+              </div>
+            </Show>
+
+            <Show when={editingPicture() && isOwner()}>
+              <BotPictureDialog
+                name={bot().name}
+                initial={bot().picture}
+                busy={props.busy}
+                onClose={() => setEditingPicture(false)}
+                onSave={(next) => props.onPicture(next)}
+              />
+            </Show>
+          </div>
         )}
       </Show>
     </section>

@@ -114,6 +114,7 @@ describe("App Run details", () => {
     expect(view.baseElement.querySelector(".chat__run-entry")).toBeNull();
     expect(view.baseElement.querySelector(".activity__details")).toBeNull();
     await openBotPanel(view);
+    await openBotTab(view, "activity");
     expect(view.baseElement.querySelector(".bot-recent-runs")).toBeNull();
     expect(inspectionFrames()).toEqual([]);
   });
@@ -182,10 +183,11 @@ describe("App Run details", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
     await openBotPanel(view);
+    await openBotTab(view, "activity");
     await waitFor(() => expect(view.baseElement.querySelector(".bot-recent-runs")).toBeTruthy());
 
     const headings = Array.from(
-      view.baseElement.querySelectorAll(".bot-tabpanel:not([hidden]) .bot-section > h2"),
+      view.baseElement.querySelectorAll(".bot-panel .bot-section > h2"),
     ).map((heading) => heading.textContent);
     expect(headings).toEqual(["Run", "Recent runs", "Usage"]);
     expect(inspectionFrames()).toEqual([{ name: "run_list", args: { bot: "b1", limit: 20 } }]);
@@ -220,6 +222,7 @@ describe("App Run details", () => {
     space.runListPages.older = { runs: [runListItem({ run: "r2" })] };
     const view = await openChat();
     await openBotPanel(view);
+    await openBotTab(view, "activity");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
     );
@@ -233,12 +236,14 @@ describe("App Run details", () => {
     ]);
   });
 
-  it("reads Recent runs only while the Activity tab is active", async () => {
+  it("reads Recent runs only when Usage & runs is opened", async () => {
     enable();
     space.runList = [runListItem()];
     const view = await openChat();
     expect(inspectionFrames()).toEqual([]);
     await openBotPanel(view);
+    expect(inspectionFrames()).toEqual([]);
+    await openBotTab(view, "activity");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
     );
@@ -258,6 +263,7 @@ describe("App Run details", () => {
     space.refuse.run_list = new Error("the Space said no");
     const view = await openChat();
     await openBotPanel(view);
+    await openBotTab(view, "activity");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".bot-recent-runs__error")).toBeTruthy(),
     );
@@ -337,7 +343,8 @@ describe("App Run details", () => {
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await openBotPanel(view);
+    await openBotTab(view, "activity");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
     );
@@ -357,7 +364,7 @@ describe("App Run details", () => {
     expect(element(view, ".bot-panel .page__body")).toBe(body);
     expect(body.scrollTop).toBe(180);
     expect(document.activeElement).toBe(trigger);
-    expect(element(view, '[data-bot-tab="activity"]').getAttribute("aria-selected")).toBe("true");
+    expect(element(view, ".bot-panel").getAttribute("data-bot-section")).toBe("activity");
 
     history.forward();
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
@@ -427,6 +434,7 @@ describe("App Run details", () => {
     const view = await openChat();
     expect(element(view, ".chat__run-entry").textContent).toBe("查看过程");
     await openBotPanel(view);
+    await openBotTab(view, "activity");
     await waitFor(() =>
       expect(element(view, "#bot-recent-runs-title").textContent).toBe("最近运行"),
     );

@@ -69,9 +69,9 @@ The receiving User becomes the Space Owner, and the sending User becomes an Admi
 
 ## Share a Bot
 
-Only a Bot's owner decides who else may use it. The owner changes it in the Bot's details panel in the browser, or with `neha bot share` from the CLI. Put the Bot's id from `neha bot list` in `BOT_ID` first.
+Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. Put the Bot's id from `neha bot list` in `BOT_ID` first.
 
-In the browser, open the Bot's details panel and choose Info. Who may use the Bot offers three choices: only you, everyone in the Space, or the Users you pick. From the CLI:
+In the browser, open the Bot's settings and choose **Who can use it**. The page offers three choices: only you, everyone in the Space, or the Users you pick. From the CLI:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone
@@ -82,11 +82,11 @@ Each User you allow gets a Chat of their own with the Bot. That Chat is private 
 
 The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot yours alone again, and `--user` takes one User out of the list. The Bot leaves that User's roster at once and they can no longer read the Chat; the record keeps it, and sharing with them again brings the same Chat back.
 
-A Bot on a Local Computer is no exception: when you share one, the panel says that an allowed User can make the Bot act on your machine and approves those actions themselves.
+A Bot on a Local Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on your machine and approves those actions themselves.
 
 ## Let a Bot manage your Bots and Groups
 
-The initial Neha Bot can help manage the Bots and Groups you own. Other Bots start with this capability off. Turn it on or off for a Bot you own with:
+The initial Neha Bot can help manage the Bots and Groups you own. Other Bots start with this capability off. In the browser, open the Bot's settings, expand **Advanced settings**, and turn on **Manage your Bots, Groups & Boards**. From the CLI:
 
 ```bash
 target/debug/neha bot set "$BOT_ID" --manage-bots on

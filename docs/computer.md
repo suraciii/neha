@@ -565,7 +565,7 @@ LAPTOP_ID="<the Local Computer>"
 target/debug/neha computer grant "$LAPTOP_ID" "$BOT_ID"
 ```
 
-In the app, open the Bot's details and choose its **Computer** tab: **Granted computers** lists each machine you let it use, with that machine's kind and status. **Add computer** offers your other Local and SSH Computers, and **Remove** revokes one.
+In the app, open the Bot's settings, expand **Advanced settings**, and choose **Computer & permissions**: **Granted computers** lists each machine you let it use, with that machine's kind and status. Under **Add computer**, choose another Local or SSH Computer, then choose **Grant access**; the remove action revokes one.
 
 An SSH Computer has no folders and no full access; its machine decides what it allows. It also offers no Screen and no app control, because the Space reaches it over SSH alone.
 
@@ -583,7 +583,7 @@ The Bot sees both Computers in its prompt and can pass `computer` (a name or id)
 
 The two filesystems stay separate. Reading or writing a path names the Computer it is on, and a Bot never assumes a file from one machine exists on the other.
 
-While a Chat's Bot may use more than its Home Computer, the **Computer** panel above its details shows one button per machine. It follows the machine of the Run's latest action and lets you choose another; the preview and Screen below stay with the Home Computer, while a granted machine shows its details and status. Activity rows and Approval cards name the machine when an action is not on the Home Computer, and a lasting approval says which machine it covers.
+While a Chat's Bot may use more than its Home Computer, the overview's **Activity** tab shows one button per machine above the **Computer** card. The card follows the machine of the Run's latest action and lets you choose another; the preview and Screen below stay with the Home Computer, while a granted machine shows its details and status. Activity rows and Approval cards name the machine when an action is not on the Home Computer, and a lasting approval says which machine it covers.
 
 `neha computer grant` names a Local or SSH Computer in this version; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
 
@@ -736,6 +736,6 @@ neha bot bridge add "$BOT_ID" codex
 neha bot bridge remove "$BOT_ID" codex
 ```
 
-For one shell command or managed process session at a time, the daemon copies that CLI's one auth file (`~/.codex/auth.json`, `~/.pi/agent/auth.json`, or `~/.claude/.credentials.json`) into a private `0700` directory. It points the CLI at that copy with `CODEX_HOME`, `PI_CODING_AGENT_DIR`, or `CLAUDE_CONFIG_DIR`, hides the copy's tokens from the command's output, and removes the copy when the action ends or, for a managed session, when its record is removed after the command ends; on macOS the sandbox scratch holding it follows the same lifetime. It never opens the login directory, settings, extensions, sessions, or projects. Turn the bridge off at any time with `neha bot bridge remove`, or with the switch in the Bot's **Computer** details, and the next command runs without it.
+For one shell command or managed process session at a time, the daemon copies that CLI's one auth file (`~/.codex/auth.json`, `~/.pi/agent/auth.json`, or `~/.claude/.credentials.json`) into a private `0700` directory. It points the CLI at that copy with `CODEX_HOME`, `PI_CODING_AGENT_DIR`, or `CLAUDE_CONFIG_DIR`, hides the copy's tokens from the command's output, and removes the copy when the action ends or, for a managed session, when its record is removed after the command ends; on macOS the sandbox scratch holding it follows the same lifetime. It never opens the login directory, settings, extensions, sessions, or projects. Turn the bridge off at any time with `neha bot bridge remove`, or with the switch under **Advanced settings → Computer & permissions** in the Bot's settings, and the next command runs without it.
 
 On macOS a CLI may keep its login only in the Keychain, which a sandboxed shell cannot read. The command then fails and says so. Switch that CLI to file storage (for Codex, set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` and sign in again), or save an API key in the Vault instead. A granted shell finds a CLI installed by `nvm`, `mise`, `asdf`, `pyenv`, `uv`, `cargo`, or `bun` because it searches the toolchain directories the Bot may already read; the bridge grants no extra file access. A Windows Local Computer does not support a bridge yet.

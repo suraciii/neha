@@ -48,7 +48,8 @@ type ChatHeaderProps = Pick<
   | "canStop"
   | "stopping"
   | "screenOpen"
-  | "onOpenSidebar"
+  | "onBotSettings"
+  | "sidebarOpen"
   | "retiring"
   | "onStop"
   | "onScreenToggle"
@@ -508,7 +509,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
                     <button
                       class="chat__name"
                       type="button"
-                      aria-label={t("chat.openBot", { name: status.title() })}
+                      aria-label={
+                        props.sidebarOpen
+                          ? t("chat.sidebar.close")
+                          : t("chat.openBot", { name: status.title() })
+                      }
+                      aria-expanded={props.sidebarOpen ? "true" : "false"}
                       onClick={props.onBot}
                     >
                       <span class="chat__avatar">
@@ -522,7 +528,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
                         />
                       </span>
                       <span class="chat__name-text">{status.title()}</span>
-                      <Icon name="chevron-right" size="sm" class="chat__name-chev" />
+                      <Show when={!props.sidebarOpen}>
+                        <Icon name="chevron-right" size="sm" class="chat__name-chev" />
+                      </Show>
                     </button>
                   </h1>
                 </div>
@@ -727,16 +735,15 @@ export default function ChatHeader(props: ChatHeaderProps) {
             <span class="chat__screen-long">{screenLabel()}</span>
           </button>
         </Show>
-        <Show when={available() && props.onOpenSidebar}>
+        <Show when={available() && !props.sidebarOpen && props.onBotSettings}>
           <button
-            class="chat__panel-toggle"
+            class="chat__bot-settings"
             type="button"
-            onClick={() => props.onOpenSidebar?.()}
-            aria-label={t("chat.sidebar.open")}
-            title={t("chat.sidebar.open")}
-            aria-expanded="false"
+            onClick={() => props.onBotSettings?.()}
+            aria-label={t("bot.settings.title")}
+            title={t("bot.settings.title")}
           >
-            <Icon name="columns" size="sm" />
+            <Icon name="gear" size="sm" />
           </button>
         </Show>
       </div>

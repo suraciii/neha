@@ -1784,7 +1784,7 @@ describe("App Groups", () => {
     expect(history.state?.chat).toBe("g1");
   });
 
-  it("navigates from a spectator Approval to the Acting User's card", async () => {
+  it("opens the viewer's actionable Approval first and keeps spectator cards readable", async () => {
     space.groups = [{ ...groupFixture(), status: "waiting" }];
     space.groupApprovals = [
       {
@@ -1812,7 +1812,9 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([], { ...groupFixture(), status: "waiting" });
-    expect(element(view, ".approval--group")).toBeTruthy();
+    expect(button(view, "Allow once")).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "Previous approval")));
+    await waitFor(() => expect(element(view, ".approval--group")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Next approval")));
     await waitFor(() => expect(button(view, "Allow once")).toBeTruthy());
   });
@@ -1926,6 +1928,40 @@ describe("App Groups", () => {
     fireEvent.click(button(view, "Allow once"));
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
+  });
+
+  it("opens the Group approval the Bot's roster row is waiting on", async () => {
+    space.groups = [{ ...groupFixture(), status: "waiting" }];
+    const view = await openChat();
+    const approval: Approval = {
+      approval: "a-group",
+      run: "r-group",
+      bot: space.bot.id,
+      chat: "g1",
+      acting: space.account.id,
+      action: "action9",
+      step: 1,
+      tool: "write_file",
+      summary: "Write notes",
+      reason: "rule",
+      rule: null,
+    };
+    space.groupApprovals = [approval];
+    record("neha.approval.requested", {
+      ...approval,
+      call: "call1",
+      arguments: { path: "notes.txt" },
+    });
+    await waitFor(() =>
+      expect(rosterRow(view, space.bot.name).textContent).toContain("Waiting on you"),
+    );
+    flush(() => fireEvent.click(rosterRow(view, space.bot.name)));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-approval")).toBe("a-group"),
+    );
   });
 
   it("keeps Waiting over Working over Unread and prefers the viewer's wait", async () => {

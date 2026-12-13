@@ -17,15 +17,15 @@ A Guideline's author is the User whose words gave it, and a Note's author is the
 
 The Bot reads a Guideline as an instruction and a Note as data. Ask it to remember only what you want it to follow.
 
-A credential does not belong in Memory: the Bot refuses to keep a private key or an API key and points you to the [Vault](vault.md), which stores the value and delivers it to the Bot's actions. Saving an entry yourself from the details panel or the CLI is not refused.
+A credential does not belong in Memory: the Bot refuses to keep a private key or an API key and points you to the [Vault](vault.md), which stores the value and delivers it to the Bot's actions. Saving an entry yourself from the Bot's **Memory** page or the CLI is not refused.
 
-Neha does no per-turn background extraction and no offline dreaming pass over your Chats. Memory acts as a small cache of lasting rules and cross-conversation facts: the Bot writes entries during a run, you can save them from the details panel or CLI, and full history stays searchable on demand.
+Neha does no per-turn background extraction and no offline dreaming pass over your Chats. Memory acts as a small cache of lasting rules and cross-conversation facts: the Bot writes entries during a run, you can save them from the Bot's **Memory** page or CLI, and full history stays searchable on demand.
 
 Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [moves it](computer.md#moving-a-bot) to another Local Computer.
 
 ## Instructions
 
-The owner sets the Bot's instructions in its details. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. A Bot that changes them through its management tools asks for approval each time.
+The owner sets the Bot's instructions under **Working instructions** in its settings. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. A Bot that changes them through its management tools asks for approval each time.
 
 ## Where an entry applies
 
@@ -47,7 +47,7 @@ The owner sees every entry's scope, author, and source without reading another U
 
 A Bot's memory holds at most 4 KiB of Guideline (`rule`) text and 16 KiB of Note (`note`) text for each scope, counted in UTF-8 bytes. Each kind has its own limit, and a request injects one scope.
 
-A write that passes a limit changes nothing, and the Bot says that its memory is full. To keep something when a kind is full, the Bot can remove or replace entries of that kind in the same request. A request that still passes the limit changes nothing. Clear an entry in the Bot's details panel or from the CLI to make room.
+A write that passes a limit changes nothing, and the Bot says that its memory is full. To keep something when a kind is full, the Bot can remove or replace entries of that kind in the same request. A request that still passes the limit changes nothing. Clear an entry on the Bot's **Memory** page or from the CLI to make room.
 
 The same trimmed text written again for the same Bot, kind, scope, and acting User changes nothing; a retry adds no second entry. In a Group, duplicate identical Notes (`note`) fold into one across members, while two Users who write the same Guideline (`rule`) keep one entry each.
 
@@ -73,9 +73,9 @@ The Bot compacts when its Chat or Group needs it, and you take no step for it.
 
 ### In the browser
 
-Open Bots and select the Bot. [Manage a Bot in the browser](quickstart.md#manage-a-bot-in-the-browser) covers the panel.
+Open the Bot's settings and choose **Memory**. [Manage a Bot in the browser](quickstart.md#manage-a-bot-in-the-browser) covers the settings page.
 
-The Rules & memory tab of the Bot's details panel lists the entries you read, grouped by kind and scope. Each entry names its author, its source, and its size, and shows its content.
+The **Memory** page lists the entries you read, grouped by kind and scope. Each entry names its author, its source, and its size, and shows its content.
 
 The owner sees every entry. An entry the owner does not read shows only its scope, author, source, and size.
 
@@ -129,7 +129,7 @@ The Bot answers from the entries that apply to that request, and it removes an e
 
 A Guideline (kind `rule` in the CLI and wire format) and an Approval rule do different work. A Guideline is a lasting instruction: it tells the Bot how to behave. An Approval rule (an Ask rule or Allow rule) is a permission gate: it decides whether the Bot asks before a Computer Action.
 
-For a Bot on a Local Computer, Approval rules are on the Rules & memory tab of the Bot's details panel, and `neha rule` manages them. [Approvals](approvals.md) covers them. Memory entries are in the same tab's Memory section, and `neha bot memory` reads them.
+For a Bot on a Local Computer, Approval rules are under **Advanced settings → Approval rules** in the Bot's settings, and `neha rule` manages them. [Approvals](approvals.md) covers them. Memory entries are on the **Memory** page, and `neha bot memory` reads them.
 
 Always allow writes no memory. See [Approvals](approvals.md) for its lasting effect.
 
@@ -141,4 +141,4 @@ To teach the Bot a lasting Guideline, ask it in a Chat to remember it. To let an
 
 - Memory has no on or off switch.
 - Sharing a Bot as a template is not available. A template copy carries the Bot's instructions and `owner` Guidelines that still apply, and no `note`, `user`, or `group` entry.
-- Deleting a Bot takes its Chats, its memory, and its details with it. Group Messages stay with a deleted-name marker.
+- Deleting a Bot takes its Chats, its memory, and its settings with it. Group Messages stay with a deleted-name marker.

@@ -85,15 +85,13 @@ export interface RouteDeps {
     providers: unknown[];
     models: { is_default: boolean }[];
   };
-  updateChat: (patch: Partial<ChatState>) => void;
-  updateSettings: (patch: { manageError?: unknown }) => void;
   ready: () => boolean;
 }
 
 type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
 
 export function createRoute(deps: RouteDeps) {
-  const { chat, chatState, shell: shellState, updateChat, updateSettings, ready } = deps;
+  const { chat, chatState, shell: shellState, ready } = deps;
   // A Space with no Provider or no default Model creates no Bot, so it offers
   // no such action.
   const canCreateBot = () =>
@@ -362,7 +360,12 @@ export function createRoute(deps: RouteDeps) {
           : "chats";
     // A Board view names the Board it shows; an entry with no Board id lands on
     // the Boards list rather than an empty container.
-    const surface = namedSurface === "board" && board === null ? "boards" : namedSurface;
+    const surface =
+      view === "bot-overview" && typeof named === "string"
+        ? "bot-overview"
+        : namedSurface === "board" && board === null
+          ? "boards"
+          : namedSurface;
     const pluginsTab =
       entry.pluginsTab === "discover" || entry.pluginsTab === "added"
         ? entry.pluginsTab
@@ -404,6 +407,7 @@ export function createRoute(deps: RouteDeps) {
     const entry = screenOf(history.state);
     return (
       (entry.view === "bots" ||
+        entry.view === "bot-overview" ||
         entry.view === "plugins" ||
         entry.view === "boards" ||
         entry.view === "all-tasks" ||
@@ -482,12 +486,13 @@ export function createRoute(deps: RouteDeps) {
     }
   }
 
-  // The Chat whose header opened the details panel takes the keyboard back
-  // once the panel closes.
-  let chatNameWanted = false;
+  let returnFocus: "title" | "settings" | "composer" | null = null;
+  let returnToOverview = false;
 
   // The shell's reset after a session ends: the Chats view and nothing over it.
   function reset(): void {
+    returnFocus = null;
+    returnToOverview = false;
     setView("chats");
     setBoard(null);
     setBoardTask(null);
@@ -762,22 +767,38 @@ export function createRoute(deps: RouteDeps) {
     }
   }
 
-  // Leaves the Bot details panel for the Chat whose header opened it, with the
-  // header's name taking focus back.
+  // On a compact screen the overview covers its Chat. It never selects a
+  // settings Bot or asks for a settings snapshot.
+  function openBotOverview() {
+    if (!chatState.activeChat || chatState.activeGroup) return;
+    remember({ ...screen(), view: "bot-overview", bot: null });
+    setView("bot-overview");
+  }
+
+  function closeBotOverview(focus: "title" | "composer" = "title") {
+    if (view() !== "bot-overview") return;
+    returnFocus = focus;
+    if (isMobile() && onPhoneStep()) history.back();
+    else setView("chats");
+  }
+
+  // Settings can be opened from either the overview or the Chat's own gear.
+  function rememberBotOrigin() {
+    returnToOverview = view() === "bot-overview";
+  }
+
   function closeBotPanel() {
     // The panel is closing, so a read it asked for belongs to a panel that is
     // gone: the count moves on, and the answer is dropped when it lands.
-    chat().invalidateBotReads();
-    chatNameWanted = true;
+    returnFocus = "settings";
     // A phone's system Back leaves the panel the same way the panel's Back does.
     if (isMobile() && onPhoneStep()) {
+      chat().invalidateBotReads();
       history.back();
       return;
     }
-    setView("chats");
-    chat().setPageBotId(null);
-    updateChat({ pageBot: null, pageComputer: null });
-    updateSettings({ manageError: null });
+    setView(returnToOverview ? "bot-overview" : "chats");
+    chat().closeBotPage();
   }
 
   // The Settings dialog and the Bot details panel are surfaces the Escape
@@ -792,14 +813,24 @@ export function createRoute(deps: RouteDeps) {
     if (view() !== "bots") return;
     return openShortcutLayer({ id: "bot-panel", close: () => closeBotPanel() });
   });
+  createTrackedEffect(() => {
+    if (view() !== "bot-overview") return;
+    return openShortcutLayer({ id: "bot-overview", close: closeBotOverview });
+  });
 
   // The Chat whose header opened the panel takes the keyboard again when the
   // panel closes. The Chat is on screen by the time this effect runs, because a
   // view change renders before its effects do.
   createTrackedEffect(() => {
-    if (view() !== "chats" || !chatNameWanted) return;
-    chatNameWanted = false;
-    document.querySelector<HTMLElement>(".chat__name")?.focus();
+    if ((view() !== "chats" && view() !== "bot-overview") || !returnFocus) return;
+    const target = returnFocus;
+    returnFocus = null;
+    const scope = ".chat-pane:not(.chat-pane--retiring)";
+    const selector =
+      target === "settings"
+        ? `.computer__settings, ${scope} .chat__bot-settings`
+        : `${scope} ${target === "composer" ? ".composer__input" : ".chat__name"}`;
+    document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
   });
 
   // The account menu takes the keyboard likewise, after the dialog has left the
@@ -978,6 +1009,9 @@ export function createRoute(deps: RouteDeps) {
     openSearchResult,
     runShortcut,
     chooseSettingsSection,
+    openBotOverview,
+    closeBotOverview,
+    rememberBotOrigin,
     closeBotPanel,
     reset,
     start,

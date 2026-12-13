@@ -1,4 +1,4 @@
-// A Bot's Library: the fifth tab lists the Pages it hosts and the Files it
+// A Bot's Library: the overview lists the Pages it hosts and the Files it
 // delivered, narrowed by kind, grouped by when the Space reported them, with
 // this viewer's own pins and the Page viewer behind each Page row.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
@@ -11,8 +11,7 @@ import {
   button,
   desktop,
   element,
-  openBotPanel,
-  openBotTab,
+  mobile,
   openChat,
   openComputerPanel,
   record,
@@ -37,11 +36,11 @@ function page(overrides: Partial<PageView> = {}): PageView {
   return pageOf({ updated: new Date().toISOString(), ...overrides });
 }
 
-// Opens the Chat, the Bot panel, and its Library tab.
+// Library belongs to the overview and needs no settings read.
 async function openLibrary(): Promise<View> {
   const view = await openChat();
-  await openBotPanel(view);
-  await openBotTab(view, "library");
+  openComputerPanel(view);
+  flush(() => fireEvent.click(view.getByRole("tab", { name: "Library" })));
   return view;
 }
 
@@ -67,6 +66,20 @@ function groupKeys(view: View, title: string): string[] {
 }
 
 describe("the Bot's Library tab", () => {
+  it("closes a Page before the Library on phone Back", async () => {
+    mobile();
+    history.replaceState({ chat: space.chat.id, view: "chats" }, "");
+    space.pages = [page({ id: "pg1", title: "Report" })];
+    const view = await openLibrary();
+    const row = await waitFor(() => element(view, '[data-library-page="pg1"]'));
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(view.baseElement.querySelector(".page-viewer__frame")).toBeNull());
+    expect(view.getByRole("tab", { name: "Library" }).getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(row);
+  });
+
   it("opens the sidebar Library on demand and returns from a Page without losing the Chat draft", async () => {
     desktop();
     space.pages = [page({ id: "pg1", title: "Report" })];
@@ -116,8 +129,7 @@ describe("the Bot's Library tab", () => {
     expect(link.textContent).toContain("2.0 KiB");
     // The row carries the time the record reported the File.
     expect(link.textContent).toContain("Today");
-    // The Bot's page stays mounted under the Library the reader is on.
-    expect(element(view, ".bot-panel")).toBeTruthy();
+    expect(view.container.querySelector(".bot-panel")).toBeNull();
   });
 
   it("narrows to All, Pages, Files, or Shared", async () => {
@@ -224,7 +236,7 @@ describe("the Bot's Library tab", () => {
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     // Back returns to the Library tab it was opened from, with its row in
     // place and the keyboard on that row again.
-    expect(element(view, "#bot-tabpanel-library").hasAttribute("hidden")).toBe(false);
+    expect(view.getByRole("tab", { name: "Library" }).getAttribute("aria-selected")).toBe("true");
     expect(element(view, '[data-library-page="pg1"]')).toBeTruthy();
     expect(document.activeElement).toBe(row);
   });
