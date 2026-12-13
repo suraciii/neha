@@ -695,6 +695,11 @@ export function boardTaskCommand(
       if (known.owner !== account.id) {
         throw refuse("forbidden", "only the Task owner reopens it");
       }
+      const board = helpers.boardFor(known.group);
+      const role = board ? boardRole(board) : null;
+      if (board && role !== "post" && role !== "manage") {
+        throw refuse("forbidden", "the User cannot post in the Board");
+      }
       if (known.state !== "completed" && known.state !== "failed") {
         throw refuse("invalid_argument", "only a completed or failed Task can be reopened");
       }

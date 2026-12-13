@@ -50,6 +50,8 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   const [newName, setNewName] = createSignal("");
   const [createError, setCreateError] = createSignal<string | null>(null);
   const [pendingDoc, setPendingDoc] = createSignal<string | null>(null);
+  const [focusMissed, setFocusMissed] = createSignal(false);
+  let appliedCandidate: string | null = null;
   let docsGeneration = 0;
   let docGeneration = 0;
   let saveGeneration = 0;
@@ -74,11 +76,20 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       const rows = Array.isArray(answer) ? answer : [];
       setSummaries(rows);
       setDocsError(null);
-      // A focused document takes precedence once the list proves it exists.
-      const wanted = pendingDoc() ?? props.focusDoc ?? null;
-      if (wanted !== null && rows.some((row) => row.doc === wanted)) {
+      // A focused document takes precedence once. The Space's Board and Canvas
+      // results share one kind, so the result title is matched against a
+      // document's exact displayed name (`Board / Document`) rather than
+      // split. A Board name matches nothing and leaves the Canvas root empty.
+      const wanted = pendingDoc();
+      if (wanted !== null) {
+        const matched = rows.find((row) => `${props.board.name} / ${row.doc}` === wanted);
         setPendingDoc(null);
-        setSelected(wanted);
+        setFocusMissed(matched === undefined);
+        setSelected(matched?.doc ?? null);
+      } else if (focusMissed()) {
+        // A Search result that matched no document stays at the Canvas root
+        // until the reader chooses one; a later event must not pick the first.
+        setSelected(null);
       } else {
         // The selected document may have gone away; keep it while it exists.
         setSelected((chosen) =>
@@ -131,21 +142,29 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         setConflict(null);
         setSaveError(null);
         setCreating(false);
-        setPendingDoc(props.focusDoc ?? null);
+        appliedCandidate = null;
+        setPendingDoc(null);
         setDocsLoading(true);
       }
       void readDocs();
     },
   );
 
-  // A focus that arrives after the Canvas rendered selects the document the
-  // Search result named.
+  // A focus is consumed once. Later reads and events keep the document the
+  // reader chose, even if the search result that opened the Board is still in
+  // the prop.
   createEffect(
     () => props.focusDoc ?? null,
     (name) => {
-      if (name === null) return;
+      if (name === null || name === appliedCandidate) return;
+      appliedCandidate = name;
       setPendingDoc(name);
-      if (summaries().some((row) => row.doc === name)) setSelected(name);
+      if (!docsLoading()) {
+        const matched = summaries().find((row) => `${props.board.name} / ${row.doc}` === name);
+        setPendingDoc(null);
+        setFocusMissed(matched === undefined);
+        setSelected(matched?.doc ?? null);
+      }
     },
   );
 
@@ -252,6 +271,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       });
       setCreating(false);
       setNewName("");
+      setFocusMissed(false);
       setSelected(saved.doc);
       setDoc(saved);
       await readDocs();
@@ -300,7 +320,10 @@ export default function BoardCanvas(props: BoardCanvasProps) {
                       type="button"
                       aria-pressed={selected() === summary.doc ? "true" : "false"}
                       aria-label={t("boards.canvasOpen", { name: summary.doc })}
-                      onClick={() => setSelected(summary.doc)}
+                      onClick={() => {
+                        setFocusMissed(false);
+                        setSelected(summary.doc);
+                      }}
                     >
                       <span class="board-canvas__document-name">{summary.doc}</span>
                       <span class="board-canvas__document-meta">
@@ -389,12 +412,13 @@ export default function BoardCanvas(props: BoardCanvasProps) {
             </div>
           )}
         </Show>
-        <Show when={!docError() && (docLoading() || selected() === null)}>
-          <Show when={docsLoading() || selected() !== null}>
-            <p class="board-canvas__state" role="status">
-              {t("common.loading")}
-            </p>
-          </Show>
+        <Show when={!docError() && docLoading()}>
+          <p class="board-canvas__state" role="status">
+            {t("common.loading")}
+          </p>
+        </Show>
+        <Show when={!docError() && !docLoading() && selected() === null && summaries().length > 0}>
+          <p class="board-canvas__blank">{t("boards.canvasChoose")}</p>
         </Show>
         <Show when={!docError() && !docLoading() && doc()}>
           {(current) => (

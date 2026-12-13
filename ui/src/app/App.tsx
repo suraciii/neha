@@ -546,22 +546,13 @@ export default function App() {
     setTaskEvents: route.setTaskEvents,
     setBoardEvents: route.setBoardEvents,
     setBoardContentEvents: route.setBoardContentEvents,
-    isBoardConversation: (conversation) => {
-      if (
-        [...boards.active(), ...boards.archived()].some((board) => board.board === conversation)
-      ) {
-        return true;
-      }
-      // The Board list can still be loading or refused while its Messages and
-      // Files arrive. A conversation this page holds as neither a Chat nor a
-      // Group is treated as a Board: the Board read decides whether it opens.
-      return (
-        !chatState.chats.some((chat) => chat.id === conversation) &&
-        !chatState.groups.some((group) => group.id === conversation) &&
-        chatState.activeChat?.id !== conversation &&
-        chatState.activeGroup?.id !== conversation
-      );
-    },
+    // Only a Board this page knows, or the Board it has open, owns the Board
+    // content stream. A conversation the page has not read yet could be an
+    // ordinary Chat or Group arriving before the workspace lists; those events
+    // keep their normal preview, unread, File, and live Card handling.
+    isBoardConversation: (conversation) =>
+      board() === conversation ||
+      [...boards.active(), ...boards.archived()].some((board) => board.board === conversation),
     account: () => shellState.account,
     providers: () => shellState.providers,
     // The record feed is created just below, once this runtime exists: it owns

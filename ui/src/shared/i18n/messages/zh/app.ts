@@ -64,6 +64,7 @@ const app: Record<AppKey, string> = {
   "boards.canvasCreating": "创建中…",
   "boards.canvasDocuments": "文档",
   "boards.canvasEmpty": "还没有画布文档。",
+  "boards.canvasChoose": "选择一篇文章。",
   "boards.canvasEmptyDoc": "此文档为空。",
   "boards.canvasExists": "名为 {name} 的文档已存在。",
   "boards.canvasEmpty.edit": "创建第一个文档，开始使用画布。",

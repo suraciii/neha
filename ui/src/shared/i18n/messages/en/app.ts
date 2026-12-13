@@ -167,6 +167,7 @@ const app = {
   "boards.canvasCreating": "Creating…",
   "boards.canvasDocuments": "Documents",
   "boards.canvasEmpty": "No Canvas documents yet.",
+  "boards.canvasChoose": "Choose a document.",
   "boards.canvasEmptyDoc": "This document is empty.",
   "boards.canvasExists": "A document named {name} already exists.",
   "boards.canvasEmpty.edit": "Create the first document to start the Canvas.",

@@ -1,4 +1,4 @@
-import { createRoot, createStore } from "solid-js";
+import { createRoot, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRecordFeed } from "@/app/model/record";
 import type {
@@ -254,9 +254,16 @@ describe("the runtime's Board event split", () => {
   });
 
   it("keeps a Chat Message out of the Board content counter", async () => {
-    const { record, setBoardEvents, setBoardContentEvents } = runtime();
-    record().handleRecordEvent(event("neha.message.added", { chat: "h1", message: "m1" }));
+    const { record, setBoardEvents, setBoardContentEvents, chatState } = runtime();
+    record().handleRecordEvent(
+      event("neha.message.added", { chat: "h1", message: "m1", text: "hello" }),
+    );
     expect(setBoardContentEvents).not.toHaveBeenCalled();
     expect(setBoardEvents).not.toHaveBeenCalled();
+    flush();
+    // The empty store is the resumed-snapshot case: an ordinary Chat Message
+    // must still reach its preview instead of being mistaken for a Board.
+    const preview = chatState.previews.h1;
+    expect(preview && "text" in preview ? preview.text : null).toBe("hello");
   });
 });

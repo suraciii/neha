@@ -604,14 +604,15 @@ export function createRoute(deps: RouteDeps) {
       return true;
     }
     // A Board result names its Board in `place`, so it opens the Board
-    // container instead of borrowing a Chat or Group surface. A Board Canvas
-    // hit names the document after "Board / "; the result carries no other
-    // field, so that suffix is the only place the document is named.
+    // container instead of borrowing a Chat or Group surface. The Board and a
+    // Canvas document share this kind, and the result has no field that says
+    // which one matched: open the Canvas and let it match the result's title
+    // against a document's exact display name once the list has loaded. A
+    // Board-name result matches no document and stops at the Canvas root
+    // rather than guessing a document from the title.
     if (kind === "board") {
       const id = result.place ?? result.id;
-      const at = result.title?.lastIndexOf(" / ") ?? -1;
-      const doc = at > 0 ? result.title!.slice(at + 3) : null;
-      leaveSearchForBoard(id, doc === null ? null : { tab: "canvas", doc });
+      leaveSearchForBoard(id, { tab: "canvas", doc: result.title ?? null });
       return true;
     }
     const place = result.place ?? null;

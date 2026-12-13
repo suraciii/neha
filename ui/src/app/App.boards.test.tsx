@@ -13,7 +13,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
-import { fileOf, pageOf, space } from "@/test/fakeSpace";
+import { FakeCommands, fileOf, pageOf, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -1334,6 +1334,10 @@ describe("a standalone Board", () => {
     expect(labels).not.toContain("Edit Task");
     expect(labels).not.toContain("Cancel Task");
     expect(labels).not.toContain("Reopen Task");
+    // The command surface agrees with the hidden controls.
+    await expect(new FakeCommands().command("task_reopen", { task: "t1" })).rejects.toThrow(
+      /cannot post/i,
+    );
   });
 
   it("opens the Bot's Chat from a Control request", async () => {
@@ -1372,5 +1376,197 @@ describe("a standalone Board", () => {
     expect(history.state?.view).toBe("board");
     history.back();
     await waitFor(() => expect(history.state?.view).toBe("all-tasks"));
+  });
+  it("matches a Canvas Search result by its exact displayed name", async () => {
+    space.boards = [boardFixture({ name: "Launch / 2026" })];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Plan / Q1",
+          revision: 1,
+          content: "# Plan",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    space.searchAnswers.plan = {
+      groups: [
+        {
+          kind: "board",
+          more: false,
+          results: [
+            {
+              id: "board1",
+              place: "board1",
+              title: "Launch / 2026 / Plan / Q1",
+              snippet: "Plan",
+              at: "2026-01-01T08:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(entry!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "plan" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__row")?.textContent).toContain("Plan / Q1"),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+          known.textContent?.includes("Plan / Q1"),
+        )!,
+      ),
+    );
+    await waitFor(() =>
+      expect(element(view, ".board-canvas__title").textContent).toBe("Plan / Q1"),
+    );
+  });
+
+  it("leaves a Board-name Search result at the Canvas root", async () => {
+    space.boards = [boardFixture({ name: "Launch / 2026" })];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Plan / Q1",
+          revision: 1,
+          content: "# Plan",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    space.searchAnswers.launch = {
+      groups: [
+        {
+          kind: "board",
+          more: false,
+          results: [
+            {
+              id: "board1",
+              place: "board1",
+              title: "Launch / 2026",
+              at: "2026-01-01T08:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(entry!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "launch" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__row")?.textContent).toContain("Launch / 2026"),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+          known.textContent?.includes("Launch / 2026"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
+    expect(view.container.querySelector(".board-canvas__title")).toBeNull();
+    expect(element(view, ".board-view__tabs [aria-pressed=true]").textContent).toBe("Canvas");
+  });
+
+  it("keeps a document the reader chose after a focused Search result", async () => {
+    space.boards = [boardFixture()];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Overview",
+          revision: 1,
+          content: "# Overview",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+        {
+          doc: "Notes",
+          revision: 1,
+          content: "# Notes",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    space.searchAnswers.overview = {
+      groups: [
+        {
+          kind: "board",
+          more: false,
+          results: [
+            {
+              id: "board1",
+              place: "board1",
+              title: "Launch Board / Overview",
+              snippet: "Overview",
+              at: "2026-01-01T08:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(entry!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "overview" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__row")?.textContent).toContain("Overview"),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+          known.textContent?.includes("Overview"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
+    const notes = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".board-canvas__document"),
+    ].find((known) => known.textContent?.includes("Notes"));
+    flush(() => fireEvent.click(notes!));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Notes"));
+    record("neha.board.updated", { board: "board1", name: "Launch Board" });
+    await drain();
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Notes"));
+  });
+  it("keeps a Chat Message's preview while the Board list is unavailable", async () => {
+    space.boards = [boardFixture()];
+    space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
+    const view = await openChat();
+    record("neha.message.added", {
+      chat: "h1",
+      message: "mx",
+      text: "Plain hello",
+      file: null,
+      run: null,
+    });
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll(".roster__preview")].some((known) =>
+          known.textContent?.includes("Plain hello"),
+        ),
+      ).toBe(true),
+    );
   });
 });
