@@ -2,6 +2,86 @@
 
 use super::*;
 
+/// Returns the `paired` value of one Computer as a list answer shows it.
+fn paired_of(listed: &Value, computer: Id) -> Option<Value> {
+    listed
+        .as_array()?
+        .iter()
+        .find(|view| view["id"] == json!(computer))
+        .and_then(|view| view.get("paired"))
+        .cloned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_computers_pairing_state_and_revocation_reach_other_viewers() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+
+    // The pairing was finalized before the record was published, so it is
+    // paired before any channel exists.
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(paired_of(&listed, computer), Some(json!(true)));
+
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(paired_of(&listed, computer), Some(json!(true)));
+
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(
+        paired_of(&listed, computer),
+        Some(json!(true)),
+        "an offline Computer keeps its credential; online is not pairing"
+    );
+
+    // Subscribe after the channel closed, so the next Computer change this
+    // viewer sees is the revocation's.
+    let mut viewer = open_socket_with(
+        &running,
+        &token,
+        &[neha::surface::COMPUTER_CHANGES_CAPABILITY],
+    )
+    .await;
+
+    let revoked = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerRevoke { computer },
+    )
+    .await;
+    assert_eq!(revoked["paired"], json!(false));
+
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let view = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(computer))
+        .expect("revoking keeps the Computer's record");
+    assert_eq!(view["paired"], json!(false));
+    assert_eq!(view["online"], json!(false));
+
+    // A Computer with no live channel has nothing for the channel close to
+    // report; the revocation itself must still refresh the other viewer.
+    loop {
+        match next_frame(&mut viewer, Some(Duration::from_secs(2))).await {
+            ServerFrame::ComputerChanged { computer: changed } => {
+                assert_eq!(changed, computer);
+                break;
+            }
+            ServerFrame::Heartbeat { .. } => {}
+            other => panic!("expected a Computer change, got {other:?}"),
+        }
+    }
+
+    viewer.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 #[tokio::test]
 async fn local_screen_observations_belong_to_the_active_channel() {
     let (_dir, running, invite) = running().await;

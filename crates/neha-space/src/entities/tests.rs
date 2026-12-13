@@ -606,6 +606,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         name: "hosted".to_owned(),
         sharing: ComputerSharing::Exclusive,
         space: false,
+        paired: None,
         screen: true,
         supports_local_viewing: true,
         supports_local_control: true,

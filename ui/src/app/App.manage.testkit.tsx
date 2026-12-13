@@ -334,9 +334,38 @@ export async function openBotLoading(): Promise<View> {
 // or Account.
 export async function openSettings(section = "Models", id?: string): Promise<View> {
   const view = renderApp();
-  await openSettingsSection(view, section, id);
+  if (id === "computers") await openComputers(view);
+  else await openSettingsSection(view, section, id);
   await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
   return view;
+}
+
+// The Computers page opens on a list of machines: its Add control is the one
+// mark every state of that page draws (loading, empty, or filled).
+export async function openComputers(view: View): Promise<void> {
+  await openSettingsSurface(view);
+  flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+  await waitFor(() => expect(element(view, ".computers-add-trigger")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+}
+
+// One row of the Computers list, named by the identifier the Space gave the
+// machine. A test opens the Computer it means rather than the first row.
+export function computerRow(view: View, id: string): HTMLButtonElement {
+  const row = view.baseElement.querySelector<HTMLButtonElement>(
+    `.computers-row[data-computer="${id}"]`,
+  );
+  if (!row) throw new Error(`no Computers row for ${id}`);
+  return row;
+}
+
+// Opens one Computer's detail page from the list.
+export async function openComputer(view: View, id: string): Promise<void> {
+  await waitFor(() => expect(computerRow(view, id)).toBeTruthy());
+  flush(() => fireEvent.click(computerRow(view, id)));
+  await waitFor(() =>
+    expect(view.baseElement.querySelector(`.computers-detail[data-computer="${id}"]`)).toBeTruthy(),
+  );
 }
 
 // Opens one Provider's card in the Model section: the card opens in place, and

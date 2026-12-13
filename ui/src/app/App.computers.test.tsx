@@ -1,4 +1,4 @@
-import { fireEvent, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
@@ -6,11 +6,14 @@ import { mobile, renderApp } from "@/test/view";
 import {
   anyPanelText,
   button,
+  computerRow,
   drain,
   element,
   field,
   openBotPanel,
   openBotTab,
+  openComputer,
+  openComputers,
   openSettings,
   press,
   record,
@@ -24,20 +27,47 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
-async function openComputerMenu(view: Awaited<ReturnType<typeof openSettings>>, name: string) {
-  const row = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row")).find(
-    (known) => known.querySelector(".row__name")?.textContent === name,
-  );
-  const trigger = row?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
-  if (!trigger) throw new Error(`no actions menu for ${name}`);
+type View = Awaited<ReturnType<typeof openSettings>>;
+
+// The list the Computers page opens on: one row for each machine this account
+// can still use.
+function computerList(view: View): HTMLElement {
+  const list = view.baseElement.querySelector<HTMLElement>(".computers-list");
+  if (!list) throw new Error("no Computers list");
+  return list;
+}
+
+function listRows(view: View): HTMLButtonElement[] {
+  return Array.from(computerList(view).querySelectorAll<HTMLButtonElement>(".computers-row"));
+}
+
+function detail(view: View): HTMLElement {
+  return element<HTMLElement>(view, ".computers-detail");
+}
+
+function detailText(view: View): string {
+  return detail(view).textContent ?? "";
+}
+
+// The phone's fixed head: the list's Back leaves the section, and a machine's
+// Back returns to the list.
+function sheetBack(view: View): HTMLButtonElement {
+  return element<HTMLButtonElement>(view, ".settings .dialog__head .settings__back");
+}
+
+function menuTrigger(view: View): HTMLButtonElement {
+  return element<HTMLButtonElement>(view, ".computers-detail [aria-haspopup='menu']");
+}
+
+async function openComputerMenu(view: View): Promise<HTMLButtonElement> {
+  const trigger = menuTrigger(view);
   await waitFor(() => expect(trigger.disabled).toBe(false));
-  fireEvent.click(trigger);
-  flush();
+  flush(() => fireEvent.click(trigger));
   if (!document.querySelector(".action-menu")) throw new Error("no action menu in the document");
   return trigger;
 }
 
-function menuButton(text: string) {
+function menuButton(text: string): HTMLButtonElement {
   const found = Array.from(
     document.querySelectorAll<HTMLButtonElement>(".action-menu [role='menuitem']"),
   ).find((known) => known.textContent?.trim() === text);
@@ -45,41 +75,139 @@ function menuButton(text: string) {
   return found;
 }
 
+// Removing a machine sits on the detail page's own bottom line, not in the
+// row's menu. The trigger names the machine; the confirmation repeats it.
+function removal(view: View): HTMLElement {
+  return element<HTMLElement>(view, ".computers-detail__remove");
+}
+
+function removalButton(view: View, name: RegExp): HTMLButtonElement {
+  return within(removal(view)).getByRole("button", { name });
+}
+
 // Adding a Computer starts at the header's one action, then the choice of how
 // to connect. A test opens the exact form it needs instead of assuming a form
 // is already on the page.
-function openAdd(view: Awaited<ReturnType<typeof openSettings>>) {
+function openAdd(view: View) {
   flush(() =>
     fireEvent.click(within(view.baseElement).getByRole("button", { name: "Add a computer" })),
   );
 }
 
-function openAddChoice(view: Awaited<ReturnType<typeof openSettings>>, name: string) {
+function openAddChoice(view: View, name: string) {
   openAdd(view);
   flush(() => fireEvent.click(within(view.baseElement).getByRole("button", { name })));
 }
 
-function openHostedCreate(view: Awaited<ReturnType<typeof openSettings>>) {
+function openHostedCreate(view: View) {
   openAddChoice(view, "Create a Hosted Computer");
 }
 
 describe("App computer management", () => {
   useView();
 
-  it("shows the Space Computer when the list holds none of the User's own", async () => {
-    space.computers = [space.hostedComputer];
-    space.bot.computer = "p5";
-    space.otherBot.computer = "p5";
+  it("lists each current machine once, with its state and a way in", async () => {
     space.computersCapability.desktops = true;
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = view.baseElement.querySelectorAll(".computer-rows .row");
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Default Computer");
-    expect(rows[0]?.textContent).toContain("Default");
-    expect(rows[0]?.textContent).toContain("Awake");
-    openHostedCreate(view);
-    expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
+    await waitFor(() => expect(listRows(view)).toHaveLength(3));
+    expect(
+      listRows(view).map((row) => row.querySelector(".computers-row__name")?.textContent),
+    ).toEqual(["Default Computer", "Workstation", "Laptop"]);
+    // Each row says what the Space says about that machine, and its chevron is
+    // the only control it needs.
+    const workstation = listRows(view).find((row) => row.dataset.computer === "p1");
+    const laptop = listRows(view).find((row) => row.dataset.computer === "p9");
+    expect(workstation?.getAttribute("aria-label")).toBe("Open Workstation, Online");
+    expect(laptop?.getAttribute("aria-label")).toBe("Open Laptop, Offline");
+    expect(workstation?.querySelector(".computers-row__chevron")).toBeTruthy();
+    // The same machine never stands on two rows.
+    expect(new Set(listRows(view).map((row) => row.dataset.computer)).size).toBe(3);
+  });
+
+  it("keeps a paired machine that is offline and leaves an unpaired one out", async () => {
+    // An offline machine with a pairing credential is still one the owner can
+    // reach; a record whose pairing was withdrawn is not offered at all.
+    space.otherComputer.paired = true;
+    const view = await openSettings("Personal Computers", "computers");
+    await waitFor(() => expect(listRows(view)).toHaveLength(2));
+    expect(listRows(view).map((row) => row.dataset.computer)).toEqual(["p1", "p9"]);
+    expect(computerRow(view, "p9").getAttribute("aria-label")).toBe("Open Laptop, Offline");
+
+    cleanup();
+    space.otherComputer.paired = false;
+    const hidden = await openSettings("Personal Computers", "computers");
+    await waitFor(() => expect(listRows(hidden)).toHaveLength(1));
+    expect(listRows(hidden)[0]?.dataset.computer).toBe("p1");
+  });
+
+  it("opens a machine's details and returns the keyboard to its row", async () => {
+    const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p1");
+
+    // The page is one machine: its name first, then the facts and controls the
+    // old row carried.
+    expect(element(view, ".computers-detail__name").textContent).toBe("Workstation");
+    expect(element(view, ".computers-detail__name").getAttribute("tabindex")).toBe("-1");
+    expect(detailText(view)).toContain("Online");
+    expect(detailText(view)).toContain("Local Computer · My Bots share it");
+    expect(element(view, ".computer-bots__title").textContent).toBe(
+      "Bots that can use this computer",
+    );
+    expect(element(view, ".computer-bot__row").textContent).toContain("Scout");
+    expect(element(view, ".computer-device__permission")).toBeTruthy();
+    expect(menuTrigger(view)).toBeTruthy();
+    // The dialog's top bar names the page, and the page's own Back names the
+    // list it returns to instead of implying the Settings directory.
+    expect(element(view, ".settings__heading").textContent).toBe("Computer details");
+    const back = sheetBack(view);
+    expect(back.getAttribute("aria-label")).toBe("Back to Computers");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(view, ".computers-detail__name")),
+    );
+
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(computerRow(view, "p1")));
+    expect(element(view, ".settings__heading").textContent).toBe("Personal Computers");
+    expect(view.baseElement.querySelectorAll(".computers-list .computers-row")).toHaveLength(2);
+  });
+
+  it("steps from a machine's details back to the list and the directory on a phone", async () => {
+    mobile();
+    const view = renderApp();
+    await openComputers(view);
+    await waitFor(() => expect(listRows(view)).toHaveLength(2));
+    expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
+    expect(sheetBack(view).getAttribute("aria-label")).toBe("Back to Settings");
+
+    await openComputer(view, "p1");
+    expect(element(view, ".dialog__title").textContent).toBe("Computer details");
+    expect(sheetBack(view).getAttribute("aria-label")).toBe("Back to Computers");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(view, ".computers-detail__name")),
+    );
+
+    // Escape is the one page Back: it closes the machine's details, not the
+    // whole sheet.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(computerRow(view, "p1")));
+    expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
+
+    // The head's Back does the same and leaves the keyboard on the row.
+    await openComputer(view, "p1");
+    flush(() => fireEvent.click(sheetBack(view)));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(computerRow(view, "p1")));
+
+    // The list's own Back ends the section; the directory row takes the
+    // keyboard back.
+    flush(() => fireEvent.click(sheetBack(view)));
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(settingsSection(view, "Personal Computers", "computers")),
+    );
   });
 
   it("asks for a Computer's word before it says what the shell runs as", async () => {
@@ -88,12 +216,11 @@ describe("App computer management", () => {
     // a fence or the machine user's own rights.
     space.computer.sandboxed = null;
     const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p1");
 
-    expect(anyPanelText(view, "Personal Computers")).toContain("Not yet confirmed");
-    expect(anyPanelText(view, "Personal Computers")).not.toContain(
-      "Shell runs as the machine user",
-    );
-    expect(anyPanelText(view, "Personal Computers")).not.toContain("Only its Workspace");
+    expect(detailText(view)).toContain("Not yet confirmed");
+    expect(detailText(view)).not.toContain("Shell runs as the machine user");
+    expect(detailText(view)).not.toContain("Only its Workspace");
     await drain();
   });
 
@@ -105,8 +232,9 @@ describe("App computer management", () => {
     space.computer.supports_grants = false;
     space.computer.supports_full_access = false;
     const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p1");
 
-    expect(anyPanelText(view, "Personal Computers")).toContain("Shell runs as the machine user");
+    expect(detailText(view)).toContain("Shell runs as the machine user");
     // The Bot's own details panel says the same thing about the same Computer.
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
@@ -121,7 +249,7 @@ describe("App computer management", () => {
     await drain();
   });
 
-  it("creates a shared Hosted Computer from the Computers list", async () => {
+  it("creates a shared Hosted Computer and opens its details", async () => {
     space.computersCapability.desktops = true;
     const view = await openSettings("Personal Computers", "computers");
 
@@ -142,19 +270,23 @@ describe("App computer management", () => {
     await waitFor(() =>
       expect(space.computerCreates).toEqual([{ name: "Build Box", sharing: "shared" }]),
     );
-    // The new Computer is listed with the name and sharing it was given.
-    await waitFor(() => {
-      const rows = view.baseElement.querySelectorAll(".computer-rows .row");
-      const created = rows[rows.length - 1];
-      expect(created?.querySelector(".row__name")?.textContent).toBe("Build Box");
-      expect(created?.textContent).toContain("Hosted Computer");
-      expect(created?.textContent).toContain("My Bots share it");
+    // The new Computer joins the list, and its own page says what it is.
+    const created = await waitFor(() => {
+      const found = listRows(view).find((row) => row.textContent?.includes("Build Box"));
+      if (!found) throw new Error("the created Computer is not listed yet");
+      return found;
     });
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer created"),
     );
+    await openComputer(view, created.dataset.computer as string);
+    expect(detailText(view)).toContain("Hosted Computer");
+    expect(detailText(view)).toContain("My Bots share it");
+
     // Adding closed the form; a second Computer starts from the header again
     // with a name of its own.
+    flush(() => fireEvent.click(sheetBack(view)));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
     openHostedCreate(view);
     expect(field<HTMLInputElement>(view, "computer_name").value).toBe("");
   });
@@ -163,7 +295,7 @@ describe("App computer management", () => {
     space.computers = [space.hostedComputer];
     const view = await openSettings("Personal Computers", "computers");
 
-    expect(view.baseElement.textContent).toContain("No Computer added yet");
+    await waitFor(() => expect(view.baseElement.textContent).toContain("No Computer added yet"));
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
     // The choice of how to connect simply has no Hosted option at all.
     openAdd(view);
@@ -372,11 +504,18 @@ describe("App computer management", () => {
       expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain("Work"),
     );
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
-    await waitFor(() => expect(button(view, "Delete").disabled).toBe(false));
+    const work = await waitFor(() => {
+      const found = listRows(view).find(
+        (row) => row.querySelector(".computers-row__name")?.textContent === "Work",
+      );
+      if (!found) throw new Error("Work is not listed yet");
+      return found;
+    });
+    await openComputer(view, work.dataset.computer as string);
 
-    press(view, "Delete");
-    await waitFor(() => expect(button(view, "Delete Work?")).toBeTruthy());
     const beforeDelete = inventoryReads();
+    flush(() => fireEvent.click(removalButton(view, /^Delete Work$/)));
+    await waitFor(() => expect(button(view, "Delete Work?")).toBeTruthy());
     press(view, "Delete Work?");
     await waitFor(() => expect(space.computerDeletes.length).toBe(1));
     await waitFor(() =>
@@ -492,39 +631,43 @@ describe("App computer management", () => {
       always_on: false,
     };
     const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "d1");
 
-    await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Asleep"));
+    await waitFor(() => expect(detailText(view)).toContain("Asleep"));
 
-    await openComputerMenu(view, "Build Box");
+    await openComputerMenu(view);
     fireEvent.click(menuButton("Wake"));
     await waitFor(() => expect(space.computerWakes).toEqual(["d1"]));
-    await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Setting up"));
+    await waitFor(() => expect(detailText(view)).toContain("Setting up"));
 
-    await openComputerMenu(view, "Build Box");
+    await openComputerMenu(view);
     fireEvent.click(menuButton("Stop"));
     await waitFor(() => expect(button(view, "Stop Build Box?")).toBeTruthy());
     expect(space.computerStops).toEqual([]);
     press(view, "Stop Build Box?");
     await waitFor(() => expect(space.computerStops).toEqual(["d1"]));
-    await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Asleep"));
+    await waitFor(() => expect(detailText(view)).toContain("Asleep"));
 
     // Deleting a Desktop is not reversible, so it arms on the first press.
-    await openComputerMenu(view, "Build Box");
-    fireEvent.click(menuButton("Delete"));
+    await waitFor(() => expect(removalButton(view, /^Delete Build Box$/).disabled).toBe(false));
+    flush(() => fireEvent.click(removalButton(view, /^Delete Build Box$/)));
     await waitFor(() => expect(button(view, "Delete Build Box?")).toBeTruthy());
     expect(space.computerDeletes).toEqual([]);
     press(view, "Delete Build Box?");
     await waitFor(() => expect(space.computerDeletes).toEqual(["d1"]));
-    await waitFor(() =>
-      expect(anyPanelText(view, "Personal Computers")).not.toContain("Build Box"),
-    );
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    // It was the only machine: the list says how to add one instead of drawing
+    // an empty row.
+    await waitFor(() => expect(view.baseElement.textContent).toContain("No Computer added yet"));
+    expect(view.baseElement.textContent).not.toContain("Build Box");
   });
 
   it("keeps the Computer menu keyboard focus inside Settings", async () => {
     space.hostedComputer.space = false;
     space.hostedComputer.name = "Build Box";
     const view = await openSettings("Personal Computers", "computers");
-    const trigger = await openComputerMenu(view, "Build Box");
+    await openComputer(view, "p5");
+    const trigger = await openComputerMenu(view);
     const items = Array.from(
       document.querySelectorAll<HTMLButtonElement>(".action-menu [role='menuitem']"),
     );
@@ -539,7 +682,7 @@ describe("App computer management", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
-  it("renames a Desktop in its row", async () => {
+  it("renames a Desktop in its details", async () => {
     const desktop = {
       ...space.hostedComputer,
       id: "d4",
@@ -560,8 +703,9 @@ describe("App computer management", () => {
       always_on: false,
     };
     const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "d4");
 
-    await openComputerMenu(view, "Work");
+    await openComputerMenu(view);
     flush(() => fireEvent.click(menuButton("Rename")));
     await waitFor(() =>
       expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
@@ -582,15 +726,17 @@ describe("App computer management", () => {
     await waitFor(() =>
       expect(space.computerRenames).toEqual([{ computer: "d4", name: "Work 2" }]),
     );
-    await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Work 2"));
+    await waitFor(() =>
+      expect(element(view, ".computers-detail__name").textContent).toBe("Work 2"),
+    );
     await waitFor(() =>
       expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeNull(),
     );
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        view.baseElement.querySelector('.computer-rows [aria-haspopup="menu"]'),
-      ),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
+
+    // The list carries the name the detail page saved.
+    flush(() => fireEvent.click(sheetBack(view)));
+    await waitFor(() => expect(computerRow(view, "d4").textContent).toContain("Work 2"));
   });
 
   it("cancels a Desktop rename with Escape and keeps Settings open", async () => {
@@ -614,8 +760,9 @@ describe("App computer management", () => {
       always_on: false,
     };
     const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "d5");
 
-    const trigger = await openComputerMenu(view, "Work");
+    const trigger = await openComputerMenu(view);
     flush(() => fireEvent.click(menuButton("Rename")));
     await waitFor(() =>
       expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
@@ -632,7 +779,7 @@ describe("App computer management", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
-  it("opens a Bot's Chat and Screen from its Desktop row", async () => {
+  it("opens a Bot's Chat and Screen from its Desktop details", async () => {
     space.hostedComputer.space = false;
     space.bot.computer = "p5";
     space.computersCapability = {
@@ -644,12 +791,8 @@ describe("App computer management", () => {
       always_on: false,
     };
     const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p5");
 
-    await waitFor(() =>
-      expect(
-        within(view.baseElement).getByRole("button", { name: "Show what Scout can access" }),
-      ).toBeTruthy(),
-    );
     flush(() =>
       fireEvent.click(
         within(view.baseElement).getByRole("button", { name: "Show what Scout can access" }),
@@ -667,13 +810,12 @@ describe("App computer management", () => {
     space.hostedComputer.space = false;
     space.hostedComputer.sharing = "exclusive";
     const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p5");
 
-    const row = () => view.baseElement.querySelectorAll(".rows .row")[2];
-    expect(row()?.querySelector(".row__name")?.textContent).toBe("Space Computer");
-    expect(row()?.textContent).toContain("Hosted Computer");
-    expect(row()?.textContent).toContain("One Bot only");
+    expect(detailText(view)).toContain("Hosted Computer");
+    expect(detailText(view)).toContain("One Bot only");
     // Only an exclusive Hosted Computer offers the change.
-    await openComputerMenu(view, "Space Computer");
+    await openComputerMenu(view);
     fireEvent.click(menuButton("Share with my Bots"));
     await waitFor(() =>
       expect(space.computerUpdates).toEqual([{ computer: "p5", sharing: "shared" }]),
@@ -683,11 +825,9 @@ describe("App computer management", () => {
         "This Computer now takes any of your Bots",
       ),
     );
-    // The row and the action follow the sharing the Space now holds.
-    await waitFor(() => {
-      expect(row()?.textContent).toContain("My Bots share it");
-      expect(row()?.textContent).not.toContain("One Bot only");
-    });
+    // The page and the action follow the sharing the Space now holds.
+    await waitFor(() => expect(detailText(view)).toContain("My Bots share it"));
+    expect(detailText(view)).not.toContain("One Bot only");
     expect(
       Array.from(view.baseElement.querySelectorAll("button")).some(
         (button) => button.textContent?.trim() === "Share with my Bots",
@@ -696,40 +836,47 @@ describe("App computer management", () => {
   });
 
   it("names every Computer it lists, even one with no workspace", async () => {
-    // A Computer the User paired does not always name a workspace. The row is
-    // named by the name the Space gave it rather than by that path, so no row
-    // is a blank, and its kind and sharing still say what it is.
+    // A Computer the User paired does not always name a workspace. The list
+    // names it by the name the Space gave it rather than by that path, so no
+    // row is a blank, and its details still say what it is.
     space.computer.workspace = "";
     space.otherComputer.workspace = "";
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = Array.from(view.baseElement.querySelectorAll(".rows .row"));
-    expect(rows.map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
-      "Workstation",
-      "Laptop",
-    ]);
-    // With no Workspace to say it either, the row still says what the Computer
-    // is and whether it is here.
-    expect(rows[0]?.textContent).toContain("Local Computer");
-    expect(rows[0]?.textContent).toContain("My Bots share it");
-    expect(rows[0]?.textContent).toContain("Online");
-    expect(rows[1]?.textContent).toContain("Offline");
+    await waitFor(() => expect(listRows(view)).toHaveLength(2));
+    expect(
+      listRows(view).map((row) => row.querySelector(".computers-row__name")?.textContent),
+    ).toEqual(["Workstation", "Laptop"]);
+    expect(computerRow(view, "p1").textContent).toContain("Online");
+    expect(computerRow(view, "p9").textContent).toContain("Offline");
+
+    await openComputer(view, "p1");
+    expect(detailText(view)).toContain("Local Computer");
+    expect(detailText(view)).toContain("My Bots share it");
+    expect(detailText(view)).toContain("Online");
+    flush(() => fireEvent.click(sheetBack(view)));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+
+    await openComputer(view, "p9");
+    expect(detailText(view)).toContain("Offline");
   });
 
-  it("resets a Hosted Computer from the Computers list", async () => {
+  it("resets a Hosted Computer from its details", async () => {
     space.bot.computer = "p1";
     space.hostedComputer.space = false;
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = view.baseElement.querySelectorAll(".rows .row");
     // Only a Hosted Computer offers a reset: a Local one belongs to its machine.
-    expect(rows[0]?.textContent).not.toContain("Reset Workspace");
-    expect(rows[2]?.querySelector(".row__name")?.textContent).toBe("Space Computer");
-    expect(rows[2]?.textContent).toContain("Hosted Computer");
-    expect(rows[2]?.querySelector("button:not([hidden])")?.textContent).not.toContain(
-      "Reset Workspace",
-    );
-    await openComputerMenu(view, "Space Computer");
+    await openComputer(view, "p1");
+    await openComputerMenu(view);
+    expect(() => menuButton("Reset Workspace")).toThrow();
+    fireEvent.keyDown(menuButton("Name on this device"), { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
+    flush(() => fireEvent.click(sheetBack(view)));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+
+    await openComputer(view, "p5");
+    await openComputerMenu(view);
     flush(() => fireEvent.click(menuButton("Reset Workspace")));
     // The first press only arms it, and says what it clears.
     expect(space.resets).toHaveLength(0);
@@ -742,38 +889,58 @@ describe("App computer management", () => {
     );
   });
 
-  it("revokes a Local Computer from the Computers list, asking twice", async () => {
+  it("disconnects a Local Computer and hides it from the list", async () => {
     space.hostedComputer.space = false;
     const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p1");
 
-    const rows = view.baseElement.querySelectorAll(".rows .row");
-    // Only a Local Computer has a credential to revoke.
-    expect(
-      Array.from(rows[0]?.querySelectorAll<HTMLButtonElement>("button:not([hidden])") ?? []).some(
-        (known) => known.textContent?.trim() === "Revoke access",
-      ),
-    ).toBe(false);
-    expect(
-      Array.from(rows[1]?.querySelectorAll<HTMLButtonElement>("button:not([hidden])") ?? []).some(
-        (known) => known.textContent?.trim() === "Revoke access",
-      ),
-    ).toBe(false);
-    expect(rows[2]?.querySelector(".row__name")?.textContent).toBe("Space Computer");
-    expect(rows[2]?.textContent).toContain("Hosted Computer");
-    expect(rows[2]?.textContent).not.toContain("Revoke access");
+    // Only a Local Computer has a credential to withdraw, and the action is
+    // its own bottom line rather than a menu item beside harmless edits.
+    await openComputerMenu(view);
+    expect(() => menuButton("Unpair computer")).toThrow();
+    fireEvent.keyDown(menuButton("Name on this device"), { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
+    expect(removalButton(view, /^Unpair computer/).textContent).toBe("Unpair computer");
 
-    const trigger = await openComputerMenu(view, "Workstation");
-    fireEvent.keyDown(menuButton("Revoke access"), { key: "Escape" });
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
-    await openComputerMenu(view, "Workstation");
-    flush(() => fireEvent.click(menuButton("Revoke access")));
+    flush(() => fireEvent.click(removalButton(view, /^Unpair computer/)));
     expect(space.revoked).toHaveLength(0);
-    await waitFor(() => expect(button(view, "Revoke Workstation?")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Unpair Workstation?")).toBeTruthy());
 
-    press(view, "Revoke Workstation?");
+    press(view, "Unpair Workstation?");
     await waitFor(() => expect(space.revoked).toEqual(["p1"]));
-    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Access revoked"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Computer unpaired"),
+    );
+    // The record keeps its Bots and Workspace but leaves the current list.
+    expect(space.computer.paired).toBe(false);
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    expect(() => computerRow(view, "p1")).toThrow();
   });
+
+  it("keeps a Local Computer's browser name on this device only", async () => {
+    // A nickname is a note in this browser: the Space's record keeps its own
+    // name and no rename is written.
+    const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p1");
+    await openComputerMenu(view);
+    flush(() => fireEvent.click(menuButton("Name on this device")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
+    );
+    type(view, "computer_rename", "Ada's PC");
+    fireEvent.keyDown(field<HTMLInputElement>(view, "computer_rename"), { key: "Enter" });
+    await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
+
+    await waitFor(() =>
+      expect(element(view, ".computers-detail__name").textContent).toBe("Ada's PC"),
+    );
+    expect(space.computerRenames).toEqual([]);
+    expect((space.computer as { name: string }).name).toBe("Workstation");
+  });
+});
+
+describe("terminal sign-in", () => {
+  useView();
 
   it("opens terminal sign-in from Account in place and holds no code field", async () => {
     const view = await openSettings("Account");

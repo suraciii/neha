@@ -30,6 +30,7 @@ import {
   openBots,
   openBotTab,
   openChat,
+  openComputer,
   openModelPicker,
   openOtherBot,
   openProvider,
@@ -375,7 +376,9 @@ describe("App management", () => {
     expect(anyPanelText(view, "What it may do")).toContain("/data");
 
     // A granted folder goes away on its row's own button.
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, 'button[aria-label="Remove /data"]')),
+    );
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", grant_remove: "/data" });
     await waitFor(() =>
@@ -510,8 +513,12 @@ describe("App management", () => {
   });
 
   it("distinguishes two move targets with the same name", async () => {
+    // Both machines are ordinary, so the selector has to tell them apart with
+    // the shortest identifier tail rather than a Space Computer label.
     space.otherComputer.name = "Twin";
+    space.otherComputer.space = false;
     space.hostedComputer.name = "Twin";
+    space.hostedComputer.space = false;
     const view = await openBots();
     await openBotTab(view, "computer");
     const target = field<HTMLSelectElement>(view, "move_target");
@@ -534,7 +541,7 @@ describe("App management", () => {
     expect(Array.from(target.options).map((option) => option.textContent)).toEqual([
       "Choose a Computer",
       "Laptop",
-      "Space Computer",
+      "Default Computer",
     ]);
 
     choose(view, "move_target", "p9");
@@ -2127,38 +2134,46 @@ describe("App management", () => {
     await waitFor(() => expect(button(created, "Reset Workspace")).toBeTruthy());
   });
 
-  it("lists every Computer the browser client shows in Settings", async () => {
+  it("lists every current Computer and opens the machine a reader names", async () => {
     space.bot.computer = "p1";
     space.computersCapability.desktops = true;
     space.otherBot.computer = "p9";
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = view.baseElement.querySelectorAll(".rows .row");
+    const rows = () =>
+      Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>(".computers-row"));
     // The Space's Default Computer is billed by running time on this
     // worker-backed Space, so it is listed first; then the Computers the User
     // added or created, including one no Bot works on.
-    expect(rows).toHaveLength(3);
-    expect(Array.from(rows).map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(rows().map((row) => row.querySelector(".computers-row__name")?.textContent)).toEqual([
       "Default Computer",
       "Workstation",
       "Laptop",
     ]);
-    expect(rows[0]?.textContent).toContain("Hosted Computer");
-    expect(rows[0]?.textContent).toContain("Awake");
-    expect(rows[1]?.querySelector(".row__name")?.textContent).toBe("Workstation");
-    expect(rows[1]?.textContent).toContain("Local Computer");
-    expect(rows[1]?.textContent).toContain("My Bots share it");
-    expect(rows[1]?.textContent).toContain("Online");
-    // A Computer's Bots and what each may write are on its row.
-    const home = rows[1]?.querySelector(".computer-bot");
-    expect(home?.textContent).toContain("Scout");
-    expect(home?.textContent).toContain("Only its Workspace");
-    expect(rows[2]?.textContent).toContain("No Bot runs here");
+    expect(rows()[0]?.getAttribute("aria-label")).toBe("Open Default Computer, Awake");
+
+    // The list is names and states; a machine's own page holds what it is, the
+    // Bots that can use it, and what each may write.
+    await openComputer(view, "p1");
+    expect(element(view, ".computers-detail__name").textContent).toBe("Workstation");
+    const detail = () => element<HTMLElement>(view, ".computers-detail");
+    expect(detail().textContent).toContain("Local Computer");
+    expect(detail().textContent).toContain("My Bots share it");
+    expect(detail().textContent).toContain("Online");
+    expect(detail().textContent).toContain("Scout");
+    expect(detail().textContent).toContain("Only its Workspace");
+
+    flush(() => fireEvent.click(element(view, ".dialog__head .settings__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    await openComputer(view, "p9");
+    expect(detail().textContent).toContain("No Bot runs here");
+    expect(detail().textContent).toContain("Offline");
     expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
 
-    // A Computer names its Bots and what each may write. The dialog is not a
-    // way into a Bot's details: that panel opens from a Chat's header alone.
+    // The dialog is not a way into a Bot's details: that panel opens from a
+    // Chat's header alone.
     expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
     // The personal list never reads or shows the Space's Admin inventory,
     // even when the signed-in User is an Admin.
@@ -3134,13 +3149,15 @@ describe("App management", () => {
 
     // The folders are listed, each with the way back.
     expect(anyPanelText(view, "What it may do")).toContain("/data/one");
-    expect(view.baseElement.querySelectorAll(".row__remove")).toHaveLength(2);
+    const grantRemovals = () =>
+      view.baseElement.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove /data/"]');
+    expect(grantRemovals()).toHaveLength(2);
     // Only the offer of a new one is gone.
     expect(view.baseElement.querySelector('[name="grant_path"]')).toBeNull();
 
     // Taking one away still writes, and the page reads the Bot again.
-    flush(() => fireEvent.click(element(view, ".row__remove")));
-    await waitFor(() => expect(view.baseElement.querySelectorAll(".row__remove")).toHaveLength(1));
+    flush(() => fireEvent.click(grantRemovals()[0] as HTMLButtonElement));
+    await waitFor(() => expect(grantRemovals()).toHaveLength(1));
     expect(space.updates.at(-1)).toMatchObject({ bot: "b1", grant_remove: "/data/one" });
     await drain();
   });
@@ -3237,7 +3254,9 @@ describe("App management", () => {
 
     // The write goes out, and the read that would fill the page back in is held.
     space.holdRules("b1");
-    flush(() => fireEvent.click(element(view, ".row__remove")));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, 'button[aria-label="Remove /data"]')),
+    );
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", grant_remove: "/data" });
 

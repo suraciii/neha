@@ -187,6 +187,9 @@ pub(crate) async fn computer_add(
         name: machine,
         sharing: ComputerSharing::Shared,
         space: false,
+        // This command finalized the machine's credential before it recorded
+        // the Computer, and its answer is the same view a listing shows.
+        paired: Some(true),
         // The connected daemon declares whether its display can be watched.
         screen: false,
         supports_local_viewing: false,
@@ -319,27 +322,74 @@ async fn approve_pairing(
 }
 
 /// Returns the Computers a User owns, in creation order.
-pub(crate) fn list_computers(
-    state: &State,
-    runtime: &crate::state::SharedRuntime,
-    links: &ComputerLinks,
-    ssh: &SshPool,
-    worker: Option<&WorkerRuntime>,
-    meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
+///
+/// The state snapshot is taken before the credential query. Every pairing
+/// publishes its finalized credential before it publishes the Computer's
+/// record, so a Computer in this snapshot cannot be reported unpaired because
+/// its pairing is still landing. A credential that is only reserved stays
+/// unknown rather than being guessed as unpaired.
+pub(crate) async fn list_computers(
+    context: &CommandContext<'_>,
     owner: Id,
-) -> Result<Value, ApiError> {
-    let computers: Vec<ComputerView> = state
-        .computer_order
+) -> Result<Outcome, ApiError> {
+    let mut computers: Vec<ComputerView> = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .computer_order
+            .iter()
+            .filter_map(|computer| state.computers.get(computer))
+            .filter(|computer| computer.owner == owner)
+            .map(|computer| {
+                let mut view = viewed_computer(
+                    computer,
+                    context.runtime,
+                    context.links,
+                    context.ssh,
+                    context.worker,
+                    context.compute_meter(),
+                );
+                fill_computer_roster(&state, &mut view, owner);
+                view
+            })
+            .collect()
+    };
+    fill_paired_computers(context.identity, &mut computers).await?;
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(computers).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Marks each Local Computer with this Space's pairing credential state.
+///
+/// `Identity::paired_computers` answers for the whole roster in one query and
+/// leaves out a Computer whose only credential is still reserved; the omitted
+/// value is reported as unknown, not as unpaired.
+async fn fill_paired_computers(
+    identity: &crate::identity::Identity,
+    computers: &mut [ComputerView],
+) -> Result<(), ApiError> {
+    let local: Vec<Id> = computers
         .iter()
-        .filter_map(|computer| state.computers.get(computer))
-        .filter(|computer| computer.owner == owner)
-        .map(|computer| {
-            let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
-            fill_computer_roster(state, &mut view, owner);
-            view
-        })
+        .filter(|view| view.kind == "local")
+        .map(|view| view.id)
         .collect();
-    serde_json::to_value(computers).map_err(json_error)
+    if local.is_empty() {
+        return Ok(());
+    }
+    let paired = identity
+        .paired_computers(&local)
+        .await
+        .map_err(identity_error)?;
+    for view in computers.iter_mut().filter(|view| view.kind == "local") {
+        view.paired = paired.get(&view.id).copied();
+    }
+    Ok(())
 }
 
 /// Returns the caller's paired Local Computer, earliest first.
@@ -473,6 +523,8 @@ fn new_hosted(
         name,
         sharing,
         space,
+        // A Hosted Computer has no pairing credential.
+        paired: None,
         // A record does not know how this Space runs Hosted Computers; the
         // view projection sets the Chat's screen capability.
         screen: false,
@@ -750,6 +802,9 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         name: "This computer".to_owned(),
         sharing: ComputerSharing::Shared,
         space: true,
+        // The record is enough for a Chat; a local ticket pairs a daemon
+        // later. No command may infer the credential state from this view.
+        paired: None,
         // A daemon declares its display capabilities when it pairs.
         screen: false,
         supports_local_viewing: false,
@@ -2105,7 +2160,7 @@ pub(crate) async fn computer_revoke(
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
-    let view = {
+    let mut view = {
         let state = context
             .state
             .read()
@@ -2142,6 +2197,11 @@ pub(crate) async fn computer_revoke(
             "the Computer's channel did not stop; try revoking it again",
         ));
     }
+    // The revoke withdrew every credential for this Computer while the
+    // revocation gate was held, so this answer describes the unpaired state
+    // the command just produced. The record stays: the Computer is offline,
+    // not erased from history or the list.
+    view.paired = Some(false);
 
     Ok(Outcome {
         committed: None,

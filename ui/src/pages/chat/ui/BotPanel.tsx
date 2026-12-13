@@ -40,12 +40,22 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
+import Row from "@/shared/ui/DetailRow";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchControl from "@/shared/ui/Switch";
 import type { MemorySave } from "../model/botPage";
-import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
+import {
+  accepted,
+  type Draft,
+  draftOf,
+  inUse,
+  nearestLevel,
+  type RuleTargetState,
+  ruleDefaultTarget,
+  ruleTargetState,
+} from "../model/botPanel";
 import { computerIsOwnMachine } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
 import type { StandingWorkState } from "../model/standing";
@@ -57,7 +67,6 @@ import ComputerTab, {
   isHostedComputer,
   moveTargets,
 } from "./botPanel/ComputerTab";
-import Row from "./botPanel/Row";
 import RulesTab from "./botPanel/RulesTab";
 import VaultTab from "./botPanel/VaultTab";
 import "./BotPanel.css";
@@ -176,7 +185,7 @@ interface BotPanelProps {
     command_prefix: string | null;
     path_prefix: string | null;
     computer?: string | null;
-  }) => void | Promise<void>;
+  }) => boolean | void | Promise<boolean | void>;
   onRuleRemove: (rule: string) => void | Promise<void>;
   onMemoryRemove: (memory: string) => void | Promise<void>;
   // Saves one memory entry, and answers whether the Space accepted it.
@@ -390,11 +399,70 @@ export default function BotPanel(props: BotPanelProps) {
   // no full access. An SSH Computer takes no full access either, but it does
   // take Ask and Allow rules: the Space still answers its actions.
   const hosted = () => isHostedComputer(props.computer);
-  const ruleReady = () => draft().tool !== "";
+  // The draft target's current state. An unanswered list is loading, not a
+  // reason to disable the form forever or to call an authorization revoked.
+  const ruleTargetReadiness = (): RuleTargetState => {
+    if (!props.bot) return "loading";
+    return ruleTargetState(props.bot, draft().ruleComputer, props.computers);
+  };
+  const ruleReady = () =>
+    draft().tool !== "" &&
+    draft().ruleComputer !== "" &&
+    !draft().ruleComputerStale &&
+    ruleTargetReadiness() === "ready";
+  // The owner picked a Computer for the drafted rule. That is the one explicit
+  // confirmation a restored grant needs, and it is also what says a Home move
+  // is understood.
+  function chooseRuleTarget(computer: string) {
+    if (!props.bot || computer === "") return;
+    patch({ ruleComputer: computer, ruleHome: props.bot.computer, ruleComputerStale: false });
+  }
   // The other Computers this User owns, which is where a Bot may move. A move
   // works between Hosted and Local Computers in either direction, so the list
   // names every one of them.
   const targets = () => moveTargets(props.computer, props.computers);
+  // A fresh draft binds one concrete Computer as soon as the owner's list
+  // answers. A Hosted Home runs Computer tools only on its grants, so it names
+  // the first of those instead; a Local or SSH Home stays bound even while it
+  // is unpaired, so the form can say why it cannot add a rule.
+  createEffect(
+    () => {
+      const bot = props.bot;
+      const computers = props.computers;
+      const bound = draft().ruleComputer !== "";
+      // Read every value the effect acts on in this compute, so the callback
+      // reads no reactive Computer or Home again.
+      const bind =
+        bot !== null && !bound && computers.length > 0 ? ruleDefaultTarget(bot, computers) : "";
+      return { bound, bind, home: bot?.computer ?? "" };
+    },
+    ({ bound, bind, home }) => {
+      if (bound || bind === "") return;
+      patch({ ruleComputer: bind, ruleHome: home });
+    },
+  );
+  // A grant removed, a bound Computer gone or unpaired, or a Home moved away
+  // from the bound Computer asks the owner to choose again. The mark is never
+  // cleared here: a restored grant still needs the explicit choice, so adding
+  // cannot silently retry an authorization the owner has not confirmed.
+  createEffect(
+    () => {
+      const bot = props.bot;
+      const computers = props.computers;
+      const target = draft().ruleComputer;
+      const ruleHome = draft().ruleHome;
+      const stale = draft().ruleComputerStale;
+      if (bot === null || target === "" || stale || computers.length === 0) {
+        return { mark: false };
+      }
+      const movedHome = ruleHome !== "" && ruleHome !== bot.computer && target === ruleHome;
+      const lost = ruleTargetState(bot, target, computers) === "stale";
+      return { mark: movedHome || lost };
+    },
+    ({ mark }) => {
+      if (mark) patch({ ruleComputerStale: true });
+    },
+  );
   const chosen = () => inUse(props.models, draft().model);
   const levels = () => accepted(chosen());
   function effectiveThinkingFor(modelId: string): ThinkingLevel | null {
@@ -747,16 +815,43 @@ export default function BotPanel(props: BotPanelProps) {
     await props.onMove(target.id);
   }
 
-  async function addRule(computer?: string | null) {
+  async function addRule() {
     if (!ruleReady() || props.busy) return;
-    await props.onRuleAdd({
-      effect: draft().effect,
-      tool: draft().tool.trim(),
-      command_prefix: draft().command.trim() === "" ? null : draft().command.trim(),
-      path_prefix: draft().path.trim() === "" ? null : draft().path.trim(),
-      ...(computer === undefined || computer === null || computer === "" ? {} : { computer }),
-    });
-    patch({ tool: "", command: "", path: "" });
+    const bot = props.bot?.id ?? null;
+    const tool = draft().tool.trim();
+    // Only the scope the tool's rule reads travels: a draft keeps what the
+    // owner typed for another tool, but switching tools never submits the
+    // hidden prefix the Space would refuse.
+    const command = tool === "shell" ? draft().command.trim() : "";
+    const files = tool === "read_file" || tool === "write_file" || tool === "list_files";
+    const path = files ? draft().path.trim() : "";
+    const submitted = { tool: draft().tool, command: draft().command, path: draft().path };
+    let saved: boolean | void;
+    try {
+      saved = await props.onRuleAdd({
+        effect: draft().effect,
+        tool,
+        command_prefix: command === "" ? null : command,
+        path_prefix: path === "" ? null : path,
+        // A rule always names the concrete Computer the owner saw, the Home
+        // included, so a later grant or Home change cannot retarget it.
+        computer: draft().ruleComputer,
+      });
+    } catch {
+      return;
+    }
+    // A refused write, or a page that moved to another Bot while its answer was
+    // on its way, keeps the draft so the owner can correct it and try again.
+    if (saved === false || props.bot?.id !== bot) return;
+    // A field the owner changed while the write was in flight is newer than the
+    // value the Space accepted, so only an untouched field clears.
+    if (
+      draft().tool === submitted.tool &&
+      draft().command === submitted.command &&
+      draft().path === submitted.path
+    ) {
+      patch({ tool: "", command: "", path: "" });
+    }
   }
 
   // Moving between pages puts the keyboard on the Back control the new page
@@ -1305,6 +1400,10 @@ export default function BotPanel(props: BotPanelProps) {
                       tool={() => draft().tool}
                       command={() => draft().command}
                       path={() => draft().path}
+                      ruleComputer={() => draft().ruleComputer}
+                      ruleComputerStale={() => draft().ruleComputerStale}
+                      ruleTargetState={ruleTargetReadiness}
+                      chooseRuleTarget={chooseRuleTarget}
                       patch={patch}
                       addRule={addRule}
                       onRuleRemove={props.onRuleRemove}
@@ -1535,6 +1634,10 @@ export default function BotPanel(props: BotPanelProps) {
                       tool={() => draft().tool}
                       command={() => draft().command}
                       path={() => draft().path}
+                      ruleComputer={() => draft().ruleComputer}
+                      ruleComputerStale={() => draft().ruleComputerStale}
+                      ruleTargetState={ruleTargetReadiness}
+                      chooseRuleTarget={chooseRuleTarget}
                       patch={patch}
                       addRule={addRule}
                       onRuleRemove={props.onRuleRemove}

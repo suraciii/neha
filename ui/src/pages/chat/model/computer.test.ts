@@ -70,8 +70,8 @@ describe("Computer kinds and labels", () => {
     expect(failed).not.toContain("Offline");
   });
 
-  it("keeps the identifier when a non-owner cannot see the SSH settings", () => {
-    expect(computerLabel({ ...sshComputer, ssh: null })).toBe("SSH Computer s1 · /srv/app · Ready");
+  it("keeps the name without revealing SSH details to a non-owner", () => {
+    expect(computerLabel({ ...sshComputer, ssh: null })).toBe("SSH Computer Workstation · Ready");
   });
 
   it("reads the SSH state with the Space's reason", () => {

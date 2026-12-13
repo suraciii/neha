@@ -31,6 +31,7 @@ import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
+import { isCurrentComputer } from "@/shared/lib/computerIdentity";
 import { compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
@@ -46,7 +47,7 @@ import BotAvatar, {
   savePreferredEngine,
 } from "@/shared/ui/BotAvatar";
 import DialogShell from "@/shared/ui/DialogShell";
-import { Textarea } from "@/shared/ui/Field";
+import { Field, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
 import { GroupRow, NewGroupSheet } from "./Groups";
@@ -226,6 +227,7 @@ function NewBotForm(props: {
   const [refused, setRefused] = createSignal<string | null>(null);
   const [nameError, setNameError] = createSignal<string | null>(null);
   const nameErrorId = createUniqueId();
+  const computerId = createUniqueId();
 
   // The dialog opens on the name field; DialogShell keeps the keyboard in the
   // surface and refuses Escape while a create is on its way.
@@ -242,7 +244,10 @@ function NewBotForm(props: {
     return { ...base, colour: botColour(trimmedName()) };
   };
   // A new Bot's Home may be any Computer its owner operates: Local or SSH.
-  const machines = () => props.computers.filter(computerIsOwnMachine);
+  const machines = () =>
+    props.computers.filter((known) => computerIsOwnMachine(known) && isCurrentComputer(known));
+  const unavailable = () =>
+    computer() !== "" && !machines().some((known) => known.id === computer() && known.online);
   const blank = () => name().trim() === "";
 
   function updatePicture(next: BotPicture, meta?: AvatarChangeMeta) {
@@ -259,7 +264,7 @@ function NewBotForm(props: {
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (sending()) return;
+    if (sending() || unavailable()) return;
     if (blank()) {
       setNameError(t("bots.new.nameRequired"));
       nameInput?.focus();
@@ -357,25 +362,30 @@ function NewBotForm(props: {
         onPreviewState={setPreviewState}
         onChange={updatePicture}
       />
-      <Show when={machines().length > 0}>
-        <label class="field">
-          <span class="field__label">{t("bots.new.computer")}</span>
-          <select
-            class="input"
+      <Show when={machines().length > 0 || unavailable()}>
+        <Field forId={computerId} label={t("bots.new.computer")}>
+          <Select
+            id={computerId}
             name="bot_computer"
+            disabled={sending()}
             value={computer()}
             onChange={(event) => setComputer(event.currentTarget.value)}
           >
             <option value="">{t("computer.space")}</option>
+            <Show when={unavailable() && !machines().some((known) => known.id === computer())}>
+              <option disabled value={computer()}>
+                {t("settings.computers.status.notPaired")}
+              </option>
+            </Show>
             <For each={machines()}>
               {(known) => (
                 <option value={known.id} disabled={!known.online}>
-                  {computerLabel(known)}
+                  {computerLabel(known, props.computers)}
                 </option>
               )}
             </For>
-          </select>
-        </label>
+          </Select>
+        </Field>
         <Show when={machines().some((known) => !known.online)}>
           <span class="field__hint">{t("bots.new.computer.offline")}</span>
         </Show>
@@ -395,7 +405,7 @@ function NewBotForm(props: {
       onSubmit={(event) => void submit(event)}
       footer={{
         cancel: { label: t("common.cancel"), onClick: cancel, disabled: sending() },
-        confirm: { label: t("setup.bot.create") },
+        confirm: { label: t("setup.bot.create"), disabled: sending() || unavailable() },
       }}
     >
       {fields()}

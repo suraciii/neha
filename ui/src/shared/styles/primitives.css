@@ -1770,8 +1770,12 @@
   }
 
   .inline-confirm__hint {
+    /* Keep the native group name in the flex flow. An ordinary legend
+       straddles the fieldset border and cuts longer warnings in half. */
+    float: inline-start;
     width: 100%;
     padding: 0;
+    overflow-wrap: anywhere;
     color: var(--ink-2);
     font-size: var(--text-sm);
   }
@@ -1787,7 +1791,16 @@
   .inline-confirm__actions {
     display: flex;
     flex-wrap: wrap;
+    min-width: 0;
     gap: var(--sp-2);
+  }
+
+  .inline-confirm__actions .btn {
+    max-width: 100%;
+    height: auto;
+    min-height: var(--h-ctl-md);
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .inline-confirm--neutral {

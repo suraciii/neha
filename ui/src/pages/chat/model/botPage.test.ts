@@ -376,4 +376,120 @@ describe("Bot page reads and writes", () => {
     expect(state.rules).toEqual([remaining]);
     expect(settings.managing).toBe(false);
   });
+
+  it("passes the Computer a new rule names to rule_add", async () => {
+    const commands = {
+      write: vi.fn(async () => ({})),
+      readRules: vi.fn(async () => []),
+    };
+    const { page } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(
+      page.addRule({
+        effect: "allow",
+        tool: "write_file",
+        command_prefix: null,
+        path_prefix: "/data",
+        computer: "c2",
+      }),
+    ).resolves.toBe(true);
+
+    expect(commands.write).toHaveBeenCalledWith("rule_add", {
+      bot: "b1",
+      effect: "allow",
+      tool: "write_file",
+      command_prefix: null,
+      path_prefix: "/data",
+      computer: "c2",
+    });
+    expect(commands.readRules).toHaveBeenCalledWith("b1");
+  });
+
+  it("reports a refused rule write so the form can keep the draft", async () => {
+    const commands = {
+      write: vi.fn(async () => {
+        throw new Error("the Bot may not act on that Computer");
+      }),
+      readRules: vi.fn(async () => []),
+    };
+    const { page, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(
+      page.addRule({
+        effect: "allow",
+        tool: "write_file",
+        command_prefix: null,
+        path_prefix: "/data",
+        computer: "c2",
+      }),
+    ).resolves.toBe(false);
+
+    expect(commands.readRules).not.toHaveBeenCalled();
+    expect(settings.manageError).toBeTruthy();
+    expect(settings.managing).toBe(false);
+  });
+
+  it("keeps an accepted rule write when the list refresh fails", async () => {
+    const commands = {
+      write: vi.fn(async () => ({})),
+      readRules: vi.fn(async () => {
+        throw new Error("the rule list could not be read");
+      }),
+    };
+    const { page, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(
+      page.addRule({
+        effect: "allow",
+        tool: "write_file",
+        command_prefix: null,
+        path_prefix: "/data",
+        computer: "c1",
+      }),
+    ).resolves.toBe(true);
+
+    // The write landed; the failed refresh says why the rows may be behind.
+    expect(settings.manageError).toBeTruthy();
+    expect(settings.managing).toBe(false);
+  });
+
+  it("leaves another Bot's busy state alone when an old rule refresh fails", async () => {
+    const written = deferred<unknown>();
+    const refreshedRules = deferred<Rule[]>();
+    const opening = deferred<BotPageRead>();
+    const commands = {
+      read: vi.fn().mockResolvedValueOnce(read("b1")).mockReturnValueOnce(opening.promise),
+      write: vi.fn(() => written.promise),
+      readRules: vi.fn(() => refreshedRules.promise),
+    };
+    const { page, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const adding = page.addRule({
+      effect: "allow",
+      tool: "shell",
+      command_prefix: "git",
+      path_prefix: null,
+      computer: "c1",
+    });
+    written.resolve({});
+    await Promise.resolve();
+
+    // Another Bot opens while the first Bot's rule refresh is still on its way.
+    const next = page.selectPageBot({ ...bot, id: "b2" });
+    await Promise.resolve();
+    expect(settings.managing).toBe(true);
+
+    refreshedRules.reject(new Error("the rule list could not be read"));
+    await expect(adding).resolves.toBe(false);
+    // The failure belongs to the page that left; the open page is still busy.
+    expect(settings.managing).toBe(true);
+
+    opening.resolve(read("b2"));
+    await next;
+    expect(settings.managing).toBe(false);
+  });
 });

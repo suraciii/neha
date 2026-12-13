@@ -1970,6 +1970,11 @@ export const space = {
     space.computer.sandboxed = true;
     space.otherComputer.sandboxed = true;
     space.hostedComputer.sandboxed = true;
+    // A revocation marks a shared fixture unpaired; every test starts with the
+    // Space's ordinary answer, where pairing is not a fact the record names.
+    delete space.computer.paired;
+    delete space.otherComputer.paired;
+    delete space.hostedComputer.paired;
     space.hostedComputer.kind = "hosted";
     space.hostedComputer.name = "Space Computer";
     space.hostedComputer.sharing = "shared";
@@ -3762,8 +3767,14 @@ export class FakeCommands {
       case "computer_revoke": {
         const asked = args as { computer: string };
         space.revoked.push(asked.computer);
+        const known = space.computers.find((entry) => entry.id === asked.computer) ?? computer;
+        // Revocation withdraws the pairing credential, not the record: the
+        // Computer keeps its Bots and Workspace but leaves the current list
+        // until it pairs again.
+        known.paired = false;
+        known.online = false;
         return {
-          ...(space.computers.find((entry) => entry.id === asked.computer) ?? computer),
+          ...known,
         } satisfies CommandResultMap["computer_revoke"];
       }
       case "rule_list": {

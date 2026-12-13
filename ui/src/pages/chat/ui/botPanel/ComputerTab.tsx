@@ -1,11 +1,16 @@
 import { type Accessor, createEffect, createSignal, For, Show, untrack } from "solid-js";
 import { type Bot, type Commands, type Computer, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
+import Button from "@/shared/ui/Button";
 import CheckRow from "@/shared/ui/CheckRow";
+import Row from "@/shared/ui/DetailRow";
+import { Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import { type Draft, targetLabel } from "../../model/botPanel";
+import type { Draft } from "../../model/botPanel";
 import {
   computerIsOwnMachine,
   computerKind,
@@ -15,7 +20,6 @@ import {
   sshState,
   sshStateWithReason,
 } from "../../model/computer";
-import Row from "./Row";
 
 interface ComputerTabProps {
   // BotPanel.computer: where the Bot works.
@@ -81,7 +85,7 @@ export function computerKindLabel(computer: Computer | null): string {
 // works between Local, Hosted, and SSH Computers in either direction, so the
 // list names every one of them.
 export function moveTargets(computer: Computer | null, computers: Computer[]): Computer[] {
-  return computers.filter((known) => known.id !== computer?.id);
+  return computers.filter((known) => known.id !== computer?.id && isCurrentComputer(known));
 }
 
 export default function ComputerTab(props: ComputerTabProps) {
@@ -136,6 +140,8 @@ export default function ComputerTab(props: ComputerTabProps) {
     },
   );
   const computerOf = (id: string) => props.computers().find((known) => known.id === id);
+  const displayName = (computer: Computer | null) =>
+    computer ? computerDisplayName(computer, props.computers()) : t("common.loading");
   const grantedRows = () => grantedIds().map((id) => ({ id, computer: computerOf(id) ?? null }));
   // The owner's Local and SSH Computers the Bot can take on beside its Home: a
   // Hosted Computer and the Home itself are never candidates, nor is one the
@@ -146,6 +152,7 @@ export default function ComputerTab(props: ComputerTabProps) {
       .filter(
         (known) =>
           computerIsOwnMachine(known) &&
+          isCurrentComputer(known) &&
           known.id !== props.bot().computer &&
           !grantedIds().includes(known.id),
       );
@@ -177,7 +184,7 @@ export default function ComputerTab(props: ComputerTabProps) {
 
   async function addGrant() {
     const computer = grantChoice();
-    if (computer === "" || grantBusy()) return;
+    if (grantBusy() || !candidates().some((candidate) => candidate.id === computer)) return;
     setGrantError(null);
     setAddedGrants((added) => (added.includes(computer) ? added : [...added, computer]));
     setGrantPending(true);
@@ -207,6 +214,9 @@ export default function ComputerTab(props: ComputerTabProps) {
   const statusLabel = () => {
     const computer = props.computer();
     if (computer === null) return t("common.loading");
+    if (!isCurrentComputer(computerOf(computer.id) ?? computer)) {
+      return t("settings.computers.status.notPaired");
+    }
     const hosted = hostedState();
     if (hosted !== null) return hostedWorkerStateLabel(hosted);
     const sshWord = sshStateWithReason(computer);
@@ -215,8 +225,19 @@ export default function ComputerTab(props: ComputerTabProps) {
   };
   function targetName(): string {
     const target = targets().find((known) => known.id === props.target());
-    return target ? targetLabel(target, targets()) : t("bot.computer.move.choose");
+    return target ? displayName(target) : t("bot.computer.move.choose");
   }
+
+  createEffect(
+    () => ({
+      staleMove: props.target() !== "" && !targets().some((known) => known.id === props.target()),
+      staleGrant: grantChoice() !== "" && !candidates().some((known) => known.id === grantChoice()),
+    }),
+    ({ staleMove, staleGrant }) => {
+      if (staleMove) props.patch({ target: "", armedMove: false });
+      if (staleGrant) setGrantChoice("");
+    },
+  );
 
   return (
     <>
@@ -224,7 +245,7 @@ export default function ComputerTab(props: ComputerTabProps) {
         <h2 class="bot-section__title">{t("bot.section.computer")}</h2>
         <div class="detail-list">
           <Row label={t("bot.computer.name")}>
-            <span>{props.computer()?.name ?? t("common.loading")}</span>
+            <span>{displayName(props.computer())}</span>
           </Row>
           <Row label={t("bot.computer.kind")}>
             <span>{kindLabel()}</span>
@@ -259,7 +280,7 @@ export default function ComputerTab(props: ComputerTabProps) {
             </Row>
           </Show>
           <Show when={props.computer()?.space}>
-            <Row label={t("bot.computer.space")} inline>
+            <Row label={t("bot.computer.space")} class="detail-row--inline">
               <span class="detail-row__yes">
                 <Icon name="check" size="sm" />
                 {t("bot.computer.space.yes")}
@@ -286,10 +307,9 @@ export default function ComputerTab(props: ComputerTabProps) {
           <div class="detail-list">
             <Row label={t("bot.computer.move")} note={t("bot.computer.move.hint")}>
               <div class="field-row field-row--action">
-                <select
-                  class="input"
+                <Select
                   name="move_target"
-                  aria-label={t("bot.computer.move.choose")}
+                  ariaLabel={t("bot.computer.move.choose")}
                   disabled={props.busy() || targets().length === 0}
                   value={props.target()}
                   onChange={(event) =>
@@ -298,11 +318,9 @@ export default function ComputerTab(props: ComputerTabProps) {
                 >
                   <option value="">{t("bot.computer.move.choose")}</option>
                   <For each={targets()}>
-                    {(target) => (
-                      <option value={target.id}>{targetLabel(target, targets())}</option>
-                    )}
+                    {(target) => <option value={target.id}>{displayName(target)}</option>}
                   </For>
-                </select>
+                </Select>
                 <InlineConfirm
                   armed={props.armedMove()}
                   label={t("bot.computer.move")}
@@ -355,12 +373,18 @@ export default function ComputerTab(props: ComputerTabProps) {
           <For each={grantedRows()}>
             {(granted) => {
               const access = () => accessOf(granted.id);
-              const name = () => granted.computer?.name ?? granted.id;
+              const name = () => (granted.computer ? displayName(granted.computer) : granted.id);
               const online = () => granted.computer?.online === true;
               const kind = () =>
                 granted.computer?.kind === "ssh" ? t("botGrants.ssh") : t("botGrants.local");
-              const state = () =>
-                sshState(granted.computer) ?? (online() ? t("chat.online") : t("chat.offline"));
+              const state = () => {
+                if (granted.computer && !isCurrentComputer(granted.computer)) {
+                  return t("settings.computers.status.notPaired");
+                }
+                return (
+                  sshState(granted.computer) ?? (online() ? t("chat.online") : t("chat.offline"))
+                );
+              };
               return (
                 <>
                   <div class="rows">
@@ -375,16 +399,13 @@ export default function ComputerTab(props: ComputerTabProps) {
                           </span>
                         </Show>
                       </span>
-                      <button
-                        class="row__remove"
-                        type="button"
-                        aria-label={t("botGrants.remove", { computer: name() })}
-                        title={t("botGrants.remove", { computer: name() })}
+                      <IconButton
+                        icon="x"
+                        tone="danger"
+                        label={t("botGrants.remove", { computer: name() })}
                         disabled={grantBusy()}
                         onClick={() => void removeGrant(granted.id)}
-                      >
-                        <Icon name="x" size="sm" />
-                      </button>
+                      />
                     </div>
                   </div>
                   {/* An SSH Computer serves no folder grant and no full access:
@@ -428,7 +449,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                           </div>
                         </Show>
                       </Row>
-                      <Row label={t("bot.fullAccess.label")} inline>
+                      <Row label={t("bot.fullAccess.label")} class="detail-row--inline">
                         <span>
                           {access().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")}
                         </span>
@@ -456,26 +477,21 @@ export default function ComputerTab(props: ComputerTabProps) {
             >
               <span class="field__label">{t("botGrants.add")}</span>
               <div class="field-row">
-                <select
-                  class="input"
+                <Select
                   name="grant_computer"
-                  aria-label={t("botGrants.add.choose")}
+                  ariaLabel={t("botGrants.add.choose")}
                   value={grantChoice()}
                   disabled={grantBusy()}
                   onChange={(event) => setGrantChoice(event.currentTarget.value)}
                 >
                   <option value="">{t("botGrants.add.choose")}</option>
                   <For each={candidates()}>
-                    {(candidate) => <option value={candidate.id}>{candidate.name}</option>}
+                    {(candidate) => <option value={candidate.id}>{displayName(candidate)}</option>}
                   </For>
-                </select>
-                <button
-                  class="btn btn--quiet"
-                  type="submit"
-                  disabled={grantBusy() || grantChoice() === ""}
-                >
+                </Select>
+                <Button type="submit" disabled={grantBusy() || grantChoice() === ""}>
                   {t("botGrants.add.action")}
-                </button>
+                </Button>
               </div>
             </form>
           </Show>
@@ -563,16 +579,13 @@ export default function ComputerTab(props: ComputerTabProps) {
                     <div class="row">
                       <Icon name="folder" size="sm" />
                       <span class="row__text mono">{path}</span>
-                      <button
-                        class="row__remove"
-                        type="button"
-                        aria-label={t("bot.folders.remove", { path })}
-                        title={t("bot.folders.remove", { path })}
+                      <IconButton
+                        icon="x"
+                        tone="danger"
+                        label={t("bot.folders.remove", { path })}
                         disabled={props.busy()}
                         onClick={() => void props.onGrantRemove(path)}
-                      >
-                        <Icon name="x" size="sm" />
-                      </button>
+                      />
                     </div>
                   )}
                 </For>
@@ -591,21 +604,17 @@ export default function ComputerTab(props: ComputerTabProps) {
               >
                 <span class="field__label">{t("bot.folders.add")}</span>
                 <div class="field-row">
-                  <input
-                    class="input mono"
+                  <Input
+                    class="mono"
                     name="grant_path"
-                    aria-label={t("bot.folders.add")}
+                    ariaLabel={t("bot.folders.add")}
                     placeholder={t("bot.folders.placeholder")}
                     value={props.grant()}
                     onInput={(event) => props.patch({ grant: event.currentTarget.value })}
                   />
-                  <button
-                    class="btn btn--quiet"
-                    type="submit"
-                    disabled={props.busy() || props.grant().trim() === ""}
-                  >
+                  <Button type="submit" disabled={props.busy() || props.grant().trim() === ""}>
                     {props.busy() ? t("bot.folders.adding") : t("common.add")}
-                  </button>
+                  </Button>
                 </div>
                 <span class="field__hint">{t("bot.folders.hint")}</span>
               </form>
@@ -625,16 +634,13 @@ export default function ComputerTab(props: ComputerTabProps) {
                     <div class="row">
                       <Icon name="folder" size="sm" />
                       <span class="row__text mono">{path}</span>
-                      <button
-                        class="row__remove"
-                        type="button"
-                        aria-label={t("bot.folders.removeRead", { path })}
-                        title={t("bot.folders.removeRead", { path })}
+                      <IconButton
+                        icon="x"
+                        tone="danger"
+                        label={t("bot.folders.removeRead", { path })}
                         disabled={props.busy()}
                         onClick={() => void props.onReadGrantRemove(path)}
-                      >
-                        <Icon name="x" size="sm" />
-                      </button>
+                      />
                     </div>
                   )}
                 </For>
@@ -650,21 +656,17 @@ export default function ComputerTab(props: ComputerTabProps) {
               >
                 <span class="field__label">{t("bot.folders.addRead")}</span>
                 <div class="field-row">
-                  <input
-                    class="input mono"
+                  <Input
+                    class="mono"
                     name="read_grant_path"
-                    aria-label={t("bot.folders.addRead")}
+                    ariaLabel={t("bot.folders.addRead")}
                     placeholder={t("bot.folders.placeholder")}
                     value={props.readGrant()}
                     onInput={(event) => props.patch({ readGrant: event.currentTarget.value })}
                   />
-                  <button
-                    class="btn btn--quiet"
-                    type="submit"
-                    disabled={props.busy() || props.readGrant().trim() === ""}
-                  >
+                  <Button type="submit" disabled={props.busy() || props.readGrant().trim() === ""}>
                     {props.busy() ? t("bot.folders.adding") : t("common.add")}
-                  </button>
+                  </Button>
                 </div>
                 <span class="field__hint">{t("bot.folders.readHint")}</span>
               </form>

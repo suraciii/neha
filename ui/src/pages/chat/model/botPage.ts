@@ -314,20 +314,33 @@ export function createBotPage(deps: BotPageDeps) {
     id: string,
     name: K,
     args: CommandArgs<K>,
-  ) {
+  ): Promise<boolean> {
     const gen = pageGen;
     updateSettings({ managing: true, manageError: null });
     try {
       await commands.write(name, args);
-      if (gen !== pageGen) return;
-      const rules = await commands.readRules(id);
-      if (gen !== pageGen) return;
-      updateChat({ rules });
-      updateSettings({ managing: false });
     } catch (reason) {
-      if (gen !== pageGen) return;
+      if (gen !== pageGen) return false;
       updateSettings({ manageError: reason, managing: false });
+      return false;
     }
+    // The write landed. A read that fails keeps the rows the page already
+    // shows, but it does not turn the accepted write into a refusal.
+    if (gen !== pageGen) return false;
+    try {
+      const rules = await commands.readRules(id);
+      if (gen !== pageGen) return false;
+      updateChat({ rules });
+    } catch (reason) {
+      // The write landed, so it is not a refusal. The failed refresh still
+      // says why the list may be behind, and only the page that wrote clears
+      // its own busy state.
+      if (gen !== pageGen) return false;
+      updateSettings({ manageError: reason, managing: false });
+      return true;
+    }
+    updateSettings({ managing: false });
+    return true;
   }
 
   async function addRule(rule: {
@@ -335,13 +348,14 @@ export function createBotPage(deps: BotPageDeps) {
     tool: string;
     command_prefix: string | null;
     path_prefix: string | null;
-  }) {
+    computer?: string | null;
+  }): Promise<boolean> {
     const id = pageBot()?.id;
-    if (!id) return;
-    await writeRule(id, "rule_add", { bot: id, ...rule });
+    if (!id) return false;
+    return writeRule(id, "rule_add", { bot: id, ...rule });
   }
 
-  async function removeRule(rule: string) {
+  async function removeRule(rule: string): Promise<void> {
     const id = pageBot()?.id;
     if (!id) return;
     await writeRule(id, "rule_remove", { rule });

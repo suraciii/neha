@@ -30,6 +30,10 @@ async fn a_hosted_computer_is_always_sandboxed() {
         json!(true),
         "a Hosted Computer always runs in the Space's sandbox"
     );
+    assert!(
+        listed.get("paired").is_none(),
+        "a Hosted Computer has no pairing credential"
+    );
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

@@ -1273,6 +1273,10 @@ impl ComputerLinks {
             .expect("computer origins lock")
             .remove(&computer);
         let Some(link) = link else {
+            // A revoked or replaced credential has no live channel to close,
+            // but the Computer clients show did change. Tell subscribers so
+            // their view is refreshed instead of keeping the old pairing.
+            self.notify_change(computer);
             return true;
         };
         self.notify_channel_change(computer);

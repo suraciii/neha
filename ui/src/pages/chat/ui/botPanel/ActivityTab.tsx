@@ -13,10 +13,10 @@ import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
+import Row from "@/shared/ui/DetailRow";
 import Icon from "@/shared/ui/Icon";
 import BotUsageGroup from "../BotUsageGroup";
 import "./ActivityTab.css";
-import Row from "./Row";
 
 interface ActivityTabProps {
   commands: Commands;

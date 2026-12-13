@@ -2323,6 +2323,57 @@ async fn pairing_publishes_only_a_final_token<F: ContractFixture>() {
     );
 }
 
+async fn paired_computers_answers_batch_finality_and_space<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    let id = &first.identity;
+    let (account, _token, _session) = owner(id).await;
+
+    // A reserved credential is not usable yet, so its Computer is neither
+    // paired nor unpaired; an absent Computer is known to be unpaired.
+    let started = id
+        .begin_pairing(
+            "Laptop",
+            "/workspace",
+            "pair-state-token",
+            "pair-state-poll",
+        )
+        .await
+        .unwrap();
+    let reserved = Id::new();
+    let absent = Id::new();
+    assert!(
+        id.reserve_pairing(&started.code, account.id, reserved)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        id.paired_computers(&[reserved, absent]).await.unwrap(),
+        HashMap::from([(absent, false)]),
+        "a reserved credential stays unknown while an absent one is false"
+    );
+
+    // Finalizing makes it usable in one batch answer.
+    assert!(id.finalize_pairing(account.id, reserved).await.unwrap());
+    assert_eq!(
+        id.paired_computers(&[reserved, absent]).await.unwrap(),
+        HashMap::from([(reserved, true), (absent, false)])
+    );
+
+    // Another Space never reads this Space's credential: the same Computer id
+    // is unpaired there.
+    assert_eq!(
+        second.identity.paired_computers(&[reserved]).await.unwrap(),
+        HashMap::from([(reserved, false)])
+    );
+
+    // Revocation removes the credential and the batch says so.
+    assert!(id.revoke_computer(reserved).await.unwrap());
+    assert_eq!(
+        id.paired_computers(&[reserved]).await.unwrap(),
+        HashMap::from([(reserved, false)])
+    );
+}
+
 async fn identity_accounts_tickets_tokens_and_pairing_contract<F: ContractFixture>() {
     let fixture = F::open().await;
     let id = &fixture.identity;
@@ -6306,6 +6357,8 @@ macro_rules! contract_tests {
             contract_case!(delete_channel_connections_for_user_removes_rows);
 
             contract_case!(pairing_publishes_only_a_final_token);
+
+            contract_case!(paired_computers_answers_batch_finality_and_space);
 
             contract_case!(identity_accounts_tickets_tokens_and_pairing_contract);
 

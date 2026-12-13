@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Approval, ApprovalScope, BotPicture, Caution, Computer } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "@/shared/lib/approvals";
+import { computerNameOf } from "@/shared/lib/computerIdentity";
 import { computerKind } from "@/shared/lib/computerKind";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
@@ -63,23 +64,6 @@ interface ApprovalCardProps {
   // not be the reader, and the Chat's Computer list omits a Computer the reader
   // does not own, so the card would otherwise know no kind for its own machine.
   computer?: Computer | null;
-}
-
-// The name the page knows for a Computer. A full record names it best; a
-// caller with only names still labels it; an id the map does not know is shown
-// whole, because a time-ordered identifier's leading part is shared by
-// Computers paired close together.
-function computerNameOf(
-  id: string,
-  computers: Computer[] | undefined,
-  names: Record<string, string> | undefined,
-): string | null {
-  if (computers === undefined && names === undefined) return null;
-  const known = computers?.find((computer) => computer.id === id);
-  if (known) return known.name;
-  const named = names?.[id];
-  if (named !== undefined && named.trim() !== "") return named;
-  return id.trim() === "" ? null : id;
 }
 
 // The built-in tools whose action runs a command on the Computer.

@@ -1226,6 +1226,22 @@
 
   /* The form that adds a rule: fields on one row, then its action. */
 
+  /* A recorded rule whose Computer is gone or no longer granted stays in the
+   list and says why it cannot act; a restored authorization removes the line
+   again. */
+
+  .row__warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    color: var(--attention);
+  }
+
+  .row__warning .icon {
+    flex: none;
+    margin-top: 1px;
+  }
+
   .bot-form {
     display: grid;
     gap: var(--sp-3);

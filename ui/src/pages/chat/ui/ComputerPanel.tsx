@@ -10,6 +10,7 @@ import {
   type RunActivity,
 } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
+import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
 import {
   type HostedWorkerState,
   hostedWorkerState,
@@ -231,7 +232,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     for (const id of props.bot?.granted_computers ?? []) {
       if (list.some((target) => target.id === id)) continue;
       const known = (props.computers ?? []).find((computer) => computer.id === id);
-      if (known !== undefined) list.push({ id, computer: known, home: false });
+      if (known && isCurrentComputer(known)) list.push({ id, computer: known, home: false });
     }
     return list;
   };
@@ -328,7 +329,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const displayName = () => {
     const computer = props.computer;
     if (computer === null) return t("computer.panel.title");
-    return computer.space ? t("computer.space") : computer.name;
+    return computerDisplayName(computer, props.computers ?? []);
   };
   // A Desktop states its worker's phase; a Computer without a screen keeps the
   // state word the record and its channel agree on. Only a Hosted Computer is
@@ -343,6 +344,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     return hostedWorkerState(computer, screenOffered() || hostedCompute);
   };
   const computerState = (): string => {
+    const home =
+      props.computers?.find((known) => known.id === props.computer?.id) ?? props.computer;
+    if (home && !isCurrentComputer(home)) return t("settings.computers.status.notPaired");
     const state = desktopState();
     if (state !== null) {
       if (state === "awake") {
@@ -446,7 +450,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // The name and state of the machine the reader sees: the Home Computer's
   // worker phase, or the online word of a granted Computer.
   const targetTitle = (target: PanelTarget): string =>
-    target.home ? displayName() : target.computer.name;
+    target.home ? displayName() : computerDisplayName(target.computer, props.computers ?? []);
   const targetState = (target: PanelTarget): string => {
     if (target.home) return computerState();
     return (
@@ -584,9 +588,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 data-computer={target.id}
                 onClick={() => setPinned(target.id)}
               >
-                <span class="computer__target-name">
-                  {target.home ? displayName() : target.computer.name}
-                </span>
+                <span class="computer__target-name">{targetTitle(target)}</span>
                 <span class="computer__target-state">
                   <span class={targetDot(target)} aria-hidden="true" />
                   <span>{sshState(target.computer) ?? targetState(target)}</span>

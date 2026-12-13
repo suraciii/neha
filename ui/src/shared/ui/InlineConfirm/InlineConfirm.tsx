@@ -1,5 +1,6 @@
 import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 
 // A destructive action stays on its row until the User confirms it. The first
@@ -158,22 +159,23 @@ export default function InlineConfirm(props: {
           {(detail) => <p class="inline-confirm__detail">{detail()}</p>}
         </Show>
         <div class="inline-confirm__actions">
-          <button
-            ref={cancelButton}
-            class="btn btn--quiet"
-            type="button"
-            aria-describedby={hintId}
+          <Button
+            ref={(element) => {
+              cancelButton = element;
+            }}
+            ariaDescribedBy={hintId}
             disabled={working() || props.working}
             onClick={cancel}
           >
             {props.cancelLabel ?? t("common.cancel")}
-          </button>
-          <button
-            ref={confirmButton}
-            class={props.tone === "neutral" ? "btn btn--primary" : "btn btn--danger"}
-            type="button"
-            aria-describedby={hintId}
-            aria-busy={working() || props.working ? "true" : undefined}
+          </Button>
+          <Button
+            ref={(element) => {
+              confirmButton = element;
+            }}
+            variant={props.tone === "neutral" ? "primary" : "danger"}
+            ariaDescribedBy={hintId}
+            ariaBusy={working() || props.working || undefined}
             disabled={working() || props.working || props.disabled}
             onClick={() => void confirm()}
           >
@@ -181,7 +183,7 @@ export default function InlineConfirm(props: {
               <Icon name="alert" size="sm" />
             </Show>
             {props.confirmLabel}
-          </button>
+          </Button>
         </div>
       </fieldset>
     </Show>

@@ -23,6 +23,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             name: name.to_owned(),
             sharing: ComputerSharing::Shared,
             space: false,
+            paired: None,
             screen: false,
             supports_local_viewing: false,
             supports_local_control: false,

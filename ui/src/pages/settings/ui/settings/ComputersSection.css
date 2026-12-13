@@ -348,26 +348,6 @@
     transform: rotate(180deg);
   }
 
-  .computer-device__facts {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: var(--sp-1) var(--sp-4);
-    margin: 0;
-    padding: 0 0 var(--sp-3);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  .computer-device__facts dt {
-    color: var(--ink-4);
-  }
-
-  .computer-device__facts dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-
   .computer-device__permission-detail {
     display: grid;
     gap: var(--sp-2);
@@ -668,6 +648,187 @@
 
     .settings-inline-add .btn {
       width: 100%;
+    }
+  }
+
+  /* The list is one row per Computer: opening one is a navigation, not a fold.
+     The detail page below owns the Bots, permissions, and destructive step. */
+
+  .computers-list {
+    display: grid;
+    min-width: 0;
+  }
+
+  .computers-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: 64px;
+    padding: var(--sp-2) 0;
+    border-bottom: 1px solid var(--line);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    transition: background-color 140ms var(--ease-soft);
+  }
+
+  .computers-row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .computers-row:active {
+    background: var(--ink-hover);
+  }
+
+  .computers-row__icon {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-md);
+    background: var(--accent-wash);
+    color: var(--ink-2);
+  }
+
+  .computers-row__text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .computers-row__line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computers-row__name {
+    min-width: 0;
+    font-size: var(--text-lg);
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .computers-row__chevron {
+    color: var(--ink-4);
+  }
+
+  .computers-detail {
+    display: grid;
+    gap: var(--sp-4);
+    min-width: 0;
+  }
+
+  .computers-detail > .computer-device__head {
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .computers-detail__name {
+    outline: none;
+  }
+
+  .computers-detail__name:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  .computer-bots__titlebar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2) var(--sp-4);
+    min-width: 0;
+    padding-bottom: var(--sp-2);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .computer-bots__title {
+    margin: 0;
+    min-width: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .computer-bots__grant {
+    flex: none;
+  }
+
+  .computer-device__rename {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+    margin: 0;
+    padding: var(--sp-3) 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .computers-detail__remove {
+    display: grid;
+    justify-items: start;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .computers-detail__remove-trigger {
+    padding-inline: 0;
+  }
+
+  .computer-device__facts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-bottom: var(--sp-3);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .computer-device__facts .detail-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 8px 0;
+  }
+
+  .computer-device__facts .detail-row__value {
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+
+  .computer-device__facts .detail-row:first-child {
+    border-top: 0;
+  }
+
+  @media (max-width: 560px) {
+    .computers-row {
+      min-height: 60px;
+      gap: var(--sp-2);
+    }
+
+    .computers-row__icon {
+      width: 36px;
+      height: 36px;
+    }
+
+    .computers-row__name {
+      font-size: var(--text-md);
+    }
+
+    .computer-state {
+      font-size: var(--text-sm);
+    }
+
+    .computers-detail__remove-trigger {
+      width: 100%;
+      justify-content: flex-start;
     }
   }
 }

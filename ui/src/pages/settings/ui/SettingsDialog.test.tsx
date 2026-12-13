@@ -325,6 +325,12 @@ function back(container: HTMLElement) {
   flush();
 }
 
+function element<T extends Element>(root: ParentNode, selector: string): T {
+  const found = root.querySelector<T>(selector);
+  if (!found) throw new Error(`no element ${selector}`);
+  return found;
+}
+
 beforeEach(() => {
   setLocale("en-US");
   vi.spyOn(api, "passkeys").mockResolvedValue([]);
@@ -693,8 +699,9 @@ describe("SettingsDialog section boundaries", () => {
     type(field(view.baseElement, "pairing_code"), "ABCD-2345");
     previous();
     previous();
+    flush(() => fireEvent.click(element(view.baseElement, ".computers-row")));
     flush(() =>
-      fireEvent.click(view.baseElement.querySelector('.computer-device [aria-haspopup="menu"]')!),
+      fireEvent.click(element(view.baseElement, '.computers-detail [aria-haspopup="menu"]')),
     );
     fireEvent.click(screen.getByRole("menuitem", { name: /Reset Workspace/ }));
     flush();
@@ -1277,5 +1284,58 @@ describe("SettingsDialog section boundaries", () => {
     expect(document.activeElement).toBe(items.at(-1));
     fireEvent.keyDown(items.at(-1) as HTMLButtonElement, { key: "Home" });
     expect(document.activeElement).toBe(items[0]);
+  });
+});
+
+describe("SettingsDialog Computer pages", () => {
+  it("moves a phone from a Computer to the list, then to the directory", async () => {
+    const onClose = vi.fn();
+    const view = renderDialog("computers", {
+      mobile: true,
+      actions: { onClose },
+    });
+
+    fireEvent.click(view.baseElement.querySelector(".computers-row") as HTMLButtonElement);
+    flush();
+    expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe("Computer details");
+    const detailBack = view.baseElement.querySelector(".settings__back");
+    expect(detailBack?.getAttribute("aria-label")).toBe("Back to Computers");
+
+    fireEvent.click(detailBack as HTMLButtonElement);
+    flush();
+    expect(view.baseElement.querySelector(".computers-detail")).toBeNull();
+    expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe(
+      "Personal Computers",
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.baseElement.querySelector(".computers-row")),
+    );
+
+    fireEvent.click(view.baseElement.querySelector(".settings__back") as HTMLButtonElement);
+    flush();
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.baseElement.querySelector('[data-section="computers"]'),
+      ),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+
+    view.open("computers");
+    fireEvent.click(view.baseElement.querySelector(".dialog__close") as HTMLButtonElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the Computer page in the wide header instead of adding a second title", () => {
+    const view = renderDialog("computers");
+    fireEvent.click(view.baseElement.querySelector(".computers-row") as HTMLButtonElement);
+    flush();
+
+    expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe(
+      "Computer details",
+    );
+    expect(view.baseElement.querySelector(".dialog__head .settings__back")).toBeTruthy();
+    expect(view.baseElement.querySelector(".computers-detail .settings__back")).toBeNull();
+    expect(view.baseElement.querySelector(".page__head--inline")).toBeNull();
   });
 });

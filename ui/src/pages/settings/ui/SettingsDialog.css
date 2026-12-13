@@ -89,6 +89,14 @@
     line-height: 1.3;
   }
 
+  .settings__heading-back {
+    margin-inline-start: var(--sp-5);
+  }
+
+  .settings__heading-back + .settings__heading {
+    margin-inline-start: var(--sp-2);
+  }
+
   .settings__actions {
     display: flex;
     align-items: center;
