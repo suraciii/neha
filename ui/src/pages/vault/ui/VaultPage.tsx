@@ -4,10 +4,11 @@
 // themselves are the shell's shared read.
 import type { JSX } from "@solidjs/web";
 import type { Accessor } from "solid-js";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   Bot,
   Commands,
+  Computer,
   McpServer,
   VaultEntry,
   VaultSet,
@@ -15,7 +16,7 @@ import type {
   VaultUpdate,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { vaultTemplateLabel } from "@/shared/lib/vault";
+import { vaultBotNames, vaultTemplateLabel } from "@/shared/lib/vault";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -42,6 +43,7 @@ export interface VaultPageProps {
   mcpEvents: Accessor<number>;
   commands: Commands;
   bots: Accessor<Bot[]>;
+  computers?: Accessor<Computer[]>;
   entries: Accessor<VaultEntry[]>;
   status: Accessor<VaultReadStatus>;
   onRefresh: () => Promise<"ready" | "error" | "superseded">;
@@ -82,6 +84,7 @@ function credentialLabel(kind: string): string {
 
 export default function VaultPage(props: VaultPageProps) {
   const entries = () => props.entries() ?? [];
+  const botNames = createMemo(() => vaultBotNames(props.bots(), props.computers?.()));
   const workspace = createVaultWorkspace({
     commands: props.commands,
     entries,
@@ -286,6 +289,7 @@ export default function VaultPage(props: VaultPageProps) {
         <VaultList
           workspace={workspace}
           bots={props.bots()}
+          botNames={botNames()}
           searchOpen={searchOpen()}
           onCloseSearch={() => {
             setSearchOpen(false);
@@ -322,7 +326,7 @@ export default function VaultPage(props: VaultPageProps) {
         {(entry) => (
           <VaultDetail
             entry={entry}
-            bots={props.bots()}
+            botNames={botNames()}
             busy={workspace.busy()}
             error={workspace.error()}
             onBack={openList}
@@ -338,6 +342,7 @@ export default function VaultPage(props: VaultPageProps) {
           <CreateCredentialPage
             template={template}
             bots={props.bots()}
+            botNames={botNames()}
             entries={entries()}
             busy={workspace.busy()}
             error={workspace.error()}
@@ -352,6 +357,7 @@ export default function VaultPage(props: VaultPageProps) {
           <EditCredentialPage
             entry={entry}
             bots={props.bots()}
+            botNames={botNames()}
             busy={workspace.busy()}
             error={workspace.error()}
             conflict={workspace.conflict()}

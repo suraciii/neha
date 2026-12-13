@@ -475,6 +475,7 @@ export const api = {
   sessions: () => apiRequest<Session[]>("/api/host/sessions"),
   revokeSession: (id: string) =>
     apiRequestVoid(`/api/host/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  revokeOtherSessions: () => apiRequestVoid("/api/host/sessions/revoke-others", { method: "POST" }),
   changePassword: (current: string, next: string) =>
     apiRequestVoid("/api/host/password/change", {
       method: "POST",

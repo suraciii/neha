@@ -42,6 +42,7 @@ function changedValues(
 export default function EditCredentialPage(props: {
   entry: VaultEntry;
   bots: Bot[];
+  botNames: ReadonlyMap<string, string>;
   busy: boolean;
   error: string | null;
   // Whether the last refusal was the Space's Bots compare-and-set conflict.
@@ -202,6 +203,8 @@ export default function EditCredentialPage(props: {
           <div class="vault-form__section">
             <BotAccessFields
               bots={props.bots}
+              botNames={props.botNames}
+              original={chosenBotIds(held())}
               allBots={everyBot()}
               chosen={chosen()}
               disabled={props.busy}

@@ -2,19 +2,19 @@
 // that change it. A sealed value never appears here; replacing it is its own
 // page, and removing it asks first on this one.
 import { createSignal, For, Show } from "solid-js";
-import type { Bot, VaultEntry } from "@/shared/api";
+import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
+import { vaultBotsLabel, vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import { chosenBotIds, vaultLastUsedLabel } from "../model/display";
+import { vaultLastUsedLabel } from "../model/display";
 import { effectiveTemplate, entrySchemaSide, structuredEntry } from "../model/templates";
 import { templateIcon } from "./VaultAddMenu";
 import VaultPageHead from "./VaultPageHead";
 
 export default function VaultDetail(props: {
   entry: VaultEntry;
-  bots: Bot[];
+  botNames: ReadonlyMap<string, string>;
   busy: boolean;
   // The Space's words after a refused action, kept on the page that asked.
   error: string | null;
@@ -37,17 +37,7 @@ export default function VaultDetail(props: {
   };
   const fields = () => vaultShownValues(props.entry);
   const lastUsed = () => vaultLastUsedLabel(props.entry.last_used);
-  // The granted Bots by the names that still exist, in the entry's own order.
-  const grantedNames = () =>
-    chosenBotIds(props.entry.bots).flatMap((id) => {
-      const bot = props.bots.find((candidate) => candidate.id === id);
-      return bot ? [bot.name] : [];
-    });
-  const granted = () => {
-    if (props.entry.bots === "all") return t("vault.row.bots.all");
-    const names = grantedNames();
-    return names.length > 0 ? names.join(", ") : t("vault.row.bots.none");
-  };
+  const granted = () => vaultBotsLabel(props.entry.bots, props.botNames, "detail");
 
   return (
     <>

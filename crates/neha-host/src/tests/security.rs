@@ -1438,6 +1438,56 @@ async fn session_list_revoke_and_logout_all_respect_the_calling_account() {
 }
 
 #[tokio::test]
+async fn signing_out_elsewhere_keeps_the_callers_root_and_space_sessions() {
+    let fixture = Fixture::start().await;
+    let caller = fixture.set_up().await;
+    let (host, kept) = fixture.open_space(&caller, "Kept").await;
+    let (_, member) = fixture.account_cookie("member@example.com", 1).await;
+    let other = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({
+                "identifier": "owner@example.com", "password": "correct horse battery"
+            }),
+        )
+        .await;
+    let other = session_cookie(&other, "__Host-neha_host");
+    let (other_host, other_space) = fixture.open_space(&other, "Closed").await;
+    let mut socket = authenticated_space_socket(&fixture, &other_host, &other_space).await;
+
+    let response = fixture
+        .post(
+            "/api/host/sessions/revoke-others",
+            DOMAIN,
+            Some(&caller),
+            json!({}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(!response.headers().contains_key(reqwest::header::SET_COOKIE));
+    assert_space_session_revoked(&mut socket).await;
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&other))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for cookie in [&caller, &member] {
+        assert_eq!(
+            fixture
+                .get("/api/host/me", DOMAIN, Some(cookie))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+    let _kept = authenticated_space_socket(&fixture, &host, &kept).await;
+}
+
+#[tokio::test]
 async fn password_change_keeps_the_caller_and_revokes_other_root_and_space_sessions() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;

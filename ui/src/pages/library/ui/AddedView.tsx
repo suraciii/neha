@@ -10,8 +10,10 @@ import type {
   SkillUpdateInput,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
+import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SearchInput from "@/shared/ui/SearchInput";
@@ -621,20 +623,19 @@ export default function AddedView(props: AddedViewProps) {
                 value={query()}
                 onInput={setQuery}
               />
-              <label class="added__picker">
-                <select
-                  class="added__select"
-                  name="added_bot"
-                  aria-label={t("plugins.added.filterBot")}
-                  value={botFilter()}
-                  onChange={(event) => setBotFilter(event.currentTarget.value)}
-                >
-                  <option value="all">{t("plugins.added.filter.all")}</option>
-                  <For each={props.bots}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-                  <option value="none">{t("plugins.added.filter.none")}</option>
-                </select>
-                <Icon name="chevron-down" size="sm" class="added__picker-icon" />
-              </label>
+              <Select
+                class="added__select"
+                name="added_bot"
+                ariaLabel={t("plugins.added.filterBot")}
+                value={botFilter()}
+                onChange={(event) => setBotFilter(event.currentTarget.value)}
+              >
+                <option value="all">{t("plugins.added.filter.all")}</option>
+                <For each={props.bots}>
+                  {(bot) => <option value={bot.id}>{botDisplayName(bot, props.bots, [])}</option>}
+                </For>
+                <option value="none">{t("plugins.added.filter.none")}</option>
+              </Select>
             </div>
 
             <Show when={!anyShown() && filtered()}>

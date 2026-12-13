@@ -13,6 +13,7 @@ import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
+import type { SettingsSectionHead } from "../SettingsDialog";
 import InvitationsSection from "./InvitationsSection";
 import type { SectionProps } from "./SectionProps";
 import type { createInvitationsSectionState, createMembersSectionState } from "./sectionState";
@@ -53,6 +54,7 @@ export default function MembersSection(
     onLeave: () => Promise<"left" | "cleanup_pending" | false>;
     onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
     invitationsState?: ReturnType<typeof createInvitationsSectionState>;
+    onInvitationHead?: (head: SettingsSectionHead | null) => void;
     canManageInvitations?: boolean;
     invitations?: SpaceInvitation[];
     invitationsStatus?: SettingsReadStatus;
@@ -504,12 +506,13 @@ export default function MembersSection(
           </div>
         </Show>
 
-        <Show when={props.invitationsState}>
+        <Show when={props.invitationsState} keyed>
           {(state) => (
             <InvitationsSection
               embedded
               shown={props.shown && props.canManageInvitations === true}
-              state={state()}
+              state={state}
+              onHead={props.onInvitationHead}
               invitations={props.invitations ?? []}
               status={props.invitationsStatus ?? "idle"}
               busy={props.busy}

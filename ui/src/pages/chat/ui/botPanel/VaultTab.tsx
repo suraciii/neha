@@ -8,12 +8,17 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import type { Bot, BotListEntry, Commands, VaultBots, VaultEntry } from "@/shared/api";
+import type { Bot, BotListEntry, Commands, Computer, VaultBots, VaultEntry } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
-import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
+import {
+  vaultBotNames,
+  vaultBotsLabel,
+  vaultShownValues,
+  vaultTemplateLabel,
+} from "@/shared/lib/vault";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./VaultTab.css";
@@ -26,6 +31,7 @@ interface VaultTabProps {
   // The Bot whose page is open. The signed-in reader's Vault entries decide
   // what it may use for them, and the tab writes only the entries they own.
   bot: Accessor<Bot>;
+  computers?: readonly Computer[];
   // How many Vault changes the page has heard since it opened, when the page
   // supplies the counter. A grant or revocation made elsewhere moves it, so the
   // open tab reads its list again without polling. A page (or a test) that
@@ -221,17 +227,16 @@ export default function VaultTab(props: VaultTabProps) {
     }
   }
 
-  // How one entry's Bots are named. A deleted Bot stays in the record as a
-  // bare identifier, which is not a name a reader should meet, so the row
-  // names the Bots that still exist; this Bot is always one of them here.
+  const names = createMemo(() => {
+    const viewed = props.bot();
+    return vaultBotNames(
+      [viewed, ...bots().filter((bot) => bot.id !== viewed.id)],
+      props.computers,
+    );
+  });
+
   function accessLabel(entry: VaultEntry): string {
-    if (entry.bots === "all") return t("vault.row.bots.all");
-    const names = chosenBots(entry.bots).flatMap((id) => {
-      const known = bots().find((candidate) => candidate.id === id);
-      return known ? [known.name] : [];
-    });
-    if (names.length === 0) names.push(props.bot().name);
-    return t("vault.row.bots.chosen", { names: names.join(", ") });
+    return vaultBotsLabel(entry.bots, names());
   }
 
   // Granting widens one chosen entry with this Bot. An All entry already allows

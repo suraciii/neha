@@ -144,13 +144,30 @@
 
   .vault-bots__list {
     display: grid;
-    gap: 2px;
     min-width: 0;
   }
 
-  .vault-bots .check {
+  .vault-bots__option.check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
     min-width: 0;
     max-width: 100%;
+    padding-block: var(--sp-2);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .vault-bots__option input {
+    order: 1;
+    margin-inline-start: auto;
+  }
+
+  @media (max-width: 900px) {
+    .vault-bots .segmented {
+      height: var(--h-ctl-lg);
+    }
   }
 
   .vault-bots .check > span {

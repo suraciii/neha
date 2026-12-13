@@ -1,7 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Group, Message, TaskView, ThreadSummary } from "@/shared/api";
+import type { Bot, Group, Message, TaskView, ThreadSummary } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
@@ -111,10 +111,10 @@ function taskFixture(
 }
 
 async function openGroup(
-  options: { group?: Group; messages?: Message[]; tasks?: TaskView[] } = {},
+  options: { group?: Group; messages?: Message[]; tasks?: TaskView[]; extraBots?: Bot[] } = {},
 ): Promise<View> {
   const messages = options.messages ?? [];
-  space.extraBots = [space.otherBot];
+  space.extraBots = [space.otherBot, ...(options.extraBots ?? [])];
   space.groups = [options.group ?? groupFixture()];
   space.groupMessages = messages;
   space.groupThreads = messages.map(summaryFixture);
@@ -474,6 +474,23 @@ describe("App Tasks and Boards", () => {
     await waitFor(() =>
       expect(space.taskUpdates).toContainEqual({ task: "t1", clear_assignee: true }),
     );
+  });
+
+  it("keeps a same-named assignee apart on the Task card", async () => {
+    // A second Bot called "Scout" leaves a plain "Scout" naming neither one.
+    const twin: Bot = { ...space.otherBot, id: "b5", name: "Scout", chat: "h5" };
+    const view = await openGroup({
+      messages: [messageFixture("m1", "Twin work")],
+      tasks: [taskFixture("t1", "m1", "ready", { assignee: "b5" })],
+      extraBots: [twin],
+    });
+    await waitFor(() => expect(view.container.querySelector(".task-card")).toBeTruthy());
+
+    const rows = [...view.container.querySelectorAll<HTMLElement>(".task-card__facts > div")];
+    const assignee = rows.find((row) => row.querySelector("dt")?.textContent === "Assignee");
+    const shown = assignee?.querySelector("dd")?.textContent?.trim();
+    expect(shown).toContain("Scout");
+    expect(shown).not.toBe("Scout");
   });
 
   it("keeps a canceled need visible and removable in the Task editor", async () => {

@@ -210,7 +210,7 @@ export interface SettingsDialogState {
   error: string | null;
 }
 
-/** What a section names for the phone's head while it owns the pane. */
+/** A section can put its current subpage in the fixed Settings header. */
 export interface SettingsSectionHead {
   title?: string;
   action?: JSX.Element;
@@ -370,6 +370,7 @@ export interface SettingsDialogActions {
   onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
   /** From createSettings().revokeSession. */
   onRevokeSession: (session: string) => Promise<boolean>;
+  onRevokeOtherSessions: () => Promise<boolean>;
   /** From createSettings().refreshSessions. */
   onRefreshSessions: () => Promise<void>;
   /** From SettingsPage's shell-owned sign-out callback. */
@@ -476,6 +477,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // A section may own a page above its list on a phone. Computers uses this for
   // its detail page; a wide pane draws the same head in its content instead.
   const [computersHead, setComputersHead] = createSignal<SettingsSectionHead | null>(null);
+  const [invitationHead, setInvitationHead] = createSignal<SettingsSectionHead | null>(null);
   const addingComputer = () =>
     shown() === "computers" &&
     sections.computers.addOpen() &&
@@ -528,10 +530,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
   // A section that opens pages of its own names the open one in the head; the
   // sections that stay on one page leave the head as it is.
-  const sectionHead = (): SettingsSectionHead | null =>
-    props.mobile && props.section !== null
-      ? (props.sectionHead?.() ?? (shown() === "computers" ? computersHead() : null))
-      : null;
+  const sectionHead = (): SettingsSectionHead | null => {
+    if (shown() === "computers") return computersHead();
+    if (shown() === "members" && administers()) return invitationHead();
+    return props.mobile && shown() === "vault" ? (props.sectionHead?.() ?? null) : null;
+  };
 
   // Whether this User may read one section. A section this build does not know
   // is never readable, so a step an older client wrote falls back to the first
@@ -670,10 +673,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   return (
     <DialogShell
       title={
-        sectionHead()?.title ??
-        (props.mobile && props.section !== null
-          ? titleOf(active() ?? shown())
-          : t("settings.title"))
+        props.mobile && props.section !== null
+          ? (sectionHead()?.title ?? titleOf(active() ?? shown()))
+          : t("settings.title")
       }
       titleId="settings-title"
       closeLabel={t("settings.close")}
@@ -710,17 +712,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       headerActions={
         <>
           <Show when={!props.mobile && !addingComputer()}>
-            <Show when={shown() === "computers" && computersHead()?.onBack}>
+            <Show when={sectionHead()?.onBack}>
               <IconButton
                 icon="chevron-left"
-                label={computersHead()?.backLabel ?? t("settings.back")}
+                label={sectionHead()?.backLabel ?? t("settings.back")}
                 class="page__back settings__back settings__heading-back"
-                onClick={() => computersHead()?.onBack?.()}
+                onClick={() => sectionHead()?.onBack?.()}
               />
             </Show>
             <h2 class="settings__heading">
-              {(shown() === "computers" ? computersHead()?.title : undefined) ??
-                titleOf(active() ?? shown())}
+              {sectionHead()?.title ?? titleOf(active() ?? shown())}
             </h2>
           </Show>
           <div class="settings__actions" ref={setActionHost} />
@@ -995,6 +996,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onRefresh={props.actions.onRefreshPeople}
               onNote={noteFor("members")}
               invitationsState={sections.invitations}
+              onInvitationHead={setInvitationHead}
               canManageInvitations={administers()}
               invitations={props.state.invitations}
               invitationsStatus={props.state.invitationsStatus}
@@ -1020,6 +1022,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onAuthenticatorConfirm={props.actions.onAuthenticatorConfirm}
               onAuthenticatorRemove={props.actions.onAuthenticatorRemove}
               onRevokeSession={props.actions.onRevokeSession}
+              onRevokeOtherSessions={props.actions.onRevokeOtherSessions}
               onRefreshSessions={props.actions.onRefreshSessions}
               onSignOut={props.actions.onSignOut}
               onSessionExpired={props.actions.onSessionExpired}

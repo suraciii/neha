@@ -85,6 +85,92 @@
     padding-top: 0;
   }
 
+  /* Only pending links belong on the member page. While the form or the
+     one-time answer owns the invitation area, the rest of the Member page
+     folds away so the page has one subject and the answer cannot be mistaken
+     for a row in the roster. */
+
+  .settings-members:has(> .settings-invites--page) > :not(.settings-invites--page) {
+    display: none;
+  }
+
+  .settings-members > .settings-invites--page {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .settings-invites--page .settings-invites__heading {
+    font-size: var(--text-lg);
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+
+  /* A pending link stays on one line like the Member rows above it: a 32px
+     icon slot lines the words up with the avatars, and the quiet Revoke sits
+     at the far end. The armed confirmation takes the next line by itself. */
+
+  .settings .settings-invites .row.settings-invite {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .settings-invites__row-icon {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .settings-invites .row.settings-invite > .row__text {
+    min-width: 0;
+  }
+
+  .settings-invites .row.settings-invite > .inline-confirm {
+    grid-column: 1 / -1;
+  }
+
+  /* One field per line: the note is the reader's, and the use limit is a
+     short native select under it rather than a second column that squeezes
+     the note on a phone. */
+
+  .settings-invites .settings-invite-form {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: var(--sp-4);
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .settings-invites .settings-invite-form > .btn {
+    justify-self: start;
+  }
+
+  .settings-invites__result-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .settings-invites__result-icon {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    flex: none;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .settings-invites .invite__details .invite__actions > .inline-confirm {
+    flex-basis: 100%;
+  }
+
   @media (max-width: 560px) {
     .settings-member__role {
       margin-inline-start: auto;
@@ -92,6 +178,10 @@
 
     .settings-members__transfer-body .field {
       max-width: none;
+    }
+
+    .settings-invites .settings-invite-form > .btn {
+      justify-self: stretch;
     }
   }
 }

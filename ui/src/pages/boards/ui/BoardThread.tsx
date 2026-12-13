@@ -22,6 +22,7 @@ import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/approvals";
 import { computerCanControl } from "@/shared/lib/computerControl";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { canManageBoard, canManageBoardTask, canPostBoard } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -236,7 +237,8 @@ export default function BoardThread(props: BoardThreadProps) {
   function botName(id: string | null | undefined): string {
     if (id === null || id === undefined) return t("group.member");
     const known = props.bots.find((bot) => bot.id === id);
-    if (known) return known.name;
+    // The Thread reads no Computers, so same-named Bots keep an ID tail.
+    if (known) return botDisplayName(known, props.bots, []);
     const deleted = props.board.deleted_bots?.find((bot) => bot.bot === id);
     return deleted ? t("group.botDeleted", { name: deleted.name }) : id;
   }

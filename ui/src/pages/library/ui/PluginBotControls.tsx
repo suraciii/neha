@@ -1,6 +1,7 @@
 import { createEffect, createSignal, createUniqueId, For } from "solid-js";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Switch from "@/shared/ui/Switch";
 import { botUsesWholePackage, type PackageContents } from "../model/selectors";
@@ -39,11 +40,12 @@ export default function PluginBotControls(props: PluginBotControlsProps) {
       <For each={props.bots}>
         {(bot) => {
           const switchId = createUniqueId();
+          const name = () => botDisplayName(bot, props.bots, []);
           return (
             <label class="plugin-bot" for={switchId} data-plugin-bot={bot.id}>
               <BotAvatar name={bot.name} picture={bot.picture} size="sm" />
               <span class="plugin-bot__text">
-                <span class="plugin-bot__name">{bot.name}</span>
+                <span class="plugin-bot__name">{name()}</span>
                 <span class="plugin-bot__state">
                   {enabled(bot) ? t("package.enabled") : t("package.disabled")}
                 </span>
@@ -54,7 +56,7 @@ export default function PluginBotControls(props: PluginBotControlsProps) {
                 class="plugin-bot__switch"
                 checked={enabled(bot)}
                 disabled={props.busy}
-                ariaLabel={t("plugins.bots.switch", { name: bot.name })}
+                ariaLabel={t("plugins.bots.switch", { name: name() })}
                 onChange={(next) => void setBot(bot, next).catch(() => undefined)}
               />
             </label>

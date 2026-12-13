@@ -20,11 +20,11 @@ In a shared Space, open Settings → Space → **Members** to see each User's ro
 
 ## Invite someone
 
-An Admin opens **Members & invites**, then chooses **Invite member**. The browser shows the link and its QR code once, when the Space invitation is made. Share the link or the QR code with the person you invite.
+An Admin opens **Members & invites**, then chooses **Invite member**. Share the link or its QR code before choosing **Done**. The browser cannot show the link again after that. **Done** closes the result; **Revoke link** stops the link from admitting anyone else.
 
 Each Space invitation defaults to one use, or an Admin can set a higher use limit (including unlimited until revoked or expired) to onboard a team with one link. Every invitation expires after seven days. Pending Space invitations stay until they reach their use limit, are revoked, or expire, so you can invite several people at once.
 
-To remember which link was for whom, give the Space invitation a label when you make it. **Members & invites** lists each Space invitation with its label, usage count, and expiry, and you can revoke one on its own. In a single-Space Deployment, the Space Owner can also switch Registration between **Invite only** and **Open registration** in Settings → Space → General (or with `neha operator admission --mode open|invite-only`).
+An optional note helps Admins tell links apart. It does not send the invitation or restrict who can use the link. **Members & invites** shows only active links, their use limits and expiry. In a single-Space Deployment, the Space Owner can also switch Registration between **Invite only** and **Open registration** in Settings → Space → General (or with `neha operator admission --mode open|invite-only`).
 
 You can also create the Space invitation from the CLI, with a label and optional `--max-uses` (`0` means unlimited):
 
@@ -33,7 +33,7 @@ target/debug/neha invitation create --for "Alice"
 target/debug/neha invitation create --for "Engineering" --max-uses 20
 ```
 
-The command prints the link once. List the pending Space invitations with their label and expiry, or revoke one before it is used:
+The command prints the link once. List the invitations, including used, expired and revoked links, or revoke a pending one:
 
 ```bash
 target/debug/neha invitation list
@@ -146,11 +146,11 @@ link needs a browser, because the provider has to ask you there.
 
 ## Sessions and passwords
 
-Open Settings → Personal → Account & security → **Signed-in devices**. The current session appears first when identified. Expand the other sessions to see their clients and when each signed in and last acted.
+Open Settings → Personal → Account & security → **Sessions**. The same device can have more than one session. The current session appears first when identified. Other sessions show their last activity. Open a session's menu to see when it signed in or to sign it out. Identically named clients are numbered in sign-in order.
 
 A client that goes thirty days without acting signs in again, and so does one that signed in a hundred and eighty days ago or more. Nothing else ends a session on its own.
 
-Sign out ends this client and removes its saved sign-in. Sign out everywhere ends every client of your account after a second press. A session's Sign out button ends that client at once, including one signed in on another machine.
+**Sign out this client** ends only this session. When several other sessions are open, **Sign out other sessions** keeps this one and ends all the others across your Spaces. **Sign out everywhere** also ends the current session. Both bulk actions ask for confirmation.
 
 To change your password, open the password section, enter the current password and type the new one twice. The Control Plane signs your other clients out and keeps this one signed in.
 

@@ -1602,6 +1602,7 @@ export default function BotPanel(props: BotPanelProps) {
                     <VaultTab
                       commands={props.commands}
                       bot={bot}
+                      computers={props.computers}
                       vaultEvents={() => props.vaultEvents}
                     />
                   </Match>

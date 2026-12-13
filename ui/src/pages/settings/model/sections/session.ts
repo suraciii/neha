@@ -115,10 +115,10 @@ export function createSessionSection(deps: SessionSectionDeps) {
     }
   }
 
-  async function revokeSession(session: string): Promise<boolean> {
+  async function revoke(write: () => Promise<void>): Promise<boolean> {
     const fail = deps.beginWrite();
     try {
-      await api.revokeSession(session);
+      await write();
       await refreshSessions();
       patch({ managing: false });
       return true;
@@ -145,7 +145,8 @@ export function createSessionSection(deps: SessionSectionDeps) {
     startAuthenticator,
     confirmAuthenticator,
     removeAuthenticator,
-    revokeSession,
+    revokeSession: (session: string) => revoke(() => api.revokeSession(session)),
+    revokeOtherSessions: () => revoke(api.revokeOtherSessions),
     refreshSessions,
     changePassword,
   };

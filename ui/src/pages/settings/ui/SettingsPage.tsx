@@ -192,6 +192,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onLeave: settings.leaveSpace,
     onLeaveSpace: props.onLeaveSpace,
     onRevokeSession: settings.revokeSession,
+    onRevokeOtherSessions: settings.revokeOtherSessions,
     onRefreshSessions: settings.refreshSessions,
     get onSignOut() {
       return props.signOut;

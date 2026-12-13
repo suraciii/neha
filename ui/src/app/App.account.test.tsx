@@ -68,15 +68,6 @@ function sessionRows(view: View): HTMLElement[] {
   return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row"));
 }
 
-// Opens the collapsed Sessions other than this client. The current client and
-// the sign-out actions stay visible; the rest wait behind their count.
-function showOtherSessions(view: View) {
-  const more = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
-    (known) => /other session/.test(known.textContent ?? ""),
-  );
-  if (more) flush(() => fireEvent.click(more));
-}
-
 // The row the test names, found by the client it shows.
 function sessionRow(view: View, label: string): HTMLElement {
   const row = sessionRows(view).find((known) =>
@@ -89,20 +80,11 @@ function sessionRow(view: View, label: string): HTMLElement {
 // The Sessions block, without the passkeys or terminal form beside it.
 function sessionsPanel(view: View): HTMLElement {
   const heading = Array.from(view.baseElement.querySelectorAll<HTMLElement>("h3")).find(
-    (known) => known.textContent === "Signed-in devices",
+    (known) => known.textContent === "Sessions",
   );
   const panel = heading?.closest<HTMLElement>(".settings-account__group");
   if (!panel) throw new Error("no Sessions panel in the view");
   return panel;
-}
-
-// Presses the button the test names inside one row.
-function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
-  const found = Array.from(row.querySelectorAll<HTMLButtonElement>("button")).find(
-    (known) => known.textContent?.trim() === text,
-  );
-  if (!found) throw new Error(`no ${text} button in the row`);
-  return found;
 }
 
 // Opens the Settings surface on the Account section.
@@ -198,17 +180,13 @@ describe("Settings Account", () => {
     // The panel names the signed-in account and its role.
     const panel = panelText(view, "Account");
     expect(panel).toContain("Ada · Owner");
-    // This client stays in view; the others wait behind their count.
-    expect(sessionRows(view)).toHaveLength(1);
-    expect(panelText(view, "Account")).toContain("1 other session");
-    showOtherSessions(view);
-    // Both clients are listed with the kind and the name each gave itself.
+    // A short list needs no extra step. Only the other client has a menu.
     expect(sessionRows(view)).toHaveLength(2);
-    const browser = sessionRow(view, "browser (Firefox)");
+    const browser = sessionRow(view, "Firefox");
     expect(browser.textContent).toContain("Current session");
-    expect(() => rowButton(browser, "Sign out")).toThrow();
-    const cli = sessionRow(view, "cli (laptop)");
-    expect(rowButton(cli, "Sign out")).toBeTruthy();
+    expect(within(browser).queryByRole("button")).toBeNull();
+    const cli = sessionRow(view, "laptop");
+    expect(within(cli).getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
     // When each client signed in and was last seen, in the reader's language.
     expect(panel).toContain(`Signed in ${stamp(SESSION_SIGNED_IN)}`);
     expect(panel).toContain(`Last seen ${stamp(SESSION_LAST_SEEN)}`);
@@ -228,8 +206,6 @@ describe("Settings Account", () => {
     expect(sessionRows(view)).toHaveLength(0);
 
     release();
-    await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
-    showOtherSessions(view);
     await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
     expect(sessionsPanel(view).textContent).not.toContain("Loading sessions…");
   });
@@ -265,8 +241,6 @@ describe("Settings Account", () => {
 
     space.refuse.session_list = undefined;
     fireEvent.click(retry);
-    await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
-    showOtherSessions(view);
     await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
     expect(sessionsPanel(view).textContent).not.toContain("Sessions could not be read.");
     expect(view.baseElement.querySelector(".banner--error")).toBeNull();
@@ -296,15 +270,42 @@ describe("Settings Account", () => {
     expect(sessionRows(view)).toHaveLength(0);
   });
 
-  it("signs another session out and drops it from the list", async () => {
+  it("distinguishes identical sessions and only ends other sessions after confirmation", async () => {
+    const client = space.sessions.find((session) => !session.current);
+    if (!client) throw new Error("missing test client");
+    space.sessions.push(
+      { ...client, id: "duplicate" },
+      { ...client, name: "laptop 1", id: "literal" },
+    );
+    const view = await openAccount();
+    const rows = within(sessionsPanel(view));
+    for (const suffix of [1, 2, 3]) {
+      expect(
+        rows.getByRole("button", { name: `Session actions for laptop ${suffix}` }),
+      ).toBeTruthy();
+    }
+    fireEvent.click(rows.getByRole("button", { name: "Sign out other sessions" }));
+    fireEvent.click(await rows.findByRole("button", { name: "Cancel" }));
+    expect(api.revokeOtherSessions).not.toHaveBeenCalled();
+    fireEvent.click(await rows.findByRole("button", { name: "Sign out other sessions" }));
+    fireEvent.click(await rows.findByRole("button", { name: "Sign out others" }));
+    await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
+    expect(api.revokeOtherSessions).toHaveBeenCalledOnce();
+    expect(space.sessionRevokes).toEqual([]);
+    expect(sessionRow(view, "Firefox").textContent).toContain("Current session");
+    expect(rows.queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
+  });
+
+  it("signs out the other client with the current session's name", async () => {
+    space.sessions = space.sessions.map((session) => ({ ...session, name: "Firefox" }));
     const view = await openAccount();
 
-    showOtherSessions(view);
-    fireEvent.click(rowButton(sessionRow(view, "cli (laptop)"), "Sign out"));
+    fireEvent.click(screen.getByRole("button", { name: "Session actions for Firefox 1" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out Firefox 1" }));
     await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
     expect(space.sessionRevokes).toEqual(["s1"]);
     expect(space.sessions.map((known) => known.id)).toEqual(["s2"]);
-    expect(view.baseElement.textContent).not.toContain("laptop");
+    expect(sessionRow(view, "Firefox").textContent).toContain("Current session");
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Session signed out"),
     );

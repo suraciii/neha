@@ -304,6 +304,53 @@ describe("a standalone Board", () => {
     );
   });
 
+  it("keeps same-named assignees apart in the Task list, its filter, and the Thread", async () => {
+    // A second Bot called "Scout" on another Chat is the only thing telling the
+    // two assignments apart before the list, the filter, and the Thread show it.
+    space.extraBots = [{ ...space.otherBot, id: "b5", name: "Scout", chat: "h5" }];
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "First task"), messageFixture("m2", "Twin task")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [
+      taskFixture("t1", "m1", "ready", { assignee: "b1" }),
+      taskFixture("t2", "m2", "ready", { assignee: "b5" }),
+    ];
+    const view = await openBoard();
+    await waitFor(() => expect(view.container.querySelectorAll(".task-list__row")).toHaveLength(2));
+
+    const filter = view.container.querySelector<HTMLSelectElement>(".task-list__assignee select");
+    if (!filter) throw new Error("no assignee filter");
+    const choices = [...filter.options].filter(
+      (option) => option.value === "b1" || option.value === "b5",
+    );
+    expect(choices).toHaveLength(2);
+    const labels = choices.map((option) => option.textContent?.trim() ?? "");
+    expect(labels.every((label) => label.includes("Scout"))).toBe(true);
+    expect(new Set(labels).size).toBe(2);
+    const labelOf = new Map(choices.map((option) => [option.value, option.textContent?.trim()]));
+
+    const shown = [...view.container.querySelectorAll(".task-list__row .task-list__meta span")]
+      .map((span) => span.textContent?.trim() ?? "")
+      .filter((text) => text.startsWith("Assignee:"));
+    expect(shown).toHaveLength(2);
+    expect(
+      shown.every(
+        (text) => text.endsWith(labelOf.get("b1") ?? "") || text.endsWith(labelOf.get("b5") ?? ""),
+      ),
+    ).toBe(true);
+    expect(new Set(shown).size).toBe(2);
+
+    // Choosing the second Scout narrows the list to its own Task.
+    flush(() => fireEvent.change(filter, { target: { value: "b5" } }));
+    await waitFor(() => expect(view.container.querySelectorAll(".task-list__row")).toHaveLength(1));
+    expect(element(view, ".task-list__title").textContent).toBe("Twin task");
+
+    // The Thread's Assignee line reads the same name the filter offered.
+    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-thread .page__titles h1")).toBeTruthy());
+    expect(element(view, ".board-thread__meta").textContent).toContain(labelOf.get("b5") ?? "");
+  });
+
   it("edits members and Grants from the Board settings sheet", async () => {
     space.extraBots = [space.otherBot];
     space.boards = [boardFixture()];

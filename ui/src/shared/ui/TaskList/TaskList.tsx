@@ -1,7 +1,9 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Bot, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { TASK_STATES, taskTitle } from "@/shared/lib/domain";
+import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import "./TaskList.css";
 
@@ -50,7 +52,11 @@ export default function TaskList(props: TaskListProps) {
     })),
   );
   const userName = (id: string) => props.users.find((user) => user.id === id)?.display_name ?? id;
-  const botName = (id: string) => props.bots.find((bot) => bot.id === id)?.name ?? id;
+  // The list reads no Computers, so same-named Bots are told apart by ID tail.
+  const botName = (id: string) => {
+    const known = props.bots.find((bot) => bot.id === id);
+    return known ? botDisplayName(known, props.bots, []) : id;
+  };
 
   function toggleTag(tag: string) {
     setSelectedTags((chosen) =>
@@ -77,10 +83,10 @@ export default function TaskList(props: TaskListProps) {
             </fieldset>
           </Show>
           <Show when={assignees().length > 0 || props.tasks.some((task) => task.assignee === null)}>
-            <label class="task-list__assignee">
+            <label class="task-list__assignee" for="task-list-assignee">
               <span>{t("task.filter.assignee")}</span>
-              <select
-                class="input"
+              <Select
+                id="task-list-assignee"
                 value={assigneeValue()}
                 onChange={(event) =>
                   setAssignee(
@@ -95,7 +101,7 @@ export default function TaskList(props: TaskListProps) {
                 <option value="any">{t("task.filter.anyone")}</option>
                 <option value="none">{t("task.unassigned")}</option>
                 <For each={assignees()}>{(id) => <option value={id}>{botName(id)}</option>}</For>
-              </select>
+              </Select>
             </label>
           </Show>
         </div>

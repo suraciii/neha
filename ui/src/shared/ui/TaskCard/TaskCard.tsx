@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Commands, Group, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { canManageTask, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -33,7 +34,11 @@ export default function TaskCard(props: TaskCardProps) {
   const reopenable = () =>
     props.task.owner === props.account.id && props.task.state === "completed";
   const userName = (id: string) => props.users.find((user) => user.id === id)?.display_name ?? id;
-  const botName = (id: string) => props.bots.find((bot) => bot.id === id)?.name ?? id;
+  // The card reads no Computers, so same-named Bots are told apart by ID tail.
+  const botName = (id: string) => {
+    const known = props.bots.find((bot) => bot.id === id);
+    return known ? botDisplayName(known, props.bots, []) : id;
+  };
   const title = () => taskTitle(props.task, props.titles);
   const needTitle = (id: string) => {
     const need = props.tasks.find((task) => task.task === id);

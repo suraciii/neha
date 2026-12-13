@@ -127,6 +127,16 @@ const sessions: Session[] = [
   },
 ];
 
+const invitation = {
+  id: "i1",
+  label: "For Grace",
+  created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
+  expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
+  status: "pending" as const,
+  max_uses: 0,
+  use_count: 0,
+};
+
 function defaults(): Props {
   return {
     state: {
@@ -232,6 +242,7 @@ function defaults(): Props {
       onAuthenticatorConfirm: async () => true,
       onAuthenticatorRemove: async () => true,
       onRevokeSession: async () => true,
+      onRevokeOtherSessions: async () => true,
       onRefreshSessions: async () => {},
       onSignOut: () => {},
       onSessionExpired: () => {},
@@ -346,6 +357,7 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("invitations", {
       state: {
         deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
+        invitations: [invitation],
       },
     });
 
@@ -378,6 +390,7 @@ describe("SettingsDialog section boundaries", () => {
       state: {
         deployment: null,
         users: [users[0] as User, { ...(users[1] as User), authenticator: true }],
+        invitations: [invitation],
       },
     });
 
@@ -598,23 +611,16 @@ describe("SettingsDialog section boundaries", () => {
     failed.unmount();
 
     const ready = renderDialog("members", { state: { invitationsStatus: "ready" } });
-    const readyBlock = ready.baseElement.querySelector('[aria-label="Invitations"]');
-    expect(readyBlock?.textContent).toContain("No pending invitations.");
-    expect(readyBlock?.textContent).not.toContain("This could not be read.");
+    // A ready list with no pending links draws no empty invitation segment;
+    // the Invite action stays on the header.
+    expect(ready.baseElement.querySelector('[aria-label="Invitations"]')).toBeNull();
+    expect(ready.baseElement.textContent).not.toContain("No pending invitations.");
+    expect(button(ready.baseElement, "Invite member")).toBeTruthy();
   });
 
   it("retries only Invitations and keeps ready rows in a rows list", async () => {
     const onRefreshInvitations = vi.fn(async () => {});
     const onRefreshPeople = vi.fn(async () => {});
-    const invitation = {
-      id: "i1",
-      label: "For Grace",
-      created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
-      expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
-      status: "pending" as const,
-      max_uses: 0,
-      use_count: 0,
-    };
     const failed = renderDialog("members", {
       state: { invitations: [invitation], invitationsStatus: "error" },
       actions: { onRefreshInvitations, onRefreshPeople },
@@ -636,15 +642,6 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it("uses an invitation example and shows the Local Space note once", async () => {
-    const invitation = {
-      id: "i1",
-      label: "For Grace",
-      created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
-      expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
-      status: "pending" as const,
-      max_uses: 0,
-      use_count: 0,
-    };
     const view = renderDialog("members", {
       state: { invitations: [invitation] },
       actions: {
@@ -659,7 +656,7 @@ describe("SettingsDialog section boundaries", () => {
     const input = view.baseElement.querySelector<HTMLInputElement>(
       '.settings-invite-form input[type="text"]',
     );
-    expect(input?.placeholder).toBe("e.g. Grace");
+    expect(input?.placeholder).toBe("e.g. Design team");
     fireEvent.click(button(view.baseElement, "Create invitation"));
     await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
     expect(
@@ -820,16 +817,7 @@ describe("SettingsDialog section boundaries", () => {
     );
   });
 
-  it("keeps a phone's one-time invitation link and QR code after Back", async () => {
-    const invitation = {
-      id: "i1",
-      label: "For Grace",
-      created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
-      expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
-      status: "pending" as const,
-      max_uses: 0,
-      use_count: 0,
-    };
+  it("goes back one level from an invitation without leaving a second close control or a stale link", async () => {
     const view = renderDialog("members", {
       mobile: true,
       state: { invitations: [invitation] },
@@ -842,6 +830,11 @@ describe("SettingsDialog section boundaries", () => {
     });
 
     flush(() => fireEvent.click(button(view.baseElement, "Invite member")));
+    expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe("New invitation");
+    expect(screen.queryByRole("button", { name: "Cancel invitation" })).toBeNull();
+    back(view.baseElement);
+    expect(view.baseElement.querySelector(".settings-invite-form")).toBeNull();
+    flush(() => fireEvent.click(button(view.baseElement, "Invite member")));
     fireEvent.click(button(view.baseElement, "Create invitation"));
     await waitFor(() =>
       expect(view.baseElement.querySelector(".invite__link")?.textContent).toContain(
@@ -851,14 +844,12 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector(".invite__qr")).toBeTruthy();
 
     back(view.baseElement);
-    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
+    expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe("Members & invites");
     expect(view.baseElement.querySelector(".invite")).toBeNull();
-
+    back(view.baseElement);
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
     view.open("members");
-    expect(view.baseElement.querySelector(".invite__link")?.textContent).toContain(
-      "/space-invite#one-time-secret",
-    );
-    expect(view.baseElement.querySelector(".invite__qr")).toBeTruthy();
+    expect(view.baseElement.querySelector(".invite__link,.invite__qr")).toBeNull();
   });
 
   it("keeps a phone's Account drafts after Back", () => {

@@ -171,7 +171,11 @@ export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = 
       throw new ProtocolError("not_found", "no such invitation");
     }
     space.invitationRevokes.push(id);
-    space.invitations = space.invitations.filter((invitation) => invitation.id !== id);
+    // The Space keeps the revoked link in its history; only pending rows reach
+    // the member page, and an unnamed link's number stays stable.
+    space.invitations = space.invitations.map((invitation) =>
+      invitation.id === id ? { ...invitation, status: "revoked" } : invitation,
+    );
   });
   vi.spyOn(api, "sessions").mockImplementation(async () => {
     space.asked.push("session_list");
@@ -187,6 +191,9 @@ export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = 
     }
     space.sessionRevokes.push(id);
     space.sessions = space.sessions.filter((known) => known.id !== id);
+  });
+  vi.spyOn(api, "revokeOtherSessions").mockImplementation(async () => {
+    space.sessions = space.sessions.filter((known) => known.id === space.sessionId);
   });
   vi.spyOn(api, "changePassword").mockImplementation(async (current, next) => {
     if (space.refuse.password_change) throw space.refuse.password_change;

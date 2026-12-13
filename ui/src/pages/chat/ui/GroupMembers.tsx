@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { canManageGroup } from "@/shared/lib/domain";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -34,6 +35,18 @@ export default function GroupMembers(props: GroupMembersProps) {
   const userName = (id: string) =>
     props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
   const botOf = (id: string) => props.bots.find((known) => known.id === id);
+  // A Bot the viewer cannot see has no name of its own. Number the unlisted
+  // members in record order so each label differs without an identifier.
+  const unlistedBotIds = () =>
+    props.group.members.flatMap((known) =>
+      known.member.kind === "bot" && !botOf(known.member.id) ? [known.member.id] : [],
+    );
+  const botName = (id: string) => {
+    const known = botOf(id);
+    // The sheet reads no Computers, so same-named Bots keep an ID tail.
+    if (known) return botDisplayName(known, props.bots, []);
+    return t("bot.unlisted", { number: Math.max(unlistedBotIds().indexOf(id) + 1, 1) });
+  };
   const hasUser = (id: string) =>
     props.group.members.some((known) => known.member.kind === "user" && known.member.id === id);
   const hasBot = (id: string) =>
@@ -208,7 +221,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                   {(knownBot) => <BotAvatar name={knownBot.name} picture={knownBot.picture} />}
                 </Show>
                 <span class="group-members__name">
-                  {botOf(known.member.id)?.name ?? t("group.member")}
+                  {botName(known.member.id)}
                   <Show when={known.added_by}>
                     {(adder) => (
                       <span class="group-members__note">
@@ -231,7 +244,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                   <select
                     class="input group-members__role-select"
                     aria-label={t("group.members.subscriptionFor", {
-                      name: botOf(known.member.id)?.name ?? t("group.member"),
+                      name: botName(known.member.id),
                     })}
                     value={known.subscription ?? "mentions"}
                     disabled={busy()}
@@ -254,10 +267,10 @@ export default function GroupMembers(props: GroupMembersProps) {
                     aria-label={
                       canManage()
                         ? t("group.members.revokeBot", {
-                            name: botOf(known.member.id)?.name ?? t("group.member"),
+                            name: botName(known.member.id),
                           })
                         : t("group.members.removeBot", {
-                            name: botOf(known.member.id)?.name ?? t("group.member"),
+                            name: botName(known.member.id),
                           })
                     }
                     onClick={() =>
@@ -282,7 +295,7 @@ export default function GroupMembers(props: GroupMembersProps) {
               >
                 <option value="">{t("group.members.chooseBot")}</option>
                 <For each={availableBots()}>
-                  {(known) => <option value={known.id}>{known.name}</option>}
+                  {(known) => <option value={known.id}>{botName(known.id)}</option>}
                 </For>
               </select>
               <button

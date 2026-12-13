@@ -4,7 +4,7 @@
 // removing an entry, and the read-only MCP credentials. Every write goes
 // through the fake Space's command boundary, so a test reads what the client
 // actually sent.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { VaultEntry } from "@/shared/api";
@@ -277,7 +277,7 @@ describe("App Vault workspace", () => {
     expect(shown.textContent).toContain("Reach the production bastion.");
     expect(shown.textContent).toContain("10.0.1.5");
     expect(shown.textContent).toContain("ubuntu");
-    expect(detailValue(view, "Bots that may use it")).toBe("All Bots");
+    expect(detailValue(view, "Bots that may use it")).toBe("All current and future Bots");
     expect(detailValue(view, "Last used")).toContain("by Scout");
     expect(shown.textContent).not.toContain("PROD_BASTION_PRIVATE_KEY_FILE");
     expect(shown.textContent).not.toContain("BEGIN KEY");
@@ -324,8 +324,8 @@ describe("App Vault workspace", () => {
     typed(create, "vault-create-field-private_key", "-----BEGIN KEY-----");
     // The form starts without granting a Bot; granting every Bot is one press.
     expect(create.textContent).toContain("No Bot can use it yet.");
-    flush(() => fireEvent.click(field(create, "vault_create_all_bots")));
-    expect((field(create, "vault_create_all_bots") as HTMLInputElement).checked).toBe(true);
+    flush(() => fireEvent.click(within(create).getByRole("button", { name: "All Bots" })));
+    expect(create.textContent).toContain("All current and future Bots");
 
     submitPage(view);
     await waitFor(() => expect(space.vaultSets).toHaveLength(1));
@@ -377,7 +377,9 @@ describe("App Vault workspace", () => {
     flush(() => fireEvent.click(reveal));
     expect(draft.type).toBe("password");
     // A new credential grants no Bot until the User says so.
-    expect((field(create, "vault_create_all_bots") as HTMLInputElement).checked).toBe(false);
+    expect(
+      within(create).getByRole("button", { name: "Selected Bots", pressed: true }),
+    ).toBeTruthy();
     expect(create.textContent).toContain("No Bot can use it yet.");
     submitPage(view);
     await waitFor(() => expect(space.vaultSets[0]?.bots).toEqual({ chosen: [] }));
@@ -568,6 +570,47 @@ describe("App Vault workspace", () => {
     expect(view.baseElement.querySelector(".vault-search")).toBeNull();
   });
 
+  it("distinguishes same-name Bots without silently dropping an unavailable grant", async ({
+    onTestFinished,
+  }) => {
+    threeBots();
+    const original = space.otherBot.name;
+    onTestFinished(() => {
+      space.otherBot.name = original;
+    });
+    space.otherBot.name = space.bot.name;
+    const bots = { chosen: ["b2", "hidden-peer"] };
+    space.vaultEntries = [{ ...sshEntry, bots }];
+    const view = await openVault();
+    await waitFor(() => expect(row(view, "Prod bastion").textContent).toContain("Unavailable (1)"));
+    openEntry(view, "Prod bastion");
+    await waitFor(() =>
+      expect(detailValue(view, "Bots that may use it")).toContain("Unavailable (1)"),
+    );
+    flush(() => fireEvent.click(detailAction(view, "Edit")));
+    const edit = pageBody(view, "edit");
+    expect(edit.textContent).not.toContain("hidden-peer");
+    const choices = within(edit).getAllByRole("checkbox", { name: /Scout/ });
+    expect(choices).toHaveLength(2);
+    expect(choices[0]?.closest("label")?.textContent).not.toBe(
+      choices[1]?.closest("label")?.textContent,
+    );
+    const unavailable = within(edit).getByRole("checkbox", {
+      name: "Unavailable Bot",
+      checked: true,
+    });
+    flush(() => fireEvent.click(field(edit, "vault_edit_bot_b1")));
+    expect((unavailable as HTMLInputElement).checked).toBe(true);
+    flush(() => fireEvent.click(unavailable));
+    submitPage(view);
+    await waitFor(() =>
+      expect(space.vaultUpdates[0]).toMatchObject({
+        expected_bots: bots,
+        bots: { chosen: ["b2", "b1"] },
+      }),
+    );
+  });
+
   it("edits metadata, Bots, and readable fields on the entry's page", async () => {
     threeBots();
     space.vaultEntries = [{ ...sshEntry }];
@@ -583,14 +626,14 @@ describe("App Vault workspace", () => {
     typed(edit, "vault_edit_label", "Prod bastion (new)");
     typed(edit, "vault_edit_hint", "Reach the new bastion.");
     typed(edit, "vault-edit-field-host", "10.2.2.2");
-    // The Bots choice starts at every Bot; unchecking all narrows it.
-    flush(() => fireEvent.click(field(edit, "vault_edit_all_bots")));
+    // The Bots choice starts at every Bot. Narrow it to specific Bots.
+    flush(() => fireEvent.click(within(edit).getByRole("button", { name: "Selected Bots" })));
     await waitFor(() => expect(field(edit, "vault_edit_bot_b1")).toBeTruthy());
     flush(() => fireEvent.click(field(edit, "vault_edit_bot_b1")));
     flush(() => fireEvent.click(field(edit, "vault_edit_bot_b3")));
     // Returning from global access must not silently expand the selected subset.
-    flush(() => fireEvent.click(field(edit, "vault_edit_all_bots")));
-    flush(() => fireEvent.click(field(edit, "vault_edit_all_bots")));
+    flush(() => fireEvent.click(within(edit).getByRole("button", { name: "All Bots" })));
+    flush(() => fireEvent.click(within(edit).getByRole("button", { name: "Selected Bots" })));
 
     submitPage(view);
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
@@ -967,7 +1010,7 @@ describe("App Vault workspace", () => {
     typed(edit, "vault_edit_label", "Prod bastion (new)");
     // The User narrows the entry to Quill and Sage, but another client moves
     // the Bots to Sage alone before this write lands.
-    flush(() => fireEvent.click(field(edit, "vault_edit_all_bots")));
+    flush(() => fireEvent.click(within(edit).getByRole("button", { name: "Selected Bots" })));
     await waitFor(() => expect(field(edit, "vault_edit_bot_b1")).toBeTruthy());
     flush(() => fireEvent.click(field(edit, "vault_edit_bot_b1")));
     space.vaultEntries[0]!.bots = { chosen: ["b3"] };

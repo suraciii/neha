@@ -324,7 +324,9 @@ After the Run, the Space no longer holds the value to scrub it from a later Run'
 
 ## Grant or revoke a Bot's access
 
-An entry's Bots decide which Bots may use it. Change them in the add form or in the entry page's **Edit** form: choose every Bot, the Bots you pick, or no Bot. An entry with no Bot is paused, not removed.
+In the add form or the entry's **Edit** page, **All Bots** includes future Bots. **Selected Bots** limits access to the Bots you check. Leave them all unchecked to pause the entry without removing it. Same-named Bots show their Home or a short suffix.
+
+**Unavailable Bot** means the entry still names a Bot outside your current list, for example after another Member stops sharing it. This is not the same as an empty grant list. Leave it checked to retain that grant, or uncheck it and choose **Save changes** to remove it.
 
 To grant a Bot an entry you already hold, open the Bot's settings, expand **Advanced settings**, and choose **Tools & credentials**. In its **Vault** section, choose the entry in **Choose an entry to grant**, then choose **Grant**. The Bot joins the entry's Bots, and the entry's other Bots stay.
 

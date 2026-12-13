@@ -1579,6 +1579,7 @@ export function createSettings(deps: SettingsDeps) {
     leaveImpact,
     leaveSpace,
     revokeSession: session.revokeSession,
+    revokeOtherSessions: session.revokeOtherSessions,
     refreshSessions: session.refreshSessions,
     changePassword: session.changePassword,
   };

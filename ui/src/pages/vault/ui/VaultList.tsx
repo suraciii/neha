@@ -5,10 +5,11 @@ import { For, Show } from "solid-js";
 import type { Bot, VaultEntry } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
-import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
+import { vaultBotsLabel, vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
 import EmptyState from "@/shared/ui/EmptyState";
+import { Input, Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
-import { vaultBotsLabel } from "../model/display";
+import IconButton from "@/shared/ui/IconButton";
 import { effectiveTemplate, type VaultCategory } from "../model/templates";
 import type { createVaultWorkspace } from "../model/workspace";
 
@@ -53,12 +54,17 @@ function rowMark(entry: VaultEntry): IconName {
 export default function VaultList(props: {
   workspace: ReturnType<typeof createVaultWorkspace>;
   bots: Bot[];
+  botNames: ReadonlyMap<string, string>;
   searchOpen: boolean;
   onCloseSearch: () => void;
   onOpen: (entry: VaultEntry) => void;
 }) {
   const w = props.workspace;
   const searching = () => props.searchOpen || w.query().trim() !== "";
+  const unavailableScope = () => {
+    const id = w.botScope();
+    return id && id !== "none" && !props.botNames.has(id) ? id : null;
+  };
 
   function groups(): VaultCategory[] {
     const list: VaultCategory[] = ["all", "login", "contact"];
@@ -93,20 +99,20 @@ export default function VaultList(props: {
       <Show when={searching()}>
         <div class="vault-search">
           <Icon name="search" size="sm" />
-          <input
+          <Input
             type="search"
             class="vault-search__input"
-            aria-label={t("vault.search")}
+            ariaLabel={t("vault.search")}
             placeholder={t("vault.search")}
             autocomplete="off"
             value={w.query()}
             onInput={(event) => w.setQuery(event.currentTarget.value)}
             ref={(element) => queueMicrotask(() => element.focus())}
           />
-          <Show when={props.bots.length > 0}>
-            <select
+          <Show when={props.bots.length > 0 || w.botScope() !== null}>
+            <Select
               class="vault-search__scope"
-              aria-label={t("vault.filter.bot")}
+              ariaLabel={t("vault.filter.bot")}
               value={w.botScope() ?? "all"}
               onChange={(event) =>
                 w.setBotScope(
@@ -116,17 +122,19 @@ export default function VaultList(props: {
             >
               <option value="all">{t("vault.filter.bot.all")}</option>
               <option value="none">{t("vault.row.bots.none")}</option>
-              <For each={props.bots}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-            </select>
+              <Show when={unavailableScope()}>
+                {(id) => (
+                  <option disabled value={id()}>
+                    {t("vault.field.bots.unavailable")}
+                  </option>
+                )}
+              </Show>
+              <For each={props.bots}>
+                {(bot) => <option value={bot.id}>{props.botNames.get(bot.id)}</option>}
+              </For>
+            </Select>
           </Show>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label={t("common.close")}
-            onClick={props.onCloseSearch}
-          >
-            <Icon name="x" size="sm" />
-          </button>
+          <IconButton icon="x" label={t("common.close")} onClick={props.onCloseSearch} />
         </div>
       </Show>
 
@@ -157,7 +165,9 @@ export default function VaultList(props: {
                       <span class="vault-entry__meta">{entrySummary(entry())}</span>
                     </Show>
                   </span>
-                  <span class="vault-entry__scope">{vaultBotsLabel(entry().bots, props.bots)}</span>
+                  <span class="vault-entry__scope">
+                    {vaultBotsLabel(entry().bots, props.botNames)}
+                  </span>
                   <Icon name="chevron-right" size="sm" />
                 </button>
               </li>
