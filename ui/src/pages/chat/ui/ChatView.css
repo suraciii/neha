@@ -1022,10 +1022,8 @@
     margin-inline: auto;
   }
 
-  /* The reference spaces turns by who wrote them: a new author opens a beat of
-   about 16px, and consecutive turns by one author sit 4px apart. The Cards
-   that land in the stream take the same author-change beat, and the first
-   child starts at the stream's own padding. */
+  /* Consecutive bubbles sit close. Leave room on both sides of a raised Card
+   without changing the larger break between authors. */
 
   .chat-row,
   .chat__stream > .approval,
@@ -1035,7 +1033,14 @@
 
   .chat-row--bot + .chat-row--bot,
   .chat-row--user + .chat-row--user {
-    margin-top: 4px;
+    margin-top: var(--sp-1);
+  }
+
+  .chat-row--bot.chat-row--card + .chat-row--bot,
+  .chat-row--bot + .chat-row--bot.chat-row--card,
+  .chat-row--user.chat-row--card + .chat-row--user,
+  .chat-row--user + .chat-row--user.chat-row--card {
+    margin-top: var(--sp-3);
   }
 
   .chat-row--bot + .chat-row--bot.chat-row--author-change,
@@ -1560,27 +1565,11 @@
     margin-bottom: 0;
   }
 
-  /* A File a Message carries reads as an inline card inside the bubble: the
-   raised surface stays legible on either bubble colour. */
-
-  .chat__bubble .file-card {
-    max-width: 100%;
-    margin-top: var(--sp-2);
-    background: var(--raised);
-    border-color: var(--line);
+  .chat-row--card .chat__body {
+    gap: var(--sp-3);
   }
 
-  .chat__turn--user .chat__bubble .file-card {
-    color: var(--ink);
-  }
-
-  .chat__bubble.chat__bubble--file-only {
-    padding: 0;
-    border-radius: var(--r-md);
-    background: transparent;
-  }
-
-  .chat__bubble.chat__bubble--file-only .file-card {
+  .chat__body > .file-card {
     margin-top: 0;
   }
 
@@ -2379,16 +2368,17 @@
       padding: 28px var(--chat-gutter) 6px;
     }
 
+    /* Leave room for the last Card's shadow at the scroll boundary. */
+    .chat__stream:has(> :is(.chat-row--card, .approval):last-child) {
+      padding-bottom: var(--sp-4);
+    }
+
     .chat__bubble {
       /* The iOS reference draws the Bot bubble at about 85% of the phone's
        content width; the 561-900 band holds 84%, and a 560px viewport and
        narrower keeps 86% below. */
       max-width: 84%;
       padding: 9px 14px;
-    }
-
-    .chat__bubble.chat__bubble--file-only {
-      padding: 0;
     }
 
     .chat__day,

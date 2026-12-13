@@ -53,6 +53,19 @@
     color: var(--bg);
   }
 
+  /* Standalone content shares a single elevation in Chats and Threads.
+     Messages, activity rows and full-screen viewers stay on their own ground. */
+  .approval,
+  .task-card,
+  .file-card,
+  .page-card,
+  .card-placeholder,
+  .app-card:not(.app-card--fullscreen) {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--shadow-card);
+  }
+
   /* ------------------------------------------------------------- controls --- */
 
   .form {

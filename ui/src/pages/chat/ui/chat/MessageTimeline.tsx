@@ -525,10 +525,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // placeholder, so it keeps the text bubble.
             const questionCard = () =>
               message.card?.kind === "question" && Boolean(message.card?.question);
-            const rootTask = () =>
+            const rootTask = createMemo(() =>
               props.group && isRoot()
-                ? (props.tasks ?? []).find((task) => task.root_message === message.id)
-                : undefined;
+                ? props.tasks?.find((task) => task.root_message === message.id)
+                : undefined,
+            );
             const isOwnUser = () =>
               message.author.kind === "user" && message.author.id === props.account.id;
             const author = () => identity.authorName(message);
@@ -556,14 +557,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // the page is retiring hides and closes every app row the same
             // way: the page keeps the frame alive until the app answers.
             const hidden = () => props.retiring === true || timeline.retiringRow(row);
-            // The reference spaces turns by who wrote them: a change of
-            // author opens a beat, and consecutive turns by one author sit
-            // close. The stylesheet spends those two margins.
+            // Card rows need more space than consecutive text bubbles.
             const rowClass = () => {
               const parts = [
                 "chat-row",
                 isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user",
               ];
+              if (message.card || message.file || rootTask()) parts.push("chat-row--card");
               if (props.group && startsRun()) parts.push("chat-row--author-change");
               if (props.group && summaries().has(message.id)) parts.push("chat-row--root");
               if (hidden()) parts.push("chat-row--closing");
@@ -637,7 +637,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       </Show>
                       <Show
                         when={
-                          message.file ||
                           (message.text && !questionCard()) ||
                           (isBot() &&
                             runDetailsEnabled() &&
@@ -646,20 +645,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         }
                       >
                         <div class="chat__bubble-row">
-                          <Show when={message.file || (message.text && !questionCard())}>
+                          <Show when={message.text && !questionCard()}>
                             <div
-                              class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}${message.file && (!message.text || questionCard()) ? " chat__bubble--file-only" : ""}`}
+                              class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
                             >
-                              <Show when={message.text && !questionCard()}>
-                                <Show
-                                  when={isBot()}
-                                  fallback={<p class="chat__text">{message.text}</p>}
-                                >
-                                  <Markdown text={message.text} />
-                                </Show>
-                              </Show>
-                              <Show when={message.file}>
-                                {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
+                              <Show
+                                when={isBot()}
+                                fallback={<p class="chat__text">{message.text}</p>}
+                              >
+                                <Markdown text={message.text} />
                               </Show>
                             </div>
                           </Show>
@@ -700,6 +694,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             </div>
                           </Show>
                         </div>
+                      </Show>
+                      <Show when={message.file}>
+                        {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
                       </Show>
                       <Show
                         when={

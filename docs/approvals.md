@@ -191,11 +191,13 @@ After any of these, the run continues and the Bot says what expired. A Deny reje
 
 A Bot can ask a Question while it works. The Bot sends a Message with a Question Card that shows the question, any supporting text, and optional choices.
 
-Choose one option, type an answer, or combine both, then choose Send. The answer becomes your Message in that Chat or Group. Choose Skip to continue without sending a Message.
+Select an option to preview your choice. Select it again to clear it. Choose **Add a note** to include more detail, or **Write answer** to reply in your own words without selecting an option. If the Bot offers no choices, the text field is already open.
 
-Only the User the Bot acts for can answer. In a Group, other members see the Card and whom it waits for.
+Choose **Send** to post your answer as a Message. The Card keeps the question and your answer in place. Choose **Skip** to continue without sending a Message.
 
-Sending a new Message in that Chat or Group also answers the open Question. The same run continues; no new run starts.
+In a Chat, only the User the Bot acts for can answer. In a Group, members with `Post` can answer. Other members see whom the Card waits for.
+
+Sending a new Message in that Chat or the same Group Thread also answers the open Question. The same run continues; no new run starts.
 
 After an answer or Skip, the run continues. An unattended Question can expire, and the run continues without an answer.
 

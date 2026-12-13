@@ -323,6 +323,13 @@
     padding: 0 12px 10px 40px;
   }
 
+  /* These Files are rows within the activity, not standalone Message Cards. */
+  .activity__files .file-card {
+    background: var(--raised);
+    border: 1px solid var(--line);
+    box-shadow: none;
+  }
+
   .activity__reason {
     margin: 0;
     padding: 0 12px 12px 40px;
