@@ -1004,6 +1004,15 @@ async fn a_start_forgets_tokens_whose_computer_the_record_lost() {
     let paired: Value = paired.json().await.unwrap();
     let computer: Id = serde_json::from_value(paired["computer"].clone()).unwrap();
     let credential = paired["credential"].as_str().unwrap().to_owned();
+    let listed = command(&mut admin, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|view| view["id"] == json!(computer) && view["paired"] == json!(true)),
+        "the ticket pairing published a finalized credential"
+    );
 
     // A token written for a Computer the record never got: the crash
     // window after a token write and before its append.
@@ -1040,6 +1049,15 @@ async fn a_start_forgets_tokens_whose_computer_the_record_lost() {
     );
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|view| view["id"] == json!(computer) && view["paired"] == json!(true)),
+        "a restart keeps the recorded Computer's pairing credential"
+    );
     let mut device = connect_computer(&restarted, &credential, computer).await;
     wait_online(&mut socket, computer).await;
     device.close(None).await.unwrap();

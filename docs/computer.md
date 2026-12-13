@@ -178,9 +178,11 @@ The machine keeps its pairings in one protected configuration file, `~/.config/n
 
 ## Revoke a machine
 
-`neha computer revoke <computer-id>` withdraws a Local Computer's access. The owner runs it from any signed-in client; the machine's daemon drops that Space's connection and its next reconnect is refused, so it stops retrying for that Space. Revocation is per Space: the daemon keeps serving the machine's other Spaces and exits only when every paired Space has revoked it or the User stops it. The Computer stays listed as offline. Its Bots keep chatting, and each Computer tool answers offline.
+In **Settings → Personal Computers**, open a Computer to see its permissions and the Bots that use it. A paired machine stays in the list while offline. When names match, the short suffix identifies the machine; you can give a Local Computer a nickname in this browser without changing its name on the Space.
 
-Revocation is not deletion: the Computer record and its Workspace stay. Pair the machine again to use it: this machine's recorded default Local Computer resumes the same record, while pairing any other revoked record creates a new Computer. Move Bots to a new one with `neha bot move`.
+Choose **Unpair computer** or run `neha computer revoke <computer-id>` as its owner. The machine leaves Personal Computers and can no longer be selected for a new Bot or grant. Its daemon drops that Space's connection and stops retrying when its next reconnect is refused. The daemon keeps serving the machine's other Spaces. Existing Bots keep chatting, but tools on that machine answer offline.
+
+Revocation is not deletion. The Computer record, its Workspace, and Bot assignments remain; `neha computer list` still includes the offline record. To withdraw an existing additional grant, open the Bot's **Advanced settings → Computer & permissions**. A saved approval rule does not grant access to a Computer by itself. If the selected Computer loses its pairing or the Bot loses access while you are writing a rule, choose a target again before saving.
 
 An older Neha kept its pairing in `~/.neha/computer.json` and its Workspaces in `~/Neha`. While that file exists, `computer pair` and `computer run` refuse; the old file and the old Workspaces are not read or moved. Delete the old file, or move it into storage that the machine's Bots cannot read, then pair again; the old Workspaces stay where they are. Storage outside the machine is the safe place for a copy.
 
@@ -203,9 +205,9 @@ Each line gives one Computer's id, name, kind, sharing, state, and workspace. Th
 <computer-id>  Computer          local   shared  offline
 ```
 
-Every User owns a Default Computer. On a Space that can provide Hosted Computers it is the shared Hosted Computer named `Space Computer`; it appears in the list once the Space has created it, which happens the first time a Bot needs one. On a worker-backed Space, the browser client's Settings → Personal → Personal Computers lists it under a Default mark and offers Wake and Stop alone. Settings → Space → Space Computers shows it in the Admin's Hosted Computers list.
+Every User owns a Default Computer. On a Space that can provide Hosted Computers it is the shared Hosted Computer named `Space Computer`; it appears in the list once the Space has created it, which happens the first time a Bot needs one. On a worker-backed Space, open **Default Computer** in **Settings → Personal Computers** to wake or stop it. **Settings → Space Computers** shows it in the Admin's Hosted Computers list.
 
-When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is the Local Computer named `This computer` (the browser client labels it Default Computer), recorded the first time Neha is offered. It shows `offline` until the desktop app or `neha computer run` pairs this machine, and the Bot's Chat works before that: Computer tools answer offline, and the settings page's **Connect this computer** retry pairs the daemon without a `neha` command on `PATH`.
+When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is a Local Computer recorded the first time Neha is offered. Before pairing, the Bot's Chat works but Computer tools answer offline. In the desktop app, **Connect this computer** pairs the daemon without a `neha` command on `PATH`.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 
@@ -300,7 +302,7 @@ Editing an SSH Computer keeps the stored credential when the new credential is b
 
 Mark the Computer read-only to refuse `shell`, `write_file`, `run_skill_script`, and a write by `transfer_file` before any card. A read-only SSH Computer still reads and lists files. [Approvals](approvals.md#when-a-bot-asks) covers the card a writable one shows.
 
-Settings → Personal → Personal Computers lists the Computer; its row offers Rename, Make shared while it is exclusive, and Delete when no Bot lives there. The Space refuses Delete while a Grant or a Run still uses the Computer, and the confirmation says the stored credential goes with it.
+Open the Computer in **Settings → Personal Computers** to rename it, make an exclusive Computer shared, or delete it when no Bot lives there. The Space refuses deletion while a Grant or a Run still uses the Computer, and the confirmation says the stored credential goes with it.
 
 The CLI creates and changes the same Computer:
 
@@ -569,7 +571,7 @@ In the app, open the Bot's settings, expand **Advanced settings**, and choose **
 
 An SSH Computer has no folders and no full access; its machine decides what it allows. It also offers no Screen and no app control, because the Space reaches it over SSH alone.
 
-In **Settings → Personal → Personal Computers**, each machine lists the Bots that run there separately from Bots granted access from another Home. Check a Bot's file access on its row. A machine's system permissions are separate: they do not give every Bot full access. The grant action appears only when another Bot you own can be granted access.
+Open a machine in **Settings → Personal Computers** to see the Bots that run there and those granted access from another Home. Check a Bot's file access on its row. A machine's system permissions are separate: they do not give every Bot full access. The grant action appears only when another Bot you own can be granted access.
 
 `neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine. A grant works only when you own both the Bot and the Computer, and only in your own private Chat with that Bot: a Group, a Board Task, an Automation, or a Subagent cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
 
@@ -626,7 +628,7 @@ An SSH Computer is Ready before its first connection and after an idle connectio
 
 A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check, Watch, or Wake needs it, and stops after an idle period with no such demand. The operator chooses the idle period and whether a Computer stays awake; [Run a Space in containers](container.md#hosted-computers) covers the settings. A Computer Action already in flight when the worker stops is recorded as failed or unknown; a purely textual Run continues, and its next Computer tool wakes the worker again.
 
-On a worker-backed deployment, a worker-backed Hosted Computer may be renamed, woken, or stopped from the browser client's Settings → Personal → Personal Computers list, and an empty Hosted Computer may be deleted there. Choosing a Bot's chip on a Hosted Computer opens that Bot's Chat and Screen. Deleting a Hosted Computer that holds a Bot is refused until its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
+On a worker-backed deployment, open a Hosted Computer in **Settings → Personal Computers** to rename, wake, or stop it. Choose a Bot there to open its Chat and Screen. You can delete a Hosted Computer only after its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
 The channel speaks version 17, and a Space accepts versions 16 and 17 during an upgrade. A version 16 daemon still serves managed process sessions without `cwd` or `wait_for_exit` (plain `process_read` waits cap at 30 seconds), while calls naming `cwd` or `wait_for_exit` answer that the Computer must be updated; everything else keeps working. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
 

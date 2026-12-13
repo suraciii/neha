@@ -90,6 +90,13 @@ export default function SettingsPage(props: SettingsPageProps) {
     account,
     setAccount: props.setAccount,
     setComputers: props.setComputers,
+    onComputerRevoked: (id) => {
+      props.setComputers(
+        props.chat.computers.map((known) =>
+          known.id === id ? { ...known, paired: false, online: false } : known,
+        ),
+      );
+    },
     readComputers: props.readComputers,
     setProvidersModels: props.setProvidersModels,
     refreshVault: props.refreshVault,

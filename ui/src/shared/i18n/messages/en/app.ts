@@ -1500,11 +1500,22 @@ const app = {
     "This stops the Hosted Computer and its running work. Its files and Workspace stay saved.",
   "settings.computers.admin.stopArmed": "Stop this Hosted Computer?",
   "settings.computers.admin.title": "Hosted Computers",
+  "settings.computers.alias.action": "Name on this device",
+  "settings.computers.alias.failed":
+    "This browser could not save the name. Check that storage is available.",
+  "settings.computers.alias.hint":
+    "Only this browser shows this name. It does not change the computer's name in the Space. Clear it to use the computer's own name.",
+  "settings.computers.alias.label": "Your name for this computer",
+  "settings.computers.alias.saved": "Name saved on this device",
+  "settings.computers.alias.title": "Name on this device",
+  "settings.computers.backToComputers": "Back to Computers",
+  "settings.computers.bots.authorize": "Authorize a Bot",
   "settings.computers.bot.fullAccess": "This Bot may read and write anywhere this Computer allows.",
   "settings.computers.bot.hide": "Hide what {name} can access",
   "settings.computers.bot.openScreen": "Open {name}'s screen",
   "settings.computers.bot.show": "Show what {name} can access",
   "settings.computers.bots.none": "No Bot runs here",
+  "settings.computers.bots.title": "Bots that can use this computer",
   "settings.computers.compute.free": "Hosted Compute: Free ($0/hr)",
   "settings.computers.compute.draining": "Draining: {reason}",
   "settings.computers.compute.paused": "Hosted Compute: Paused",
@@ -1540,6 +1551,7 @@ const app = {
     "This Space does not run managed Hosted Computers. Bots run on the Default Computer or a paired Computer.",
   "settings.computers.desktop.userFull": "You have reached your Hosted Computer limit.",
   "settings.computers.desktop.wake": "Wake",
+  "settings.computers.detail.title": "Computer details",
   "settings.computers.details": "Details",
   "settings.computers.device.count": "{count} permissions granted",
   "settings.computers.device.denied": "Some permissions denied",
@@ -1552,6 +1564,7 @@ const app = {
   "settings.computers.device.unknownBoundary":
     "This Computer has not reported how it isolates Bots yet.",
   "settings.computers.empty.title": "No Computer added yet",
+  "settings.computers.empty.body": "Add a computer to let your Bots run there.",
   "settings.computers.pair.commandHint": "Run this command on the Computer you want to add.",
   "settings.computers.quotas.change": "Change limits",
   "settings.computers.quotas.compute.free": "Free",
@@ -1574,11 +1587,14 @@ const app = {
   "settings.computers.reset.done": "Workspace cleared",
   "settings.computers.reset.hint":
     "This clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and Chats.",
-  "settings.computers.revoke": "Revoke access",
-  "settings.computers.revoke.armed": "Revoke {name}?",
-  "settings.computers.revoke.done": "Access revoked",
-  "settings.computers.revoke.hint":
-    "Revoking deletes this Computer's credential and disconnects it. The record stays offline with its Bots assigned and waiting; pairing again restores this machine's default record or replaces another with a new Computer.",
+  "settings.computers.revoke": "Unpair computer",
+  "settings.computers.revoke.armed": "Unpair {name}?",
+  "settings.computers.revoke.done": "Computer unpaired",
+  "settings.computers.revoke.hint.default":
+    "The connection ends; its Bots and grants stay. Pairing again restores them.",
+  "settings.computers.revoke.hint.other":
+    "The connection ends; its Bots and grants stay on the old record. After pairing again, move the Bots manually.",
+  "settings.computers.row.open": "Open {name}, {state}",
   "settings.computers.setup.title": "Use this computer",
   "settings.computers.share": "Share with my Bots",
   "settings.computers.share.done": "This Computer now takes any of your Bots",

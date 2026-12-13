@@ -5,7 +5,7 @@
 //! recorded, and finalization makes that token usable. A failed command
 //! releases the claim so the code works again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -311,6 +311,53 @@ impl Identity {
             });
         }
         Ok(claims)
+    }
+
+    /// Returns the pairing state of the named Computers in this Space.
+    ///
+    /// One query answers the whole roster: a listing must not ask per row, and
+    /// scoping the statement to this Space keeps another Space's credentials
+    /// out of the answer. `true` means a finalized credential can authenticate
+    /// as the Computer; `false` means no credential row exists at all. An
+    /// absent entry means the only row is reserved and not final, so the
+    /// caller must report the state as unknown instead of guessing.
+    pub async fn paired_computers(
+        &self,
+        computers: &[Id],
+    ) -> Result<HashMap<Id, bool>, IdentityError> {
+        if computers.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let requested: Vec<String> = computers.iter().map(ToString::to_string).collect();
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push("SELECT computer_id, finalized FROM computer_tokens WHERE ")
+            .where_space()
+            .push("computer_id ")
+            // One JSON array binding on SQLite keeps a large roster far under
+            // its placeholder limit; PostgreSQL binds the array as `ANY`.
+            .in_json_or_array(&requested);
+        let rows = exec.fetch_all(q).await?;
+        let mut finalized = HashSet::new();
+        let mut reserved = HashSet::new();
+        for row in rows {
+            let computer = row.col_id(0)?;
+            if row.col_i64(1)? == 1 {
+                finalized.insert(computer);
+            } else {
+                reserved.insert(computer);
+            }
+        }
+        let mut pairing = HashMap::with_capacity(computers.len());
+        for computer in computers {
+            if finalized.contains(computer) {
+                pairing.insert(*computer, true);
+            } else if !reserved.contains(computer) {
+                pairing.insert(*computer, false);
+            }
+        }
+        Ok(pairing)
     }
 
     pub(crate) async fn begin_pairing_at(

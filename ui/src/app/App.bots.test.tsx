@@ -303,9 +303,7 @@ describe("App bots", () => {
   });
 
   it("names a Local Computer the Space names no workspace for", async () => {
-    // A Computer the User paired does not always name a workspace, and a list
-    // of them cannot be chosen between by a blank: the identifier the Space gave
-    // it is what says which one this is.
+    // Its name, not a path or internal identifier, matches Settings.
     space.computer.workspace = "";
     const view = await openBotsList();
     await openNewBot(view, "");
@@ -315,7 +313,7 @@ describe("App bots", () => {
       doc(),
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
     );
-    expect(option.textContent).toBe(`Local Computer ${space.computer.id}`);
+    expect(option.textContent).toBe("Workstation · Local Computer");
     expect(option.disabled).toBe(false);
   });
 
@@ -331,7 +329,7 @@ describe("App bots", () => {
       doc(),
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
     );
-    expect(option.textContent).toBe("Local Computer p1 · /w · Offline");
+    expect(option.textContent).toBe("Workstation · Local Computer · Offline");
     expect(option.disabled).toBe(true);
     // The list says why it cannot be chosen.
     expect(element(doc(), ".field__hint").textContent).toContain(
@@ -352,26 +350,26 @@ describe("App bots", () => {
 
   it("tells two Computers apart when their identifiers begin alike", async () => {
     // The leading part of a time-ordered identifier is the time it was made, so
-    // two machines paired within one window begin it alike, and a paired record
-    // may name no workspace: the label says which is which the whole way, so
-    // neither can be mistaken for the other.
+    // two machines paired within one window begin it alike.
     space.computer.id = "019a3f2c-1111-7aaa-8bbb-000000000001";
     space.otherComputer.id = "019a3f2c-2222-7aaa-8bbb-000000000002";
+    space.computer.name = "Computer";
+    space.otherComputer.name = "Computer";
     space.computer.workspace = "";
     space.otherComputer.workspace = "";
     space.otherComputer.online = true;
     const view = await openBotsList();
     await openNewBot(view, "");
 
-    // Each Computer is named by its own identifier, so no two read the same.
+    // Only a distinguishing tail shows. The value remains the full ID.
     await computers();
     const offered = () =>
       Array.from(
         document.querySelectorAll<HTMLOptionElement>('[name="bot_computer"] option'),
       ).filter((option) => option.value !== "");
     expect(offered().map((option) => option.textContent)).toEqual([
-      `Local Computer ${space.computer.id}`,
-      `Local Computer ${space.otherComputer.id}`,
+      "Computer · 0001 · Local Computer",
+      "Computer · 0002 · Local Computer",
     ]);
 
     // Either one can be chosen, and the one chosen is the one that travels.
@@ -801,7 +799,7 @@ describe("App bots", () => {
       doc(),
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
     );
-    expect(option.textContent).toBe("Local Computer p1 · /w");
+    expect(option.textContent).toBe("Workstation · Local Computer");
     await drain();
   });
 });

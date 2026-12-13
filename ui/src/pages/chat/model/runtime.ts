@@ -2441,6 +2441,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.bot.renamed" ||
       event.kind === "neha.bot.access.changed"
     ) {
+      // A move changes both Computers' home_bots and can consume a grant.
+      // Settings may be open without an active Bot page to refresh that list.
+      if (event.kind === "neha.bot.moved") void refreshComputers();
       void refreshBots().then(() => {
         const opened = pageBotId();
         if (opened) void botPage.reloadPageBot(opened);
@@ -5457,9 +5460,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // entered on any signed-in client; the machine keeps polling until this
   // answer records its Computer.
   // Approves a terminal's device code, signing it in as this account.
-  // Revokes a Local Computer's credential. The machine's daemon stops on its
-  // Revokes a Local Computer's credential. The machine's daemon stops on its
-  // next answer, and the record stays listed offline until it pairs again.
   // Removes one Vault entry the reader owns. The value is never read: the entry
   // leaves the list and the Space discards what it sealed.
   // Changes the fields of one Vault entry the User owns. Only the fields the

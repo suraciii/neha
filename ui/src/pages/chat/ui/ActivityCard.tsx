@@ -8,6 +8,7 @@ import type {
   ToolAction,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { computerNameOf } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState } from "@/shared/lib/computerState";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { toolDisplayName } from "@/shared/lib/toolNames";
@@ -55,25 +56,6 @@ interface ActivityCardProps {
 // spells it. A record written before a Run could reach more than one Computer
 // replays it as absent, which reads as Home.
 type LocatedAction = ToolAction & { computer?: string | null };
-
-// The name the page knows for a Computer. A full record names it best; a
-// caller with only names still labels it; an id the map does not know is shown
-// whole, because a time-ordered identifier's leading part is shared by
-// Computers paired close together.
-function computerNameOf(
-  id: string,
-  computers: Computer[] | undefined,
-  names: Record<string, string> | undefined,
-): string | null {
-  // A page that has told this component nothing about Computers keeps its old
-  // rows: an id alone is not a name a reader can use.
-  if (computers === undefined && names === undefined) return null;
-  const known = computers?.find((computer) => computer.id === id);
-  if (known) return known.name;
-  const named = names?.[id];
-  if (named !== undefined && named.trim() !== "") return named;
-  return id.trim() === "" ? null : id;
-}
 
 // How one action ended, in the reader's language.
 function statusOf(action: ToolAction): string {

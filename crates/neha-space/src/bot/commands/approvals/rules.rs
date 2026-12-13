@@ -30,13 +30,33 @@ struct NormalizedRule {
 struct ResolvedRule {
     /// The very same rule, when the caller already made it.
     existing: Option<crate::state::RuleView>,
-    /// Whether the caller owns the Bot.
-    owned: bool,
     skill: Option<Id>,
     script: Option<String>,
     server: Option<Id>,
     skill_name: Option<String>,
     server_name: Option<String>,
+}
+
+/// Resolve an implicit Home only once. After discovery the same concrete
+/// target must still be the Bot's Home or one of its granted Computers.
+fn rule_target(state: &State, bot: Id, account: Id, requested: Option<Id>) -> Result<Id, ApiError> {
+    let home = state
+        .owned_bot(bot, account)
+        .ok_or_else(|| ApiError::not_found("no such Bot"))?
+        .computer;
+    let target = requested.unwrap_or(home);
+    if target != home {
+        let computer = state
+            .computers
+            .get(&target)
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if computer.owner != account || !state.has_computer_grant(target, bot) {
+            return Err(ApiError::invalid_argument(
+                "the Bot may not act on that Computer",
+            ));
+        }
+    }
+    Ok(target)
 }
 
 /// Adds a lasting rule about a Bot the caller owns.
@@ -64,23 +84,7 @@ pub(crate) async fn rule_add(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = state
-            .owned_bot(bot, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-        let home = view.computer;
-        let target = input.computer.unwrap_or(home);
-        if target != home {
-            let computer = state
-                .computers
-                .get(&target)
-                .ok_or_else(|| ApiError::not_found("no such Computer"))?;
-            if computer.owner != account.id || !state.has_computer_grant(target, bot) {
-                return Err(ApiError::invalid_argument(
-                    "the Bot may not act on that Computer",
-                ));
-            }
-        }
-        target
+        rule_target(&state, bot, account.id, input.computer)?
     };
     let path_style = context.links.path_style(target);
     let rule = normalize_rule(input, path_style, effect)?;
@@ -117,6 +121,9 @@ pub(crate) async fn rule_add(
         return Ok(outcome);
     }
 
+    // A grant removal can run without the approvals lock. Serialize the final
+    // target check and append with assignment changes, not with discovery.
+    let _assignment = context.locks.computer_assignments().await;
     let resolved = {
         let state = context
             .state
@@ -132,9 +139,6 @@ pub(crate) async fn rule_add(
             target,
         )?
     };
-    if !resolved.owned {
-        return Err(ApiError::not_found("no such Bot"));
-    }
     // A User's Ask rule tightens a Hosted Computer's sandbox actions too, so
     // a Computer-action rule is recorded for either Computer kind. A rule may
     // never be the whole answer to a boundary Space management action: those
@@ -514,6 +518,7 @@ fn resolve_rule(
     validated_server: Option<Id>,
     target: Id,
 ) -> Result<ResolvedRule, ApiError> {
+    rule_target(state, bot, account, Some(target))?;
     // A script rule names the installed skill by its identifier, so a
     // replacement under the same name never inherits the rule.
     let (skill, script, skill_name) = if rule.script_rule {
@@ -530,9 +535,6 @@ fn resolve_rule(
         // Only the Bot's owner may look at what its skills hold; and only
         // a skill the Bot may use can match its call, so the lookup is the
         // same one the run makes and two libraries cannot be confused.
-        if state.owned_bot(bot, account).is_none() {
-            return Err(ApiError::not_found("no such Bot"));
-        }
         let mut named = state
             .skills_of(bot)
             .into_iter()
@@ -633,10 +635,8 @@ fn resolve_rule(
                 && known.server == server
         })
         .cloned();
-    let owned = state.owned_bot(bot, account).is_some();
     Ok(ResolvedRule {
         existing,
-        owned,
         skill,
         script,
         server,
@@ -772,10 +772,10 @@ mod tests {
 
     #[test]
     fn a_bound_rule_is_not_the_unbound_rule_that_covers_the_same_home() {
-        let account = Id::new();
-        let bot = Id::new();
-        let home = Id::new();
+        let view = crate::commands::fixtures::bot_view();
+        let (account, bot, home) = (view.owner, view.id, view.computer);
         let mut state = State::default();
+        state.bots.insert(bot, view);
         // A record written before rules named their Computer holds no
         // Computer. It covers a Local Home only, so it is not the rule a User
         // asks for today, and the dedupe must not answer with it.
@@ -821,5 +821,21 @@ mod tests {
         )
         .expect("the rule resolves");
         assert_eq!(resolved.existing.map(|rule| rule.rule), Some(bound));
+
+        // Even an identical existing rule cannot make a stale target valid
+        // when a move lands between initial lookup and the serialized write.
+        state.bots.get_mut(&bot).unwrap().computer = Id::new();
+        assert!(
+            resolve_rule(
+                &state,
+                bot,
+                account,
+                &requested(),
+                RuleEffect::Allow,
+                None,
+                home
+            )
+            .is_err()
+        );
     }
 }

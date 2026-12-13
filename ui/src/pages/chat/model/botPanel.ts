@@ -10,6 +10,7 @@ import type {
   Rule,
   ThinkingLevel,
 } from "@/shared/api";
+import { isCurrentComputer } from "@/shared/lib/computerIdentity";
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
@@ -32,6 +33,16 @@ export interface Draft {
   readGrant: string;
   // The Computer a move would send the Bot to.
   target: string;
+  // The Computer the drafted approval rule covers, by id. A draft always names
+  // one concrete Computer, its Home included, so a grant removed or a Home
+  // moved never sends the rule to another machine.
+  ruleComputer: string;
+  // The Bot's Home when `ruleComputer` was bound. A later Home move asks the
+  // owner to confirm the target again, even when the old Computer still works.
+  ruleHome: string;
+  // The bound Computer lost its known authorization. The flag stays set after
+  // the grant returns, so restoring access never adds the rule unconfirmed.
+  ruleComputerStale: boolean;
   effect: Rule["effect"];
   tool: string;
   command: string;
@@ -94,11 +105,86 @@ export function inUse(models: Model[], model: string): Model | undefined {
   return defaultModel(models);
 }
 
-// Two Computers can share a default name. Only then does the target carry its
-// full id, which is unique; a unique name stays as it is.
-export function targetLabel(computer: Computer, targets: Computer[]): string {
-  const sameName = targets.filter((known) => known.name === computer.name).length;
-  return sameName > 1 ? `${computer.name} · ${computer.id}` : computer.name;
+// What a draft target's current read says about it.
+// - `loading`: the owner's Computer list has not answered yet, so nothing is
+//   known to be gone.
+// - `ready`: the rule may be added to that Computer now.
+// - `stale`: the Computer was removed, lost its pairing, is no longer granted,
+//   or a Hosted Home does not run Computer actions.
+export type RuleTargetState = "loading" | "ready" | "stale";
+
+// The Computers a new rule may name: a Home that is not Hosted, and every
+// Computer Grant that still names a paired Computer. A Hosted Home runs
+// Computer tools only on its granted Computers, so it is not offered.
+export function ruleTargets(bot: Bot, computers: readonly Computer[]): Computer[] {
+  const known = new Map(computers.map((computer) => [computer.id, computer]));
+  const targets: Computer[] = [];
+  const home = known.get(bot.computer);
+  if (home !== undefined && home.kind !== "hosted" && isCurrentComputer(home)) {
+    targets.push(home);
+  }
+  for (const id of bot.granted_computers ?? []) {
+    const granted = known.get(id);
+    if (granted === undefined || granted.id === home?.id) continue;
+    if (granted.kind === "hosted" || !isCurrentComputer(granted)) continue;
+    targets.push(granted);
+  }
+  return targets;
+}
+
+// The Computer a fresh draft binds: the Home for a Local or SSH Home (even
+// while it is unpaired, so the form can say why), else the first grant.
+export function ruleDefaultTarget(bot: Bot, computers: readonly Computer[]): string {
+  const home = computers.find((computer) => computer.id === bot.computer);
+  if (home !== undefined && home.kind !== "hosted") return home.id;
+  return ruleTargets(bot, computers)[0]?.id ?? "";
+}
+
+// What the current read says about one draft target.
+export function ruleTargetState(
+  bot: Bot,
+  target: string,
+  computers: readonly Computer[],
+): RuleTargetState {
+  if (target === "" || computers.length === 0) return "loading";
+  const known = computers.find((computer) => computer.id === target);
+  // The owner's read names every Computer it may use, so a missing row is a
+  // Computer that no longer exists rather than one still loading.
+  if (known === undefined || !isCurrentComputer(known)) return "stale";
+  if (known.kind === "hosted" && known.id === bot.computer) return "stale";
+  if (known.id !== bot.computer && !(bot.granted_computers ?? []).includes(known.id)) {
+    return "stale";
+  }
+  return "ready";
+}
+
+// Why a recorded rule's Computer is no longer usable, when this read knows.
+// `null` while the Computer list is still empty: an unanswered read is not
+// evidence that an authorization was revoked.
+export type RuleTargetIssue = "gone" | "unpaired" | "revoked" | "ssh-unbound";
+
+export function ruleTargetIssue(
+  bot: Bot,
+  computer: string | null | undefined,
+  computers: readonly Computer[],
+): RuleTargetIssue | null {
+  if (computers.length === 0) return null;
+  if (computer === undefined || computer === null) {
+    const home = computers.find((known) => known.id === bot.computer);
+    if (home === undefined) return null;
+    if (!isCurrentComputer(home)) return "unpaired";
+    // A rule recorded before a rule could name a Computer covers a Local or
+    // Hosted Home only; an SSH Home never ran it.
+    if (home.kind === "ssh") return "ssh-unbound";
+    return null;
+  }
+  const target = computers.find((known) => known.id === computer);
+  if (target === undefined) return "gone";
+  if (!isCurrentComputer(target)) return "unpaired";
+  if (target.id !== bot.computer && !(bot.granted_computers ?? []).includes(target.id)) {
+    return "revoked";
+  }
+  return null;
 }
 
 export function draftOf(bot: Bot | null): Draft {
@@ -114,6 +200,9 @@ export function draftOf(bot: Bot | null): Draft {
     grant: "",
     readGrant: "",
     target: "",
+    ruleComputer: "",
+    ruleHome: "",
+    ruleComputerStale: false,
     effect: "ask",
     tool: "",
     command: "",

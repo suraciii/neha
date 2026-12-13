@@ -103,6 +103,7 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
             name: "Worker".to_owned(),
             sharing: neha::record::ComputerSharing::Exclusive,
             space: false,
+            paired: None,
             screen: false,
             supports_local_viewing: false,
             supports_local_control: false,

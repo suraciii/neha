@@ -33,7 +33,6 @@ import {
   type BotPanelEntry,
   ChatPage,
   type ChatState,
-  computerLabel,
   createChatRuntime,
   DeleteBotDialog,
   emptyChatState,
@@ -86,6 +85,7 @@ import {
 } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { computerDisplayName } from "@/shared/lib/computerIdentity";
 import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/shared/lib/deploymentMode";
 import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
@@ -1452,7 +1452,7 @@ export default function App() {
       (chatState.pageComputer?.id === bot.computer ? chatState.pageComputer : null) ??
       (chatState.activeComputer?.id === bot.computer ? chatState.activeComputer : null);
     if (!known) return null;
-    return known.name?.trim() || computerLabel(known);
+    return computerDisplayName(known, chatState.computers);
   }
 
   function nextPrimaryAfter(bot: Bot): Bot | null {

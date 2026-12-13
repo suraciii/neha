@@ -11,6 +11,13 @@ import {
 } from "@/shared/api";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { type MessageKey, permissionKind, permissionState, t } from "@/shared/i18n";
+import {
+  botDisplayName,
+  computerDisplayName,
+  isCurrentComputer,
+  localComputerAlias,
+  setLocalComputerAlias,
+} from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { sshStatusText } from "@/shared/lib/sshStatus";
@@ -23,11 +30,16 @@ import {
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
+import DetailRow from "@/shared/ui/DetailRow";
+import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
 import CommandSnippet from "../CommandSnippet";
+import type { SettingsSectionHead } from "../SettingsDialog";
 import type { SectionProps } from "./SectionProps";
 import SettingsAction from "./SettingsAction";
 import SshComputerForm, { beginSshEdit } from "./SshComputerForm";
@@ -115,12 +127,6 @@ async function testSshConnection(
   );
 }
 
-function deleteLabel(computer: Computer): string {
-  return t(
-    computer.kind === "ssh" ? "settings.computers.ssh.delete" : "settings.computers.desktop.delete",
-  );
-}
-
 // A row repeats the same action for several Computers. The visible words stay
 // on the control, while its accessible name also says which Computer it acts on.
 function rowActionLabel(action: string, name: string): string {
@@ -130,6 +136,10 @@ function rowActionLabel(action: string, name: string): string {
 export default function ComputersSection(
   props: SectionProps & {
     state: ReturnType<typeof createComputersSectionState>;
+    /** A narrow viewport draws the page head in the dialog, not in the pane. */
+    mobile?: boolean;
+    /** A section page that is not its list names the phone's head. */
+    onHead?: (head: SettingsSectionHead | null) => void;
     computers: Computer[];
     bots: Bot[];
     computersCapability: DesktopCapability;
@@ -179,6 +189,10 @@ export default function ComputersSection(
     setArmedComputerRevoke,
     armedBotGrantRevoke,
     setArmedBotGrantRevoke,
+    selectedComputer,
+    setSelectedComputer,
+    renameLocal,
+    setRenameLocal,
     armedSshDelete,
     setArmedSshDelete,
     addOpen,
@@ -205,15 +219,16 @@ export default function ComputersSection(
     },
   );
   const managed = createMemo(() => {
+    // A local record the owner withdrew keeps its Bots and grants, but it is
+    // no longer a Computer this list offers; pairing again brings it back.
+    const current = props.computers.filter(isCurrentComputer);
     // The Space Computer is the worker-backed Hosted one; a Local default
     // Computer belongs to this machine and is listed like any other Computer,
     // whether or not the Space runs a worker.
     const hostedSpace = computeSupported()
-      ? (props.computers.find((computer) => computer.space && computer.kind === "hosted") ?? null)
+      ? (current.find((computer) => computer.space && computer.kind === "hosted") ?? null)
       : null;
-    const others = props.computers.filter(
-      (computer) => !computer.space || computer.kind === "local",
-    );
+    const others = current.filter((computer) => !computer.space || computer.kind === "local");
     // Keep the billed default first. Within the remaining list, prioritize the
     // machines with assigned Bots without reordering on each online event.
     const homes = new Set(props.bots.map((bot) => bot.computer));
@@ -223,8 +238,12 @@ export default function ComputersSection(
     others.sort((a, b) => Number(assigned(b)) - Number(assigned(a)));
     return hostedSpace ? [hostedSpace, ...others] : others;
   });
-  const displayName = (computer: Computer) =>
-    computer.space ? t("computer.space") : computer.name;
+  // One name for this Computer everywhere the section renders it: the list,
+  // its detail page, grant confirmations, and the bot rows that name it.
+  const displayName = (computer: Computer) => computerDisplayName(computer, managed());
+  // Bot peers include the hidden default host: two same-named Bots must still
+  // read symmetrically whichever Computer the reader has open.
+  const botName = (known: Bot) => botDisplayName(known, props.bots, props.computers);
   // The Default Computer is a worker-backed Hosted Computer even when it offers
   // no Screen, so its row names the worker phase and the time it has been awake.
   const stateWithRuntime = (computer: Computer): string => {
@@ -360,12 +379,23 @@ export default function ComputersSection(
   const desktopQuotaFull = () =>
     props.computersCapability.used >= props.computersCapability.limit ||
     props.computersCapability.space_used >= props.computersCapability.space_limit;
-  const rows = new Map<string, HTMLDivElement>();
+  // The one Computer whose detail page is open. A Computer that leaves the
+  // list (revoked, deleted, or hidden by a newer read) closes its page rather
+  // than leaving a stale detail behind.
+  const selected = createMemo(() =>
+    selectedComputer() === null
+      ? null
+      : (managed().find((computer) => computer.id === selectedComputer()) ?? null),
+  );
+  const rowButtons = new Map<string, HTMLButtonElement>();
   const menuTriggers = new Map<string, HTMLButtonElement>();
   const grantTriggers = new Map<string, HTMLButtonElement>();
   const botRows = new Map<string, HTMLButtonElement>();
   const optionTriggers = new Map<AddStage, HTMLButtonElement>();
   const [savingRename, setSavingRename] = createSignal(false);
+  // A browser that refuses localStorage still gets an inline error, not a
+  // silent no-op; the editor keeps the User's draft.
+  const [aliasFailed, setAliasFailed] = createSignal(false);
   const [connecting, setConnecting] = createSignal(false);
   // The shell's terminal answer for this machine, only after every part of the
   // pairing transaction succeeded. A saved pairing record is not connectivity.
@@ -395,6 +425,8 @@ export default function ComputersSection(
   let renameInput: HTMLInputElement | undefined;
   let renameForm: HTMLFieldSetElement | undefined;
   let firstGrant: HTMLButtonElement | undefined;
+  let detailName: HTMLHeadingElement | undefined;
+  let sectionElement: HTMLElement | undefined;
   let dialog: HTMLElement | null = null;
 
   const bridge = () => spacePageBridge();
@@ -406,14 +438,29 @@ export default function ComputersSection(
     if (localSpacePage()) return current.retryLocalComputer ? current : null;
     return current.pairLocalComputer ? current : null;
   };
-  // The listed Computer the shell's pairing names, if this page lists it.
-  const thisComputer = createMemo(() => {
+  // The record the shell's pairing names. It may have been unpaired from
+  // another device, in which case the list hides it but the shell still knows
+  // its old id; keep both facts apart.
+  const thisComputerRecord = createMemo(() => {
     const id = pairedId();
     if (id === null) return null;
     return (
       props.computers.find((computer) => computer.kind === "local" && computer.id === id) ?? null
     );
   });
+  // Only a current record merges with this machine. A `paired:false` record is
+  // history: its id must not keep the first-time setup row away, and it is not
+  // a target for a new grant.
+  const thisComputer = createMemo(() => {
+    const known = thisComputerRecord();
+    return known !== null && isCurrentComputer(known) ? known : null;
+  });
+  const locallyUnpaired = () => thisComputerRecord()?.paired === false;
+  // The shell's last success is not the Space's truth after another device
+  // unpairs this computer. The explicit false wins until a real re-pair makes
+  // a current record again.
+  const connectedHere = () => (locallyUnpaired() ? false : connected());
+  const pairedHereNow = () => (locallyUnpaired() ? false : pairedHere());
   const isThisComputer = (computer: Computer) =>
     computer.kind === "local" && thisComputer()?.id === computer.id;
   // Once the Space lists the same id, its `online` is the current truth. The
@@ -422,7 +469,7 @@ export default function ComputersSection(
   const thisComputerOnline = () => {
     const listed = thisComputer();
     if (listed !== null) return listed.online === true;
-    return connected();
+    return connectedHere();
   };
   // A record that goes offline also retires the shell's earlier success, so
   // the setup row cannot keep claiming a connection the list now denies.
@@ -430,6 +477,17 @@ export default function ComputersSection(
     () => thisComputer()?.online,
     (online, previous) => {
       if (online === false && previous === true) setConnected(false);
+    },
+  );
+  // A cross-device unpair arrives as a record, not as a shell event. Retire
+  // the shell's old pairing and connection so neither the setup row nor the
+  // detail can offer a reconnect as if a credential still existed.
+  createEffect(
+    () => locallyUnpaired(),
+    (unpaired) => {
+      if (!unpaired) return;
+      setConnected(false);
+      setPairedHere(false);
     },
   );
 
@@ -446,7 +504,12 @@ export default function ComputersSection(
       if (generation !== idRead) return;
       const known = typeof id === "string" && id !== "" ? id : null;
       setPairedId(known);
-      if (known !== null) setPairedHere(true);
+      if (known !== null) {
+        const listed = props.computers.find(
+          (computer) => computer.kind === "local" && computer.id === known,
+        );
+        setPairedHere(listed?.paired !== false);
+      }
     } catch {
       // An older shell or a failed read leaves the list under its own names.
     }
@@ -618,7 +681,7 @@ export default function ComputersSection(
       }
       // Approving the code is not Connected: the shell still has to write the
       // pairing, mark the Space, and start the daemon, then report success.
-      if (!(await props.onAdd(result.code)) && !connected()) {
+      if (!(await props.onAdd(result.code)) && !connectedHere()) {
         setConnectFailed(true);
         setConnecting(false);
       }
@@ -668,6 +731,111 @@ export default function ComputersSection(
       else focusDialogClose();
     });
   }
+
+  // The row is the list's whole target: one press opens the Computer's page.
+  // Its name is the stable handle a phone's Back returns the keyboard to.
+  function focusComputerRow(computer: string) {
+    queueMicrotask(() => {
+      const row = rowButtons.get(computer);
+      if (row?.isConnected) row.focus();
+      else focusAddTrigger();
+    });
+  }
+
+  // Confirmations and a grant picker belong to the page that asked for them.
+  // Leaving that page must not leave an armed destructive action behind.
+  function disarmComputerActions() {
+    setArmedReset(null);
+    setArmedDesktopDelete(null);
+    setArmedDesktopStop(null);
+    setArmedComputerRevoke(null);
+    setArmedBotGrantRevoke(null);
+    setArmedSshDelete(null);
+    setGrantComputer(null);
+  }
+
+  function openDetail(computer: Computer) {
+    disarmComputerActions();
+    setSelectedComputer(computer.id);
+    setRenaming(null);
+    setRenameLocal(false);
+    setAliasFailed(false);
+    queueMicrotask(() => {
+      if (detailName?.isConnected) detailName.focus();
+    });
+  }
+
+  function closeDetail() {
+    const computer = selectedComputer();
+    disarmComputerActions();
+    setSelectedComputer(null);
+    setRenaming(null);
+    setRenameLocal(false);
+    setAliasFailed(false);
+    if (computer !== null) focusComputerRow(computer);
+  }
+
+  // A detail page is one step above the list for Escape too. The dialog owns
+  // the layer above it, so every press moves exactly one page Back.
+  createEffect(
+    () => (props.shown && !addOpen() && selectedComputer() !== null ? selectedComputer() : null),
+    (computer) => {
+      if (computer === null) return;
+      return openShortcutLayer({ id: "computer-detail", close: closeDetail });
+    },
+  );
+
+  // A read can replace or withdraw the open Computer. Keep no stale page: go
+  // back to the list and put the keyboard on a control that still exists.
+  createEffect(
+    () => {
+      if (!props.shown || selectedComputer() === null) return "idle";
+      return selected() === null ? "lost" : "present";
+    },
+    (state) => {
+      if (state !== "lost") return;
+      disarmComputerActions();
+      setSelectedComputer(null);
+      setRenaming(null);
+      setRenameLocal(false);
+      setAliasFailed(false);
+      queueMicrotask(() => {
+        if (!props.shown) return;
+        if (addTrigger?.isConnected) addTrigger.focus();
+        else focusDialogClose();
+      });
+    },
+  );
+
+  // Leaving the section is leaving its page: a later visit starts at the list,
+  // while the add drafts (and their own navigation) stay where the User left
+  // them.
+  createEffect(
+    () => props.shown,
+    (shown) => {
+      if (shown) return;
+      disarmComputerActions();
+      setSelectedComputer(null);
+      setRenaming(null);
+      setRenameLocal(false);
+      setAliasFailed(false);
+    },
+  );
+
+  // Both widths put Back next to the title in the fixed Settings head.
+  createEffect(
+    () =>
+      props.shown && !addOpen() && selected()
+        ? {
+            title: t("settings.computers.detail.title"),
+            backLabel: t("settings.computers.backToComputers"),
+            onBack: closeDetail,
+          }
+        : null,
+    (head) => {
+      props.onHead?.(head);
+    },
+  );
 
   function focusAddBack() {
     queueMicrotask(() => {
@@ -762,9 +930,24 @@ export default function ComputersSection(
   }
 
   function beginRename(computer: Computer) {
-    dialog = rows.get(computer.id)?.closest<HTMLElement>(".dialog") ?? dialog;
+    dialog = sectionElement?.closest<HTMLElement>(".dialog") ?? dialog;
+    setRenameLocal(false);
+    setAliasFailed(false);
     setRenaming(computer.id);
     setRenameDraft(computer.name);
+    focusRenameInput();
+  }
+
+  // A local Computer's name is a note in this browser. It never writes the
+  // Record, so the menu says whose name it changes and the editor offers the
+  // saved note (or the factory name) as its starting point.
+  function beginLocalAlias(computer: Computer) {
+    if (computer.kind !== "local") return;
+    dialog = sectionElement?.closest<HTMLElement>(".dialog") ?? dialog;
+    setRenameLocal(true);
+    setAliasFailed(false);
+    setRenaming(computer.id);
+    setRenameDraft(localComputerAlias(computer) ?? computer.name);
     focusRenameInput();
   }
 
@@ -783,16 +966,41 @@ export default function ComputersSection(
     const computer = renaming();
     setRenaming(null);
     setRenameDraft("");
+    setRenameLocal(false);
+    setAliasFailed(false);
     if (restoreFocus && computer !== null) focusMenuTrigger(computer);
   }
 
   async function saveRename() {
     const computer = renaming();
     const name = renameDraft().trim();
-    if (computer === null || name === "" || props.busy || savingRename()) return;
+    const local = renameLocal();
+    if (computer === null || (!local && name === "") || props.busy || savingRename()) return;
+    const target = props.computers.find((known) => known.id === computer);
+    // The page belongs to one identity. A read that replaced it while the
+    // editor was open must not write a different machine's name.
+    if (!target || (local && target.kind !== "local")) {
+      cancelRename();
+      return;
+    }
+    if (local) {
+      props.onNote(null);
+      setSavingRename(true);
+      const saved = setLocalComputerAlias(target, name);
+      setSavingRename(false);
+      if (saved) {
+        setAliasFailed(false);
+        props.onNote("settings.computers.alias.saved");
+        cancelRename(true);
+      } else {
+        setAliasFailed(true);
+        if (renameEditorOwnsFocus()) focusRenameInput();
+      }
+      return;
+    }
     // The Server accepts a new name from `computer_rename` for a Hosted
     // Computer only; an SSH Computer's name changes through its own command.
-    const ssh = props.computers.find((known) => known.id === computer)?.kind === "ssh";
+    const ssh = target.kind === "ssh";
     props.onNote(null);
     setSavingRename(true);
     let saved = false;
@@ -992,6 +1200,20 @@ export default function ComputersSection(
     return stateWithRuntime(computer);
   }
 
+  // A list row keeps its name column: an SSH failure's reason belongs to the
+  // detail page, not to a 320px-wide line.
+  function listStatusText(computer: Computer): string {
+    if (
+      computer.kind === "ssh" &&
+      computer.ssh_status !== null &&
+      computer.ssh_status !== undefined &&
+      typeof computer.ssh_status === "object"
+    ) {
+      return t("computer.state.sshUnreachable");
+    }
+    return statusText(computer);
+  }
+
   // Device permissions are a summary first: the card says whether the machine
   // answered, whether any permission was refused, and who the Bot's shell runs
   // as. The full list and the fence it implies sit behind the row.
@@ -1040,10 +1262,11 @@ export default function ComputersSection(
     const open = () => armed() || expandedBots().includes(key);
     const access = () => accessOf(known, computer);
     const facts = () => accessFactsOf(known, computer);
+    const name = () => botName(known);
     const body = (
       <>
         <BotAvatar name={known.name} picture={known.picture} size="md" />
-        <span class="computer-bot__name">{known.name}</span>
+        <span class="computer-bot__name">{name()}</span>
         <span class="computer-bot__access">{access()}</span>
       </>
     );
@@ -1061,10 +1284,10 @@ export default function ComputersSection(
             aria-label={
               open()
                 ? t("settings.computers.bot.hide", {
-                    name: known.name,
+                    name: name(),
                   })
                 : t("settings.computers.bot.show", {
-                    name: known.name,
+                    name: name(),
                     access: access(),
                   })
             }
@@ -1082,7 +1305,7 @@ export default function ComputersSection(
             <div class="computer-bot__detail" id={panelId}>
               <Show when={facts().full_access}>
                 <p class="computer-bot__note">
-                  {t("settings.computers.bot.fullAccess", { name: known.name })}
+                  {t("settings.computers.bot.fullAccess", { name: name() })}
                 </p>
               </Show>
               <Show when={facts().grants.length > 0}>
@@ -1108,7 +1331,7 @@ export default function ComputersSection(
                     onClick={() => props.onOpenDesktop(known.id)}
                   >
                     <Icon name="monitor" size="sm" />
-                    {t("settings.computers.bot.openScreen", { name: known.name })}
+                    {t("settings.computers.bot.openScreen", { name: name() })}
                   </button>
                 </Show>
                 <Show when={granted}>
@@ -1119,12 +1342,12 @@ export default function ComputersSection(
                     armed={armed()}
                     label={t("settingsGrants.revoke.confirm")}
                     ariaLabel={t("settingsGrants.revoke.label", {
-                      name: known.name,
+                      name: name(),
                       computer: displayName(computer),
                     })}
                     confirmLabel={t("settingsGrants.revoke.confirm")}
                     hint={t("settingsGrants.revoke.hint", {
-                      name: known.name,
+                      name: name(),
                       computer: displayName(computer),
                     })}
                     disabled={props.busy}
@@ -1161,960 +1384,994 @@ export default function ComputersSection(
   // First-time setup is the one thing a reader must not hunt for: this machine
   // can join the Space before any Computer is listed. A pairing record that the
   // list does not name yet keeps the row, so Reconnect stays visible; once the
-  // Space lists the same id, the Normal card owns status and reconnect.
+  // Space lists the same id, the Computer's own page owns status and reconnect.
   const showThisComputerSetup = () => pairingBridge() !== null && thisComputer() === null;
+
+  const canGrant = (computer: Computer): boolean =>
+    (computer.kind === "local" || computer.kind === "ssh") &&
+    !grantBlocked(computer) &&
+    grantCandidatesOf(computer).length > 0;
+
+  // Three different actions share one bottom line. A Local Computer is only
+  // disconnected: its record, Bots, and grants stay. A Hosted or SSH Computer
+  // with no Bot on it is deleted outright.
+  type Removal = "revoke" | "desktop" | "ssh";
+  const removalOf = (computer: Computer): Removal | null => {
+    if (computer.kind === "local") return "revoke";
+    if (
+      (computer.kind === "hosted" || computer.kind === "ssh") &&
+      !computer.space &&
+      botsOn(computer).length === 0
+    ) {
+      return computer.kind === "ssh" ? "ssh" : "desktop";
+    }
+    return null;
+  };
+
+  const removalLabel = (removal: Removal): string => {
+    if (removal === "revoke") return t("settings.computers.revoke");
+    if (removal === "ssh") return t("settings.computers.ssh.delete");
+    return t("settings.computers.desktop.delete");
+  };
+
+  const removalConfirm = (removal: Removal, computer: Computer): string => {
+    if (removal === "revoke") {
+      return t("settings.computers.revoke.armed", { name: displayName(computer) });
+    }
+    if (removal === "ssh") {
+      return t("settings.computers.ssh.delete.armed", { name: displayName(computer) });
+    }
+    return t("settings.computers.desktop.delete.armed", { name: displayName(computer) });
+  };
+
+  const removalHint = (removal: Removal, computer: Computer): string => {
+    if (removal === "revoke") {
+      return t(
+        computer.space
+          ? "settings.computers.revoke.hint.default"
+          : "settings.computers.revoke.hint.other",
+      );
+    }
+    if (removal === "ssh") return t("settings.computers.ssh.delete.hint");
+    return t("settings.computers.desktop.delete.hint");
+  };
+
+  const removalArmed = (removal: Removal, computer: Computer): boolean => {
+    if (removal === "revoke") return armedComputerRevoke() === computer.id;
+    if (removal === "ssh") return armedSshDelete() === computer.id;
+    return armedDesktopDelete() === computer.id;
+  };
+
+  function renderRenameEditor(computer: Computer) {
+    const local = renameLocal();
+    return (
+      <Show when={renaming() === computer.id}>
+        <fieldset
+          class="computer-device__rename"
+          aria-label={local ? t("settings.computers.alias.title") : t("settings.computers.rename")}
+          ref={(element) => {
+            renameForm = element;
+          }}
+          onKeyDown={onRenameEditorKey}
+        >
+          <Field
+            label={
+              local ? t("settings.computers.alias.label") : t("settings.computers.rename.name")
+            }
+            forId={`computer-rename-${computer.id}`}
+            hint={local ? t("settings.computers.alias.hint") : undefined}
+            error={local && aliasFailed() ? t("settings.computers.alias.failed") : undefined}
+          >
+            <Input
+              ref={setRenameInput}
+              id={`computer-rename-${computer.id}`}
+              name="computer_rename"
+              maxlength={64}
+              value={renameDraft()}
+              onInput={(event) => setRenameDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                void saveRename();
+              }}
+            />
+          </Field>
+          <div class="panel__foot panel__foot--end">
+            <Button
+              variant="quiet"
+              disabled={props.busy || savingRename()}
+              onClick={() => cancelRename()}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={props.busy || savingRename() || (!local && renameDraft().trim() === "")}
+              onClick={() => void saveRename()}
+            >
+              {t("common.save")}
+            </Button>
+          </div>
+        </fieldset>
+      </Show>
+    );
+  }
+
+  function renderBots(computer: Computer) {
+    const home = homeBotsOf(computer);
+    const granted = grantedBotsOf(computer);
+    return (
+      <div class="computer-bots">
+        <div class="computer-bots__titlebar">
+          <h3 class="computer-bots__title">{t("settings.computers.bots.title")}</h3>
+          <Show when={canGrant(computer)}>
+            <Button
+              variant="quiet"
+              size="sm"
+              class="computer-bots__grant"
+              ariaLabel={rowActionLabel(
+                t("settings.computers.bots.authorize"),
+                displayName(computer),
+              )}
+              ref={(element) => grantTriggers.set(computer.id, element)}
+              disabled={props.busy}
+              onClick={() => beginGrant(computer.id)}
+            >
+              <Icon name="plus" size="sm" />
+              {t("settings.computers.bots.authorize")}
+            </Button>
+          </Show>
+        </div>
+
+        <Show
+          when={home.length + granted.length > 0}
+          fallback={<p class="computer-bots__empty">{t("settings.computers.bots.none")}</p>}
+        >
+          <Show when={granted.length > 0 && home.length > 0}>
+            <div class="computer-bots__head">
+              <span>{t("settingsGrants.home")}</span>
+              <span>{t("settings.computers.access.heading")}</span>
+            </div>
+          </Show>
+          <For each={home}>{(known) => renderBotRow(computer, known, false)}</For>
+          <Show when={granted.length > 0}>
+            <div class="computer-bots__head computer-bots__head--sub">
+              <span>{t("settingsGrants.granted")}</span>
+              <span>{t("settings.computers.access.heading")}</span>
+            </div>
+            <For each={granted}>{(known) => renderBotRow(computer, known, true)}</For>
+          </Show>
+        </Show>
+
+        <Show when={canGrant(computer) && grantComputer() === computer.id}>
+          <div class="computer-grant">
+            <span class="row__meta">{t("settingsGrants.grant.choose")}</span>
+            <div class="computer-grant__choices">
+              <For each={grantCandidatesOf(computer)}>
+                {(known) => (
+                  <Button
+                    ref={(element) => {
+                      firstGrant ??= element;
+                    }}
+                    variant="soft"
+                    size="sm"
+                    ariaLabel={t("settingsGrants.grant.label", {
+                      name: botName(known),
+                      computer: displayName(computer),
+                    })}
+                    disabled={props.busy}
+                    onClick={() => void grantBot(computer.id, known.id)}
+                  >
+                    <BotAvatar name={known.name} picture={known.picture} size="sm" />
+                    {botName(known)}
+                  </Button>
+                )}
+              </For>
+              <Button variant="quiet" size="sm" disabled={props.busy} onClick={() => cancelGrant()}>
+                {t("common.cancel")}
+              </Button>
+            </div>
+          </div>
+        </Show>
+      </div>
+    );
+  }
+
+  function renderPermission(computer: Computer) {
+    return (
+      <Show when={computer.kind === "local"}>
+        <div class="computer-device__permission-block">
+          <button
+            class="computer-device__permission"
+            type="button"
+            aria-expanded={openDevice() === computer.id ? "true" : "false"}
+            aria-controls={`computer-device-${computer.id}`}
+            onClick={() => toggleDevice(computer.id)}
+          >
+            <Icon name="shield" size="sm" />
+            <span class="computer-device__permission-label">
+              {t("settings.computers.device.title")}
+            </span>
+            <span class="computer-device__permission-summary">{deviceSummary(computer)}</span>
+            <Icon
+              name={openDevice() === computer.id ? "chevron-up" : "chevron-down"}
+              size="sm"
+              class="computer-device__permission-chevron"
+            />
+          </button>
+          <Show when={openDevice() === computer.id}>
+            <div class="computer-device__permission-detail" id={`computer-device-${computer.id}`}>
+              <Show when={(computer.permissions?.length ?? 0) > 1 || computer.sandboxed !== true}>
+                <ul class="computer-device__permissions">
+                  <For each={computer.permissions ?? []}>
+                    {(permission) => (
+                      <li>
+                        {permissionKind(permission.kind)} · {permissionState(permission.state)}
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <p>
+                {t("computer.appControl.title")} ·{" "}
+                {computer.app_control
+                  ? `${t("computer.appControl.available")} · ${t("computer.appControl.ownerOnly")}`
+                  : t("computer.appControl.unavailable")}
+              </p>
+              <Show when={computer.sandboxed !== true}>
+                <p>
+                  {computer.sandboxed === false
+                    ? t("settings.computers.device.machineBoundary")
+                    : t("settings.computers.device.unknownBoundary")}
+                </p>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
+    );
+  }
+
+  function renderFacts(computer: Computer) {
+    return (
+      <Show when={computer.kind === "ssh" || computer.workspace.trim() !== ""}>
+        <details class="computer-device__details">
+          <summary>
+            <Icon name="info" size="sm" />
+            <span>{t("settings.computers.details")}</span>
+            <Icon name="chevron-down" size="sm" class="computer-device__details-chevron" />
+          </summary>
+          <div class="computer-device__facts">
+            <Show when={computer.workspace.trim() !== ""}>
+              <DetailRow label={t("bot.computer.workspace")}>
+                <span class="mono">{workspaceOf(computer)}</span>
+              </DetailRow>
+            </Show>
+            <Show when={computer.kind === "ssh"}>
+              <DetailRow label={t("computer.appControl.access")}>{sshAccess(computer)}</DetailRow>
+            </Show>
+          </div>
+        </details>
+      </Show>
+    );
+  }
+
+  function renderConfirmations(computer: Computer) {
+    return (
+      <div class="computer-device__confirmations">
+        <Show when={canStop(computer)}>
+          <InlineConfirm
+            armed={armedDesktopStop() === computer.id}
+            label={t("settings.computers.desktop.stop")}
+            confirmLabel={t("settings.computers.desktop.stop.confirm", {
+              name: displayName(computer),
+            })}
+            hint={t("settings.computers.desktop.stop.hint")}
+            hiddenTrigger
+            tone="neutral"
+            disabled={props.busy}
+            fallback={() => menuTriggers.get(computer.id)}
+            onArm={() => setArmedDesktopStop(computer.id)}
+            onCancel={() => setArmedDesktopStop(null)}
+            onConfirm={() => stopDesktop(computer.id)}
+          />
+        </Show>
+        <Show when={resettable(computer)}>
+          <InlineConfirm
+            armed={armedReset() === computer.id}
+            label={t("bot.computer.reset")}
+            confirmLabel={t("settings.computers.reset.confirm", {
+              name: displayName(computer),
+            })}
+            hint={t("settings.computers.reset.hint")}
+            hiddenTrigger
+            tone="neutral"
+            disabled={props.busy}
+            fallback={() => menuTriggers.get(computer.id)}
+            onArm={() => setArmedReset(computer.id)}
+            onCancel={() => setArmedReset(null)}
+            onConfirm={() => reset(computer.id)}
+          />
+        </Show>
+      </div>
+    );
+  }
+
+  function renderRemoval(computer: Computer) {
+    const removal = removalOf(computer);
+    if (removal === null) return null;
+    return (
+      <div class="computers-detail__remove">
+        <InlineConfirm
+          armed={removalArmed(removal, computer)}
+          label={removalLabel(removal)}
+          ariaLabel={rowActionLabel(removalLabel(removal), displayName(computer))}
+          confirmLabel={removalConfirm(removal, computer)}
+          hint={removalHint(removal, computer)}
+          actionClass="btn btn--ghost-danger computers-detail__remove-trigger"
+          disabled={props.busy}
+          fallback={() => addTrigger ?? null}
+          onArm={() => {
+            if (removal === "revoke") setArmedComputerRevoke(computer.id);
+            else if (removal === "ssh") setArmedSshDelete(computer.id);
+            else setArmedDesktopDelete(computer.id);
+          }}
+          onCancel={() => {
+            if (removal === "revoke") setArmedComputerRevoke(null);
+            else if (removal === "ssh") setArmedSshDelete(null);
+            else setArmedDesktopDelete(null);
+          }}
+          onConfirm={() => {
+            if (removal === "revoke") return revokeComputer(computer.id);
+            if (removal === "ssh") return deleteSsh(computer.id);
+            return deleteDesktop(computer.id);
+          }}
+        />
+      </div>
+    );
+  }
+
+  function menuItems(computer: Computer) {
+    const name = displayName(computer);
+    return [
+      ...(computer.kind === "ssh"
+        ? [
+            {
+              label: t("settings.computers.ssh.edit"),
+              ariaLabel: rowActionLabel(t("settings.computers.ssh.edit"), name),
+              disabled: props.busy,
+              onSelect: () => editSsh(computer),
+            },
+            {
+              label: t("settings.computers.ssh.test.connection"),
+              ariaLabel: rowActionLabel(t("settings.computers.ssh.test.connection"), name),
+              disabled: props.busy,
+              onSelect: () => void testSshConnection(props, computer),
+            },
+          ]
+        : []),
+      ...((computer.kind === "hosted" || computer.kind === "ssh") && !computer.space
+        ? [
+            {
+              label: t("settings.computers.rename"),
+              ariaLabel: rowActionLabel(t("settings.computers.rename"), name),
+              disabled: props.busy,
+              onSelect: () => beginRename(computer),
+            },
+          ]
+        : []),
+      ...(computer.kind === "local"
+        ? [
+            {
+              label: t("settings.computers.alias.action"),
+              ariaLabel: rowActionLabel(t("settings.computers.alias.action"), name),
+              disabled: props.busy,
+              onSelect: () => beginLocalAlias(computer),
+            },
+          ]
+        : []),
+      ...((computer.kind === "hosted" || computer.kind === "ssh") &&
+      !computer.space &&
+      computer.sharing === "exclusive"
+        ? [
+            {
+              label: t("settings.computers.share"),
+              ariaLabel: rowActionLabel(t("settings.computers.share"), name),
+              disabled: props.busy,
+              onSelect: () => void shareComputer(computer),
+            },
+          ]
+        : []),
+      ...(canWake(computer)
+        ? [
+            {
+              label: t("settings.computers.desktop.wake"),
+              ariaLabel: rowActionLabel(t("settings.computers.desktop.wake"), name),
+              disabled: props.busy,
+              onSelect: () => void props.onWake(computer.id),
+            },
+          ]
+        : []),
+      ...(canStop(computer)
+        ? [
+            {
+              label: t("settings.computers.desktop.stop"),
+              ariaLabel: rowActionLabel(t("settings.computers.desktop.stop"), name),
+              disabled: props.busy,
+              onSelect: () => setArmedDesktopStop(computer.id),
+            },
+          ]
+        : []),
+      ...(resettable(computer)
+        ? [
+            {
+              label: t("bot.computer.reset"),
+              ariaLabel: rowActionLabel(t("bot.computer.reset"), name),
+              disabled: props.busy,
+              onSelect: () => setArmedReset(computer.id),
+            },
+          ]
+        : []),
+    ];
+  }
+
+  function renderDetail(computer: Computer) {
+    // Both the alias revision and a pending write change what this page shows
+    // without a new Computer record. Read them through accessors so the open
+    // page updates instead of freezing its first render.
+    const name = () => displayName(computer);
+    const items = () => menuItems(computer);
+    return (
+      <div class="computers-detail" data-computer={computer.id}>
+        <Show when={!props.onHead}>
+          <IconButton
+            icon="chevron-left"
+            label={t("settings.computers.backToComputers")}
+            class="page__back settings__back"
+            onClick={closeDetail}
+          />
+        </Show>
+
+        <div class="computer-device__head">
+          <span class="computer-device__icon" aria-hidden="true">
+            <Icon name={computer.kind === "ssh" ? "server" : "monitor"} size="lg" />
+          </span>
+          <div class="computer-device__id">
+            <div class="computer-device__line">
+              <h2
+                class="row__name computer-device__name computers-detail__name"
+                tabindex="-1"
+                ref={(element) => {
+                  detailName = element;
+                }}
+              >
+                {name()}
+              </h2>
+              <span class={`computer-state is-${statusTone(computer)}`}>
+                <span class="computer-state__dot" aria-hidden="true" />
+                {statusText(computer)}
+              </span>
+              <Show when={isThisComputer(computer)}>
+                <Badge>{t("settings.computers.thisComputer")}</Badge>
+              </Show>
+            </div>
+            <p class="row__meta computer-device__meta">
+              {kindOf(computer)} · {sharingOf(computer)}
+            </p>
+            <Show
+              when={!props.isLocalDeployment && computer.kind === "hosted" && computeSupported()}
+            >
+              <p class="row__meta computer-device__meta">
+                {computeRate() > 0
+                  ? t("settings.computers.compute.rate", {
+                      rate: formatHourlyRate(computeRate()),
+                    })
+                  : t("settings.computers.compute.free")}
+              </p>
+            </Show>
+            <Show
+              when={
+                !props.isLocalDeployment &&
+                computer.kind === "hosted" &&
+                computeSupported() &&
+                props.computersCapability.compute_paused === true
+              }
+            >
+              <p class="row__meta computer-device__meta">
+                {t("settings.computers.compute.paused")}
+              </p>
+            </Show>
+            <Show when={computeDrainingReason(computer)}>
+              {(reason) => (
+                <p class="row__meta computer-device__meta is-warning">
+                  {t("settings.computers.compute.draining", { reason: reason() })}
+                </p>
+              )}
+            </Show>
+            <Show when={computer.kind === "ssh"}>
+              <p class="row__meta computer-device__meta mono">{sshAddress(computer)}</p>
+            </Show>
+            <Show
+              when={
+                isThisComputer(computer) &&
+                !thisComputerOnline() &&
+                (pairingBridge() !== null || connecting() || connectFailed())
+              }
+            >
+              <div class="computer-device__connect">
+                <Show
+                  when={!connecting()}
+                  fallback={
+                    <span class="field__hint" role="status">
+                      {t("settings.computers.connect.confirming")}
+                    </span>
+                  }
+                >
+                  <Show when={pairingBridge() !== null}>
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      disabled={props.busy}
+                      ariaLabel={rowActionLabel(
+                        t("settings.computers.connect.reconnectShort"),
+                        name(),
+                      )}
+                      onClick={() => void connectThisComputer()}
+                    >
+                      <Icon name="repeat" size="sm" />
+                      {t("settings.computers.connect.reconnectShort")}
+                    </Button>
+                  </Show>
+                </Show>
+                <Show when={connectFailed()}>
+                  <span class="field__error" role="alert">
+                    {t("settings.computers.connect.failed")}
+                    <Show when={connectReason()}>
+                      {(reason) => (
+                        <>
+                          {" "}
+                          {t("settings.computers.connect.reason", {
+                            reason: reason(),
+                          })}
+                        </>
+                      )}
+                    </Show>
+                  </span>
+                </Show>
+              </div>
+            </Show>
+          </div>
+          <Show when={items().length > 0}>
+            <div class="computer-device__actions">
+              <ActionMenu
+                label={t("notify.rowMenu", { name: name() })}
+                disabled={props.busy || renaming() === computer.id}
+                onTrigger={(element) => menuTriggers.set(computer.id, element)}
+                items={items()}
+              />
+            </div>
+          </Show>
+        </div>
+
+        {renderRenameEditor(computer)}
+
+        {renderBots(computer)}
+
+        {renderPermission(computer)}
+
+        {renderFacts(computer)}
+
+        {renderConfirmations(computer)}
+
+        {renderRemoval(computer)}
+      </div>
+    );
+  }
+
+  function renderList() {
+    return (
+      <>
+        <SettingsAction>
+          <Button
+            variant="quiet"
+            class="computers-add-trigger"
+            ariaLabel={t("settings.computers.add.title")}
+            ref={(element) => {
+              addTrigger = element;
+            }}
+            onClick={() => openAdd()}
+          >
+            <Icon name="plus" size="sm" />
+            <span class="computers-add-trigger__full">{t("settings.computers.add.title")}</span>
+            <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
+          </Button>
+        </SettingsAction>
+
+        <Show when={props.status === "idle" || props.status === "loading"}>
+          <p class="rows__empty" role="status">
+            {t("common.loading")}
+          </p>
+        </Show>
+        <Show when={props.status === "error"}>
+          <div class="settings-error-bar">
+            <p class="panel__note" role="alert">
+              {t("settings.read.error")}
+            </p>
+            <Button variant="quiet" disabled={props.busy} onClick={() => void props.onRefresh()}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        </Show>
+
+        <Show when={showThisComputerSetup()}>
+          <section class="computer-setup" aria-labelledby="computer-setup-title">
+            <span class="computer-device__icon" aria-hidden="true">
+              <Icon name="monitor" size="lg" />
+            </span>
+            <div class="computer-setup__body">
+              <h3 class="computer-setup__title" id="computer-setup-title">
+                {t("settings.computers.setup.title")}
+              </h3>
+              <Show when={connecting()}>
+                <span class="field__hint" role="status">
+                  {t("settings.computers.connect.confirming")}
+                </span>
+              </Show>
+              <Show when={connectedHere()}>
+                <span class="field__hint" role="status">
+                  {t("settings.computers.connect.done")}
+                </span>
+              </Show>
+              <Show when={connectFailed()}>
+                <span class="field__error" role="alert">
+                  {t("settings.computers.connect.failed")}
+                  <Show when={connectReason()}>
+                    {(reason) => (
+                      <> {t("settings.computers.connect.reason", { reason: reason() })}</>
+                    )}
+                  </Show>
+                </span>
+              </Show>
+              <Show when={!connectedHere() && !connecting() && pairedHereNow()}>
+                <span class="field__hint">{t("settings.computers.status.pairedOffline")}</span>
+              </Show>
+            </div>
+            <Show when={!connectedHere()}>
+              <Button
+                variant="primary"
+                class="computer-setup__action"
+                disabled={props.busy || connecting()}
+                onClick={() => void connectThisComputer()}
+              >
+                {connecting()
+                  ? t("settings.computers.connect.working")
+                  : pairedHereNow()
+                    ? t("settings.computers.connect.reconnect")
+                    : t("settings.computers.connect.action")}
+              </Button>
+            </Show>
+          </section>
+        </Show>
+
+        <Show when={props.status === "ready" && managed().length === 0 && !showThisComputerSetup()}>
+          <div class="side-empty">
+            <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
+            <p class="side-empty__text">{t("settings.computers.empty.body")}</p>
+          </div>
+        </Show>
+
+        <Show when={managed().length > 0}>
+          <div class="computers-list">
+            <For each={managed()}>
+              {(computer) => (
+                <button
+                  class="computers-row"
+                  type="button"
+                  data-computer={computer.id}
+                  aria-label={t("settings.computers.row.open", {
+                    name: displayName(computer),
+                    state: listStatusText(computer),
+                  })}
+                  ref={(element) => rowButtons.set(computer.id, element)}
+                  onClick={() => openDetail(computer)}
+                >
+                  <span class="computers-row__icon" aria-hidden="true">
+                    <Icon name={computer.kind === "ssh" ? "server" : "monitor"} size="lg" />
+                  </span>
+                  <span class="computers-row__text">
+                    <span class="computers-row__line">
+                      <span class="computers-row__name">{displayName(computer)}</span>
+                      <Show when={isThisComputer(computer)}>
+                        <Badge>{t("settings.computers.thisComputer")}</Badge>
+                      </Show>
+                    </span>
+                  </span>
+                  <span class={`computer-state is-${statusTone(computer)}`}>
+                    <span class="computer-state__dot" aria-hidden="true" />
+                    {listStatusText(computer)}
+                  </span>
+                  <Icon name="chevron-right" size="sm" class="computers-row__chevron" />
+                </button>
+              )}
+            </For>
+          </div>
+          <Show
+            when={
+              computeSupported() &&
+              props.computersCapability.always_on &&
+              managed().some((computer) => computer.kind === "hosted")
+            }
+          >
+            <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
+          </Show>
+        </Show>
+      </>
+    );
+  }
+
+  function renderAdd() {
+    return (
+      <div
+        class="computers-add"
+        ref={(element) => {
+          addBody = element;
+        }}
+      >
+        <Show
+          when={addOrigin() !== "edit"}
+          fallback={<h3 class="computers-add__title">{addStageTitle()}</h3>}
+        >
+          <SettingsAction>
+            <div class="computers-add__head">
+              <IconButton
+                icon="chevron-left"
+                label={t("common.back")}
+                class="computers-add__back"
+                ref={(element) => {
+                  addBack = element;
+                }}
+                onClick={() => backFromAdd()}
+              />
+              <h2 class="computers-add__title" aria-live="polite">
+                {addStageTitle()}
+              </h2>
+            </div>
+          </SettingsAction>
+        </Show>
+
+        <Show when={addStage() === "choose"}>
+          <div class="computers-add__options">
+            <button
+              class="computers-add__option"
+              type="button"
+              ref={(element) => optionTriggers.set("pair", element)}
+              onClick={() => chooseAddStage("pair")}
+            >
+              <span class="computers-add__icon" aria-hidden="true">
+                <Icon name="monitor" />
+              </span>
+              <span class="computers-add__option-text">
+                <span class="computers-add__option-title">
+                  {t("settings.computers.add.option.pair")}
+                </span>
+              </span>
+              <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
+            </button>
+            <button
+              class="computers-add__option"
+              type="button"
+              ref={(element) => optionTriggers.set("ssh", element)}
+              onClick={() => chooseAddStage("ssh")}
+            >
+              <span class="computers-add__icon" aria-hidden="true">
+                <Icon name="server" />
+              </span>
+              <span class="computers-add__option-text">
+                <span class="computers-add__option-title">
+                  {t("settings.computers.add.option.ssh")}
+                </span>
+              </span>
+              <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
+            </button>
+            <Show when={props.computersCapability.desktops}>
+              <button
+                class="computers-add__option"
+                type="button"
+                ref={(element) => optionTriggers.set("hosted", element)}
+                onClick={() => chooseAddStage("hosted")}
+              >
+                <span class="computers-add__icon" aria-hidden="true">
+                  <Icon name="cloud" />
+                </span>
+                <span class="computers-add__option-text">
+                  <span class="computers-add__option-title">
+                    {t("settings.computers.add.hosted")}
+                  </span>
+                </span>
+                <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
+              </button>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={addStage() === "pair"}>
+          <form
+            class="panel__form computers-add__stage"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void addComputer();
+            }}
+          >
+            <CommandSnippet
+              command={`neha computer pair --space ${location.origin}`}
+              description="settings.computers.pair.commandHint"
+            />
+            <div class="settings-inline-add">
+              <Field label={t("settings.computers.add.code")} forId="computer-pairing-code">
+                <Input
+                  id="computer-pairing-code"
+                  class="mono"
+                  name="pairing_code"
+                  autocomplete="off"
+                  spellcheck={false}
+                  maxlength={16}
+                  placeholder={t("settings.computers.add.placeholder")}
+                  value={pairingCode()}
+                  onInput={(event) => setPairingCode(event.currentTarget.value)}
+                />
+              </Field>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={props.busy || pairingCode().trim() === ""}
+              >
+                {props.busy ? t("common.working") : t("settings.computers.add.action")}
+                <Icon name="arrow-right" size="sm" />
+              </Button>
+            </div>
+          </form>
+        </Show>
+
+        <Show when={addStage() === "hosted"}>
+          <form
+            class="panel__form computers-add__stage"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void createComputer();
+            }}
+          >
+            <div class="field-row">
+              <Field label={t("settings.computers.create.name")} forId="computer-name">
+                <Input
+                  id="computer-name"
+                  name="computer_name"
+                  maxlength={64}
+                  value={computerName()}
+                  onInput={(event) => setComputerName(event.currentTarget.value)}
+                />
+              </Field>
+              <Field label={t("settings.computers.create.sharing")} forId="computer-sharing">
+                <SegmentedControl<Computer["sharing"]>
+                  label={t("settings.computers.create.sharing")}
+                  value={computerSharing()}
+                  items={[
+                    {
+                      value: "shared",
+                      label: t("settings.computers.sharing.shared"),
+                    },
+                    {
+                      value: "exclusive",
+                      label: t("settings.computers.sharing.exclusive"),
+                    },
+                  ]}
+                  onChange={setComputerSharing}
+                />
+              </Field>
+            </div>
+            <span class="field__hint">
+              {t(
+                computerSharing() === "shared"
+                  ? "settings.computers.create.sharedHint"
+                  : "settings.computers.create.exclusiveHint",
+              )}
+            </span>
+            <Show when={!props.isLocalDeployment && computeSupported()}>
+              <span class="field__hint">
+                {computeRate() > 0
+                  ? t("settings.computers.create.rate", {
+                      rate: formatHourlyRate(computeRate()),
+                    })
+                  : t("settings.computers.create.free")}
+              </span>
+            </Show>
+            <span class="field__hint">
+              {t(
+                props.computersCapability.limit === 1
+                  ? "settings.computers.desktop.quota.one"
+                  : "settings.computers.desktop.quota",
+                {
+                  used: props.computersCapability.used,
+                  limit: props.computersCapability.limit,
+                },
+              )}
+            </span>
+            <Show when={props.computersCapability.used >= props.computersCapability.limit}>
+              <span class="field__error" role="alert">
+                {t("settings.computers.desktop.userFull")}
+              </span>
+            </Show>
+            <Show
+              when={
+                props.computersCapability.used < props.computersCapability.limit &&
+                props.computersCapability.space_used >= props.computersCapability.space_limit
+              }
+            >
+              <span class="field__error" role="alert">
+                {t("settings.computers.desktop.full")}
+              </span>
+            </Show>
+            <Show when={props.computersCapability.always_on}>
+              <span class="field__hint">{t("settings.computers.admin.alwaysOn")}</span>
+            </Show>
+            <div class="panel__foot panel__foot--end">
+              <Button variant="quiet" onClick={() => backFromAdd()}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={props.busy || computerName().trim() === "" || desktopQuotaFull()}
+              >
+                {props.busy ? t("common.working") : t("settings.computers.create.action")}
+                <Icon name="arrow-right" size="sm" />
+              </Button>
+            </div>
+          </form>
+        </Show>
+
+        <Show when={addStage() === "ssh"}>
+          <div class="computers-add__stage">
+            <SshComputerForm
+              state={props.state}
+              computers={props.computers}
+              busy={props.busy}
+              onProbe={props.onProbeSsh}
+              publicHostsOnly={props.publicHostsOnly === true}
+              onCreate={props.onCreateSsh}
+              onUpdate={props.onUpdateSsh}
+              onNote={props.onNote}
+              onClose={() => closeSshStage()}
+            />
+          </div>
+        </Show>
+      </div>
+    );
+  }
+
+  // Components, not eagerly-built JSX values: each page's reactive reads happen
+  // inside the tracking scope that mounts it.
+  const ListView = () => renderList();
+  const AddView = () => renderAdd();
 
   return (
     <Show when={props.shown}>
       <section
         class="settings-section computers"
+        ref={(element) => {
+          sectionElement = element;
+        }}
         aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
       >
         <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
-        <Show when={!addOpen()}>
-          <SettingsAction>
-            <button
-              class="btn btn--quiet computers-add-trigger"
-              type="button"
-              aria-label={t("settings.computers.add.title")}
-              ref={(element) => {
-                addTrigger = element;
-              }}
-              onClick={() => openAdd()}
-            >
-              <Icon name="plus" size="sm" />
-              <span class="computers-add-trigger__full">{t("settings.computers.add.title")}</span>
-              <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
-            </button>
-          </SettingsAction>
-        </Show>
-
         <Show
           when={addOpen()}
           fallback={
-            <>
-              <Show when={props.status === "idle" || props.status === "loading"}>
-                <p class="rows__empty" role="status">
-                  {t("common.loading")}
-                </p>
-              </Show>
-              <Show when={props.status === "error"}>
-                <div class="settings-error-bar">
-                  <p class="panel__note" role="alert">
-                    {t("settings.read.error")}
-                  </p>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    disabled={props.busy}
-                    onClick={() => void props.onRefresh()}
-                  >
-                    {t("common.retry")}
-                  </button>
-                </div>
-              </Show>
-
-              <Show when={showThisComputerSetup()}>
-                <section class="computer-setup" aria-labelledby="computer-setup-title">
-                  <span class="computer-device__icon" aria-hidden="true">
-                    <Icon name="monitor" size="lg" />
-                  </span>
-                  <div class="computer-setup__body">
-                    <h3 class="computer-setup__title" id="computer-setup-title">
-                      {t("settings.computers.setup.title")}
-                    </h3>
-                    <Show when={connecting()}>
-                      <span class="field__hint" role="status">
-                        {t("settings.computers.connect.confirming")}
-                      </span>
-                    </Show>
-                    <Show when={connected()}>
-                      <span class="field__hint" role="status">
-                        {t("settings.computers.connect.done")}
-                      </span>
-                    </Show>
-                    <Show when={connectFailed()}>
-                      <span class="field__error" role="alert">
-                        {t("settings.computers.connect.failed")}
-                        <Show when={connectReason()}>
-                          {(reason) => (
-                            <> {t("settings.computers.connect.reason", { reason: reason() })}</>
-                          )}
-                        </Show>
-                      </span>
-                    </Show>
-                    <Show when={!connected() && !connecting() && pairedHere()}>
-                      <span class="field__hint">
-                        {t("settings.computers.status.pairedOffline")}
-                      </span>
-                    </Show>
-                  </div>
-                  <Show when={!connected()}>
-                    <button
-                      class="btn btn--primary computer-setup__action"
-                      type="button"
-                      disabled={props.busy || connecting()}
-                      onClick={() => void connectThisComputer()}
-                    >
-                      {connecting()
-                        ? t("settings.computers.connect.working")
-                        : pairedHere()
-                          ? t("settings.computers.connect.reconnect")
-                          : t("settings.computers.connect.action")}
-                    </button>
-                  </Show>
-                </section>
-              </Show>
-
-              <Show
-                when={
-                  props.status === "ready" && managed().length === 0 && !showThisComputerSetup()
-                }
-              >
-                <div class="side-empty">
-                  <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
-                </div>
-              </Show>
-
-              <Show when={managed().length > 0}>
-                <div class="rows computer-rows">
-                  <For each={managed()}>
-                    {(computer) => (
-                      <div
-                        class="row computer-device"
-                        ref={(element) => {
-                          rows.set(computer.id, element);
-                        }}
-                      >
-                        <div class="computer-device__head">
-                          <span class="computer-device__icon" aria-hidden="true">
-                            <Icon name={computer.kind === "ssh" ? "server" : "monitor"} size="lg" />
-                          </span>
-                          <div class="computer-device__id">
-                            <div class="computer-device__line">
-                              <h3 class="row__name computer-device__name">
-                                {displayName(computer)}
-                              </h3>
-                              <span class={`computer-state is-${statusTone(computer)}`}>
-                                <span class="computer-state__dot" aria-hidden="true" />
-                                {statusText(computer)}
-                              </span>
-                              <Show when={isThisComputer(computer)}>
-                                <Badge>{t("settings.computers.thisComputer")}</Badge>
-                              </Show>
-                            </div>
-                            <p class="row__meta computer-device__meta">
-                              {kindOf(computer)} · {sharingOf(computer)}
-                            </p>
-                            <Show
-                              when={
-                                !props.isLocalDeployment &&
-                                computer.kind === "hosted" &&
-                                computeSupported()
-                              }
-                            >
-                              <p class="row__meta computer-device__meta">
-                                {computeRate() > 0
-                                  ? t("settings.computers.compute.rate", {
-                                      rate: formatHourlyRate(computeRate()),
-                                    })
-                                  : t("settings.computers.compute.free")}
-                              </p>
-                            </Show>
-                            <Show
-                              when={
-                                !props.isLocalDeployment &&
-                                computer.kind === "hosted" &&
-                                computeSupported() &&
-                                props.computersCapability.compute_paused === true
-                              }
-                            >
-                              <p class="row__meta computer-device__meta">
-                                {t("settings.computers.compute.paused")}
-                              </p>
-                            </Show>
-                            <Show when={computeDrainingReason(computer)}>
-                              {(reason) => (
-                                <p class="row__meta computer-device__meta is-warning">
-                                  {t("settings.computers.compute.draining", { reason: reason() })}
-                                </p>
-                              )}
-                            </Show>
-                            <Show when={computer.kind === "ssh"}>
-                              <p class="row__meta computer-device__meta mono">
-                                {sshAddress(computer)}
-                              </p>
-                            </Show>
-                            <Show
-                              when={
-                                isThisComputer(computer) &&
-                                !thisComputerOnline() &&
-                                (pairingBridge() !== null || connecting() || connectFailed())
-                              }
-                            >
-                              <div class="computer-device__connect">
-                                <Show
-                                  when={!connecting()}
-                                  fallback={
-                                    <span class="field__hint" role="status">
-                                      {t("settings.computers.connect.confirming")}
-                                    </span>
-                                  }
-                                >
-                                  <Show when={pairingBridge() !== null}>
-                                    <button
-                                      class="btn btn--quiet btn--sm"
-                                      type="button"
-                                      disabled={props.busy}
-                                      aria-label={rowActionLabel(
-                                        t("settings.computers.connect.reconnectShort"),
-                                        displayName(computer),
-                                      )}
-                                      onClick={() => void connectThisComputer()}
-                                    >
-                                      <Icon name="repeat" size="sm" />
-                                      {t("settings.computers.connect.reconnectShort")}
-                                    </button>
-                                  </Show>
-                                </Show>
-                                <Show when={connectFailed()}>
-                                  <span class="field__error" role="alert">
-                                    {t("settings.computers.connect.failed")}
-                                    <Show when={connectReason()}>
-                                      {(reason) => (
-                                        <>
-                                          {" "}
-                                          {t("settings.computers.connect.reason", {
-                                            reason: reason(),
-                                          })}
-                                        </>
-                                      )}
-                                    </Show>
-                                  </span>
-                                </Show>
-                              </div>
-                            </Show>
-                          </div>
-                          <div class="computer-device__actions">
-                            <ActionMenu
-                              label={t("notify.rowMenu", { name: displayName(computer) })}
-                              disabled={props.busy || renaming() === computer.id}
-                              onTrigger={(element) => menuTriggers.set(computer.id, element)}
-                              items={[
-                                ...(computer.kind === "ssh"
-                                  ? [
-                                      {
-                                        label: t("settings.computers.ssh.edit"),
-                                        ariaLabel: rowActionLabel(
-                                          t("settings.computers.ssh.edit"),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        onSelect: () => editSsh(computer),
-                                      },
-                                      {
-                                        label: t("settings.computers.ssh.test.connection"),
-                                        ariaLabel: rowActionLabel(
-                                          t("settings.computers.ssh.test.connection"),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        onSelect: () => void testSshConnection(props, computer),
-                                      },
-                                    ]
-                                  : []),
-                                ...((computer.kind === "hosted" || computer.kind === "ssh") &&
-                                !computer.space
-                                  ? [
-                                      {
-                                        label: t("settings.computers.rename"),
-                                        ariaLabel: rowActionLabel(
-                                          t("settings.computers.rename"),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        onSelect: () => beginRename(computer),
-                                      },
-                                    ]
-                                  : []),
-                                ...((computer.kind === "hosted" || computer.kind === "ssh") &&
-                                !computer.space &&
-                                computer.sharing === "exclusive"
-                                  ? [
-                                      {
-                                        label: t("settings.computers.share"),
-                                        ariaLabel: rowActionLabel(
-                                          t("settings.computers.share"),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        onSelect: () => void shareComputer(computer),
-                                      },
-                                    ]
-                                  : []),
-                                ...(canWake(computer)
-                                  ? [
-                                      {
-                                        label: t("settings.computers.desktop.wake"),
-                                        ariaLabel: rowActionLabel(
-                                          t("settings.computers.desktop.wake"),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        onSelect: () => void props.onWake(computer.id),
-                                      },
-                                    ]
-                                  : []),
-                                ...(computer.kind === "local"
-                                  ? [
-                                      {
-                                        label: t("settings.computers.revoke"),
-                                        ariaLabel: rowActionLabel(
-                                          t("settings.computers.revoke"),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        danger: true,
-                                        onSelect: () => setArmedComputerRevoke(computer.id),
-                                      },
-                                    ]
-                                  : []),
-                                ...(canStop(computer)
-                                  ? [
-                                      {
-                                        label: t("settings.computers.desktop.stop"),
-                                        ariaLabel: rowActionLabel(
-                                          t("settings.computers.desktop.stop"),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        onSelect: () => setArmedDesktopStop(computer.id),
-                                      },
-                                    ]
-                                  : []),
-                                ...(resettable(computer)
-                                  ? [
-                                      {
-                                        label: t("bot.computer.reset"),
-                                        ariaLabel: rowActionLabel(
-                                          t("bot.computer.reset"),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        onSelect: () => setArmedReset(computer.id),
-                                      },
-                                    ]
-                                  : []),
-                                ...((computer.kind === "hosted" || computer.kind === "ssh") &&
-                                !computer.space &&
-                                botsOn(computer).length === 0
-                                  ? [
-                                      {
-                                        label: deleteLabel(computer),
-                                        ariaLabel: rowActionLabel(
-                                          deleteLabel(computer),
-                                          displayName(computer),
-                                        ),
-                                        disabled: props.busy,
-                                        danger: true,
-                                        onSelect: () =>
-                                          computer.kind === "ssh"
-                                            ? setArmedSshDelete(computer.id)
-                                            : setArmedDesktopDelete(computer.id),
-                                      },
-                                    ]
-                                  : []),
-                              ]}
-                            />
-                          </div>
-                        </div>
-
-                        <Show when={renaming() === computer.id}>
-                          <fieldset
-                            style={{
-                              margin: 0,
-                              padding: 0,
-                              border: 0,
-                              "min-width": 0,
-                              width: "100%",
-                            }}
-                            aria-label={t("settings.computers.rename")}
-                            ref={(element) => {
-                              renameForm = element;
-                            }}
-                            onKeyDown={onRenameEditorKey}
-                          >
-                            <div class="row__editor">
-                              <label class="field">
-                                <span class="field__label">
-                                  {t("settings.computers.rename.name")}
-                                </span>
-                                <input
-                                  ref={setRenameInput}
-                                  class="input"
-                                  name="computer_rename"
-                                  maxlength={64}
-                                  value={renameDraft()}
-                                  onInput={(event) => setRenameDraft(event.currentTarget.value)}
-                                  onKeyDown={(event) => {
-                                    if (event.key !== "Enter") return;
-                                    event.preventDefault();
-                                    void saveRename();
-                                  }}
-                                />
-                              </label>
-                              <div class="panel__foot panel__foot--end">
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
-                                  disabled={props.busy || savingRename()}
-                                  onClick={() => cancelRename()}
-                                >
-                                  {t("common.cancel")}
-                                </button>
-                                <button
-                                  class="btn btn--primary"
-                                  type="button"
-                                  disabled={
-                                    props.busy || savingRename() || renameDraft().trim() === ""
-                                  }
-                                  onClick={() => void saveRename()}
-                                >
-                                  {t("common.save")}
-                                </button>
-                              </div>
-                            </div>
-                          </fieldset>
-                        </Show>
-
-                        <div class="computer-bots">
-                          <Show
-                            when={homeBotsOf(computer).length > 0}
-                            fallback={
-                              <p class="computer-bots__empty">
-                                {t("settings.computers.bots.none")}
-                              </p>
-                            }
-                          >
-                            <div class="computer-bots__head">
-                              <span>{t("settingsGrants.home")}</span>
-                              <span>{t("settings.computers.access.heading")}</span>
-                            </div>
-                            <For each={homeBotsOf(computer)}>
-                              {(known) => renderBotRow(computer, known, false)}
-                            </For>
-                          </Show>
-                          <Show when={grantedBotsOf(computer).length > 0}>
-                            <div class="computer-bots__head computer-bots__head--sub">
-                              <span>{t("settingsGrants.granted")}</span>
-                              <span>{t("settings.computers.access.heading")}</span>
-                            </div>
-                            <For each={grantedBotsOf(computer)}>
-                              {(known) => renderBotRow(computer, known, true)}
-                            </For>
-                          </Show>
-                          <Show
-                            when={
-                              (computer.kind === "local" || computer.kind === "ssh") &&
-                              !grantBlocked(computer) &&
-                              grantCandidatesOf(computer).length > 0
-                            }
-                          >
-                            <Show
-                              when={grantComputer() === computer.id}
-                              fallback={
-                                <button
-                                  class="btn btn--quiet btn--sm computer-bots__grant"
-                                  type="button"
-                                  ref={(element) => grantTriggers.set(computer.id, element)}
-                                  disabled={props.busy}
-                                  onClick={() => beginGrant(computer.id)}
-                                >
-                                  <Icon name="plus" size="sm" />
-                                  {t("settingsGrants.grant.open")}
-                                </button>
-                              }
-                            >
-                              <div class="computer-grant">
-                                <span class="row__meta">{t("settingsGrants.grant.choose")}</span>
-                                <div class="computer-grant__choices">
-                                  <For each={grantCandidatesOf(computer)}>
-                                    {(known) => (
-                                      <button
-                                        ref={(element) => {
-                                          firstGrant ??= element;
-                                        }}
-                                        class="btn btn--soft btn--sm"
-                                        type="button"
-                                        disabled={props.busy}
-                                        aria-label={t("settingsGrants.grant.label", {
-                                          name: known.name,
-                                          computer: displayName(computer),
-                                        })}
-                                        onClick={() => void grantBot(computer.id, known.id)}
-                                      >
-                                        <BotAvatar
-                                          name={known.name}
-                                          picture={known.picture}
-                                          size="sm"
-                                        />
-                                        {known.name}
-                                      </button>
-                                    )}
-                                  </For>
-                                  <button
-                                    class="btn btn--quiet btn--sm"
-                                    type="button"
-                                    disabled={props.busy}
-                                    onClick={() => cancelGrant()}
-                                  >
-                                    {t("common.cancel")}
-                                  </button>
-                                </div>
-                              </div>
-                            </Show>
-                          </Show>
-                        </div>
-
-                        <Show when={computer.kind === "local"}>
-                          <div class="computer-device__permission-block">
-                            <button
-                              class="computer-device__permission"
-                              type="button"
-                              aria-expanded={openDevice() === computer.id ? "true" : "false"}
-                              aria-controls={`computer-device-${computer.id}`}
-                              onClick={() => toggleDevice(computer.id)}
-                            >
-                              <Icon name="shield" size="sm" />
-                              <span class="computer-device__permission-label">
-                                {t("settings.computers.device.title")}
-                              </span>
-                              <span class="computer-device__permission-summary">
-                                {deviceSummary(computer)}
-                              </span>
-                              <Icon
-                                name={openDevice() === computer.id ? "chevron-up" : "chevron-down"}
-                                size="sm"
-                                class="computer-device__permission-chevron"
-                              />
-                            </button>
-                            <Show when={openDevice() === computer.id}>
-                              <div
-                                class="computer-device__permission-detail"
-                                id={`computer-device-${computer.id}`}
-                              >
-                                <Show
-                                  when={
-                                    (computer.permissions?.length ?? 0) > 1 ||
-                                    computer.sandboxed !== true
-                                  }
-                                >
-                                  <ul class="computer-device__permissions">
-                                    <For each={computer.permissions ?? []}>
-                                      {(permission) => (
-                                        <li>
-                                          {permissionKind(permission.kind)} ·{" "}
-                                          {permissionState(permission.state)}
-                                        </li>
-                                      )}
-                                    </For>
-                                  </ul>
-                                </Show>
-                                <p>
-                                  {t("computer.appControl.title")} ·{" "}
-                                  {computer.app_control
-                                    ? `${t("computer.appControl.available")} · ${t("computer.appControl.ownerOnly")}`
-                                    : t("computer.appControl.unavailable")}
-                                </p>
-                                <Show when={computer.sandboxed !== true}>
-                                  <p>
-                                    {computer.sandboxed === false
-                                      ? t("settings.computers.device.machineBoundary")
-                                      : t("settings.computers.device.unknownBoundary")}
-                                  </p>
-                                </Show>
-                              </div>
-                            </Show>
-                          </div>
-                        </Show>
-
-                        <Show when={computer.kind === "ssh" || computer.workspace.trim() !== ""}>
-                          <details class="computer-device__details">
-                            <summary>
-                              <Icon name="info" size="sm" />
-                              <span>{t("settings.computers.details")}</span>
-                              <Icon
-                                name="chevron-down"
-                                size="sm"
-                                class="computer-device__details-chevron"
-                              />
-                            </summary>
-                            <dl class="computer-device__facts">
-                              <Show when={computer.workspace.trim() !== ""}>
-                                <dt>{t("bot.computer.workspace")}</dt>
-                                <dd class="mono">{workspaceOf(computer)}</dd>
-                              </Show>
-                              <Show when={computer.kind === "ssh"}>
-                                <dt>{t("computer.appControl.access")}</dt>
-                                <dd>{sshAccess(computer)}</dd>
-                              </Show>
-                            </dl>
-                          </details>
-                        </Show>
-
-                        <div class="computer-device__confirmations">
-                          <Show when={computer.kind === "local"}>
-                            <InlineConfirm
-                              armed={armedComputerRevoke() === computer.id}
-                              label={t("settings.computers.revoke")}
-                              confirmLabel={t("settings.computers.revoke.armed", {
-                                name: displayName(computer),
-                              })}
-                              hint={t("settings.computers.revoke.hint")}
-                              hiddenTrigger
-                              disabled={props.busy}
-                              fallback={() => menuTriggers.get(computer.id)}
-                              onArm={() => setArmedComputerRevoke(computer.id)}
-                              onCancel={() => setArmedComputerRevoke(null)}
-                              onConfirm={() => revokeComputer(computer.id)}
-                            />
-                          </Show>
-                          <Show when={canStop(computer)}>
-                            <InlineConfirm
-                              armed={armedDesktopStop() === computer.id}
-                              label={t("settings.computers.desktop.stop")}
-                              confirmLabel={t("settings.computers.desktop.stop.confirm", {
-                                name: displayName(computer),
-                              })}
-                              hint={t("settings.computers.desktop.stop.hint")}
-                              hiddenTrigger
-                              tone="neutral"
-                              disabled={props.busy}
-                              fallback={() => menuTriggers.get(computer.id)}
-                              onArm={() => setArmedDesktopStop(computer.id)}
-                              onCancel={() => setArmedDesktopStop(null)}
-                              onConfirm={() => stopDesktop(computer.id)}
-                            />
-                          </Show>
-                          <Show
-                            when={
-                              (computer.kind === "hosted" || computer.kind === "ssh") &&
-                              !computer.space &&
-                              botsOn(computer).length === 0
-                            }
-                          >
-                            <InlineConfirm
-                              armed={
-                                computer.kind === "ssh"
-                                  ? armedSshDelete() === computer.id
-                                  : armedDesktopDelete() === computer.id
-                              }
-                              label={deleteLabel(computer)}
-                              confirmLabel={t(
-                                computer.kind === "ssh"
-                                  ? "settings.computers.ssh.delete.armed"
-                                  : "settings.computers.desktop.delete.armed",
-                                { name: displayName(computer) },
-                              )}
-                              hint={t(
-                                computer.kind === "ssh"
-                                  ? "settings.computers.ssh.delete.hint"
-                                  : "settings.computers.desktop.delete.hint",
-                              )}
-                              hiddenTrigger
-                              disabled={props.busy}
-                              fallback={() => menuTriggers.get(computer.id)}
-                              onArm={() =>
-                                computer.kind === "ssh"
-                                  ? setArmedSshDelete(computer.id)
-                                  : setArmedDesktopDelete(computer.id)
-                              }
-                              onCancel={() =>
-                                computer.kind === "ssh"
-                                  ? setArmedSshDelete(null)
-                                  : setArmedDesktopDelete(null)
-                              }
-                              onConfirm={() =>
-                                computer.kind === "ssh"
-                                  ? deleteSsh(computer.id)
-                                  : deleteDesktop(computer.id)
-                              }
-                            />
-                          </Show>
-                          <Show when={resettable(computer)}>
-                            <InlineConfirm
-                              armed={armedReset() === computer.id}
-                              label={t("bot.computer.reset")}
-                              confirmLabel={t("settings.computers.reset.confirm", {
-                                name: displayName(computer),
-                              })}
-                              hint={t("settings.computers.reset.hint")}
-                              hiddenTrigger
-                              tone="neutral"
-                              disabled={props.busy}
-                              fallback={() => menuTriggers.get(computer.id)}
-                              onArm={() => setArmedReset(computer.id)}
-                              onCancel={() => setArmedReset(null)}
-                              onConfirm={() => reset(computer.id)}
-                            />
-                          </Show>
-                        </div>
-                      </div>
-                    )}
-                  </For>
-                </div>
-                <Show
-                  when={
-                    computeSupported() &&
-                    props.computersCapability.always_on &&
-                    managed().some((computer) => computer.kind === "hosted")
-                  }
-                >
-                  <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
-                </Show>
-              </Show>
-            </>
+            <Show when={selected()} keyed fallback={<ListView />}>
+              {(computer) => renderDetail(computer)}
+            </Show>
           }
         >
-          <div
-            class="computers-add"
-            ref={(element) => {
-              addBody = element;
-            }}
-          >
-            <Show
-              when={addOrigin() !== "edit"}
-              fallback={<h3 class="computers-add__title">{addStageTitle()}</h3>}
-            >
-              <SettingsAction>
-                <div class="computers-add__head">
-                  <button
-                    class="icon-btn computers-add__back"
-                    type="button"
-                    aria-label={t("common.back")}
-                    ref={(element) => {
-                      addBack = element;
-                    }}
-                    onClick={() => backFromAdd()}
-                  >
-                    <Icon name="chevron-left" size="sm" />
-                  </button>
-                  <h2 class="computers-add__title" aria-live="polite">
-                    {addStageTitle()}
-                  </h2>
-                </div>
-              </SettingsAction>
-            </Show>
-
-            <Show when={addStage() === "choose"}>
-              <div class="computers-add__options">
-                <button
-                  class="computers-add__option"
-                  type="button"
-                  ref={(element) => optionTriggers.set("pair", element)}
-                  onClick={() => chooseAddStage("pair")}
-                >
-                  <span class="computers-add__icon" aria-hidden="true">
-                    <Icon name="monitor" />
-                  </span>
-                  <span class="computers-add__option-text">
-                    <span class="computers-add__option-title">
-                      {t("settings.computers.add.option.pair")}
-                    </span>
-                  </span>
-                  <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
-                </button>
-                <button
-                  class="computers-add__option"
-                  type="button"
-                  ref={(element) => optionTriggers.set("ssh", element)}
-                  onClick={() => chooseAddStage("ssh")}
-                >
-                  <span class="computers-add__icon" aria-hidden="true">
-                    <Icon name="server" />
-                  </span>
-                  <span class="computers-add__option-text">
-                    <span class="computers-add__option-title">
-                      {t("settings.computers.add.option.ssh")}
-                    </span>
-                  </span>
-                  <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
-                </button>
-                <Show when={props.computersCapability.desktops}>
-                  <button
-                    class="computers-add__option"
-                    type="button"
-                    ref={(element) => optionTriggers.set("hosted", element)}
-                    onClick={() => chooseAddStage("hosted")}
-                  >
-                    <span class="computers-add__icon" aria-hidden="true">
-                      <Icon name="cloud" />
-                    </span>
-                    <span class="computers-add__option-text">
-                      <span class="computers-add__option-title">
-                        {t("settings.computers.add.hosted")}
-                      </span>
-                    </span>
-                    <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
-                  </button>
-                </Show>
-              </div>
-            </Show>
-
-            <Show when={addStage() === "pair"}>
-              <form
-                class="panel__form computers-add__stage"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void addComputer();
-                }}
-              >
-                <CommandSnippet
-                  command={`neha computer pair --space ${location.origin}`}
-                  description="settings.computers.pair.commandHint"
-                />
-                <div class="settings-inline-add">
-                  <label class="field">
-                    <span class="field__label">{t("settings.computers.add.code")}</span>
-                    <input
-                      class="input mono"
-                      name="pairing_code"
-                      autocomplete="off"
-                      spellcheck={false}
-                      maxlength={16}
-                      placeholder={t("settings.computers.add.placeholder")}
-                      value={pairingCode()}
-                      onInput={(event) => setPairingCode(event.currentTarget.value)}
-                    />
-                  </label>
-                  <button
-                    class="btn btn--primary"
-                    type="submit"
-                    disabled={props.busy || pairingCode().trim() === ""}
-                  >
-                    {props.busy ? t("common.working") : t("settings.computers.add.action")}
-                    <Icon name="arrow-right" size="sm" />
-                  </button>
-                </div>
-              </form>
-            </Show>
-
-            <Show when={addStage() === "hosted"}>
-              <form
-                class="panel__form computers-add__stage"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void createComputer();
-                }}
-              >
-                <div class="field-row">
-                  <label class="field">
-                    <span class="field__label">{t("settings.computers.create.name")}</span>
-                    <input
-                      class="input"
-                      name="computer_name"
-                      maxlength={64}
-                      value={computerName()}
-                      onInput={(event) => setComputerName(event.currentTarget.value)}
-                    />
-                  </label>
-                  <div class="field">
-                    <span class="field__label">{t("settings.computers.create.sharing")}</span>
-                    <input type="hidden" name="computer_sharing" value={computerSharing()} />
-                    <SegmentedControl<Computer["sharing"]>
-                      label={t("settings.computers.create.sharing")}
-                      value={computerSharing()}
-                      items={[
-                        {
-                          value: "shared",
-                          label: t("settings.computers.sharing.shared"),
-                        },
-                        {
-                          value: "exclusive",
-                          label: t("settings.computers.sharing.exclusive"),
-                        },
-                      ]}
-                      onChange={setComputerSharing}
-                    />
-                  </div>
-                </div>
-                <span class="field__hint">
-                  {t(
-                    computerSharing() === "shared"
-                      ? "settings.computers.create.sharedHint"
-                      : "settings.computers.create.exclusiveHint",
-                  )}
-                </span>
-                <Show when={!props.isLocalDeployment && computeSupported()}>
-                  <span class="field__hint">
-                    {computeRate() > 0
-                      ? t("settings.computers.create.rate", {
-                          rate: formatHourlyRate(computeRate()),
-                        })
-                      : t("settings.computers.create.free")}
-                  </span>
-                </Show>
-                <span class="field__hint">
-                  {t(
-                    props.computersCapability.limit === 1
-                      ? "settings.computers.desktop.quota.one"
-                      : "settings.computers.desktop.quota",
-                    {
-                      used: props.computersCapability.used,
-                      limit: props.computersCapability.limit,
-                    },
-                  )}
-                </span>
-                <Show when={props.computersCapability.used >= props.computersCapability.limit}>
-                  <span class="field__error" role="alert">
-                    {t("settings.computers.desktop.userFull")}
-                  </span>
-                </Show>
-                <Show
-                  when={
-                    props.computersCapability.used < props.computersCapability.limit &&
-                    props.computersCapability.space_used >= props.computersCapability.space_limit
-                  }
-                >
-                  <span class="field__error" role="alert">
-                    {t("settings.computers.desktop.full")}
-                  </span>
-                </Show>
-                <Show when={props.computersCapability.always_on}>
-                  <span class="field__hint">{t("settings.computers.admin.alwaysOn")}</span>
-                </Show>
-                <div class="panel__foot panel__foot--end">
-                  <button class="btn btn--quiet" type="button" onClick={() => backFromAdd()}>
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    class="btn btn--primary"
-                    type="submit"
-                    disabled={props.busy || computerName().trim() === "" || desktopQuotaFull()}
-                  >
-                    {props.busy ? t("common.working") : t("settings.computers.create.action")}
-                    <Icon name="arrow-right" size="sm" />
-                  </button>
-                </div>
-              </form>
-            </Show>
-
-            <Show when={addStage() === "ssh"}>
-              <div class="computers-add__stage">
-                <SshComputerForm
-                  state={props.state}
-                  computers={props.computers}
-                  busy={props.busy}
-                  onProbe={props.onProbeSsh}
-                  publicHostsOnly={props.publicHostsOnly === true}
-                  onCreate={props.onCreateSsh}
-                  onUpdate={props.onUpdateSsh}
-                  onNote={props.onNote}
-                  onClose={() => closeSshStage()}
-                />
-              </div>
-            </Show>
-          </div>
+          <AddView />
         </Show>
       </section>
     </Show>

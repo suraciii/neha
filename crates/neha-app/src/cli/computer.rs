@@ -639,6 +639,7 @@ mod tests {
             name: name.to_owned(),
             sharing: ComputerSharing::Shared,
             space: kind == "hosted",
+            paired: None,
             screen: false,
             supports_local_viewing: false,
             supports_local_control: false,

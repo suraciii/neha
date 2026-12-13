@@ -214,6 +214,11 @@ export interface SettingsDialogState {
 export interface SettingsSectionHead {
   title?: string;
   action?: JSX.Element;
+  /**
+   * The Back control returns to the page that owns this head, not to the
+   * Settings directory, so its name says where it goes.
+   */
+  backLabel?: string;
   /** Replaces the head's Back; the Settings list is the default. */
   onBack?: () => void;
 }
@@ -468,6 +473,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // pane without losing a one-time invitation or an unfinished form.
   const sections = createSettingsSectionState();
   const [actionHost, setActionHost] = createSignal<HTMLElement>();
+  // A section may own a page above its list on a phone. Computers uses this for
+  // its detail page; a wide pane draws the same head in its content instead.
+  const [computersHead, setComputersHead] = createSignal<SettingsSectionHead | null>(null);
   const addingComputer = () =>
     shown() === "computers" &&
     sections.computers.addOpen() &&
@@ -521,7 +529,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // A section that opens pages of its own names the open one in the head; the
   // sections that stay on one page leave the head as it is.
   const sectionHead = (): SettingsSectionHead | null =>
-    props.mobile && props.section !== null ? (props.sectionHead?.() ?? null) : null;
+    props.mobile && props.section !== null
+      ? (props.sectionHead?.() ?? (shown() === "computers" ? computersHead() : null))
+      : null;
 
   // Whether this User may read one section. A section this build does not know
   // is never readable, so a step an older client wrote falls back to the first
@@ -687,7 +697,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         <Show when={props.mobile && props.section !== null && !addingComputer()}>
           <IconButton
             icon="chevron-left"
-            label={t("settings.back")}
+            label={sectionHead()?.backLabel ?? t("settings.back")}
             class="page__back settings__back"
             onClick={() => {
               const back = sectionHead()?.onBack;
@@ -700,7 +710,18 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       headerActions={
         <>
           <Show when={!props.mobile && !addingComputer()}>
-            <h2 class="settings__heading">{titleOf(active() ?? shown())}</h2>
+            <Show when={shown() === "computers" && computersHead()?.onBack}>
+              <IconButton
+                icon="chevron-left"
+                label={computersHead()?.backLabel ?? t("settings.back")}
+                class="page__back settings__back settings__heading-back"
+                onClick={() => computersHead()?.onBack?.()}
+              />
+            </Show>
+            <h2 class="settings__heading">
+              {(shown() === "computers" ? computersHead()?.title : undefined) ??
+                titleOf(active() ?? shown())}
+            </h2>
           </Show>
           <div class="settings__actions" ref={setActionHost} />
           <Show when={shown() === "vault" && props.sectionHead?.()?.action}>
@@ -900,6 +921,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <ComputersSection
               state={sections.computers}
               shown={shown() === "computers"}
+              mobile={props.mobile}
+              onHead={setComputersHead}
               computers={props.state.computers}
               bots={props.state.bots}
               computersCapability={props.state.computersCapability}

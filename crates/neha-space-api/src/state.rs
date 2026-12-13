@@ -353,6 +353,19 @@ pub struct ComputerView {
     pub sharing: ComputerSharing,
     /// Whether it is its owner's Space Computer.
     pub space: bool,
+    /// Whether this Local Computer has a finalized pairing credential in
+    /// this Space.
+    ///
+    /// `Some(false)` means the record exists but no credential does, as for
+    /// the default Local Computer before its daemon pairs. `Some(true)` means
+    /// a machine can authenticate as it. `None` means this answer has no
+    /// ground for either: the Computer is not Local, or a reserved credential
+    /// is not final yet. A client must not read `None` as either answer. Only
+    /// a command that owns the credential facts fills it; the record itself
+    /// never does, and `online` is not evidence of pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paired: Option<bool>,
     /// Whether this Computer has a screen backend.
     #[serde(default)]
     pub screen: bool,

@@ -211,7 +211,7 @@ The Space runs in one terminal. Open another terminal and pair this machine. A S
 target/debug/neha computer pair
 ```
 
-Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs to you. A machine on another network, or a Space behind a proxy or in a container, pairs differently: pass `--space <url>` and the command prints an eight-letter Pairing code, shown as `XXXX-XXXX`, that expires after fifteen minutes. In Settings → Personal → Personal Computers, choose **Add a computer** and enter the pairing code, or run `neha computer add <code>`. [Computers](computer.md#pair-another-machine) covers both paths.
+Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs to you. A machine on another network, or a Space behind a proxy or in a container, pairs differently: pass `--space <url>` and the command prints an eight-letter Pairing code, shown as `XXXX-XXXX`, that expires after fifteen minutes. In Settings → Personal → Personal Computers, choose **Add a computer → Pair another computer** and enter the pairing code, or run `neha computer add <code>`. [Computers](computer.md#pair-another-machine) covers both paths.
 
 Then start the daemon and keep this terminal open:
 
@@ -270,13 +270,13 @@ For a Bot on a Local Computer, **Advanced settings → Computer & permissions** 
 
 **Settings → Space → Models** shows the default Model and connected Providers. Use the add action to connect another Provider. Removing a Provider removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model.
 
-**Settings → Personal → Personal Computers** shows each machine's status and the Bots that use it. Choose **Add a computer** for another machine. A worker-backed Space offers **Wake** and **Stop** on its Hosted Default Computer. In the desktop app, a Local Deployment without a Hosted sandbox lets you connect or reconnect this machine without a `neha` command on `PATH`.
+**Settings → Personal → Personal Computers** lists your current machines, including paired machines that are offline. Open one to manage its Bots and permissions. On a phone, the back arrow returns to the list, then to Settings. Choose **Add a computer** for another machine. A worker-backed Space offers **Wake** and **Stop** on its Hosted Default Computer. In the desktop app, a Local Deployment without a Hosted sandbox lets you connect or reconnect this machine without a `neha` command on `PATH`.
 
 Notifications are opt-in for each installed browser. You can mute one Bot under **Notifications** in its settings or from its roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 
 Desktop activity can skip push notifications while you use a desktop client. [Notifications](notifications.md) explains which notices are skipped and which still arrive.
 
-On a Space that runs worker-backed Hosted Computers ([container](container.md)), create one in Settings → Personal → Personal Computers, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-member and per-Space Hosted Computer limits in Settings → Space → Space Computers. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Space → Models.
+On a Space that runs worker-backed Hosted Computers ([container](container.md)), create one in Settings → Personal → Personal Computers, choosing its name and whether it is shared or exclusive. Open its details to rename it or open a Bot's Chat and Screen. An Admin also sets the per-member and per-Space Hosted Computer limits in Settings → Space → Space Computers. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Space → Models.
 
 A Hosted Computer you created offers a reset in Settings → Personal → Personal Computers; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves under **Advanced settings → Computer & permissions** in its settings.
 

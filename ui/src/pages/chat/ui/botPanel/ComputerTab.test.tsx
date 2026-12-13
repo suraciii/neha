@@ -151,6 +151,20 @@ beforeEach(() => setLocale("en-US"));
 afterEach(cleanup);
 
 describe("ComputerTab Computer Grants", () => {
+  it("keeps an old grant removable without offering the unpaired machine again", async () => {
+    const old = { ...laptop, name: home.name, paired: false };
+    const { view, command } = renderTab(grantedBot, [home, old, travel]);
+    const moves = view.container.querySelector<HTMLSelectElement>('select[name="move_target"]');
+    expect([...(moves?.options ?? [])].map((item) => item.value)).toEqual(["", "p3"]);
+    expect(view.container.textContent).toContain("Local · Not paired");
+    fireEvent.click(view.getByLabelText("Remove access to Studio Laptop · p2"));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("computer_grant_remove", { computer: "p2", bot: "b1" }),
+    );
+    const grants = view.container.querySelector<HTMLSelectElement>('select[name="grant_computer"]');
+    expect([...(grants?.options ?? [])].map((item) => item.value)).toEqual(["", "p3"]);
+  });
+
   it("lists a granted Local Computer and removes it through the grant command", async () => {
     const { view, command } = renderTab(grantedBot);
     const section = view.container.querySelector<HTMLElement>(

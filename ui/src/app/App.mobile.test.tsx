@@ -12,15 +12,14 @@ import {
   element,
   mobile,
   openPlugins,
-  openSettingsSurface,
   panelText,
   renderApp,
   rosterRow,
-  settingsSection,
   setViewWidth,
   useView,
 } from "@/test/view";
 import { workspaceTrigger } from "@/test/workspace";
+import { openComputer, openComputers } from "./App.manage.testkit";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -190,13 +189,11 @@ describe("the mobile client", () => {
     };
     const view = renderApp();
 
-    await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
-    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const settings = within(element<HTMLElement>(view, ".settings"));
-    flush(() => fireEvent.click(settings.getByRole("button", { name: /Scout/ })));
-    fireEvent.click(settings.getByRole("button", { name: "Open Scout's screen" }));
+    await openComputers(view);
+    await openComputer(view, "p5");
+    const detail = element<HTMLElement>(view, ".computers-detail");
+    flush(() => fireEvent.click(within(detail).getByRole("button", { name: /Scout/ })));
+    fireEvent.click(within(detail).getByRole("button", { name: "Open Scout's screen" }));
 
     // The Settings entry became the Chat entry, so the system Back leaves the
     // Chat for the screen before Settings rather than reopening the dialog.

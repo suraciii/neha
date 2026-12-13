@@ -10,6 +10,7 @@ import {
   localComputerCanControl,
   localComputerCanWatch,
 } from "@/shared/lib/computerControl";
+import { computerDisplayName } from "@/shared/lib/computerIdentity";
 import { computerKind } from "@/shared/lib/computerKind";
 import { sshStatusText } from "@/shared/lib/sshStatus";
 
@@ -63,23 +64,18 @@ export function computerIsOwnMachine(computer: Computer | null | undefined): boo
   return computer?.kind === "local" || computer?.kind === "ssh";
 }
 
-// A Computer's workspace is a path on a Computer the User paired, and a paired
-// record does not always name one: the identifier the Space gave it is what
-// tells one Computer from another. It is the whole identifier, because the
-// leading part of a time-ordered one is the time it was made, and two Computers
-// paired within the same window begin it alike. A workspace it does name, and
-// whether it is online, come after the identifier. An SSH Computer names the
-// account and host the Space signs in to instead of its identifier, for its
-// owner alone, and says Ready or Connected or Unreachable rather than Online or
-// Offline.
-export function computerLabel(known: Computer): string {
+// The new Bot picker adds the SSH endpoint and access to the same name used
+// in Settings. Local workspace paths belong in details, not the selector.
+export function computerLabel(known: Computer, computers: readonly Computer[] = []): string {
   const kind = computerKind(known);
   const endpoint = sshEndpoint(known);
   const named = known.workspace.trim();
-  const parts = endpoint === null ? [`${kind} ${known.id}`] : [`${kind} ${known.name}`, endpoint];
+  const name = computerDisplayName(known, computers);
+  const parts = known.kind === "local" ? [name, kind] : [`${kind} ${name}`];
+  if (endpoint !== null) parts.push(endpoint);
   const access = sshReadOnly(known);
   if (access !== null) parts.push(access);
-  if (named !== "") parts.push(named);
+  if (endpoint !== null && named !== "") parts.push(named);
   const state = sshState(known);
   if (state !== null) parts.push(state);
   else if (!known.online) parts.push(t("chat.offline"));

@@ -668,17 +668,7 @@ async fn execute_inner(
         CommandCall::ComputerAdd { code } => {
             computer_add(context, account, command_id, fingerprint, code).await
         }
-        CommandCall::ComputerList => read(context.state, |state| {
-            list_computers(
-                state,
-                context.runtime,
-                context.links,
-                context.ssh,
-                context.worker,
-                context.compute_meter(),
-                account.id,
-            )
-        }),
+        CommandCall::ComputerList => list_computers(context, account.id).await,
         CommandCall::ComputerCreate(arguments) => {
             computer_create(context, account, command_id, fingerprint, arguments).await
         }

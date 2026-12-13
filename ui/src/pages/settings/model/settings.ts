@@ -121,6 +121,7 @@ export interface SettingsDeps {
   account: Accessor<Account | null>;
   setAccount: (account: Account) => void;
   setComputers: (computers: Computer[]) => void;
+  onComputerRevoked?: (computer: string) => void;
   // The shell's shared reader owns the Chat write and returns null when a newer
   // read replaced this one. Tests and standalone callers may omit it.
   readComputers?: () => Promise<Computer[] | null>;
@@ -1350,6 +1351,9 @@ export function createSettings(deps: SettingsDeps) {
     const fail = beginWrite();
     try {
       await commands.command("computer_revoke", { computer });
+      // The withdrawal succeeded even if the following list read fails. Keep
+      // the reference for existing grants without offering it as a target.
+      deps.onComputerRevoked?.(computer);
       await refreshComputers();
       patch({ managing: false });
       return true;

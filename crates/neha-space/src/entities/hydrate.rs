@@ -68,6 +68,8 @@ pub(crate) fn recorded_computer(
         name,
         sharing,
         space,
+        // Pairing is a live credential fact; the record never holds it.
+        paired: None,
         // The record does not know how this Space runs Hosted Computers or
         // which screen a machine can serve; the view overlays both.
         screen: false,
