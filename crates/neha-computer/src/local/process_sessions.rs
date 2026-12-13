@@ -3588,48 +3588,71 @@ mod tests {
                 StartRequest {
                     bot: owner.bot,
                     run: owner.run,
-                    command: "printf '%s\\n' \"$CODEX_HOME\"; true",
+                    command: "printf '%s\\n%s\\n' \"$NEHA_SECRET\" \"$CODEX_HOME\"; true",
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
-                    secret_files: &[],
+                    secret_files: &[("NEHA_SECRET".to_owned(), "delivered-secret".to_owned())],
                 },
             )
             .await
             .expect("the session starts");
-        let staged = std::path::PathBuf::from(
-            reply
-                .stdout
-                .text
-                .lines()
-                .next()
-                .expect("the staged directory is named"),
+        let mut lines = reply.stdout.text.lines();
+        let secret = std::path::PathBuf::from(lines.next().expect("the secret path is named"));
+        let staged = std::path::PathBuf::from(lines.next().expect("the staged directory is named"));
+        // Wait for the natural exit and its sweep: it drops the command's
+        // guards, so the Vault secret file is gone while the bridge source
+        // remains. Every read answer after a full wait reports the exit.
+        let mut after_exit = reply;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !after_exit.exited {
+            after_exit = manager
+                .read(
+                    owner,
+                    &after_exit.session,
+                    Cursors {
+                        stdout: after_exit.stdout.next_cursor,
+                        stderr: after_exit.stderr.next_cursor,
+                    },
+                    Duration::from_secs(2),
+                )
+                .await
+                .expect("a read after exit still verifies the login");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the short command never reported its exit"
+            );
+        }
+        assert!(
+            after_exit.exited,
+            "the read answer reports the natural exit"
         );
-        // The answer may already report the exit; the staged source is still
-        // there for the refresh that a later read performs.
-        let after_exit = manager
-            .read(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: reply.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::ZERO,
-            )
-            .await
-            .expect("a read after exit still verifies the login");
+        let listed = manager.list(owner).await.sessions;
+        assert!(
+            listed.iter().all(|info| info.exited),
+            "the manager records the exited session: {listed:?}"
+        );
+        assert!(
+            !secret.exists(),
+            "the command's exit removes its Vault secret file"
+        );
         assert!(staged.is_dir(), "the exit removed the staged bridge source");
-        let _ = manager
+        let stopped = manager
             .stop(
                 owner,
-                &reply.session,
+                &after_exit.session,
                 Cursors {
                     stdout: after_exit.stdout.next_cursor,
-                    stderr: 0,
+                    stderr: after_exit.stderr.next_cursor,
                 },
             )
-            .await;
+            .await
+            .expect("stopping the exited session succeeds");
+        assert!(stopped.exited, "the stopped session already ended");
+        assert!(
+            manager.list(owner).await.sessions.is_empty(),
+            "the session record is removed"
+        );
         assert!(
             !staged.exists(),
             "removing the session record releases the staged copy"

@@ -1142,7 +1142,7 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     }
     // A brand-new or legacy-restored database has no marker to drop; an
     // expanded schema 38 database whose marker already claims a manifest that
-    // promised this table (3 through the current 19) must rebuild.
+    // promised this table (3 through the current 20) must rebuild.
     sqlx::query(
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \

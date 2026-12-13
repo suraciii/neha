@@ -130,6 +130,12 @@ pub(crate) struct StagedBridges {
 }
 
 impl StagedBridges {
+    /// Whether this command staged any login copy.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.env.is_empty()
+    }
+
     /// Returns the redaction set one staged command carries.
     pub(crate) fn redactor(&self) -> Redactor {
         Redactor::new(self.redactions.clone())

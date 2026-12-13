@@ -56,9 +56,9 @@ use crate::schema;
 /// dropping them. A Space holding an earlier manifest rebuilds once.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 19 as soon as its schema expansion includes every additive
+/// version 20 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 19 refuses its own append and
+/// startup. An N-1 writer that meets version 20 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
 pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "20";
 

@@ -1382,13 +1382,19 @@ impl LocalRuntime {
             redaction_sources: _,
         } = shell;
         #[cfg(target_os = "macos")]
-        let bridges = BridgeHome::new(_bridges, _seatbelt);
+        let (bridges, seatbelt_guard) = if _bridges.is_empty() {
+            (BridgeHome::new(_bridges, None), _seatbelt)
+        } else {
+            (BridgeHome::new(_bridges, _seatbelt), None)
+        };
         #[cfg(not(target_os = "macos"))]
         let bridges = BridgeHome::new(_bridges);
         let guards = SessionGuards {
             _secret_files,
             #[cfg(target_os = "linux")]
             _grant_handles,
+            #[cfg(target_os = "macos")]
+            _seatbelt: seatbelt_guard,
             #[cfg(windows)]
             _temporary_files,
             #[cfg(windows)]
@@ -1844,11 +1850,17 @@ impl SessionWait {
     }
 }
 
-/// The guards one managed session keeps for its whole life.
+/// The guards one managed session keeps only while its command runs.
 pub(super) struct SessionGuards {
     _secret_files: SecretFiles,
     #[cfg(target_os = "linux")]
     _grant_handles: Vec<std::fs::File>,
+    /// The fence whose scratch the command uses when it has no bridge copies.
+    ///
+    /// A session with a bridge moves the fence into its `BridgeHome`; one
+    /// without a bridge keeps the fence command-scoped as before.
+    #[cfg(target_os = "macos")]
+    _seatbelt: Option<super::seatbelt::Fence>,
     #[cfg(windows)]
     _temporary_files: Vec<TemporaryScript>,
     /// The restricted-token fence the session's command runs under.
@@ -1896,17 +1908,19 @@ struct PreparedShell {
 /// Each pair is written to its own file, readable only by its owner
 /// ([`FILE_MODE`]), and the shell sees `VAR=<path>`. A bubblewrap shell gets
 /// anonymous in-memory files that exist only inside its sandbox; every other
-/// shell gets files on disk under a guard that removes them: a private
-/// directory this type created, a Seatbelt fence's scratch directory, or the
-/// Windows files that unlink themselves.
+/// shell gets files on disk under a guard this type owns, so the command's
+/// exit always removes them: a private directory (its own when the shell has
+/// no fence scratch, or a child of a Seatbelt scratch), or the Windows files
+/// that unlink themselves.
 #[derive(Default)]
 struct SecretFiles {
     /// Environment entries naming the files, as the shell must see them.
     env: Vec<(String, String)>,
     /// The private directory this guard created, when it created one.
     ///
-    /// A Seatbelt shell writes into the fence's own scratch directory, whose
-    /// guard removes it; that shell's files leave this empty.
+    /// A Seatbelt shell's files live in a child directory this guard owns
+    /// inside the fence's scratch, so the command's exit removes them without
+    /// removing the scratch the bridge copies need.
     #[cfg(unix)]
     #[allow(dead_code)] // Held only so its `Drop` removes the files.
     directory: Option<tempfile::TempDir>,
@@ -1953,14 +1967,29 @@ impl SecretFiles {
         })
     }
 
-    /// Writes each entry into a directory the shell's own fence provides.
+    /// Writes each entry into a private child directory of the shell's fence
+    /// scratch.
     ///
-    /// The macOS fence allows reads only in its scratch directory, so a file
-    /// there needs no further mount and the fence removes it.
-    #[cfg(target_os = "macos")]
+    /// The macOS fence allows reads only under its scratch directory, so a
+    /// child directory needs no further mount. This guard still owns that
+    /// child, so the command's exit removes the secret files while the fence
+    /// and its bridge copies outlive them.
+    #[cfg(any(test, target_os = "macos"))]
     fn in_directory(directory: &Path, entries: &[(String, String)]) -> Result<Self, String> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        if entries.is_empty() {
+            return Ok(Self::default());
+        }
+        let directory = tempfile::Builder::new()
+            .prefix("neha-secrets-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(directory)
+            .map_err(|error| format!("cannot create the secret file directory: {error}"))?;
+        let env = write_secret_files(directory.path(), entries)?;
         Ok(Self {
-            env: write_secret_files(directory, entries)?,
+            env,
+            directory: Some(directory),
             ..Self::default()
         })
     }
@@ -3980,6 +4009,38 @@ mod secret_tests {
         drop(files);
         assert!(!path.exists(), "the action's file is removed with it");
         assert!(!directory.exists(), "the private directory is removed too");
+    }
+
+    /// A fence-scratch secret file lives in a child directory this guard owns,
+    /// so the command's exit removes it even when the scratch itself stays
+    /// alive for the session's bridge copies.
+    #[test]
+    fn secret_files_in_a_fence_scratch_release_with_the_command() {
+        let scratch = tempfile::tempdir().expect("a fence scratch");
+        // A bridge copy the session keeps in the same scratch.
+        let bridge = scratch.path().join("neha-cli/codex/auth.json");
+        std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();
+        std::fs::write(&bridge, "bridge-login").unwrap();
+
+        let files = SecretFiles::in_directory(
+            scratch.path(),
+            &[("KEY_FILE".to_owned(), "private\\nkey".to_owned())],
+        )
+        .expect("the secret files are written");
+        let secret = PathBuf::from(&files.env[0].1);
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "private\\nkey");
+        assert!(secret.starts_with(scratch.path()));
+        drop(files);
+        assert!(
+            !secret.exists(),
+            "the command's exit removes its secret file"
+        );
+        assert!(
+            !secret.parent().unwrap().exists(),
+            "the command's private directory is removed too"
+        );
+        assert!(bridge.is_file(), "a bridge copy is not command-scoped");
+        assert!(scratch.path().is_dir(), "the fence scratch itself remains");
     }
 
     /// Runs one managed shell action, which needs no platform fence.

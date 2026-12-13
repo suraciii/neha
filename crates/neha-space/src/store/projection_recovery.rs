@@ -1280,7 +1280,7 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
     close_sqlite(record, projected).await;
 }
 
-/// A v18 hot state rebuilt by a v19 writer keeps the owner's CLI login
+/// A v18 hot state rebuilt by the current writer keeps the owner's CLI login
 /// bridge, and the old writer cannot append the marker back without rebuilding.
 #[tokio::test]
 async fn sqlite_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
@@ -1353,7 +1353,7 @@ async fn sqlite_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
     );
     pool.close().await;
 
-    // The v19 writer rebuilds from seq0 and keeps the bridge.
+    // The current writer rebuilds from seq0 and keeps the bridge.
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     let bridge = {
         let state = projected.shared_state();
@@ -1837,7 +1837,7 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
         .unwrap();
 }
 
-/// A PostgreSQL v18 hot state rebuilt by a v19 writer keeps the owner's CLI
+/// A PostgreSQL v18 hot state rebuilt by the current writer keeps the owner's CLI
 /// login bridge, and the old writer cannot append under the newer marker.
 #[cfg(feature = "postgres")]
 #[tokio::test]
@@ -1927,7 +1927,7 @@ async fn postgres_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
     assert_eq!(marker_after_refusal.as_deref(), Some("18"));
     assert_eq!(record.last_seq().await.unwrap(), last);
 
-    // The v19 writer rebuilds from seq0 and keeps the bridge.
+    // The current writer rebuilds from seq0 and keeps the bridge.
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     let bridge = {
         let state = projected.shared_state();
