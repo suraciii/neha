@@ -32,6 +32,7 @@ Rules bind one tool and optional scope (Computer rules bind one Computer; legacy
 
 ## Space management and replay
 
-- **CommandPlane**: Space management writes record Action and `SpaceManagement` Approval before invoking `CommandPlane` with deterministic command ID and fingerprint. Lost-finish recovery commits handler results idempotently without re-running.
-- **Dual guards**: Handler and projection MUST refuse `lasting=true` on restricted, tainted, or Unattended cards and restrict Group/Board audience to Acting User or owner. Read projections MUST omit private Messages, Memory, Vault, and MCP secrets.
+- **CommandPlane**: A Space management write records its Action, and a write that asks records a `SpaceManagement` Approval before invoking `CommandPlane` with deterministic command ID and fingerprint. A composed Board write records its composite answer so lost-finish recovery reads it idempotently.
+- **Dual guards**: Handler and projection MUST refuse `lasting=true` on restricted, tainted, or Unattended cards, and a rule command MUST refuse an Allow rule for a boundary management tool. Both layers restrict Group/Board audience to Acting User or owner, and read projections MUST omit private Messages, Memory, Vault, MCP secrets, and unreadable Boards.
+- **Rule scope**: An Allow rule for a mixed management tool covers its routine calls only. A call that writes a Grant or adds a person asks once and no Allow rule covers it.
 - **Binding & recovery**: Approvals bind `(target, Step, ordinal, skipped calls, sealed snapshot)`; `Allow` replays finished calls without re-running, and `Deny` blocks identical repeats (denied Watchers end silently). Undecided Approvals survive restarts while decided or expired ones resume from the Record.

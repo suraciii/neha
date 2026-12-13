@@ -320,8 +320,16 @@ fn refuse_scoped_management_lasting(
         ));
     }
     // Today's policy decides the command even when an older card promised a
-    // scope: a boundary action never gains a lasting answer by upgrading.
-    if neha_loop::tools::space_management_lasting_scope(&view.tool, &view.arguments).is_none() {
+    // scope: a boundary action never gains a lasting answer by upgrading. The
+    // card's arguments are decoded exactly as the command would decode them;
+    // an unreadable representation can only answer once.
+    let Ok(management) = neha_loop::tools::space_management_call(&view.tool, &view.arguments)
+    else {
+        return Err(ApiError::invalid_argument(
+            "this Space management action only allows this one time",
+        ));
+    };
+    if neha_loop::tools::space_management_lasting_scope(&management).is_none() {
         return Err(ApiError::invalid_argument(
             "this Space management action only allows this one time",
         ));

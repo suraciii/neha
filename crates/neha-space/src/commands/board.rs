@@ -241,7 +241,7 @@ pub(crate) struct BoardRun {
     pub(crate) acting: Id,
 }
 
-pub(super) async fn task_create(
+pub(crate) async fn task_create(
     command: CommandEnvelope<'_>,
     group: Id,
     text: String,
@@ -1190,7 +1190,7 @@ async fn append_board_change(
     })
 }
 
-pub(super) async fn board_create(
+pub(crate) async fn board_create(
     command: CommandEnvelope<'_>,
     name: String,
     users: Vec<Id>,
@@ -1201,7 +1201,12 @@ pub(super) async fn board_create(
 ) -> Result<Outcome, ApiError> {
     let context = command.context;
     let owner = command.account.id;
-    let _management = context.locks.management().await;
+    // A management tool already holds this lock while it calls the handler.
+    let _management = if context.management_held {
+        None
+    } else {
+        Some(context.locks.management().await)
+    };
     let _attachments = context.locks.board_attachments().await;
     if let Some(outcome) = replay_owned(
         context.store,
@@ -1272,7 +1277,7 @@ pub(super) async fn board_create(
     append_board_change(command, drafts, json!({"board": board}), None).await
 }
 
-pub(super) async fn board_grant(
+pub(crate) async fn board_grant(
     command: CommandEnvelope<'_>,
     board: Id,
     principal: GroupPrincipal,
@@ -1280,7 +1285,12 @@ pub(super) async fn board_grant(
 ) -> Result<Outcome, ApiError> {
     let context = command.context;
     let actor = command.account.id;
-    let _management = context.locks.management().await;
+    // A management tool already holds this lock while it calls the handler.
+    let _management = if context.management_held {
+        None
+    } else {
+        Some(context.locks.management().await)
+    };
     let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) = replay_owned(
@@ -1442,7 +1452,7 @@ async fn stop_board_and_append(
     })
 }
 
-pub(super) async fn board_archive(
+pub(crate) async fn board_archive(
     command: CommandEnvelope<'_>,
     board: Id,
     archived: bool,
@@ -1527,7 +1537,7 @@ pub(super) fn board_canvas_read(
     })
 }
 
-pub(super) async fn board_canvas_save(
+pub(crate) async fn board_canvas_save(
     command: CommandEnvelope<'_>,
     board: Id,
     doc: String,
@@ -1601,7 +1611,7 @@ pub(super) async fn board_canvas_save(
     append_board_change(command, vec![draft], result, Some(at)).await
 }
 
-pub(super) async fn board_update(
+pub(crate) async fn board_update(
     command: CommandEnvelope<'_>,
     board: Id,
     name: Option<String>,
@@ -1614,7 +1624,12 @@ pub(super) async fn board_update(
         command_id,
         fingerprint,
     } = command;
-    let _management = context.locks.management().await;
+    // A management tool already holds this lock while it calls the handler.
+    let _management = if context.management_held {
+        None
+    } else {
+        Some(context.locks.management().await)
+    };
     let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) =
@@ -1707,7 +1722,7 @@ pub(super) async fn board_update(
     Ok(outcome)
 }
 
-pub(super) async fn board_delete(
+pub(crate) async fn board_delete(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,

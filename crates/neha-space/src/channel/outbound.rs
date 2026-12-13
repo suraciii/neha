@@ -539,10 +539,17 @@ pub(crate) fn lasting_scope_text(data: &ApprovalRequested) -> Option<String> {
     data.lasting_scope.as_ref()?;
     let display = data.lasting_scope_display.as_ref()?;
     data.path_style?;
-    if data.reason == ApprovalReason::SpaceManagement
-        && neha_loop::tools::space_management_lasting_scope(&data.tool, &data.arguments).is_none()
-    {
-        return None;
+    if data.reason == ApprovalReason::SpaceManagement {
+        // The card's arguments are decoded exactly as the write would decode
+        // them; a representation today's policy refuses offers no lasting
+        // answer.
+        let offers = neha_loop::tools::space_management_call(&data.tool, &data.arguments)
+            .ok()
+            .and_then(|call| neha_loop::tools::space_management_lasting_scope(&call))
+            .is_some();
+        if !offers {
+            return None;
+        }
     }
     Some(scope_text(display))
 }

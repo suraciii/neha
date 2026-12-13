@@ -2363,9 +2363,6 @@ async fn record_recovered_management(
         .collect();
     for action in actions {
         let command = Id::from_deterministic(0, &[b"space-tool", action.id.as_uuid().as_bytes()]);
-        let Some(record) = store.command(command).await? else {
-            continue;
-        };
         // The record must be this call's own answer: the fingerprint binds the
         // id to the tool and its arguments.
         let Ok(neha_loop::tools::Call::Space(neha_loop::tools::SpaceCall::SpaceManagement(call))) =
@@ -2374,11 +2371,29 @@ async fn record_recovered_management(
             continue;
         };
         let expected = crate::bot::management::tool_fingerprint(&call);
-        if record.fingerprint != expected {
-            continue;
-        }
-        let Some(result) = record.result else {
-            continue;
+        // A single command records its answer under the action's own id. A
+        // composed Board write records the answer after its steps, so a stop
+        // in between leaves every step command behind; rebuild the answer from
+        // them rather than failing the Run it already executed.
+        let result = match store.command(command).await? {
+            Some(record) => {
+                if record.fingerprint != expected {
+                    continue;
+                }
+                let Some(result) = record.result else {
+                    continue;
+                };
+                result
+            }
+            None => {
+                let Some(result) =
+                    crate::bot::management::recover_composite(store, action.id, &call, &expected)
+                        .await?
+                else {
+                    continue;
+                };
+                result
+            }
         };
         let draft = EventDraft::new(
             EventKind::ActionFinished,

@@ -3,13 +3,14 @@
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
-use neha::record::{ApprovalMode, Event, EventKind};
+use neha::record::{ApprovalMode, Event, EventKind, GroupPrincipal, GroupRole};
 use neha::seq::Seq;
 use neha::surface::CommandCall;
 use neha_loop::tools::{
-    SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOT, SPACE_LIST_BOTS,
-    SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES,
-    SPACE_UPDATE_BOT,
+    SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT,
+    SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
+    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_READ_BOARD, SPACE_ROUTE_TO_BOARD,
+    SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT,
 };
 use serde_json::{Value, json};
 
@@ -30,12 +31,33 @@ struct Fixture {
 
 impl Fixture {
     async fn new(script: Vec<ScriptedReply>) -> Self {
+        Self::with(script, None, false).await
+    }
+
+    /// A Space with an Auto review Model configured, for review guard tests.
+    async fn with_review(script: Vec<ScriptedReply>) -> Self {
+        Self::with(
+            script,
+            Some("[approvals]\nreview_model = \"review-model\"\n"),
+            true,
+        )
+        .await
+    }
+
+    async fn with(script: Vec<ScriptedReply>, config: Option<&str>, review: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
+        if let Some(config) = config {
+            std::fs::write(directory.path().join("config.toml"), config).unwrap();
+        }
         let running = crate::start(test_home(directory.path()), 0).await.unwrap();
         let invite = String::new();
         let (mut socket, _token) = admin(&running, &invite).await;
         let (base, provider_task, gates, recorded) = gated_provider(script).await;
-        command(&mut socket, Id::new(), provider_add(base)).await;
+        if review {
+            command(&mut socket, Id::new(), provider_add_review(base)).await;
+        } else {
+            command(&mut socket, Id::new(), provider_add(base)).await;
+        }
         let known = command(&mut socket, Id::new(), CommandCall::BotList)
             .await
             .as_array()
@@ -171,6 +193,31 @@ impl Fixture {
         }
     }
 
+    /// Stops the Space while a pause holds, releases it after the stop, and
+    /// starts a fresh process on the same home.
+    async fn restart_after_pause(mut self, release: std::sync::Arc<tokio::sync::Notify>) -> Self {
+        let home = self.running.test_fields().home.clone();
+        let _ = self.socket.close(None).await;
+        self.running.shutdown().await;
+        release.notify_one();
+        let running = crate::start(home, 0).await.unwrap();
+        let token = login_client(&running, "Ada", "cli", "management-restart").await["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let socket = open_socket(&running, &token).await;
+        Self {
+            _directory: self._directory,
+            running,
+            socket,
+            bot: self.bot,
+            chat: self.chat,
+            provider_task: self.provider_task,
+            gates: self.gates,
+            recorded: self.recorded,
+        }
+    }
+
     async fn shutdown(mut self) {
         let _ = self.socket.close(None).await;
         self.provider_task.abort();
@@ -191,6 +238,60 @@ fn action_output(events: &[Event], run: Id, tool: &str) -> String {
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+/// A Provider with the Run's Model and the Auto review Model.
+fn provider_add_review(base_url: String) -> CommandCall {
+    CommandCall::ProviderAdd(ProviderAdd {
+        name: None,
+        selected_models: Vec::new(),
+        enabled_models: Vec::new(),
+        declarations: Vec::new(),
+        metadata_vendor: None,
+        protocol: ProviderProtocol::ChatCompletions,
+        base_url,
+        api_key: "sk-test".to_owned(),
+        models: vec![
+            model_spec("test-model", false, true, Vec::new()),
+            model_spec("review-model", false, true, Vec::new()),
+        ],
+        default_model: Some("test-model".to_owned()),
+        thinking: None,
+        vendor: None,
+        discover: false,
+        personal: false,
+    })
+}
+
+/// Counts the requests Auto review sent to the review Model.
+fn review_requests(recorded: &Mutex<Vec<Value>>) -> usize {
+    recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            request["messages"].as_array().is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message["role"] == json!("system")
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("security reviewer"))
+                })
+            })
+        })
+        .count()
+}
+
+/// Polls one Task until it leaves a state, without assuming how soon.
+async fn wait_task_leaves(socket: &mut Socket, task: Id, state: &str) {
+    for _ in 0..500 {
+        let shown = command(socket, Id::new(), CommandCall::TaskShow { task }).await;
+        if shown["state"] != json!(state) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("task {task} never left {state}");
 }
 
 fn requested_tool_names(request: &Value) -> Vec<String> {
@@ -1516,5 +1617,1296 @@ async fn a_tainted_group_management_card_answers_only_its_acting_user() {
         "succeeded"
     );
     member.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+/// Parses the Board identifier one management call answered with.
+fn board_of(output: &str) -> Id {
+    let value: Value = serde_json::from_str(output).expect("a Board answer is JSON");
+    serde_json::from_value(value["board"].clone()).expect("a Board identifier")
+}
+
+/// Waits until one Task moves to a state.
+async fn wait_task_state(socket: &mut Socket, task: Id, want: &str) {
+    for _ in 0..500 {
+        let shown = command(socket, Id::new(), CommandCall::TaskShow { task }).await;
+        if shown["state"] == json!(want) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("task {task} never reached {want}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
+    let mut fixture = Fixture::new(vec![
+        tool(
+            "remember",
+            json!({"kind":"note","scope":"user","text":"private-memory-secret"}),
+        ),
+        tool(
+            SPACE_CREATE_BOARD,
+            json!({
+                "name": "Launch",
+                "canvas": [{"doc": "Spec", "content": "# Launch spec"}],
+                "tasks": [{"text": "Ship it", "tags": ["build"]}],
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "private-chat-secret",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::ApprovalRequested),
+        "an attended solo Board asks nothing"
+    );
+    let created = action_output(&events, run, SPACE_CREATE_BOARD);
+    let created: Value = serde_json::from_str(&created).unwrap();
+    let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
+    assert_eq!(created["canvas"][0]["doc"], "Spec");
+    assert_eq!(created["canvas"][0]["revision"], 1);
+    assert_eq!(created["tasks"].as_array().unwrap().len(), 1);
+    let canvas = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCanvasRead {
+            board,
+            doc: Some("Spec".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(canvas["content"], "# Launch spec");
+    let tasks = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::TaskList {
+            group: None,
+            board: Some(board),
+        },
+    )
+    .await;
+    let ready_task: Id = serde_json::from_value(tasks[0]["task"].clone()).unwrap();
+
+    // A Task that waits on the first one, and one a second Bot leaves blocked.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "wait for the build".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: vec![ready_task],
+        },
+    )
+    .await;
+    let (worker, _worker_chat, _computer) = hosted_bot(&mut fixture.socket).await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardGrantSet {
+            board,
+            principal: GroupPrincipal::Bot { id: worker },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![tool(
+            "ask_user",
+            json!({"text":"Which environment?","options":["Staging","Production"]}),
+        )])
+        .await;
+    let blocked = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "blocked task body".to_owned(),
+            assignee: Some(worker),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let blocked_task: Id = serde_json::from_value(blocked["task"].clone()).unwrap();
+    wait_task_state(&mut fixture.socket, blocked_task, "blocked").await;
+
+    // The survey reads the Board's counts and content without a card, and
+    // without the private Chat or Memory that started the Run.
+    fixture
+        .reprovide(vec![
+            tool(SPACE_LIST_BOARDS, json!({})),
+            tool(SPACE_READ_BOARD, json!({"board": board})),
+            text("surveyed"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "survey", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    assert!(
+        !events.iter().any(|event| {
+            event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(run)
+        }),
+        "a read asks nothing"
+    );
+    let listed = action_output(&events, run, SPACE_LIST_BOARDS);
+    let read = action_output(&events, run, SPACE_READ_BOARD);
+    for private in ["private-chat-secret", "private-memory-secret"] {
+        assert!(!listed.contains(private), "list_boards leaked {private}");
+        assert!(!read.contains(private), "read_board leaked {private}");
+    }
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let row = listed["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["board"] == json!(board))
+        .expect("the Board is listed");
+    assert_eq!(row["name"], "Launch");
+    assert_eq!(row["archived"], false);
+    assert_eq!(row["tasks"]["total"], 3);
+    assert_eq!(row["tasks"]["blocked"], 1);
+    assert_eq!(row["tasks"]["by_state"]["ready"], 1);
+    assert_eq!(row["tasks"]["by_state"]["waiting"], 1);
+    assert_eq!(row["tasks"]["by_state"]["blocked"], 1);
+    assert_eq!(row["canvas_documents"], 1);
+    assert!(row["claimants"].as_array().unwrap().is_empty());
+    let read: Value = serde_json::from_str(&read).unwrap();
+    assert_eq!(read["board"]["name"], "Launch");
+    assert_eq!(read["canvas"][0]["doc"], "Spec");
+    assert_eq!(read["canvas"][0]["revision"], 1);
+    assert_eq!(read["tasks_total"], 3);
+    assert!(
+        read["tasks"].as_array().unwrap().iter().any(|task| {
+            task["task"] == json!(blocked_task) && task["state"] == json!("blocked")
+        })
+    );
+    assert!(read["outputs"]["pages"].as_array().unwrap().is_empty());
+    assert!(read["outputs"]["files"].as_array().unwrap().is_empty());
+
+    // Routing appends a note twice and creates a Task, all without a card.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "canvas": {"doc": "Notes", "content": "first", "mode": "append"}}),
+            ),
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "canvas": {"doc": "Notes", "content": "second", "mode": "append"}}),
+            ),
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "task": {"text": "routed task", "tags": ["routed"]}}),
+            ),
+            text("routed"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "route", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let notes = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCanvasRead {
+            board,
+            doc: Some("Notes".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(notes["content"], "first\nsecond");
+    let tasks = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::TaskList {
+            group: None,
+            board: Some(board),
+        },
+    )
+    .await;
+    assert_eq!(tasks.as_array().unwrap().len(), 4);
+
+    // A rename and an archive are routine attended changes.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "name": "Launch 2", "archived": true}),
+            ),
+            text("archived"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "archive", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        !fixture.events().await.iter().any(|event| {
+            event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(run)
+        }),
+        "archiving an owned Board asks nothing"
+    );
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardShow { board },
+    )
+    .await;
+    assert_eq!(shown["name"], "Launch 2");
+    assert_eq!(shown["archived"], true);
+
+    // The archived Board stays in the survey with its archive state.
+    fixture
+        .reprovide(vec![tool(SPACE_LIST_BOARDS, json!({})), text("listed")])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "list", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let listed = action_output(&fixture.events().await, run, SPACE_LIST_BOARDS);
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let row = listed["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["board"] == json!(board))
+        .expect("the archived Board is still listed");
+    assert_eq!(row["archived"], true);
+    assert_eq!(row["name"], "Launch 2");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_board_grant_update_asks_once_and_a_tool_wide_rule_cannot_cover_it() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    // A lasting allow the User wrote for the routine create.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Allow,
+            SPACE_CREATE_BOARD,
+            None,
+            None,
+        ),
+    )
+    .await;
+
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_CREATE_BOARD,
+                json!({"name":"Shared","users":[eve],"bots":[fixture.bot]}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "share a board", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "a Board Grant always asks, whatever a tool-wide rule says"
+    );
+    let summary = approval["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("Shared"),
+        "the card names the Board: {summary}"
+    );
+    assert!(
+        summary.contains("\"Eve\"") && summary.contains("post"),
+        "the card names the User and role it grants: {summary}"
+    );
+    assert!(
+        summary.contains("Bot \""),
+        "the card names the Bot it grants: {summary}"
+    );
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument,
+        "a shared Board offers no Never ask again"
+    );
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let boards = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardList { archived: false },
+    )
+    .await;
+    let board: Id = boards
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|board| board["name"] == "Shared")
+        .map(|board| serde_json::from_value(board["board"].clone()).unwrap())
+        .expect("the shared Board exists");
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardShow { board },
+    )
+    .await;
+    assert!(shown["members"].as_array().unwrap().iter().any(|member| {
+        member["member"]["kind"] == "user"
+            && member["member"]["id"] == json!(eve)
+            && member["role"] == "post"
+    }));
+
+    // A Grant change through update asks once too.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "grants":[{"principal":{"kind":"user","id":eve},"role":"read"}]}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "narrow the Grant", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    let summary = approval["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("\"Eve\"") && summary.contains("read"),
+        "the update card names the principal and role: {summary}"
+    );
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument
+    );
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardShow { board },
+    )
+    .await;
+    assert!(shown["members"].as_array().unwrap().iter().any(|member| {
+        member["member"]["kind"] == "user"
+            && member["member"]["id"] == json!(eve)
+            && member["role"] == "read"
+    }));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_board_asks_once_and_a_rule_add_refuses_its_allow() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    fixture
+        .reprovide(vec![
+            tool(SPACE_CREATE_BOARD, json!({"name":"Doomed"})),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let doomed = board_of(&action_output(
+        &fixture.events().await,
+        run,
+        SPACE_CREATE_BOARD,
+    ));
+
+    let refused_rule = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot: fixture.bot,
+            effect: neha::record::RuleEffect::Allow,
+            tool: SPACE_DELETE_BOARD.to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused_rule.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument,
+        "no Allow rule may name Board deletion"
+    );
+
+    fixture
+        .reprovide(vec![
+            tool(SPACE_DELETE_BOARD, json!({"board": doomed})),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "delete it", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument
+    );
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let boards = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardList { archived: false },
+    )
+    .await;
+    assert!(
+        !boards
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|board| board["board"] == json!(doomed)),
+        "the deleted Board is gone"
+    );
+    assert!(
+        fixture
+            .events()
+            .await
+            .iter()
+            .any(|event| event.kind == EventKind::BoardDeleted)
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_private_chat_creates_and_routes_only_through_review() {
+    let mut fixture = Fixture::new(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(SPACE_CREATE_BOARD, json!({"name":"From taint"})),
+        text("done"),
+    ])
+    .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "read something then make a board",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "a tainted Run reviews its Board write"
+    );
+    assert_eq!(
+        approval["lasting_scope"],
+        Value::Null,
+        "injected text must not become standing consent"
+    );
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let boards = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardList { archived: false },
+    )
+    .await;
+    let board: Id = boards
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|board| board["name"] == "From taint")
+        .map(|board| serde_json::from_value(board["board"].clone()).unwrap())
+        .expect("the reviewed Board exists");
+
+    // A tainted route waits for its own review.
+    fixture
+        .reprovide(vec![
+            tool("shell", json!({"command": "printf untrusted"})),
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "canvas": {"doc": "Notes", "content": "tainted note", "mode": "append"}}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "read something then route",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let notes = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCanvasRead {
+            board,
+            doc: Some("Notes".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(notes["content"], "tainted note");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_array_shaped_board_call_is_refused_without_a_side_effect() {
+    let mut fixture = Fixture::new(vec![
+        ScriptedReply::RawTool {
+            name: SPACE_CREATE_BOARD.to_owned(),
+            arguments: r#"["Trap", [], [], [], [], false, [], []]"#.to_owned(),
+        },
+        text("done"),
+    ])
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let output = action_output(&events, run, SPACE_CREATE_BOARD);
+    assert!(
+        output.contains("JSON object"),
+        "the array form reads as a refusal: {output}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::BoardCreated),
+        "a refused representation creates no Board"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::ApprovalRequested),
+        "a refused representation raises no card"
+    );
+    let boards = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardList { archived: false },
+    )
+    .await;
+    assert!(boards.as_array().unwrap().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
+    let mut fixture = Fixture::with_review(vec![text("unused")]).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve_token = session["token"].as_str().unwrap().to_owned();
+    let mut eve_socket = open_socket(&fixture.running, &eve_token).await;
+    let created = command(&mut eve_socket, Id::new(), add_bot("Shared", None)).await;
+    let shared_bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: shared_bot,
+            access: neha::record::BotAccess::Everyone,
+        }),
+    )
+    .await;
+    let board = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Shared work".to_owned(),
+            users: Vec::new(),
+            bots: vec![shared_bot],
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(board["board"].clone()).unwrap();
+
+    // Tainted Auto and tainted Minimal both keep a shared Bot's Task human.
+    for (index, mode) in [ApprovalMode::Auto, ApprovalMode::NeverAsk]
+        .into_iter()
+        .enumerate()
+    {
+        command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::PreferenceApprovalModeSet {
+                approval_mode: mode,
+            },
+        )
+        .await;
+        fixture
+            .reprovide(vec![
+                tool("shell", json!({"command": "printf untrusted"})),
+                tool(
+                    SPACE_ROUTE_TO_BOARD,
+                    json!({"board": board, "task": {"text": "assigned work", "assignee": shared_bot}}),
+                ),
+                ScriptedReply::Text(
+                    "{\"decision\":\"allow\",\"reason\":\"the request asked for this task\"}"
+                        .to_owned(),
+                ),
+                text("done"),
+            ])
+            .await;
+        let run = run_of(
+            &submit(
+                &mut fixture.socket,
+                fixture.chat,
+                "route this work after reading something",
+                None,
+            )
+            .await,
+        );
+        let approval = approval_for_run(&mut fixture.socket, run).await;
+        assert_eq!(
+            approval["reason"], "space_management",
+            "{mode:?}: a Task assigned to a shared Bot needs its human"
+        );
+        assert_eq!(
+            review_requests(&fixture.recorded),
+            0,
+            "{mode:?}: Auto review must not judge a Bot the Acting User does not own"
+        );
+        let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+        if index == 0 {
+            // Only the Acting User (or the Bot's owner) answers the card.
+            let refused = try_command(
+                &mut eve_socket,
+                Id::new(),
+                CommandCall::ApprovalDecide {
+                    approval: id,
+                    allow: true,
+                    lasting: false,
+                },
+            )
+            .await;
+            assert_eq!(refused.unwrap_err().0, neha::error::ErrorCode::Forbidden);
+        }
+        decide_approval(&mut fixture.socket, id, true, false).await;
+        assert_eq!(
+            wait_run(&mut fixture.socket, run).await["status"],
+            "succeeded"
+        );
+    }
+    eve_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routing_a_task_to_a_group_is_refused_without_a_message() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupCreate(GroupCreate {
+            name: "Team".to_owned(),
+            users: Vec::new(),
+            bots: vec![fixture.bot],
+            public: false,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": group, "task": {"text": "wrong audience"}}),
+            ),
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": group, "canvas": {"doc": "Notes", "content": "wrong audience", "mode": "append"}}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "route this to the group",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let output = action_output(&events, run, SPACE_ROUTE_TO_BOARD);
+    assert!(
+        output.contains("standalone Board"),
+        "a Group is not a Board target: {output}"
+    );
+    assert!(
+        !events.iter().any(|event| {
+            event.kind == EventKind::MessageAdded && event.data["text"] == json!("wrong audience")
+        }),
+        "the routed text never reaches the Group"
+    );
+    let tasks = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::TaskList {
+            group: Some(group),
+            board: None,
+        },
+    )
+    .await;
+    assert!(tasks.as_array().unwrap().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_board_the_user_cannot_read_reads_as_missing() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve_token = session["token"].as_str().unwrap().to_owned();
+    let mut eve_socket = open_socket(&fixture.running, &eve_token).await;
+    let created = command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Eve private".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
+
+    fixture
+        .reprovide(vec![
+            tool(SPACE_DELETE_BOARD, json!({"board": board})),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "delete it", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let unreadable = action_output(&fixture.events().await, run, SPACE_DELETE_BOARD);
+    assert!(
+        unreadable.contains("no such Board"),
+        "an unreadable Board reads as missing: {unreadable}"
+    );
+    let shown = command(&mut eve_socket, Id::new(), CommandCall::BoardShow { board }).await;
+    assert_eq!(shown["name"], "Eve private");
+
+    // A missing identifier reads the same, so the tool cannot tell them apart.
+    fixture
+        .reprovide(vec![
+            tool(SPACE_DELETE_BOARD, json!({"board": Id::new()})),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "delete it", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let missing = action_output(&fixture.events().await, run, SPACE_DELETE_BOARD);
+    assert!(
+        missing.contains("no such Board"),
+        "a missing Board reads as missing: {missing}"
+    );
+    eve_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_step_failure_reports_and_wakes_what_committed() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let (worker, _worker_chat, _computer) = hosted_bot(&mut fixture.socket).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve_token = session["token"].as_str().unwrap().to_owned();
+    let mut eve_socket = open_socket(&fixture.running, &eve_token).await;
+    let private = command(&mut eve_socket, Id::new(), add_bot("Private", None)).await;
+    let private_bot: Id = serde_json::from_value(private["bot"]["id"].clone()).unwrap();
+    let board = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Partial".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(board["board"].clone()).unwrap();
+    let task = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "ready work".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task: Id = serde_json::from_value(task["task"].clone()).unwrap();
+
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOARD,
+                json!({
+                    "board": board,
+                    "claimants": [worker],
+                    "grants": [
+                        {"principal": {"kind": "bot", "id": worker}, "role": "post"},
+                        {"principal": {"kind": "bot", "id": private_bot}, "role": "post"},
+                    ],
+                }),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "add a worker to the board",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let output = action_output(&events, run, SPACE_UPDATE_BOARD);
+    assert!(
+        output.contains("already committed"),
+        "the refusal names what landed: {output}"
+    );
+    assert!(
+        output.contains("do not repeat"),
+        "the refusal says not to repeat it: {output}"
+    );
+    // The first Grant committed and its queued Task started despite the later
+    // refusal: the caller still wakes every queue the committed steps started.
+    wait_task_leaves(&mut fixture.socket, task, "ready").await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardShow { board },
+    )
+    .await;
+    let members = shown["members"].as_array().unwrap();
+    assert!(
+        members.iter().any(|member| {
+            member["member"]["kind"] == "bot"
+                && member["member"]["id"] == json!(worker)
+                && member["role"] == "post"
+        }),
+        "the first Grant committed: {shown}"
+    );
+    assert!(
+        !members.iter().any(|member| {
+            member["member"]["kind"] == "bot" && member["member"]["id"] == json!(private_bot)
+        }),
+        "the refused Grant never committed: {shown}"
+    );
+    eve_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_after_the_last_board_step_replays_the_composite() {
+    let mut fixture = Fixture::new(vec![
+        tool(
+            SPACE_CREATE_BOARD,
+            json!({"name":"Launch","canvas":[{"doc":"Spec","content":"# Spec"}]}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (reached, release) =
+        neha_space::test_support::management::pause_after_steps_for_test(fixture.bot);
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
+    reached.notified().await;
+    let mut fixture = fixture.restart_after_pause(release).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let boards = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardList { archived: false },
+    )
+    .await;
+    let boards = boards.as_array().unwrap();
+    assert_eq!(boards.len(), 1, "the recovered write creates one Board");
+    let board: Id = serde_json::from_value(boards[0]["board"].clone()).unwrap();
+    let events = fixture.events().await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::BoardCreated)
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::BoardCanvasSaved)
+            .count(),
+        1
+    );
+    let output = action_output(&events, run, SPACE_CREATE_BOARD);
+    let output: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(output["board"], json!(board));
+    assert_eq!(output["canvas"][0]["doc"], "Spec");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_after_the_composite_answer_replays_it_once() {
+    let mut fixture = Fixture::new(vec![
+        tool(SPACE_CREATE_BOARD, json!({"name":"Launch"})),
+        text("done"),
+    ])
+    .await;
+    let (reached, release) =
+        neha_space::test_support::management::pause_after_record_for_test(fixture.bot);
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
+    reached.notified().await;
+    let mut fixture = fixture.restart_after_pause(release).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let boards = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardList { archived: false },
+    )
+    .await;
+    assert_eq!(boards.as_array().unwrap().len(), 1);
+    let events = fixture.events().await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::BoardCreated)
+            .count(),
+        1,
+        "the recovered answer records one Board"
+    );
+    fixture.shutdown().await;
+}
+
+/// Returns the identifier of the readable Group with one name.
+async fn group_named(socket: &mut Socket, name: &str) -> Id {
+    let groups = command(socket, Id::new(), CommandCall::GroupList).await;
+    let group = groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == json!(name))
+        .unwrap_or_else(|| panic!("no Group named {name}"));
+    serde_json::from_value(group["id"].clone()).expect("a Group identifier")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_with_people_always_asks_and_a_rule_cannot_cover_it() {
+    let mut fixture = Fixture::with_review(vec![text("unused")]).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    // A lasting Allow the User wrote for the routine private Group create.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Allow,
+            SPACE_CREATE_GROUP,
+            None,
+            None,
+        ),
+    )
+    .await;
+
+    // Tainted Auto: adding a person writes a Grant, so a human answers.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool("shell", json!({"command": "printf untrusted"})),
+            tool(SPACE_CREATE_GROUP, json!({"name":"Team","users":[eve]})),
+            ScriptedReply::Text(
+                "{\"decision\":\"allow\",\"reason\":\"the request asked for this group\"}"
+                    .to_owned(),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "read something then make a team",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "a Group with people writes a Grant and always asks"
+    );
+    assert_eq!(
+        review_requests(&fixture.recorded),
+        0,
+        "Auto review must not judge a Group that adds a person"
+    );
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument,
+        "a Group that adds a person offers no Never ask again"
+    );
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let team = group_named(&mut fixture.socket, "Team").await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group: team },
+    )
+    .await;
+    assert!(shown["members"].as_array().unwrap().iter().any(|member| {
+        member["member"]["kind"] == "user"
+            && member["member"]["id"] == json!(eve)
+            && member["role"] == "post"
+    }));
+
+    // Minimal prompts in a clean attended Chat still asks for a public Group.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(SPACE_CREATE_GROUP, json!({"name":"Public","public":true})),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "make a public group",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument
+    );
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let public = group_named(&mut fixture.socket, "Public").await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group: public },
+    )
+    .await;
+    assert_eq!(shown["everyone"], json!("read"));
+
+    // The seeded tool-wide Allow still answers a private Group with no people.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Standard,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(SPACE_CREATE_GROUP, json!({"name": "Direct"})),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a group", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        !fixture.events().await.iter().any(|event| {
+            event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(run)
+        }),
+        "a private Group with no people stays routine"
+    );
+    let direct = group_named(&mut fixture.socket, "Direct").await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group: direct },
+    )
+    .await;
+    assert!(shown["everyone"].is_null());
+    assert_eq!(
+        fixture
+            .events()
+            .await
+            .iter()
+            .filter(|event| event.kind == EventKind::RuleAdded)
+            .count(),
+        1,
+        "only the seeded rule exists; no card became a lasting rule"
+    );
     fixture.shutdown().await;
 }
