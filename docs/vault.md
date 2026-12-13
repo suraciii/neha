@@ -125,33 +125,35 @@ A server with no credential is absent from the section; a public server needs no
 
 ## Ask for a credential
 
-You can create an entry in Settings → Personal → Vault before a Bot needs one. A Bot can also ask in a Chat: when it needs a credential, it asks with a Credential request Card, and the Bot's roster row names the wait.
+You can create an entry in Settings → Personal → Vault before a Bot needs one. A Bot can also ask in a Chat: when it needs a credential or a one-time verification code, it sends a compact secure-form Card in the conversation stream at that point in the timeline, and the Bot's roster row names the wait.
 
-The Card names the Bot that asked, the entry's label, the Bot's purpose, and the entry's name. The fields come from the request's template or schema, and the Card may start the readable fields with values such as a host or a username.
+The Card shows the title, whether it connects to your Vault or is a one-off secure form, and an **Open** action. In a Group it also names the Bot that asked. Choose **Open** to launch the focused secure-form dialog with the Bot's purpose and fields.
 
-The Card warns that secret values go to the Vault and are available to the Bot's shell.
+The fields come from the request's template or schema, and the form may prefill readable fields such as a site URL, host, or username. Focus starts on the first empty input so you can type straight away.
 
 ### With a new entry
 
-Fill the fields. A secret field hides what you type, and a multiline secret field also offers a file from your machine. A request whose fields are all readable saves those values; the entry then holds no secret.
+Fill the fields. Password and API key fields mask what you type and offer an eye toggle for the current draft; a multiline secret field also offers loading from a local file; a one-time code field (`one_time_code`) stays visible while you type and hints OS OTP autofill while remaining sealed from the Bot and Record. A request whose fields are all readable saves those values; the entry then holds no secret.
 
-The `Save to your Vault` switch is on by default. Leave it on to save the entry in the Vault. Turn it off to keep the entry for this Run only: the Vault does not list it, and its values and grant end when the Run finishes.
+When the request allows saving, the **Securely save to your Vault** checkbox is on by default. Leave it on to save the entry in the Vault, or turn it off to keep the answer for this Run only: the Vault does not list it, and its values and grant end when the Run finishes.
 
-Choose Save and continue, and the Bot continues from where it stopped.
+One-off requests (`ephemeral_only`), such as verification codes, hide Vault branding, reuse tabs, and the save checkbox; their answers are always scoped to the current Run and removed when the Run ends.
+
+Choose **Save and continue** (or **Submit** for one-off answers), and the Bot continues from where it stopped. Closing the dialog with Escape or the close button clears the draft without declining the request.
 
 ### With an entry you already hold
 
-When you hold a readable entry, the Card offers a second mode. Choose Use an existing entry, pick the entry, then choose whether the Bot may use it for this Run only or from now on.
+When a non-ephemeral request has compatible readable entries in your Vault, the dialog offers **Use an existing entry**. Entries are filtered to compatible shapes and ranked by exact name match, matching site or host, and matching template. When a strong match exists (same name or matching site/host), the dialog opens directly on the reuse tab.
 
-A persistent grant adds that Bot to the entry's Bots. A Run-only grant ends with the Run and changes no sharing.
+Pick the entry, then choose whether the Bot may use it for this Run only or from now on. A persistent grant adds that Bot to the entry's Bots; a Run-only grant ends with the Run and changes no sharing.
 
-Choose Grant and continue, and the Bot continues with the entry's values.
+Choose **Grant and continue**, and the Bot continues with the entry's values.
 
 ### Decline
 
-Choose Not now to decline. The Run continues, and the Bot receives a refusal that names the credential. The Bot says what it will do instead, and no entry is created or changed.
+Choose **Not now** in the dialog to decline. The Run continues, and the Bot receives a refusal that names the credential. The Bot says what it will do instead, and no entry is created or changed.
 
-Do not paste a credential into the Chat: the Bot reads that text and keeps it.
+Do not paste a credential or verification code into the Chat: the Bot reads that text and keeps it.
 
 ## Where the Bot uses a secret value
 
@@ -163,13 +165,22 @@ A multiline secret value, such as a private key, is written to a private file in
 
 A contact entry has no secret value, so it reaches no action environment and records no use. A Bot reads its details from the entry listing.
 
+### Shell and skill scripts
+
 The Space puts the values in the environment of a run's shell and skill-script actions, when the User the Bot acts for owns the entry and the entry lists that Bot. Delivery covers those actions on a Local Computer and a Hosted Computer, and the file tools receive no Vault value.
 
 Saving an entry, or granting, changing, or replacing it, is your approval for delivery: each later shell and skill-script action that may use the entry gets the values, with no separate card for each use.
 
+### Blind screen and app typing
+
+A Bot controlling a Computer screen or Local desktop app can also type a single-line secret field directly into a focused form field (`screen_act` with `type_secret`, or `app_type_secret`) without the plaintext ever entering the Bot's context, the Record, or action results. The Space resolves the secret from the Vault, sends it to the Computer daemon, records a `neha.vault.used` audit event, scrubs outputs, and returns `"done"` without leaking length.
+
+- If you submitted or granted that entry during the current Run (including one-off passwords or verification codes), the Bot types it directly without asking a second time.
+- If the Bot autofills a pre-existing saved entry from an earlier Run into a screen or app, Neha shows a one-time Approval Card (`Allow once` / `Deny`) naming the entry and field before typing.
+
 Neha refuses a name whose variable would replace the environment the Space sets, such as `PATH` or a name starting with `NEHA_` (enforced by Vault name validation; see [Vault](../specs/vault.md)).
 
-A secret is a convenience for a Bot, not a boundary against it: the Bot's shell can use the value, and redaction keeps it out of the Bot's context only. Save only values you would let that Bot use unattended.
+A secret is a convenience for a Bot, not a boundary against it: the Bot's shell and screen actions can use the value, and redaction keeps it out of the Bot's context only. Save only values you would let that Bot use unattended.
 
 Use a scoped, revocable key where the service offers one, so you can replace or revoke it without changing other work.
 
@@ -195,7 +206,7 @@ target/debug/neha vault submit "$REQUEST_ID" --grant-entry "$ENTRY_ID"
 
 Add `--ephemeral` to grant the entry for this Run only. Without it, the Bot keeps the entry from now on. `--persistent` names that default when you also pass `--grant-entry`.
 
-Add `--ephemeral` without `--grant-entry` to keep a newly filled entry for this Run only.
+Add `--ephemeral` without `--grant-entry` to keep a newly filled entry for this Run only. A one-off (`ephemeral_only`) request automatically submits ephemerally and refuses `--grant-entry`.
 
 To decline:
 
@@ -426,6 +437,6 @@ No command reads a value out, so the Space cannot recover a value its master key
 - A single-line secret value is at most 16 KiB with no control character. A multiline secret value is at most 64 KiB, may keep line breaks and tabs, and holds no other control character. One entry's secret values total at most 128 KiB.
 - A readable string value is at most 512 bytes and holds no control character.
 - You can hold at most 1000 entries.
-- A saved entry the Space can read is used without a card for each use.
+- A saved entry the Space can read is delivered to shell and skill-script actions without a card for each use; blind screen/app autofill of a pre-existing saved entry asks for a one-time Approval (`Allow once` / `Deny`).
 - A Bot cannot generate a password or import entries from a password manager.
 - The roster's Search does not cover the Vault. The Vault's search matches labels, names, hints, and readable values, never secret values.

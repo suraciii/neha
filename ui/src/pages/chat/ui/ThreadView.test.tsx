@@ -340,7 +340,7 @@ describe("ThreadView Subagent panel", () => {
     await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(1));
     expect(view.container.textContent).toContain("Site key");
     expect(view.container.textContent).not.toContain("Other key");
-    expect(element(view.container, ".credential .approval__source").textContent).toContain("Scout");
+    expect(element(view.container, ".credential .credential__meta").textContent).toContain("Scout");
   });
 
   it("names a waiting credential in the Thread header", async () => {

@@ -66,6 +66,10 @@ pub struct VaultRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "Record<string, unknown> | null")]
     pub defaults: Option<PublicValues>,
+    /// Whether this request collects a one-off answer that must never be saved
+    /// to the Vault or reuse an existing Vault entry (e.g., an OTP code).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral_only: bool,
 }
 
 impl VaultRequested {
@@ -83,6 +87,11 @@ impl VaultRequested {
         if self.call.trim().is_empty() {
             return Err(EventDataError::Data(
                 "a Vault request names its call".to_owned(),
+            ));
+        }
+        if self.ephemeral_only && self.replace.is_some() {
+            return Err(EventDataError::Data(
+                "a one-off Vault request cannot replace a saved entry".to_owned(),
             ));
         }
         match (&self.template, &self.schema) {

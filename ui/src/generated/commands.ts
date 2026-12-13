@@ -3903,6 +3903,11 @@ expired?: boolean,
  */
 expires_at?: string | null,
 /**
+ * Whether this request collects a one-off answer that cannot be saved to
+ * the Vault or reuse an existing entry.
+ */
+ephemeral_only?: boolean,
+/**
  * The cursor of the request or outcome event the page last applied.
  */
 seq?: string, };

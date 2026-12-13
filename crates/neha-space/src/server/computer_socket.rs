@@ -872,6 +872,27 @@ async fn handle_computer_socket(
                         // field and run without the credential, so drop it and
                         // say so instead of pretending it arrived.
                         strip_unsupported_secret_files(&mut frame, version);
+                        // Final wire-boundary guard: never serialize a blind
+                        // secret screen command onto a `< SECRET_SCREEN_VERSION`
+                        // channel even if a caller bypassed an earlier check.
+                        if let HostFrame::Action {
+                            id,
+                            action:
+                                neha_computer::channel::WireAction::Screen {
+                                    command:
+                                        neha_computer::screen_driver::ScreenCommand::TypeSecret { .. }
+                                        | neha_computer::screen_driver::ScreenCommand::AppTypeSecret {
+                                            ..
+                                        },
+                                },
+                            ..
+                        } = &frame
+                            && let Some(reason) =
+                                crate::remote::secret_screen_version_refusal(version)
+                        {
+                            link.deliver(*id, crate::computer_link::Answer::Failed(reason));
+                            continue;
+                        }
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;

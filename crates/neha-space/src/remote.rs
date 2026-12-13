@@ -458,6 +458,23 @@ pub(crate) fn process_version_refusal(version: u32) -> Option<String> {
     ))
 }
 
+/// Returns why a Computer of one channel version cannot blindly type a Vault
+/// secret into a Screen or desktop app.
+///
+/// A daemon that predates `ScreenCommand::TypeSecret` and
+/// `ScreenCommand::AppTypeSecret` would reject the unknown variant, so the
+/// Space refuses before Approval and again after binding the channel.
+#[must_use]
+pub(crate) fn secret_screen_version_refusal(version: u32) -> Option<String> {
+    if version >= neha_computer::SECRET_SCREEN_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot blindly type Vault secrets; update the Computer to channel version {} and reconnect it, then try again",
+        neha_computer::SECRET_SCREEN_VERSION
+    ))
+}
+
 /// A runtime whose work runs on a real Computer.
 pub struct RemoteRuntime {
     /// The first live channel this runtime bound, with its Run demand.
@@ -782,6 +799,18 @@ impl RemoteRuntime {
                     link.channel_version(),
                     neha_computer::channel::SECRET_FILES_VERSION
                 ));
+            }
+            // Re-check after `ensure_link()` in case the Computer reconnected
+            // on an older channel between dispatch preparation and bind: never
+            // serialize plaintext secret bytes onto a `< v16` channel.
+            if matches!(
+                &action,
+                Action::Screen {
+                    command: ScreenCommand::TypeSecret { .. } | ScreenCommand::AppTypeSecret { .. }
+                }
+            ) && let Some(reason) = secret_screen_version_refusal(link.channel_version())
+            {
+                return ActionResult::failed(reason);
             }
             // Take a one-shot grant only once the bind and the channel
             // version check passed: a failed bind must not consume it.

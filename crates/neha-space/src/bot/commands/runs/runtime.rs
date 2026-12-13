@@ -16,7 +16,7 @@ use neha_computer::{Action, ActionResult, ComputerRuntime, ToolOutput};
 use neha_loop::model::ReasoningCapture;
 use neha_loop::run::Runtime;
 use neha_loop::tools::TransferFileCall;
-use neha_loop::{LoopError, ScreenBatch, SpaceCall, Yield};
+use neha_loop::{LoopError, ScreenBatch, ScreenStep, SpaceCall, Yield};
 use serde_json::json;
 
 use crate::blobs::Blobs;
@@ -1208,28 +1208,36 @@ impl RedactingRuntime<'_> {
         }
         let total = batch.commands.len();
         let mut details: Vec<String> = Vec::new();
-        for (index, command) in batch.commands.iter().enumerate() {
-            if let Some(refusal) = self.batch_step_refusal(Some(command.is_input())).await {
+        for (index, step) in batch.commands.iter().enumerate() {
+            if let Some(refusal) = self.batch_step_refusal(Some(step.is_input())).await {
                 return Ok(refusal);
             }
-            let result = self
-                .execute(Action::Screen {
-                    command: command.clone(),
-                })
-                .await;
+            let (result, kind) = match step {
+                ScreenStep::Command(command) => (
+                    self.execute(Action::Screen {
+                        command: command.clone(),
+                    })
+                    .await,
+                    screen_command_kind(command),
+                ),
+                ScreenStep::TypeSecret { entry, field } => (
+                    self.execute_secret_screen_input(None, entry, field.as_deref())
+                        .await,
+                    "type_secret",
+                ),
+            };
             if result.status != neha_computer::ActionStatus::Succeeded {
                 return Ok(screen_act_failure(
                     result,
                     format!(
-                        "Completed {index}/{total} actions; action {} ({}) failed",
+                        "Completed {index}/{total} actions; action {} ({kind}) failed",
                         index + 1,
-                        screen_command_kind(command)
                     ),
                 ));
             }
             let text = result.output.text.trim();
             if !text.is_empty() && text != "done" {
-                details.push(format!("{}: {text}", screen_command_kind(command)));
+                details.push(format!("{kind}: {text}"));
             }
         }
         if batch.observe {
@@ -1308,6 +1316,29 @@ impl RedactingRuntime<'_> {
     ///
     /// Dispatch calls it immediately before the action leaves, so a Grant
     /// revoked while a card or a waking Worker waited cannot execute.
+    fn app_control_denial(
+        &self,
+        action: &neha_computer::Action,
+        target: Id,
+    ) -> Option<&'static str> {
+        let is_app = matches!(
+            action,
+            neha_computer::Action::Screen { command } if command.is_app()
+        );
+        if !is_app {
+            return None;
+        }
+        let offered = self.log.as_ref().is_some_and(|log| {
+            self.state.read().is_ok_and(|state| {
+                state
+                    .computers
+                    .get(&target)
+                    .is_some_and(|view| log.links().offers_apps(view, self.acting))
+            })
+        });
+        (!offered).then_some("Local app control requires the Computer owner and a ready driver")
+    }
+
     fn grant_denial(&self, target: Id) -> Option<String> {
         if target == self.computer {
             return None;
@@ -1472,10 +1503,64 @@ impl RedactingRuntime<'_> {
     /// is already bound. A Computer Grant's first action binds its own runtime:
     /// a Local Computer must be online, and a Hosted Computer is woken through
     /// Hosted Compute under the same billing admission a Run start uses.
+    /// Resolves one Vault secret field and dispatches blind typing to a Hosted
+    /// Screen (`target_ref = None`) or Local app control (`target_ref = Some`).
+    async fn execute_secret_screen_input(
+        &self,
+        target_ref: Option<&str>,
+        entry: &str,
+        field: Option<&str>,
+    ) -> ActionResult {
+        let Some(secrets) = self.secrets else {
+            return ActionResult::failed("the Space Vault is not available");
+        };
+        let resolved = match crate::vault::resolve_secret_field(
+            self.store,
+            self.state,
+            secrets,
+            crate::vault::SecretFieldTarget {
+                owner: self.acting,
+                bot: self.bot,
+                run: self.run,
+                entry_name: entry,
+                field,
+            },
+        )
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(reason) => return ActionResult::failed(reason),
+        };
+        let command = match target_ref {
+            Some(target) => ScreenCommand::AppTypeSecret {
+                target: target.to_owned(),
+                text: resolved.value.clone(),
+            },
+            None => ScreenCommand::TypeSecret {
+                text: resolved.value.clone(),
+            },
+        };
+        self.run_action_inner(
+            None,
+            Action::Screen { command },
+            Some((resolved.entry, resolved.value)),
+        )
+        .await
+    }
+
     pub(crate) async fn run_action(
         &self,
         target: Option<Id>,
         action: neha_computer::Action,
+    ) -> neha_computer::ActionResult {
+        self.run_action_inner(target, action, None).await
+    }
+
+    async fn run_action_inner(
+        &self,
+        target: Option<Id>,
+        action: neha_computer::Action,
+        secret_screen: Option<(Id, String)>,
     ) -> neha_computer::ActionResult {
         let target = target.unwrap_or(self.computer);
         if self.is_closed() {
@@ -1498,19 +1583,8 @@ impl RedactingRuntime<'_> {
         // Computer with an old decision. The refusal leaves the run owing a
         // fresh screenshot: asking the Model again is not a look at the
         // screen. An action that never runs records no Vault use.
-        if matches!(&action, neha_computer::Action::Screen { command } if command.is_app())
-            && !self.log.as_ref().is_some_and(|log| {
-                self.state.read().is_ok_and(|state| {
-                    state
-                        .computers
-                        .get(&target)
-                        .is_some_and(|view| log.links().offers_apps(view, self.acting))
-                })
-            })
-        {
-            return neha_computer::ActionResult::failed(
-                "Local app control requires the Computer owner and a ready driver",
-            );
+        if let Some(reason) = self.app_control_denial(&action, target) {
+            return neha_computer::ActionResult::failed(reason);
         }
         let screen_generation = self.screen_input_generation(&action);
         let screen_input = matches!(
@@ -1529,10 +1603,13 @@ impl RedactingRuntime<'_> {
         }
         // One selection decides the environment, the audit, and the scrubber
         // of this action: the Vault may have changed since the one before it.
-        let selection = match self.vault_selection().await {
+        let mut selection = match self.vault_selection().await {
             Ok(selection) => selection,
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
+        if let Some((_, ref secret_value)) = secret_screen {
+            selection.values.push(secret_value.clone());
+        }
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
         }
@@ -1565,6 +1642,15 @@ impl RedactingRuntime<'_> {
             return neha_computer::ActionResult::failed(reason);
         }
         let accepts_vault = crate::remote::action_accepts_vault_delivery(&action);
+        if secret_screen.is_some() {
+            let version = match runtime_channel_version(&runtime).await {
+                Ok(version) => version,
+                Err(error) => return neha_computer::ActionResult::failed(error),
+            };
+            if let Some(reason) = version.and_then(crate::remote::secret_screen_version_refusal) {
+                return neha_computer::ActionResult::failed(reason);
+            }
+        }
         if accepts_vault && !selection.entries.is_empty() {
             // A lazy runtime learns its channel version only when it binds.
             // Bind now so an offline Computer or a channel that predates secret
@@ -1591,6 +1677,11 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = self.grant_denial(target) {
             return neha_computer::ActionResult::failed(reason);
         }
+        // Re-check Local app control post-bind too: permissions or ownership
+        // could have changed while Vault selection or channel binding awaited.
+        if let Some(reason) = self.app_control_denial(&action, target) {
+            return neha_computer::ActionResult::failed(reason);
+        }
         // Only a shell and a skill script can read the Vault's values: another
         // action receives none and records no use. The selection still scrubs
         // its output, because a File may repeat a value the Computer holds. An
@@ -1603,6 +1694,14 @@ impl RedactingRuntime<'_> {
         } else {
             runtime.set_env(Vec::new());
             runtime.set_secret_files(Vec::new());
+            if let Some((secret_entry, _)) = secret_screen
+                && !self.is_ssh_computer(target)
+                && let Err(error) = self.audit_vault_use(&[secret_entry], target).await
+            {
+                return neha_computer::ActionResult::failed(format!(
+                    "the Vault's use could not be recorded: {error}"
+                ));
+            }
         }
         if let Ok(mut last) = self.last.lock() {
             *last = Some(target);
@@ -2441,6 +2540,13 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     Ok(self.mcp_call(action, &name, &arguments).await)
                 }
                 SpaceCall::ScreenAct(batch) => self.screen_act(batch).await,
+                SpaceCall::AppTypeSecret {
+                    target: control,
+                    entry,
+                    field,
+                } => Ok(self
+                    .execute_secret_screen_input(Some(&control), &entry, field.as_deref())
+                    .await),
                 // The loop answers a load from the recorder before it asks
                 // the runtime to serve anything: the catalog is Space state,
                 // not a Computer action.
@@ -2823,6 +2929,8 @@ fn screen_command_kind(command: &ScreenCommand) -> &'static str {
             Pointer::Scroll { .. } => "scroll",
         },
         ScreenCommand::Type { .. } => "type",
+        ScreenCommand::TypeSecret { .. } => "type_secret",
+        ScreenCommand::AppTypeSecret { .. } => "app_type_secret",
         ScreenCommand::Key { .. } => "key",
         ScreenCommand::CursorPosition => "cursor_position",
         ScreenCommand::Wait { .. } => "wait",

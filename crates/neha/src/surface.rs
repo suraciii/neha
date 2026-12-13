@@ -136,6 +136,15 @@ pub const VAULT_UPDATE_CAPABILITY: &str = "vault_update";
 /// and the grant event is not delivered at all. The recorded event keeps them.
 pub const VAULT_STRUCTURED_CAPABILITY: &str = "vault_structured";
 
+/// The capability a caller names to read one-off secure-form metadata
+/// (`ephemeral_only` on `VaultRequested`) and `one_time_code` schema fields.
+///
+/// A caller that does not name it has `ephemeral_only` removed and any
+/// `one_time_code` field format degraded to a plain single-line secret string
+/// on events and command listings so older strict decoders keep working during
+/// a rolling upgrade. The recorded event keeps them.
+pub const VAULT_SECURE_FORMS_CAPABILITY: &str = "vault_secure_forms";
+
 /// The capability a caller names to receive the screen control event kinds:
 /// who holds a screen, why a run stands aside for it, and when it works again.
 pub const SCREEN_CAPABILITY: &str = "screen";

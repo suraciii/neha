@@ -705,6 +705,52 @@ fn a_field_spec_crosses_the_wire_with_its_json_schema_keywords() {
     assert_eq!(decoded, schema);
 }
 
+#[test]
+fn one_time_code_fields_round_trip_and_validate_single_line_secrets() {
+    let schema = VaultSchema::new(
+        vec![VaultFieldSpec::one_time_code("code", "Verification code")],
+        vec!["code".to_owned()],
+    );
+    assert_eq!(schema.check(), Ok(()));
+    let wire = serde_json::to_value(&schema).unwrap();
+    assert_eq!(wire["fields"][0]["format"], json!("one_time_code"));
+    assert_eq!(wire["fields"][0]["x-secret"], json!(true));
+    let decoded: VaultSchema = serde_json::from_value(wire).unwrap();
+    assert_eq!(decoded, schema);
+
+    assert_eq!(
+        schema.check_values(
+            &BTreeMap::new(),
+            &BTreeMap::from([("code".to_owned(), "482910".to_owned())]),
+        ),
+        Ok(())
+    );
+    assert!(
+        schema
+            .check_values(
+                &BTreeMap::new(),
+                &BTreeMap::from([("code".to_owned(), "482\n910".to_owned())]),
+            )
+            .is_err(),
+        "one_time_code values stay single-line"
+    );
+    let mut bad_type = VaultFieldSpec::one_time_code("code", "Verification code");
+    bad_type.field_type = VaultFieldType::Integer;
+    assert!(
+        VaultSchema::new(vec![bad_type], Vec::new())
+            .check()
+            .is_err()
+    );
+    let non_secret =
+        VaultFieldSpec::text("code", "Verification code").formatted(VaultFieldFormat::OneTimeCode);
+    assert!(
+        VaultSchema::new(vec![non_secret], Vec::new())
+            .check()
+            .is_err(),
+        "one_time_code must remain x-secret: true"
+    );
+}
+
 mod proptests {
     use std::collections::{BTreeMap, HashSet};
 

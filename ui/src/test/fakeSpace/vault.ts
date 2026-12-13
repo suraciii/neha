@@ -379,6 +379,9 @@ export function createVaultDomain({
     // A chosen saved entry answers the request without a new value: the entry
     // is granted to the requesting Bot for this Run or from now on.
     if (asked.grant) {
+      if (waiting.ephemeral_only) {
+        throw refuseCommand("invalid_argument", "one-off requests cannot grant a saved entry");
+      }
       const granted = space.vaultEntries.find((entry) => entry.entry === asked.grant?.entry);
       if (!granted) throw refuseCommand("not_found", "no such Vault entry");
       if (asked.grant.persistent && granted.bots !== "all") {
@@ -409,6 +412,7 @@ export function createVaultDomain({
     if (waiting.replace) {
       space.vaultEntries = space.vaultEntries.filter((entry) => entry.entry !== waiting.replace);
     }
+    const ephemeral = asked.ephemeral === true || waiting.ephemeral_only === true;
     const saved = saveEntry({
       kind: waiting.kind,
       name: waiting.name,
@@ -418,7 +422,7 @@ export function createVaultDomain({
       schema: waiting.schema ?? null,
       values: asked.values ?? null,
       bots: { chosen: [waiting.bot] },
-      ephemeralRun: asked.ephemeral ? waiting.run : null,
+      ephemeralRun: ephemeral ? waiting.run : null,
     });
     if (typeof asked.value === "string") space.vaultValues[saved.entry] = asked.value;
     if (asked.secrets) space.vaultSecrets[saved.entry] = { ...asked.secrets };
@@ -444,7 +448,7 @@ export function createVaultDomain({
       entry: saved.entry,
       run: waiting.run,
       user: space.account.id,
-      ephemeral: asked.ephemeral === true,
+      ephemeral: ephemeral,
     } satisfies CommandResultMap["vault_submit"];
   }
 

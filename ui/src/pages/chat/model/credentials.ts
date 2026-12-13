@@ -66,6 +66,7 @@ export function vaultRequested(event: RecordEvent): VaultRequest | null {
     purpose: data.purpose,
     saved: false,
     declined: false,
+    seq: event.seq,
   };
   // A null here is the Space saying that no entry is replaced, which is not the
   // same as saying nothing.
@@ -75,5 +76,6 @@ export function vaultRequested(event: RecordEvent): VaultRequest | null {
   if (data.template != null) card.template = data.template;
   if (data.schema != null) card.schema = data.schema;
   if (data.defaults != null) card.defaults = data.defaults;
+  if (data.ephemeral_only === true) card.ephemeral_only = true;
   return card;
 }

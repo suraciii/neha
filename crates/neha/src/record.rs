@@ -432,7 +432,9 @@ impl EventKind {
         ) && version < 2
         {
             let added = match self {
-                Self::VaultRequested => ["template", "schema", "defaults"].as_slice(),
+                Self::VaultRequested => {
+                    ["template", "schema", "defaults", "ephemeral_only"].as_slice()
+                }
                 Self::VaultSaved => ["template", "schema", "values", "ephemeral_run"].as_slice(),
                 Self::VaultUpdated => ["values"].as_slice(),
                 _ => [].as_slice(),

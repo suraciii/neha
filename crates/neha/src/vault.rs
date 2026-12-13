@@ -280,6 +280,9 @@ pub enum VaultFieldFormat {
     Email,
     /// Text that keeps its line breaks, delivered to an action as a file.
     Multiline,
+    /// A short-lived verification code shown plainly to the User while typed,
+    /// always marked `x-secret` so the value stays sealed.
+    OneTimeCode,
 }
 
 impl VaultFieldFormat {
@@ -290,6 +293,7 @@ impl VaultFieldFormat {
             Self::Uri => "uri",
             Self::Email => "email",
             Self::Multiline => "multiline",
+            Self::OneTimeCode => "one_time_code",
         }
     }
 }
@@ -302,8 +306,9 @@ impl FromStr for VaultFieldFormat {
             "uri" => Ok(Self::Uri),
             "email" => Ok(Self::Email),
             "multiline" => Ok(Self::Multiline),
+            "one_time_code" => Ok(Self::OneTimeCode),
             _ => Err(format!(
-                "a field format is uri, email, or multiline, not {text:?}"
+                "a field format is uri, email, multiline, or one_time_code, not {text:?}"
             )),
         }
     }
@@ -398,6 +403,15 @@ impl VaultFieldSpec {
     pub fn multiline_secret(key: &str, title: &str) -> Self {
         Self {
             format: Some(VaultFieldFormat::Multiline),
+            ..Self::secret_text(key, title)
+        }
+    }
+
+    /// Returns a secret verification-code field.
+    #[must_use]
+    pub fn one_time_code(key: &str, title: &str) -> Self {
+        Self {
+            format: Some(VaultFieldFormat::OneTimeCode),
             ..Self::secret_text(key, title)
         }
     }
@@ -1157,6 +1171,11 @@ fn check_field_spec(field: &VaultFieldSpec) -> Result<(), VaultError> {
     if matches!(field.format, Some(VaultFieldFormat::Multiline)) && !field.secret {
         return Err(VaultError::Schema(
             "only a secret Vault field is multiline".to_owned(),
+        ));
+    }
+    if matches!(field.format, Some(VaultFieldFormat::OneTimeCode)) && !field.secret {
+        return Err(VaultError::Schema(
+            "only a secret Vault field is a one-time code".to_owned(),
         ));
     }
     if field.secret && field.field_type != VaultFieldType::String {

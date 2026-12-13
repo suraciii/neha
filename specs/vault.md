@@ -9,7 +9,7 @@ Bots need API tokens, logins, SSH keys, and database credentials for real work, 
 - **Write-once secret isolation**: Separating public metadata (label, hint, non-secret fields) from write-only secret fields lets Bots know *when* a credential applies without ever seeing its secret bytes.
 - **User-owned and Bot-scoped**: Credentials belong to one User and explicitly target all, chosen, or no Bots—keeping personal logins private even inside shared Spaces and Groups.
 - **Templates plus custom shapes**: Built-in shapes cover common secrets (single secret, login, SSH, database, contact) while flat custom schemas handle arbitrary structured credentials without custom backend code.
-- **One-off requests inline**: When a Bot hits a missing credential, it asks the Acting User inline in Chat. The User can save an entry, grant an existing one, or give a one-off secret that vanishes when the Run ends.
+- **Inline secure forms & blind fill**: Bots request logins or Run-only codes via compact Chat Cards opening focused secure forms, delivered to shells or blindly typed into Screens and apps.
 
 ## Principles
 
@@ -20,7 +20,7 @@ Bots need API tokens, logins, SSH keys, and database credentials for real work, 
 
 ## Gaps
 
-- Browser autofill, HTTP credential injection, password generation, password-manager import, and per-use Approval prompts on saved Vault entries are not yet available.
+- HTTP credential injection, password generation, password-manager import, and per-entry configurable Approval policies for shell delivery are not yet available.
 
 ## User stories
 

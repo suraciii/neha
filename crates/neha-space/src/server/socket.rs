@@ -10,8 +10,9 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    ClientFrame, MAX_FRAME_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
-    SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, protocol_version_supported,
+    ClientFrame, CommandCall, MAX_FRAME_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
+    SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
+    protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -577,10 +578,25 @@ async fn handle_socket(
                         command_span.in_scope(|| {
                             tracing::debug!(target: "neha::command", event = "command.start", command_id = %id, "a command started");
                         });
+                        let secure_forms_projection = if capabilities
+                            .contains(VAULT_SECURE_FORMS_CAPABILITY)
+                        {
+                            None
+                        } else {
+                            match &command {
+                                CommandCall::VaultList { .. } => {
+                                    Some(VaultSecureFormsProjection::VaultList)
+                                }
+                                CommandCall::AttentionList => {
+                                    Some(VaultSecureFormsProjection::AttentionList)
+                                }
+                                _ => None,
+                            }
+                        };
                         let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
-                        let result = match outcome {
+                        let mut result = match outcome {
                             Ok(outcome) => {
                                 // The pump is woken before any frame whose failure
                                 // ends this loop: a lost answer must not lose the run.
@@ -621,6 +637,9 @@ async fn handle_socket(
                                 continue;
                             }
                         };
+                        if let Some(projection) = secure_forms_projection {
+                            project_vault_secure_forms_response(projection, &mut result);
+                        }
                         if send(&out, ServerFrame::Confirmed { id, result }).await.is_err() {
                             break;
                         }
@@ -723,12 +742,75 @@ async fn send(out: &mpsc::Sender<ServerFrame>, frame: ServerFrame) -> Result<(),
     out.send(frame).await.map_err(|_| ())
 }
 
+#[derive(Clone, Copy)]
+enum VaultSecureFormsProjection {
+    VaultList,
+    AttentionList,
+}
+
+/// Strips `ephemeral_only` and degrades `format: "one_time_code"` from Vault
+/// and attention command answers for clients that do not advertise
+/// [`VAULT_SECURE_FORMS_CAPABILITY`], keeping older closed `VaultFieldFormat`
+/// decoders working during a rolling upgrade.
+fn project_vault_secure_forms_response(
+    projection: VaultSecureFormsProjection,
+    result: &mut serde_json::Value,
+) {
+    match projection {
+        VaultSecureFormsProjection::VaultList => {
+            if let Some(entries) = result
+                .get_mut("entries")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for entry in entries {
+                    if let Some(schema) = entry.get_mut("schema") {
+                        crate::audience::degrade_vault_secure_forms_schema(schema);
+                    }
+                }
+            }
+            if let Some(requests) = result
+                .get_mut("requests")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for request in requests {
+                    if let Some(object) = request.as_object_mut() {
+                        object.remove("ephemeral_only");
+                        if let Some(schema) = object.get_mut("schema") {
+                            crate::audience::degrade_vault_secure_forms_schema(schema);
+                        }
+                    }
+                }
+            }
+        }
+        VaultSecureFormsProjection::AttentionList => {
+            if let Some(items) = result
+                .get_mut("items")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for item in items {
+                    if let Some(request) = item
+                        .get_mut("request")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        request.remove("ephemeral_only");
+                        if let Some(schema) = request.get_mut("schema") {
+                            crate::audience::degrade_vault_secure_forms_schema(schema);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame, negotiate_hello, stopping_close,
+        ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame, VaultSecureFormsProjection,
+        negotiate_hello, project_vault_secure_forms_response, stopping_close,
     };
     use axum::extract::ws::Message;
+    use serde_json::json;
 
     #[test]
     fn a_draining_space_answers_the_restart_close_code() {
@@ -780,5 +862,55 @@ mod tests {
             assert_eq!(code, Some(ErrorCode::UnsupportedVersion));
             assert_eq!(error_release, release);
         }
+    }
+
+    #[test]
+    fn vault_secure_forms_command_projection_degrades_for_older_clients() {
+        let schema = json!({
+            "type": "object",
+            "fields": [
+                {"key": "code", "title": "Code", "type": "string", "format": "one_time_code", "x-secret": true},
+                {"key": "url", "title": "URL", "type": "string", "format": "uri"}
+            ],
+            "required": ["code"]
+        });
+        let mut vault_list = json!({
+            "entries": [{"schema": schema.clone()}],
+            "requests": [{"ephemeral_only": true, "schema": schema.clone()}]
+        });
+        project_vault_secure_forms_response(VaultSecureFormsProjection::VaultList, &mut vault_list);
+        assert!(
+            vault_list["entries"][0]["schema"]["fields"][0]
+                .get("format")
+                .is_none()
+        );
+        assert_eq!(
+            vault_list["entries"][0]["schema"]["fields"][1]["format"],
+            json!("uri")
+        );
+        assert!(vault_list["requests"][0].get("ephemeral_only").is_none());
+        assert!(
+            vault_list["requests"][0]["schema"]["fields"][0]
+                .get("format")
+                .is_none()
+        );
+
+        let mut attention = json!({
+            "items": [{"kind": "credential", "request": {"ephemeral_only": true, "schema": schema}}]
+        });
+        project_vault_secure_forms_response(
+            VaultSecureFormsProjection::AttentionList,
+            &mut attention,
+        );
+        assert!(
+            attention["items"][0]["request"]
+                .get("ephemeral_only")
+                .is_none()
+        );
+        assert!(
+            attention["items"][0]["request"]["schema"]["fields"][0]
+                .get("format")
+                .is_none()
+        );
     }
 }

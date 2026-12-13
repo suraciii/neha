@@ -886,6 +886,15 @@ pub(super) async fn vault_submit(
             events: appended.events,
         });
     }
+    // A one-off-only request (such as a verification code) never reuses a saved
+    // entry and never persists to the Vault, even if an older client omitted
+    // `ephemeral: true`.
+    if request.ephemeral_only && grant.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a one-off request cannot reuse a saved entry",
+        ));
+    }
+    let ephemeral = ephemeral || request.ephemeral_only;
     let mut drafts = Vec::new();
     let mut writes = Vec::new();
     let result;

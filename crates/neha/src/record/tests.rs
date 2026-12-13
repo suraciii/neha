@@ -2948,6 +2948,7 @@ fn vault_requested() -> VaultRequested {
         template: None,
         schema: None,
         defaults: None,
+        ephemeral_only: false,
     }
 }
 
@@ -3705,4 +3706,16 @@ fn a_projected_builtin_request_carrying_its_schema_decodes() {
     other.schema = Some(Box::new(VaultSchema::login()));
     let value = serde_json::to_value(&other).unwrap();
     assert!(EventKind::VaultRequested.decode(&value).is_err());
+}
+
+#[test]
+fn a_v1_vault_requested_rejects_ephemeral_only() {
+    let mut requested = vault_requested();
+    requested.ephemeral_only = true;
+    let value = serde_json::to_value(&requested).unwrap();
+    assert!(
+        EventKind::VaultRequested.check_version(1, &value).is_err(),
+        "ephemeral_only requires VaultRequested v2"
+    );
+    assert!(EventKind::VaultRequested.check_version(2, &value).is_ok());
 }

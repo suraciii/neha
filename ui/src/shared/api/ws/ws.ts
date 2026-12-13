@@ -743,6 +743,7 @@ export class Commands {
             "vault",
             "vault_update",
             "vault_structured",
+            "vault_secure_forms",
             "page",
             "question",
             "expiry",

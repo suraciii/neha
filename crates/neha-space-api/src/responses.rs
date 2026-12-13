@@ -2906,6 +2906,11 @@ pub struct VaultRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub expires_at: Option<Timestamp>,
+    /// Whether this request collects a one-off answer that cannot be saved to
+    /// the Vault or reuse an existing entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ephemeral_only: Option<bool>,
     /// The cursor of the request or outcome event the page last applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

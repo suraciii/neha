@@ -236,6 +236,9 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
     format!("{MEMORY_PROMPT}{scope}")
 }
 
+/// Vault and secure-form guidance for main Runs.
+const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_type_secret` on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
+
 /// The management guidance added only when this Run offers the Space tools.
 const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can inspect and help the acting User manage their Bots, Groups, and Boards with the `space_*` tools. Use `space_list_boards` and `space_read_board` to survey readable Boards, see blocked work, and choose where a note or Task belongs; create a Board, update, archive, or delete it, or route a note or Task to it. Use them only for the User's intent. A routine write may run unasked in an attended Chat; a sensitive write (deletion, Group or Board Grants or people, instructions) always asks once and never becomes a lasting rule, and a Bot's Model or thinking change may run unasked in an attended Chat but never lasts. These tools expose metadata, never private Chats or Memory, and they cannot change Space roles, `manage_bots`, Bot sharing or folder grants, full access, Computer assignment, Skills, or MCP servers.";
 
@@ -674,6 +677,7 @@ pub(crate) fn prompt_for_with_previews(
         group,
         owner.is_some_and(|owner| owner == acting),
     ));
+    prompt.push_str(VAULT_PROMPT);
     if ssh_home.is_none() {
         prompt.push_str(TOKEN_SECRET_PROMPT);
     }

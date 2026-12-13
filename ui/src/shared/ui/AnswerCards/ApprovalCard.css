@@ -389,16 +389,103 @@
     border-top: 0;
   }
 
-  /* A credential request shares the Approval Card's shell and title: the entry's
-   name is the heading, the purpose and the warning are the body, and the field
-   and its two answers close the card. */
+  /* A credential request renders as a compact single-row Card in the chat
+   stream: leading icon tile, title and quiet subtitle, and Open or outcome on
+   the right. Clicking Open launches the focused secure form dialog. */
+
+  .credential {
+    padding: 12px 14px;
+  }
+
+  .credential__row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .credential__icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .credential__summary {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .credential__title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-base);
+    font-weight: 600;
+    letter-spacing: -0.008em;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .credential__meta {
+    margin: 2px 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .credential__trailing {
+    display: flex;
+    align-items: center;
+    flex: none;
+  }
+
+  .credential__status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+
+  .credential__status--done {
+    color: var(--success);
+  }
+
+  .credential__status--denied {
+    color: var(--danger);
+  }
+
+  .credential__status--expired {
+    color: var(--ink-3);
+  }
+
+  /* Secure form modal body layout inside DialogShell. */
+
+  .credential-dialog__body {
+    display: grid;
+    gap: 14px;
+  }
 
   .credential__purpose {
-    margin-top: 8px;
+    margin: 0;
     color: var(--ink-2);
     font-size: var(--text-md);
     line-height: 1.5;
     overflow-wrap: anywhere;
+  }
+
+  .credential__purpose--card {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line-soft);
+    font-size: var(--text-sm);
   }
 
   .credential__entry {
@@ -406,7 +493,7 @@
     flex-wrap: wrap;
     gap: 6px;
     align-items: baseline;
-    margin-top: 10px;
+    margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
@@ -418,37 +505,10 @@
   }
 
   .credential__warning {
-    margin-top: 8px;
+    margin: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.5;
-    overflow-wrap: anywhere;
-  }
-
-  .credential__form {
-    display: grid;
-    gap: 12px;
-    margin-top: 14px;
-    padding-top: 14px;
-    border-top: 1px solid var(--line);
-  }
-
-  .credential__form .field {
-    gap: 6px;
-  }
-
-  /* The mode switch already draws the hairline above the form it opens. */
-
-  .credential__modes + .credential__form {
-    margin-top: 12px;
-    padding-top: 0;
-    border-top: 0;
-  }
-
-  .credential__template {
-    margin-top: 6px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
     overflow-wrap: anywhere;
   }
 
@@ -456,7 +516,7 @@
      access. It is a quiet note, not another alert. */
 
   .credential__replace {
-    margin-top: 10px;
+    margin: 0;
     padding: 8px 10px;
     border-left: 2px solid var(--line-strong);
     border-radius: var(--r-sm);
@@ -467,12 +527,10 @@
     overflow-wrap: anywhere;
   }
 
-  /* The Card's two ways in: filling a new entry, or choosing a saved one. */
+  /* The dialog's two ways in: filling a new entry, or choosing a saved one. */
 
   .credential__modes {
-    margin: 14px 0 0;
-    padding-top: 14px;
-    border-top: 1px solid var(--line);
+    margin: 0;
   }
 
   /* The saved entries a request may reuse: one radio row per entry, then the
@@ -542,7 +600,8 @@
     }
 
     /* A card's answers meet the touch floor on a phone. */
-    .approval__actions .btn {
+    .approval__actions .btn,
+    .credential__trailing .btn {
       min-width: 40px;
       min-height: 40px;
     }
@@ -560,6 +619,12 @@
       height: auto;
       padding-block: 8px;
       white-space: normal;
+    }
+    .credential__row {
+      flex-wrap: wrap;
+    }
+    .credential__trailing {
+      margin-inline-start: auto;
     }
   }
 }

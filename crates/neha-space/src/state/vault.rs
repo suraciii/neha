@@ -97,6 +97,7 @@ where
             template: data.template,
             schema: data.schema,
             defaults: data.defaults,
+            ephemeral_only: data.ephemeral_only,
             granted_entry: None,
             granted_persistent: false,
             saved: false,
@@ -136,6 +137,12 @@ where
             }
             if view.kind != data.kind || view.name != data.name {
                 return Err("a Vault save keeps the entry its request asked for".to_owned());
+            }
+            if view.ephemeral_only && data.ephemeral_run.is_none() {
+                return Err(
+                    "an ephemeral-only Vault request must be answered with a one-off entry"
+                        .to_owned(),
+                );
             }
             let run = required(
                 state.run(&view.run),
@@ -229,6 +236,11 @@ where
     .clone();
     if view.saved || view.declined || view.expired || view.granted_entry.is_some() {
         return Err("a Vault request is answered once".to_owned());
+    }
+    if view.ephemeral_only {
+        return Err(
+            "an ephemeral-only Vault request cannot be answered with a saved entry".to_owned(),
+        );
     }
     if view.run != data.run || view.bot != data.bot {
         return Err("a Vault grant names its request's Run and Bot".to_owned());

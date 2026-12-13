@@ -71,6 +71,7 @@ impl ScreenBackend for Desktops {
                     .map_err(|e| e.to_string());
             }
             ScreenCommand::Type { text } => driver()?.type_text(text).map(|n| format!("typed {n}")),
+            ScreenCommand::TypeSecret { text } => driver()?.type_text(text).map(|_| "done".into()),
             ScreenCommand::Key { keys } => driver()?.key_chord(keys).map(|()| "done".into()),
             ScreenCommand::Pointer { pointer } => {
                 driver()?.pointer(*pointer).map(|()| "done".into())

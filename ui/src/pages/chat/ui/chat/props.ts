@@ -95,6 +95,9 @@ export interface ChatViewProps {
   // The Chat's credential request cards: those still waiting and the ones
   // answered here.
   credentials: VaultRequest[];
+  // Each credential request's initial request cursor, kept apart from its last
+  // event cursor so the stream places the Card where it was asked.
+  credentialSeqs?: Record<string, string>;
   // The User's saved Vault entries, so a credential request can offer the
   // entries it may reuse instead of only a new value.
   vaultEntries?: VaultEntry[];
