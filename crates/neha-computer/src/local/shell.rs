@@ -3976,6 +3976,62 @@ mod bridge_home_tests {
             "the scratch ends with the session record"
         );
     }
+
+    /// Both lifetimes inside one macOS Seatbelt scratch: the command's Vault
+    /// secret files disappear when its guards drop, while the bridge copies
+    /// stay readable until the session's `BridgeHome` is dropped.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_seatbelt_session_releases_secret_files_but_keeps_bridge_copies() {
+        use std::path::PathBuf;
+
+        use super::SecretFiles;
+
+        let fence = super::super::seatbelt::Fence::for_test();
+        let scratch = fence.temporary.path().to_path_buf();
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"mac-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let staged = cli_bridge::stage_in_directory(
+            &scratch,
+            Some(home.path()),
+            &BTreeSet::from([CliBridge::Codex]),
+        )
+        .expect("the bridge stages into the fence scratch");
+        let bridge_source = staged.redaction_sources[0].clone();
+        let secrets =
+            SecretFiles::in_directory(&scratch, &[("KEY_FILE".to_owned(), "private".to_owned())])
+                .expect("the secret files are written");
+        let secret = PathBuf::from(&secrets.env[0].1);
+        let held = BridgeHome::new(staged, Some(fence));
+        assert!(bridge_source.is_file(), "the bridge copy is staged");
+        assert!(secret.is_file(), "the Vault secret file is staged");
+
+        // The command exits: its guards drop while the session record remains.
+        drop(secrets);
+        assert!(!secret.exists(), "the command's secret file is gone");
+        assert!(
+            !secret.parent().unwrap().exists(),
+            "the command's private directory is gone"
+        );
+        assert!(
+            bridge_source.is_file(),
+            "the bridge copy outlives the command"
+        );
+
+        // Removing the record releases the scratch and the bridge copy.
+        drop(held);
+        assert!(!bridge_source.exists(), "the bridge copy is gone");
+        assert!(
+            !scratch.exists(),
+            "the record's removal releases the scratch"
+        );
+    }
 }
 
 /// The private files one action's multi-line credentials are delivered in.
