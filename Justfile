@@ -153,7 +153,7 @@ doc:
 check-python-cache:
     python3 scripts/check_python_cache.py
 
-# Reject tracked paths that are reserved Windows device names.
+# Reject Windows-ambiguous tracked paths: device names and module case collisions.
 [group('check')]
 check-windows-paths: check-windows-paths-tests
     python3 scripts/check_windows_paths.py

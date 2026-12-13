@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-from check_windows_paths import reserved_component
+from check_windows_paths import case_collisions, reserved_component
 
 
 def test_reserved_device_names() -> None:
@@ -33,6 +33,17 @@ def test_reserved_device_names() -> None:
         assert reserved_component(path) is not None, path
 
 
+def test_case_insensitive_module_collisions() -> None:
+    assert case_collisions(['ui/a/PageCard.tsx', 'ui/a/pageCard.ts'])
+    assert case_collisions(['ui/a/Foo.ts', 'ui/a/foo.ts'])
+    assert case_collisions(['ui/a/foo.ts', 'ui/a/foo.tsx'])
+
+
+def test_case_insensitive_style_pairs_are_ordinary() -> None:
+    assert case_collisions(['ui/a/Button.css', 'ui/a/Button.tsx']) == []
+    assert case_collisions(['ui/a/Foo.tsx', 'ui/b/foo.ts']) == []
+
+
 def test_ordinary_names() -> None:
     paths = (
         'foo/auxiliary.rs',
@@ -49,6 +60,8 @@ def test_ordinary_names() -> None:
 def main() -> int:
     tests = (
         test_reserved_device_names,
+        test_case_insensitive_module_collisions,
+        test_case_insensitive_style_pairs_are_ordinary,
         test_ordinary_names,
     )
     for test in tests:
