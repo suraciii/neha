@@ -25,13 +25,17 @@ export default function FileCard(props: FileCardProps) {
   const previewUrl = () => `${downloadUrl()}?inline=1`;
   const [failedPreviewId, setFailedPreviewId] = createSignal<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = createSignal(false);
+  const [pointerReturn, setPointerReturn] = createSignal(false);
   let previewButton: HTMLButtonElement | undefined;
   const canPreview = () =>
     failedPreviewId() !== props.id && isSafeRasterImage(props.file?.media_type);
 
-  function openLightbox() {
+  function openLightbox(event: MouseEvent) {
     // The dialog remembers this control and returns focus to it on close.
     previewButton?.focus();
+    // Escape can make a restored pointer click look like keyboard navigation.
+    // Keyboard and assistive activations have a click count of zero.
+    setPointerReturn(event.detail > 0);
     setLightboxOpen(true);
   }
 
@@ -64,6 +68,11 @@ export default function FileCard(props: FileCardProps) {
           type="button"
           ref={previewButton}
           aria-label={t("chat.file.view", { name: name() })}
+          data-pointer-return={pointerReturn() || undefined}
+          onBlur={() => {
+            if (!lightboxOpen()) setPointerReturn(false);
+          }}
+          onKeyDown={() => setPointerReturn(false)}
           onClick={openLightbox}
         >
           <img

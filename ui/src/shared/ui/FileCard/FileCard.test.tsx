@@ -40,7 +40,7 @@ function openLightbox(view: ReturnType<typeof renderCard>, keyboard = false): HT
     fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(trigger, { detail: 0 });
   } else {
-    fireEvent.click(trigger);
+    fireEvent.click(trigger, { detail: 1 });
   }
   return trigger;
 }
@@ -142,6 +142,14 @@ describe("FileCard", () => {
     fireEvent.pointerDown(dialog);
     expect(view.baseElement.querySelector('[role="dialog"]')).not.toBeNull();
     expect(trigger.isConnected).toBe(true);
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    // Only the first focus return after a pointer click suppresses the ring.
+    expect(trigger.hasAttribute("data-pointer-return")).toBe(!keyboard);
+    flush(() => element<HTMLAnchorElement>(view.container, "a[download]").focus());
+    flush(() => trigger.focus());
+    expect(trigger.hasAttribute("data-pointer-return")).toBe(false);
   });
 
   it("traps Tab and closes on Escape with focus back on the preview", async () => {
