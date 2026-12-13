@@ -285,6 +285,9 @@ impl LocalRuntime {
                 _temporary_files: vec![script, arguments_file, wrapper],
                 #[cfg(windows)]
                 sandboxed: !self.full_access,
+                _bridges: StagedBridges::default(),
+                redactor: Redactor::default(),
+                redaction_sources: Vec::new(),
             };
             // The guards unlink all staged files when this future ends,
             // including when a channel drop cancels it.
