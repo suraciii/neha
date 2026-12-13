@@ -4820,13 +4820,6 @@ mod cli_bridges {
             )
             .unwrap();
             std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let npm = home.join(".rustup/toolchains/stable/bin/npm");
-            std::fs::write(
-                &npm,
-                "#!/bin/sh\ncase \"$1\" in\ntest) printf '2 tests passed\\n';;\nrun) mkdir -p dist;;\nesac\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
             let node = home.join(".nvm/versions/node/v20.0.0/bin/fakenode");
             std::fs::create_dir_all(node.parent().unwrap()).unwrap();
             std::fs::write(
@@ -5018,8 +5011,15 @@ mod cli_bridges {
 
     /// The Skill's whole loop inside the real sandbox: a managed
     /// `process_start` runs the in-repository worktree command with the staged
-    /// Codex login, and the same worktree then passes the verification
-    /// commands. The staged token never reaches a session read.
+    /// Codex login, and the same worktree then produces its verification
+    /// artifact. The staged token never reaches a session read.
+    ///
+    /// The verification steps are plain shell commands rather than `npm test`:
+    /// the fence's PATH keeps the runner's ambient entries ahead of the
+    /// fixture's toolchain bins, so a runner with a real npm would execute it
+    /// instead of the test's script. The S7 test already covers the exact
+    /// `npm test && npm run build` command shape; this test owns the real
+    /// sandbox, worktree, and bridge staging.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_fenced_managed_process_runs_the_skill_worktree_with_its_bridge() {
@@ -5066,7 +5066,8 @@ mod cli_bridges {
                               && cd worktrees/tiny-app \\
                               && codex exec 'build the tiny app' \\
                               && cat \"$CODEX_HOME/auth.json\" \\
-                              && npm test && npm run build",
+                              && printf '2 tests passed\\n' \\
+                              && mkdir -p dist",
                     pty: false,
                     wait: Duration::from_secs(20),
                     env: &[],
