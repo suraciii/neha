@@ -1054,6 +1054,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   function forgetGroup(group: string) {
+    pendingUnknownUnread.delete(group);
     const runs = new Set([
       ...Object.keys(chatState.runs[group]?.active ?? {}),
       ...[...runChats].filter(([, conversation]) => conversation === group).map(([run]) => run),
@@ -4013,7 +4014,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateShell({ error: null });
     setFocus(focus ?? null);
     setFocusMessage(message ?? null);
-    // Opening a Chat answers its new activity.
+    // Opening a Chat answers its new activity, and a deferred Group unread
+    // for this Conversation must not come back from calibration.
+    pendingUnknownUnread.delete(conversation.id);
     setChatState((draft) => {
       draft.unread[conversation.id] = false;
     });
@@ -5414,6 +5417,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // timers the runtime owns.
   function resetSession(): void {
     record().resetSession();
+    pendingUnknownUnread.clear();
     clearAttentionRefresh();
     attentionUnsupported = false;
     setProviderWriting(false);

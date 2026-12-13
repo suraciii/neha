@@ -90,6 +90,9 @@ export default function BoardView(props: BoardViewProps) {
     doc: string;
     request: number;
   } | null>(null);
+  // The selected Canvas document lives above the Canvas tab, so switching to
+  // Tasks and back keeps the reader's document.
+  const [canvasDoc, setCanvasDoc] = createSignal<string | null>(null);
   let appliedFocus = 0;
   const [archiveArmed, setArchiveArmed] = createSignal(false);
   const [deleteArmed, setDeleteArmed] = createSignal(false);
@@ -270,6 +273,7 @@ export default function BoardView(props: BoardViewProps) {
         setActionBusy(false);
         setOutputFocus(null);
         setCanvasFocus(null);
+        setCanvasDoc(null);
         appliedFocus = 0;
       }
       void loadBoard();
@@ -574,6 +578,8 @@ export default function BoardView(props: BoardViewProps) {
                   focusDoc={canvasFocus()?.doc ?? null}
                   focusRequest={canvasFocus()?.request ?? null}
                   onFocusConsumed={() => setCanvasFocus(null)}
+                  selectedDoc={canvasDoc()}
+                  onSelectDoc={setCanvasDoc}
                   account={props.account}
                   users={props.users}
                   bots={props.bots}

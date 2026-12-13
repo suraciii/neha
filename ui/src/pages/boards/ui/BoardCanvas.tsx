@@ -30,6 +30,9 @@ interface BoardCanvasProps {
   focusDoc?: string | null;
   focusRequest?: number | null;
   onFocusConsumed?: () => void;
+  // The selected document lives with the Board, so switching tabs keeps it.
+  selectedDoc?: string | null;
+  onSelectDoc?: (doc: string | null) => void;
 }
 
 const MAX_DOCUMENTS = 16;
@@ -37,7 +40,8 @@ const FIRST_DOCUMENT = "Overview";
 
 export default function BoardCanvas(props: BoardCanvasProps) {
   const [summaries, setSummaries] = createSignal<BoardCanvasSummary[]>([]);
-  const [selected, setSelected] = createSignal<string | null>(null);
+  const selected = () => props.selectedDoc ?? null;
+  const selectDoc = (doc: string | null) => props.onSelectDoc?.(doc);
   const [doc, setDoc] = createSignal<BoardCanvasDoc | null>(null);
   const [docsLoading, setDocsLoading] = createSignal(true);
   const [docsError, setDocsError] = createSignal<string | null>(null);
@@ -88,15 +92,16 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         const matched = rows.find((row) => `${props.board.name} / ${row.doc}` === wanted);
         setPendingDoc(null);
         setFocusMissed(matched === undefined);
-        setSelected(matched?.doc ?? null);
+        selectDoc(matched?.doc ?? null);
         props.onFocusConsumed?.();
       } else if (focusMissed()) {
         // A Search result that matched no document stays at the Canvas root
         // until the reader chooses one; a later event must not pick the first.
-        setSelected(null);
+        selectDoc(null);
       } else {
         // The selected document may have gone away; keep it while it exists.
-        setSelected((chosen) =>
+        const chosen = selected();
+        selectDoc(
           chosen !== null && rows.some((row) => row.doc === chosen)
             ? chosen
             : (rows[0]?.doc ?? null),
@@ -139,7 +144,6 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       const changedBoard = previous === undefined || previous[0] !== board;
       docsGeneration += 1;
       if (changedBoard) {
-        setSelected(null);
         setDoc(null);
         setEditing(false);
         setDraft("");
@@ -168,7 +172,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         const matched = summaries().find((row) => `${props.board.name} / ${row.doc}` === name);
         setPendingDoc(null);
         setFocusMissed(matched === undefined);
-        setSelected(matched?.doc ?? null);
+        selectDoc(matched?.doc ?? null);
         props.onFocusConsumed?.();
       }
     },
@@ -278,7 +282,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       setCreating(false);
       setNewName("");
       setFocusMissed(false);
-      setSelected(saved.doc);
+      selectDoc(saved.doc);
       setDoc(saved);
       await readDocs();
     } catch (reason) {
@@ -328,7 +332,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
                       aria-label={t("boards.canvasOpen", { name: summary.doc })}
                       onClick={() => {
                         setFocusMissed(false);
-                        setSelected(summary.doc);
+                        selectDoc(summary.doc);
                       }}
                     >
                       <span class="board-canvas__document-name">{summary.doc}</span>

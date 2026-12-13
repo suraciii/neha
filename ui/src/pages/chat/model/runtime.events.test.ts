@@ -299,3 +299,42 @@ describe("the runtime's deferred Group unread", () => {
     expect(chatState.unread.g1).toBe(true);
   });
 });
+
+describe("the runtime's deferred Group unread lifecycle", () => {
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Project",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+
+  function groupMessage(record: () => ReturnType<typeof createRecordFeed>) {
+    record().handleRecordEvent(
+      event("neha.message.added", { chat: "g1", message: "m1", text: "hello" }, "2", {
+        kind: "user",
+        id: "u2",
+      }),
+    );
+  }
+
+  it("does not resurrect a deferred unread after the session resets", async () => {
+    const { value, record, chatState } = runtime({ groups: [group] });
+    groupMessage(record);
+    value.resetSession();
+    await value.recordHooks.calibrate();
+    flush();
+    expect(chatState.unread.g1).not.toBe(true);
+  });
+
+  it("does not resurrect a deferred unread after the Group is forgotten", async () => {
+    const { value, record, chatState } = runtime({ groups: [group] });
+    groupMessage(record);
+    record().handleRecordEvent(event("neha.group.deleted", { group: "g1" }));
+    await value.recordHooks.calibrate();
+    flush();
+    expect(chatState.unread.g1).not.toBe(true);
+  });
+});

@@ -1561,6 +1561,13 @@ describe("a standalone Board", () => {
     await drain();
     await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Notes"));
 
+    // Leaving the Canvas tab and coming back keeps the document the reader
+    // chose, not the Search target or the first document.
+    flush(() => fireEvent.click(tab(view, "Tasks")));
+    await waitFor(() => expect(view.container.querySelector(".board-canvas")).toBeNull());
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Notes"));
+
     // A second Search for the same title is a new request and locates it again.
     const again = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
     flush(() => fireEvent.click(again!));
