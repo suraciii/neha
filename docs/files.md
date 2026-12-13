@@ -75,7 +75,9 @@ target/debug/neha file get "$FILE_ID" --out summary.md
 
 Open the Chat. The + control at the left of the composer opens a file picker. The chosen file then shows as a chip above the input with its name and size; its × removes it.
 
-Send the Message as usual, with or without text. A Message with a File shows a file card with the file's name and size. PNG, JPEG, WebP, and GIF files also show a preview; choose the preview to open the original image, then close it or download it from the viewer. Every file card has its own download control, and other file types download directly.
+Send the Message as usual, with or without text. A Message with a File shows a file card with the file's name and size. Every file card has its own download control.
+
+For PNG, JPEG, WebP, and GIF files, choose the preview to open the original image. Press **Esc** to return to the preview. If you use the keyboard, the outline follows the card. Press **Tab** to move to its download control. Other file types download directly.
 
 When the file is over the limit or the upload fails, the Chat says so and keeps the Message in the composer.
 

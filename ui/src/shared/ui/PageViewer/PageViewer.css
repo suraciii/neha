@@ -108,6 +108,21 @@
     cursor: zoom-in;
   }
 
+  .file-card__preview[data-pointer-return]:focus-visible {
+    outline: none;
+  }
+
+  /* Move the ring only when the browser can outline the rounded card. The
+     download link and browsers without :has() keep their own focus rings. */
+  .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) {
+    outline: 2px solid var(--ink-3);
+    outline-offset: 2px;
+
+    & > .file-card__preview {
+      outline: none;
+    }
+  }
+
   .file-card__image {
     display: block;
     width: 100%;
