@@ -841,7 +841,6 @@ pub(crate) fn run_access(
         full_access: access.full_access,
         write_roots,
         read_roots: access.read_grants.clone(),
-        cli_bridges: access.cli_bridges.clone(),
         current_grants: None,
         current_read_grants: None,
     }

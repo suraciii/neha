@@ -21,10 +21,8 @@ use tokio::io::AsyncRead;
 use tokio::process::Child;
 
 use crate::action::{ActionResult, ActionStatus};
-#[cfg(test)]
-use crate::output::render_shell;
 use crate::output::{
-    ShellExit, ShellOutcome, ShellStream, read_shell_stream, render_shell_redacted, shell_result,
+    ShellExit, ShellOutcome, ShellStream, read_shell_stream, render_shell, shell_result,
 };
 #[cfg(windows)]
 use crate::win32::JobObject;
@@ -86,8 +84,6 @@ pub(super) async fn run(
     mut child: Child,
     in_flight: InFlight<'_>,
     timeout: Duration,
-    redactor: super::cli_bridge::Redactor,
-    redaction_sources: Vec<super::cli_bridge::RedactionSource>,
 ) -> ActionResult {
     let pid = child.id();
     let stdout = child.stdout.take();
@@ -108,8 +104,6 @@ pub(super) async fn run(
         },
         in_flight,
         timeout,
-        redactor,
-        redaction_sources,
     )
     .await
 }
@@ -131,8 +125,6 @@ pub(super) async fn run_running(
     shell: RunningShell,
     mut in_flight: InFlight<'_>,
     timeout: Duration,
-    redactor: super::cli_bridge::Redactor,
-    redaction_sources: Vec<super::cli_bridge::RedactionSource>,
 ) -> ActionResult {
     let RunningShell {
         pid,
@@ -187,14 +179,7 @@ pub(super) async fn run_running(
         stdout_lost,
         drain_lost: stdout_lost || stderr_lost,
     };
-    // The command could have replaced a staged login while it ran. Re-read the
-    // sources after it ends, before any output is rendered; a source that
-    // cannot be read safely fails the action instead of answering plaintext.
-    let redactor = match refresh_action_redactor(redactor, redaction_sources).await {
-        Ok(redactor) => redactor,
-        Err(error) => return ActionResult::failed(error),
-    };
-    let output = render_shell_redacted(&stdout, &stderr, &outcome, timeout, &redactor);
+    let output = render_shell(&stdout, &stderr, &outcome, timeout);
     if !timed_out && canceled {
         return ActionResult {
             status: ActionStatus::Failed,
@@ -203,26 +188,6 @@ pub(super) async fn run_running(
         };
     }
     shell_result(output, &outcome)
-}
-
-/// Re-reads every staged login before an action's output is rendered.
-///
-/// The file work runs off the async worker. Any unreadable source fails the
-/// action: a refreshed token the daemon cannot see must not be answered raw.
-async fn refresh_action_redactor(
-    redactor: super::cli_bridge::Redactor,
-    sources: Vec<super::cli_bridge::RedactionSource>,
-) -> Result<super::cli_bridge::Redactor, String> {
-    if sources.is_empty() {
-        return Ok(redactor);
-    }
-    let refreshed =
-        tokio::task::spawn_blocking(move || super::cli_bridge::refreshed_values(&sources))
-            .await
-            .map_err(|_| "the staged CLI login check failed".to_owned())??;
-    let mut values = redactor.values().to_vec();
-    values.extend(refreshed);
-    Ok(super::cli_bridge::Redactor::new(values))
 }
 
 /// Marks the shell whose process group is running until it is gone.

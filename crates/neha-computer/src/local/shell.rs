@@ -25,11 +25,11 @@ use crate::win32::JobObject;
 
 #[cfg(unix)]
 use super::FILE_MODE;
-use super::cli_bridge::{self, RedactionSource, Redactor, StagedBridges};
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
+use super::fs::hidden_is_file;
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::fs::scan_bot_folder;
-#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
-use super::fs::{hidden_is_file, path_within};
+use super::fs::{is_reparse_point, normalize_path, path_within, relative_to};
 #[cfg(windows)]
 use super::process::ActiveShell;
 use super::process::{InFlight, kill_tree};
@@ -263,13 +263,6 @@ impl LocalRuntime {
                 Ok(secrets) => secrets,
                 Err(message) => return ActionResult::failed(message),
             };
-            let bridges = match cli_bridge::stage_host(
-                cli_bridge::bridge_home(&self.isolation).as_deref(),
-                &self.cli_bridges,
-            ) {
-                Ok(bridges) => bridges,
-                Err(message) => return ActionResult::failed(message),
-            };
             let mut environment = self.env.lock().map(|env| env.clone()).unwrap_or_default();
             environment.push(("NEHA_SCRIPT_PATH".to_owned(), path.to_owned()));
             environment.push(("NEHA_SCRIPT_ARGS".to_owned(), arguments_path.to_owned()));
@@ -287,15 +280,9 @@ impl LocalRuntime {
                 .arg(wrapper.path());
             let mut command = self.configure_shell_command(command, &environment);
             command.envs(secrets.env.iter().cloned());
-            command.envs(bridges.env.iter().cloned());
-            let redactor = bridges.redactor();
-            let redaction_sources = bridges.redaction_sources.clone();
             let process = PreparedShell {
                 command,
                 _secret_files: secrets,
-                _bridges: bridges,
-                redactor,
-                redaction_sources,
                 _temporary_files: vec![script, arguments_file, wrapper],
                 #[cfg(windows)]
                 sandboxed: !self.full_access,
@@ -492,6 +479,176 @@ impl LocalRuntime {
         self.shell_command_with(command, None, ShellIo::action(&env, &secret_files))
     }
 
+    /// Resolves an optional per-session `cwd` override within this runtime's
+    /// existing security boundaries.
+    ///
+    /// Returns `Ok(None)` when no override was requested (so the session uses
+    /// `self.base()`). Never widens `write_roots` or alters `HOME`.
+    ///
+    /// In every non-full-access mode, lexical normalization and boundary checks
+    /// run before any filesystem call so out-of-bounds, hidden, protected, or
+    /// Windows UNC/extended/device/unanchored paths never touch disk or leak
+    /// host paths in error messages.
+    fn resolve_session_cwd(&self, cwd: Option<&str>) -> Result<Option<PathBuf>, ActionResult> {
+        let Some(raw) = cwd else {
+            return Ok(None);
+        };
+        if raw.trim().is_empty() {
+            return Err(ActionResult::failed("the working directory is empty"));
+        }
+        if raw.contains('\0') {
+            return Err(ActionResult::failed(
+                "the working directory contains a NUL byte",
+            ));
+        }
+        let requested = Path::new(raw);
+        if matches!(self.mode, Mode::Machine { .. }) && self.full_access {
+            let candidate = if requested.is_absolute() {
+                requested.to_path_buf()
+            } else {
+                self.base().join(requested)
+            };
+            let metadata = std::fs::metadata(&candidate).map_err(|error| {
+                ActionResult::failed(format!("cannot open working directory {raw}: {error}"))
+            })?;
+            if !metadata.is_dir() {
+                return Err(ActionResult::failed(format!(
+                    "the working directory is not a folder: {raw}"
+                )));
+            }
+            return Ok(Some(candidate));
+        }
+        #[cfg(windows)]
+        if is_disallowed_windows_cwd(raw, requested) {
+            return Err(ActionResult::failed(format!(
+                "the working directory is outside this Computer's authorized folders: {raw}"
+            )));
+        }
+        if self.hosted.is_some() {
+            let normalized = if requested.is_absolute() {
+                let normalized_req = normalize_path(requested);
+                let Ok(relative) = normalized_req.strip_prefix(HOSTED_WORKSPACE) else {
+                    return Err(ActionResult::failed(format!(
+                        "the working directory must stay inside this Hosted Computer's workspace: {raw}"
+                    )));
+                };
+                normalize_path(&self.root.join(relative))
+            } else {
+                normalize_path(&self.base().join(requested))
+            };
+            if !path_within(&normalized, &self.root) {
+                return Err(ActionResult::failed(format!(
+                    "the working directory must stay inside this Hosted Computer's workspace: {raw}"
+                )));
+            }
+            if self.is_hidden(&normalized) || self.is_denied(&normalized) {
+                return Err(ActionResult::failed(format!(
+                    "the working directory is hidden or protected on this Computer: {raw}"
+                )));
+            }
+            reject_symlinks_below(&self.root, &normalized, raw)?;
+            let resolved = canonical_existing_dir(&normalized, raw)?;
+            if !path_within(&resolved, &self.root) {
+                return Err(ActionResult::failed(format!(
+                    "the working directory must stay inside this Hosted Computer's workspace: {raw}"
+                )));
+            }
+            if self.is_hidden(&resolved) || self.is_denied(&resolved) {
+                return Err(ActionResult::failed(format!(
+                    "the working directory is hidden or protected on this Computer: {raw}"
+                )));
+            }
+            return Ok(Some(resolved));
+        }
+        if self.container || matches!(self.mode, Mode::Managed) {
+            let candidate = if requested.is_absolute() {
+                requested.to_path_buf()
+            } else {
+                self.base().join(requested)
+            };
+            let normalized = normalize_path(&candidate);
+            if !path_within(&normalized, &self.root) {
+                return Err(ActionResult::failed(format!(
+                    "the working directory must stay inside this Computer's workspace: {raw}"
+                )));
+            }
+            if self.is_hidden(&normalized) || self.is_denied(&normalized) {
+                return Err(ActionResult::failed(format!(
+                    "the working directory is hidden or protected on this Computer: {raw}"
+                )));
+            }
+            reject_symlinks_below(&self.root, &normalized, raw)?;
+            let resolved = canonical_existing_dir(&normalized, raw)?;
+            if !path_within(&resolved, &self.root) {
+                return Err(ActionResult::failed(format!(
+                    "the working directory must stay inside this Computer's workspace: {raw}"
+                )));
+            }
+            if self.is_hidden(&resolved) || self.is_denied(&resolved) {
+                return Err(ActionResult::failed(format!(
+                    "the working directory is hidden or protected on this Computer: {raw}"
+                )));
+            }
+            return Ok(Some(resolved));
+        }
+        // Fenced `Mode::Machine` (`!self.full_access`): authorize lexically
+        // BEFORE touching disk, then canonicalize and re-verify the canonical
+        // target so symlinks can never escape authorized roots or reach hidden,
+        // denied, or protected directories.
+        let candidate = if requested.is_absolute() {
+            requested.to_path_buf()
+        } else {
+            self.base().join(requested)
+        };
+        let normalized = normalize_path(&candidate);
+        if self.is_hidden(&normalized)
+            || self.is_denied(&normalized)
+            || self.isolation.refuses(&normalized)
+        {
+            return Err(ActionResult::failed(format!(
+                "the working directory is hidden or protected on this Computer: {raw}"
+            )));
+        }
+        if !self.is_authorized_session_cwd(&normalized) {
+            return Err(ActionResult::failed(format!(
+                "the working directory is outside this Computer's authorized folders: {raw}"
+            )));
+        }
+        let resolved = canonical_existing_dir(&normalized, raw)?;
+        if self.is_hidden(&resolved)
+            || self.is_denied(&resolved)
+            || self.isolation.refuses(&resolved)
+        {
+            return Err(ActionResult::failed(format!(
+                "the working directory is hidden or protected on this Computer: {raw}"
+            )));
+        }
+        if !self.is_authorized_session_cwd(&resolved) {
+            return Err(ActionResult::failed(format!(
+                "the working directory is outside this Computer's authorized folders: {raw}"
+            )));
+        }
+        Ok(Some(resolved))
+    }
+
+    /// Whether `path` lies inside one of the roots a fenced machine shell is
+    /// already authorized to mount.
+    fn is_authorized_session_cwd(&self, path: &Path) -> bool {
+        path_within(path, &self.root)
+            || self
+                .cwd
+                .as_deref()
+                .is_some_and(|cwd| path_within(path, cwd))
+            || self
+                .standing_write_roots
+                .iter()
+                .any(|root| path_within(path, root))
+            || self
+                .standing_read_roots
+                .iter()
+                .any(|root| path_within(path, root))
+    }
+
     /// Builds one shell process, mounting `script` when it is a sealed script.
     ///
     /// A Hosted or granted shell mounts the sealed descriptor read-only inside
@@ -503,6 +660,8 @@ impl LocalRuntime {
         script: Option<&SealedScript>,
         io: ShellIo<'_>,
     ) -> Result<PreparedShell, ActionResult> {
+        let session_cwd = self.resolve_session_cwd(io.cwd)?;
+        let effective_cwd = session_cwd.as_deref().unwrap_or_else(|| self.base());
         #[cfg(windows)]
         let mut temporary_script = None;
         // The action's file credentials, written once where its shell can read
@@ -512,10 +671,6 @@ impl LocalRuntime {
         // without the shell lock and two Runs' credentials must not meet.
         let secret_entries = io.secret_files;
         let mut secrets: Option<SecretFiles> = None;
-        // The owner's CLI login copies. They are staged in the mode the shell
-        // runs in: sealed files inside a bubblewrap sandbox, the fence's own
-        // scratch directory on macOS, or a private host directory otherwise.
-        let mut bridges: Option<StagedBridges> = None;
         // Copies of granted roots that happened to own a fixed child number;
         // they must stay open until the child that starts bubblewrap exists.
         #[cfg(target_os = "linux")]
@@ -529,7 +684,7 @@ impl LocalRuntime {
             let mut arguments = hosted_sandbox_args(
                 bwrap,
                 &self.root,
-                self.cwd.as_deref(),
+                session_cwd.as_deref().or(self.cwd.as_deref()),
                 self.cli_dir.as_deref(),
                 &self.system_hidden,
                 io.pty.is_some(),
@@ -542,29 +697,6 @@ impl LocalRuntime {
             #[cfg(not(target_os = "linux"))]
             let secret = sandbox_secret_files(secret_entries).map_err(ActionResult::failed)?;
             secrets = Some(secret);
-            #[cfg(target_os = "linux")]
-            {
-                bridges = Some(
-                    cli_bridge::stage_sandboxed(
-                        cli_bridge::bridge_home(&self.isolation).as_deref(),
-                        &self.cli_bridges,
-                        &mut arguments,
-                    )
-                    .map_err(ActionResult::failed)?,
-                );
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                bridges = Some(
-                    cli_bridge::stage_host(
-                        cli_bridge::bridge_home(&self.isolation).as_deref(),
-                        &self.cli_bridges,
-                    )
-                    .map_err(ActionResult::failed)?,
-                );
-            }
-            #[cfg(target_os = "linux")]
-            let bridge_fds = bridges.as_ref().map(StagedBridges::fds).unwrap_or_default();
             #[cfg(target_os = "linux")]
             let command = match script {
                 Some(_) => format!("exec {SCRIPT_FD}>&-; {command}"),
@@ -592,7 +724,6 @@ impl LocalRuntime {
                             install_script_fd(script_fd)?;
                         }
                         install_secret_fds(&secret_fds)?;
-                        install_secret_fds(&bridge_fds)?;
                         Ok(())
                     });
                 }
@@ -604,7 +735,7 @@ impl LocalRuntime {
                 Mode::Managed => {
                     #[cfg(windows)]
                     {
-                        let (process, script) = windows_shell(command, self.base())?;
+                        let (process, script) = windows_shell(command, effective_cwd)?;
                         temporary_script = script;
                         process
                     }
@@ -617,17 +748,17 @@ impl LocalRuntime {
                             // exits, and it stays the session's leader, so a
                             // terminal session's controlling terminal belongs
                             // to it.
-                            full_access_shell_command(command, self.base())
+                            full_access_shell_command(command, effective_cwd)
                         } else {
                             let mut process = Command::new("sh");
-                            process.arg("-c").arg(command).current_dir(self.base());
+                            process.arg("-c").arg(command).current_dir(effective_cwd);
                             process
                         }
                     }
                     #[cfg(all(unix, not(target_os = "linux")))]
                     {
                         let mut process = Command::new("sh");
-                        process.arg("-c").arg(command).current_dir(self.base());
+                        process.arg("-c").arg(command).current_dir(effective_cwd);
                         process
                     }
                 }
@@ -638,36 +769,27 @@ impl LocalRuntime {
                 Mode::Machine { .. } if self.full_access => {
                     #[cfg(windows)]
                     {
-                        let (process, script) = windows_shell(command, self.base())?;
+                        let (process, script) = windows_shell(command, effective_cwd)?;
                         temporary_script = script;
                         process
                     }
                     #[cfg(not(windows))]
-                    full_access_shell_command(command, self.base())
+                    full_access_shell_command(command, effective_cwd)
                 }
                 #[cfg(windows)]
                 Mode::Machine { .. } => {
-                    let (process, script) = windows_shell(command, self.base())?;
+                    let (process, script) = windows_shell(command, effective_cwd)?;
                     temporary_script = script;
                     process
                 }
                 #[cfg(target_os = "macos")]
                 Mode::Machine { folder, .. } => {
-                    // Stage CLI login copies in their own dedicated `0700`
-                    // directory outside writable `TMPDIR`, then grant Seatbelt
-                    // read-only access to that directory so a sandboxed child
-                    // can never swap a parent directory with a symlink.
-                    let staged = cli_bridge::stage_host(
-                        cli_bridge::bridge_home(&self.isolation).as_deref(),
-                        &self.cli_bridges,
-                    )
-                    .map_err(ActionResult::failed)?;
                     let (process, fence) = super::seatbelt::shell(
                         self,
                         folder,
                         command,
+                        effective_cwd,
                         io.pty.and_then(super::pty::Pty::slave_path),
-                        staged.directory(),
                     )
                     .map_err(|error| {
                         ActionResult::failed(format!("cannot start a fenced macOS shell: {error}"))
@@ -678,7 +800,6 @@ impl LocalRuntime {
                     let secret = SecretFiles::in_directory(fence.temporary.path(), secret_entries)
                         .map_err(ActionResult::failed)?;
                     secrets = Some(secret);
-                    bridges = Some(staged);
                     seatbelt = Some(fence);
                     process
                 }
@@ -769,7 +890,7 @@ impl LocalRuntime {
                     let mut arguments = sandbox_args(&GrantedSandbox {
                         source: &source,
                         folder: &self.root,
-                        cwd: self.base(),
+                        cwd: effective_cwd,
                         system_hidden: &self.system_hidden,
                         denied: &self.denied,
                         protected: self.isolation.protected(),
@@ -789,15 +910,6 @@ impl LocalRuntime {
                     let secret =
                         sandbox_secret_files(secret_entries).map_err(ActionResult::failed)?;
                     secrets = Some(secret);
-                    bridges = Some(
-                        cli_bridge::stage_sandboxed(
-                            cli_bridge::bridge_home(&self.isolation).as_deref(),
-                            &self.cli_bridges,
-                            &mut arguments,
-                        )
-                        .map_err(ActionResult::failed)?,
-                    );
-                    let bridge_fds = bridges.as_ref().map(StagedBridges::fds).unwrap_or_default();
                     let mut process = Command::new(bwrap);
                     process.args(arguments);
                     // The parent keeps these descriptors close-on-exec, so other
@@ -849,8 +961,6 @@ impl LocalRuntime {
                                 }
                                 #[cfg(target_os = "linux")]
                                 install_secret_fds(&secret_fds)?;
-                                #[cfg(target_os = "linux")]
-                                install_secret_fds(&bridge_fds)?;
                                 Ok(())
                             });
                         }
@@ -876,7 +986,7 @@ impl LocalRuntime {
                     }
                     #[cfg(not(unix))]
                     process.arg("/bin/sh").arg("-c").arg(command);
-                    process.current_dir(self.base());
+                    process.current_dir(effective_cwd);
                     process
                 }
             }
@@ -885,19 +995,8 @@ impl LocalRuntime {
             Some(secrets) => secrets,
             None => host_secret_files(secret_entries).map_err(ActionResult::failed)?,
         };
-        // A shell with no sandbox reads the copies from a private host
-        // directory; a bubblewrap or Seatbelt shell already staged its own.
-        let bridges = match bridges {
-            Some(bridges) => bridges,
-            None => cli_bridge::stage_host(
-                cli_bridge::bridge_home(&self.isolation).as_deref(),
-                &self.cli_bridges,
-            )
-            .map_err(ActionResult::failed)?,
-        };
         let mut process = self.configure_shell_command(process, io.env);
         process.envs(secrets.env.iter().cloned());
-        process.envs(bridges.env.iter().cloned());
         #[cfg(target_os = "macos")]
         if let Some(fence) = &seatbelt {
             // The fence allows writes in its own scratch directory only, so a
@@ -912,14 +1011,9 @@ impl LocalRuntime {
         self.configure_terminal_session(&mut process, io.pty, io.env)?;
         #[cfg(windows)]
         let _ = io.pty;
-        let redactor = bridges.redactor();
-        let redaction_sources = bridges.redaction_sources.clone();
         Ok(PreparedShell {
             command: process,
             _secret_files: secrets,
-            _bridges: bridges,
-            redactor,
-            redaction_sources,
             #[cfg(target_os = "linux")]
             _grant_handles: grant_handles,
             #[cfg(target_os = "macos")]
@@ -936,9 +1030,8 @@ impl LocalRuntime {
     /// The terminal's slave is its every standard stream, so an interactive
     /// CLI sees a terminal instead of a pipe, and the child claims the slave
     /// as its controlling terminal between `fork` and `exec`. The TERM default
-    /// arrives only when the request named none: the environment is cleared for
-    /// every command, so a full-screen CLI would otherwise have no terminal
-    /// description at all.
+    /// arrives only when neither the request nor (in full access) the host
+    /// environment provides a non-empty `TERM`.
     #[cfg(unix)]
     fn configure_terminal_session(
         &self,
@@ -953,7 +1046,15 @@ impl LocalRuntime {
             .stdin(pty.stdio().map_err(ActionResult::failed)?)
             .stdout(pty.stdio().map_err(ActionResult::failed)?)
             .stderr(pty.stdio().map_err(ActionResult::failed)?);
-        if !environment.iter().any(|(key, _)| key == "TERM") {
+        let has_term = match environment.iter().rev().find(|(key, _)| key == "TERM") {
+            Some((_, value)) => !value.is_empty(),
+            None => {
+                matches!(self.mode, Mode::Machine { .. })
+                    && self.full_access
+                    && std::env::var_os("TERM").is_some_and(|value| !value.is_empty())
+            }
+        };
+        if !has_term {
             process.env("TERM", TERM_DEFAULT);
         }
         // SAFETY: the closure runs in the child between `fork` and `exec`,
@@ -979,6 +1080,61 @@ impl LocalRuntime {
         mut process: Command,
         environment: &[(String, String)],
     ) -> Command {
+        #[cfg(windows)]
+        let path = self.windows_shell_path(&std::env::var_os("PATH").unwrap_or_default());
+        #[cfg(not(windows))]
+        let path = self.unix_shell_path(&std::env::var_os("PATH").unwrap_or_default());
+        process
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if matches!(self.mode, Mode::Machine { .. }) && self.full_access {
+            // Full access runs in the machine user's real terminal environment:
+            // keep host variables (HOME/USERPROFILE, proxy, toolchains, SSH
+            // agent, locale, etc.), strip daemon-owned `NEHA_*` variables, and
+            // expose the Bot's Workspace in `NEHA_WORKSPACE` so Bot CLI
+            // downloads land there instead of polluting real `$HOME`.
+            for (key, _) in std::env::vars_os() {
+                if is_neha_env_key(&key) {
+                    process.env_remove(key);
+                }
+            }
+            process.env("PATH", path);
+            #[cfg(windows)]
+            {
+                let fallback_home = super::read_isolation::machine_home()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .unwrap_or_else(|| self.root.clone());
+                if std::env::var_os("USERPROFILE").is_none_or(|value| value.is_empty()) {
+                    process.env("USERPROFILE", &fallback_home);
+                }
+                if std::env::var_os("HOME").is_none_or(|value| value.is_empty()) {
+                    process.env("HOME", &fallback_home);
+                }
+                if std::env::var_os("TMP").is_none_or(|value| value.is_empty()) {
+                    process.env("TMP", std::env::temp_dir());
+                }
+                if std::env::var_os("TEMP").is_none_or(|value| value.is_empty()) {
+                    process.env("TEMP", std::env::temp_dir());
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                if std::env::var_os("HOME").is_none_or(|value| value.is_empty()) {
+                    process.env("HOME", &self.root);
+                }
+                if std::env::var_os("TMPDIR").is_none_or(|value| value.is_empty()) {
+                    process.env("TMPDIR", SANDBOX_TMPDIR);
+                }
+            }
+            // Apply `NEHA_WORKSPACE` after `environment` so no caller or Vault
+            // entry can shadow the Bot's workspace destination.
+            process
+                .envs(environment.iter().cloned())
+                .env("NEHA_WORKSPACE", &self.root)
+                .kill_on_drop(true);
+            return process;
+        }
         let (home, temporary) = if self.container {
             (
                 self.cwd.clone().unwrap_or_else(|| self.root.clone()),
@@ -1012,31 +1168,6 @@ impl LocalRuntime {
             };
             (self.root.clone(), temporary)
         };
-        #[cfg(windows)]
-        let path = {
-            let inherited = std::env::var_os("PATH").unwrap_or_default();
-            let inherited = if self.isolation.is_enabled() && !self.full_access {
-                Self::ambient_shell_path(
-                    &self.isolation,
-                    &std::env::var_os("PATH").unwrap_or_default(),
-                )
-            } else {
-                std::env::split_paths(&inherited).collect()
-            };
-            let inherited = std::env::join_paths(inherited).unwrap_or_default();
-            match &self.cli_dir {
-                Some(directory) => {
-                    format!("{};{}", directory.display(), inherited.to_string_lossy())
-                }
-                None => inherited.to_string_lossy().into_owned(),
-            }
-        };
-        #[cfg(not(windows))]
-        let path = self.unix_shell_path(&std::env::var_os("PATH").unwrap_or_default());
-        process
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         // A Bot gets Windows' system variables it needs to start a shell, not
         // the daemon's environment: NEHA_MASTER_KEY, provider keys, and proxy
         // credentials must not reach a command.
@@ -1086,6 +1217,75 @@ impl LocalRuntime {
         }
         process.envs(environment.iter().cloned()).kill_on_drop(true);
         process
+    }
+
+    /// The `PATH` a Windows shell or managed process session searches.
+    ///
+    /// A granted shell keeps only the host `PATH` directories inside its read
+    /// allowlist plus discovered toolchain `bin` directories. A full-access
+    /// machine shell preserves inherited `PATH` directories in order and
+    /// appends discovered toolchain `bin` directories (matching Unix
+    /// [`unix_shell_path_for`]) so coding-agent CLIs remain reachable even when
+    /// the daemon started with a minimal service `PATH`, always keeping
+    /// `cli_dir` first and deduplicated.
+    #[cfg(windows)]
+    fn windows_shell_path(&self, inherited: &OsStr) -> String {
+        self.windows_shell_path_for(inherited, super::read_isolation::machine_home().as_deref())
+    }
+
+    #[cfg(windows)]
+    fn windows_shell_path_for(&self, inherited: &OsStr, machine_home: Option<&Path>) -> String {
+        let mut directories = if self.isolation.is_enabled() && !self.full_access {
+            Self::ambient_shell_path(&self.isolation, inherited)
+        } else {
+            let mut dirs = Vec::new();
+            for directory in std::env::split_paths(inherited) {
+                Self::push_unique_windows(&mut dirs, directory);
+            }
+            if matches!(self.mode, Mode::Machine { .. }) && self.full_access {
+                let toolchain_roots: Vec<PathBuf> = if self.isolation.is_enabled() {
+                    self.isolation.toolchain().to_vec()
+                } else {
+                    machine_home
+                        .map(|home| {
+                            super::read_isolation::ReadIsolation::for_home(home)
+                                .toolchain()
+                                .to_vec()
+                        })
+                        .unwrap_or_default()
+                };
+                for root in &toolchain_roots {
+                    for directory in Self::toolchain_bin_directories(root) {
+                        Self::push_unique_windows(&mut dirs, directory);
+                    }
+                }
+            }
+            dirs
+        };
+        if let Some(directory) = &self.cli_dir {
+            directories.retain(|existing| !windows_path_eq(existing, directory));
+            directories.insert(0, directory.clone());
+        }
+        std::env::join_paths(&directories)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| match &self.cli_dir {
+                Some(directory) => {
+                    format!("{};{}", directory.display(), inherited.to_string_lossy())
+                }
+                None => inherited.to_string_lossy().into_owned(),
+            })
+    }
+
+    #[cfg(windows)]
+    fn push_unique_windows(directories: &mut Vec<PathBuf>, directory: PathBuf) {
+        if directory.as_os_str().is_empty()
+            || directories
+                .iter()
+                .any(|existing| windows_path_eq(existing, &directory))
+        {
+            return;
+        }
+        directories.push(directory);
     }
 
     /// The `PATH` a Unix shell or managed process session searches.
@@ -1285,23 +1485,6 @@ impl LocalRuntime {
     /// script's descriptor must stay open until bubblewrap has inherited it,
     /// and the parent's copy should not outlive that start.
     async fn run_shell(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
-        let redactor = shell.redactor.clone();
-        let post_scrub = redactor.clone();
-        let redaction_sources = shell.redaction_sources.clone();
-        let result = self
-            .run_shell_inner(shell, release, redactor, redaction_sources)
-            .await;
-        cli_bridge::scrub_result(result, &post_scrub)
-    }
-
-    /// Runs one built shell and returns its raw result.
-    async fn run_shell_inner(
-        &self,
-        shell: PreparedShell,
-        release: impl FnOnce(),
-        redactor: Redactor,
-        redaction_sources: Vec<RedactionSource>,
-    ) -> ActionResult {
         let _shell_guard = self.shell_lock.lock().await;
         #[cfg(windows)]
         let sandboxed = shell.sandboxed;
@@ -1338,9 +1521,7 @@ impl LocalRuntime {
                 }
             }
             release();
-            return self
-                .run_windows_sandbox_shell(process, redactor, redaction_sources)
-                .await;
+            return self.run_windows_sandbox_shell(process).await;
         }
         #[cfg(windows)]
         process.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
@@ -1403,12 +1584,12 @@ impl LocalRuntime {
                     "cannot start a shell: Windows could not resume its process job child"
                 });
             }
-            super::process::run(child, in_flight, self.timeout, redactor, redaction_sources).await
+            super::process::run(child, in_flight, self.timeout).await
         }
         #[cfg(not(windows))]
         {
             let in_flight = InFlight::start(&self.in_flight, child.id());
-            super::process::run(child, in_flight, self.timeout, redactor, redaction_sources).await
+            super::process::run(child, in_flight, self.timeout).await
         }
     }
 
@@ -1424,6 +1605,7 @@ impl LocalRuntime {
     pub(super) async fn spawn_session(
         &self,
         command: &str,
+        cwd: Option<&str>,
         pty: bool,
         env: &[(String, String)],
         secret_files: &[(String, String)],
@@ -1446,15 +1628,14 @@ impl LocalRuntime {
                 #[cfg(not(unix))]
                 pty: None,
                 session: true,
+                cwd,
                 env,
                 secret_files,
             },
         )?;
-        let redactor = shell.redactor.clone();
         let PreparedShell {
             command: mut process,
             _secret_files,
-            _bridges,
             #[cfg(target_os = "linux")]
             _grant_handles,
             #[cfg(target_os = "macos")]
@@ -1463,12 +1644,7 @@ impl LocalRuntime {
             _temporary_files,
             #[cfg(windows)]
             sandboxed,
-            // The credentials and their sources stay with this session for
-            // its whole life; the copies are taken above.
-            redactor: _,
-            redaction_sources: _,
         } = shell;
-        let bridges = BridgeHome::new(_bridges);
         let guards = SessionGuards {
             _secret_files,
             #[cfg(target_os = "linux")]
@@ -1492,9 +1668,7 @@ impl LocalRuntime {
         }
         #[cfg(windows)]
         if sandboxed {
-            return self
-                .spawn_windows_sandbox_session(process, guards, bridges, redactor)
-                .await;
+            return self.spawn_windows_sandbox_session(process, guards).await;
         }
         #[cfg(windows)]
         process.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
@@ -1569,8 +1743,6 @@ impl LocalRuntime {
             stdout,
             stderr,
             guards,
-            bridges,
-            redactor,
             #[cfg(target_os = "macos")]
             tree: Some(crate::local::darwin_process::Tree::new(pid)),
         })
@@ -1578,12 +1750,7 @@ impl LocalRuntime {
 
     /// Starts one Managed Windows command under the restricted-token fence.
     #[cfg(windows)]
-    async fn run_windows_sandbox_shell(
-        &self,
-        process: Command,
-        redactor: Redactor,
-        redaction_sources: Vec<RedactionSource>,
-    ) -> ActionResult {
+    async fn run_windows_sandbox_shell(&self, process: Command) -> ActionResult {
         let mut process = process;
         let fence = match self.windows_fence(&mut process, "shell").await {
             Ok(fence) => fence,
@@ -1609,14 +1776,7 @@ impl LocalRuntime {
             });
         }
         let running = prepared.into_running();
-        super::process::run_running(
-            running,
-            in_flight,
-            self.timeout,
-            redactor,
-            redaction_sources,
-        )
-        .await
+        super::process::run_running(running, in_flight, self.timeout).await
     }
 
     /// Starts one Managed Windows pipe session under the restricted-token
@@ -1630,8 +1790,6 @@ impl LocalRuntime {
         &self,
         mut process: Command,
         mut guards: SessionGuards,
-        bridges: BridgeHome,
-        redactor: Redactor,
     ) -> Result<SessionChild, ActionResult> {
         for file in guards._secret_files.files() {
             if let Err(error) = super::windows_sandbox::grant_read_file(&self.root, file.path()) {
@@ -1666,8 +1824,6 @@ impl LocalRuntime {
             stdin_pipe: running.stdin,
             job: Some(running.job),
             guards,
-            bridges,
-            redactor,
             #[cfg(target_os = "macos")]
             tree: None,
         })
@@ -1776,12 +1932,92 @@ struct WindowsFence {
     lease: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
 
-/// The terminal description a managed terminal session gets when its request
-/// names none.
-///
-/// The shell environment is cleared before every command, so without this a
-/// full-screen CLI has no terminal description to draw with. A pipe session
-/// keeps the shell's own environment, which has none either.
+/// Refuses any symlink or reparse point component between `root` and
+/// `normalized`, reporting only the caller-supplied `raw` path on failure.
+fn reject_symlinks_below(root: &Path, normalized: &Path, raw: &str) -> Result<(), ActionResult> {
+    let Some(relative) = relative_to(normalized, root) else {
+        return Err(ActionResult::failed(format!(
+            "the working directory must stay inside this Computer's workspace: {raw}"
+        )));
+    };
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(part) = component else {
+            continue;
+        };
+        current.push(part);
+        let metadata = std::fs::symlink_metadata(&current).map_err(|error| {
+            ActionResult::failed(format!("cannot open working directory {raw}: {error}"))
+        })?;
+        if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+            return Err(ActionResult::failed(format!(
+                "the working directory uses a symlink, which is not followed: {raw}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Canonicalizes `path` and verifies it exists and is a directory, naming only
+/// the caller-supplied `raw` path in errors.
+fn canonical_existing_dir(path: &Path, raw: &str) -> Result<PathBuf, ActionResult> {
+    let resolved = std::fs::canonicalize(path).map_err(|error| {
+        ActionResult::failed(format!("cannot open working directory {raw}: {error}"))
+    })?;
+    #[cfg(windows)]
+    let resolved = super::windows_fs::normalize_dos_path(&resolved);
+    let metadata = std::fs::metadata(&resolved).map_err(|error| {
+        ActionResult::failed(format!("cannot open working directory {raw}: {error}"))
+    })?;
+    if !metadata.is_dir() {
+        return Err(ActionResult::failed(format!(
+            "the working directory is not a folder: {raw}"
+        )));
+    }
+    Ok(resolved)
+}
+
+/// Rejects Windows UNC (`\\server\share`, `//server/share`, `\/...`, `/\...`),
+/// extended (`\\?\...`), device (`\\.\...`), unanchored (`\foo`, `/foo`), and
+/// drive-relative (`C:foo`) paths before touching disk so a fenced session can
+/// never trigger outbound SMB/NTLMv2 traffic or bypass lexical root checks.
+#[cfg(windows)]
+fn is_disallowed_windows_cwd(raw: &str, path: &Path) -> bool {
+    if matches!(raw.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..]) {
+        return true;
+    }
+    let mut components = path.components();
+    match components.next() {
+        Some(std::path::Component::Prefix(prefix)) => {
+            if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
+                return true;
+            }
+            !matches!(components.next(), Some(std::path::Component::RootDir))
+        }
+        Some(std::path::Component::RootDir) => true,
+        _ => false,
+    }
+}
+
+/// Returns whether an environment variable name starts with `NEHA_`
+/// (ASCII case-insensitive), identifying daemon-owned configuration and
+/// secrets that must be stripped from a full-access child shell.
+fn is_neha_env_key(key: &OsStr) -> bool {
+    key.as_encoded_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"NEHA_"))
+}
+
+#[cfg(windows)]
+fn windows_path_eq(left: &Path, right: &Path) -> bool {
+    left == right
+        || left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
+/// The terminal description a managed terminal session gets when neither the
+/// request nor (in full access) the host environment provides a non-empty one.
 #[cfg(unix)]
 pub(super) const TERM_DEFAULT: &str = "xterm-256color";
 
@@ -1796,6 +2032,8 @@ pub(super) struct ShellIo<'a> {
     /// Whether this command is a managed session, whose standard input stays
     /// open because the session receives input.
     pub(super) session: bool,
+    /// Optional working directory override for a managed session.
+    pub(super) cwd: Option<&'a str>,
     /// The environment entries this request adds to the fixed base.
     pub(super) env: &'a [(String, String)],
     /// The file credentials this request adds to the command.
@@ -1812,32 +2050,10 @@ impl<'a> ShellIo<'a> {
         Self {
             pty: None,
             session: false,
+            cwd: None,
             env,
             secret_files,
         }
-    }
-}
-
-/// The bridge copies one managed session keeps for as long as the session
-/// record exists.
-///
-/// Every non-bubblewrap shell (including a fenced macOS Seatbelt shell) stages
-/// its copies into a dedicated `0700` directory owned by [`StagedBridges`]
-/// outside the command's writable scratch, so the command's exit releases the
-/// scratch and Vault secret files immediately while the bridge copies stay
-/// readable until the session record is dropped.
-pub(super) struct BridgeHome {
-    bridges: StagedBridges,
-}
-
-impl BridgeHome {
-    pub(super) fn new(bridges: StagedBridges) -> Self {
-        Self { bridges }
-    }
-
-    /// The staged login files a later read re-scans.
-    pub(super) fn redaction_sources(&self) -> &[RedactionSource] {
-        &self.bridges.redaction_sources
     }
 }
 
@@ -1873,11 +2089,6 @@ pub(super) struct SessionChild {
     /// The private files, seatbelt fence, and descriptors this session's
     /// command needs while it runs.
     pub(super) guards: SessionGuards,
-    /// The CLI login copies and, on macOS, the fence whose scratch holds
-    /// them.
-    pub(super) bridges: BridgeHome,
-    /// The credentials this session's command may print, for its output.
-    pub(super) redactor: Redactor,
     /// The processes observed below the session's leader while it runs.
     ///
     /// Darwin has no subreaper: a descendant that leaves the process group is
@@ -1926,10 +2137,6 @@ pub(super) struct SessionGuards {
     #[cfg(target_os = "linux")]
     _grant_handles: Vec<std::fs::File>,
     /// The Seatbelt fence and writable scratch the command uses while it runs.
-    ///
-    /// CLI bridge copies live in their own dedicated `0700` directory inside
-    /// `BridgeHome`, so the fence and its writable scratch always drop with
-    /// the command.
     #[cfg(target_os = "macos")]
     _seatbelt: Option<super::seatbelt::Fence>,
     #[cfg(windows)]
@@ -1965,13 +2172,6 @@ struct PreparedShell {
     _temporary_files: Vec<TemporaryScript>,
     #[cfg(windows)]
     sandboxed: bool,
-    /// The CLI login copies this command may read, and the guard that removes
-    /// them when it ends.
-    _bridges: StagedBridges,
-    /// The credentials those copies carried, for this command's output.
-    redactor: Redactor,
-    /// The staged files a later session read re-scans for a refreshed token.
-    redaction_sources: Vec<RedactionSource>,
 }
 
 /// The private files one action's `secret_files` are delivered in.
@@ -1990,8 +2190,7 @@ struct SecretFiles {
     /// The private directory this guard created, when it created one.
     ///
     /// A Seatbelt shell's files live in a child directory this guard owns
-    /// inside the fence's scratch, so the command's exit removes them without
-    /// removing the scratch the bridge copies need.
+    /// inside the fence's scratch, so the command's exit removes them.
     #[cfg(unix)]
     #[allow(dead_code)] // Held only so its `Drop` removes the files.
     directory: Option<tempfile::TempDir>,
@@ -2043,8 +2242,7 @@ impl SecretFiles {
     ///
     /// The macOS fence allows reads only under its scratch directory, so a
     /// child directory needs no further mount. This guard still owns that
-    /// child, so the command's exit removes the secret files while the fence
-    /// and its bridge copies outlive them.
+    /// child, so the command's exit removes the secret files.
     #[cfg(any(test, target_os = "macos"))]
     fn in_directory(directory: &Path, entries: &[(String, String)]) -> Result<Self, String> {
         use std::os::unix::fs::PermissionsExt as _;
@@ -3169,7 +3367,7 @@ fn private_memfd(name: &std::ffi::CStr, bytes: &[u8], mode: u32) -> Result<std::
 /// A descriptor that did survive into a sandbox would read the same bytes and
 /// could not change them, and it names no directory.
 #[cfg(target_os = "linux")]
-pub(super) fn sealed_secret(bytes: &[u8]) -> Result<std::fs::File, String> {
+fn sealed_secret(bytes: &[u8]) -> Result<std::fs::File, String> {
     // The child moves the Bot's folder to `MOUNT_FD` and the script to
     // `SCRIPT_FD` before it hands the secrets over, so a secret that already
     // held one of those numbers would be overwritten.
@@ -3989,111 +4187,6 @@ mod macos_tests {
     }
 }
 
-/// The bridge guard's release timing: sources must survive the command and
-/// end with the session record.
-#[cfg(all(test, unix))]
-mod bridge_home_tests {
-    use std::collections::BTreeSet;
-
-    use neha::surface::CliBridge;
-
-    use super::BridgeHome;
-    use super::cli_bridge;
-
-    #[test]
-    fn a_session_bridge_home_keeps_its_staged_sources_past_the_command() {
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"held-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let staged = cli_bridge::stage_host(Some(home.path()), &BTreeSet::from([CliBridge::Codex]))
-            .expect("the login stages");
-        let source_path = staged.redaction_sources[0].path().to_path_buf();
-        assert!(source_path.is_file());
-        let held = BridgeHome::new(staged);
-        assert!(
-            source_path.is_file(),
-            "the session record keeps the staged source readable"
-        );
-        assert_eq!(held.redaction_sources().len(), 1);
-        assert_eq!(held.redaction_sources()[0].path(), source_path.as_path());
-        drop(held);
-        assert!(
-            !source_path.exists(),
-            "removing the record releases the staged copy"
-        );
-    }
-
-    /// On macOS Seatbelt, the CLI bridge copies live in their own dedicated
-    /// `0700` directory outside the fence's writable `TMPDIR` scratch: the
-    /// command's exit releases the scratch and Vault secret files, while the
-    /// bridge copies stay readable until the session's `BridgeHome` is dropped.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_seatbelt_session_releases_scratch_and_secrets_but_keeps_bridge_copies() {
-        use std::os::unix::fs::PermissionsExt as _;
-        use std::path::PathBuf;
-
-        use super::SecretFiles;
-
-        let fence = super::super::seatbelt::Fence::for_test();
-        let scratch = fence.temporary.path().canonicalize().unwrap();
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"mac-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let staged = cli_bridge::stage_host(Some(home.path()), &BTreeSet::from([CliBridge::Codex]))
-            .expect("the bridge stages into its dedicated private directory");
-        let bridge_dir = staged
-            .directory()
-            .expect("macOS staged bridges expose their dedicated directory")
-            .to_path_buf();
-        assert!(
-            !bridge_dir.starts_with(&scratch),
-            "bridge copies must sit outside the writable Seatbelt TMPDIR scratch"
-        );
-        assert_eq!(
-            std::fs::metadata(&bridge_dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        let bridge_source = staged.redaction_sources[0].path().to_path_buf();
-        let secrets =
-            SecretFiles::in_directory(&scratch, &[("KEY_FILE".to_owned(), "private".to_owned())])
-                .expect("the secret files are written");
-        let secret = PathBuf::from(&secrets.env[0].1);
-        let held = BridgeHome::new(staged);
-        assert!(bridge_source.is_file(), "the bridge copy is staged");
-        assert!(secret.is_file(), "the Vault secret file is staged");
-
-        // The command exits: its fence scratch and secret files drop while the
-        // session record remains.
-        drop(secrets);
-        drop(fence);
-        assert!(!secret.exists(), "the command's secret file is gone");
-        assert!(!scratch.exists(), "the command's writable scratch is gone");
-        assert!(
-            bridge_source.is_file(),
-            "the bridge copy outlives the command and its scratch"
-        );
-
-        // Removing the record releases the dedicated bridge directory.
-        drop(held);
-        assert!(!bridge_source.exists(), "the bridge copy is gone");
-        assert!(
-            !bridge_dir.exists(),
-            "the record's removal releases the bridge directory"
-        );
-    }
-}
-
 /// The private files one action's multi-line credentials are delivered in.
 #[cfg(all(test, unix))]
 mod secret_tests {
@@ -4128,15 +4221,10 @@ mod secret_tests {
     }
 
     /// A fence-scratch secret file lives in a child directory this guard owns,
-    /// so the command's exit removes it even when the scratch itself stays
-    /// alive for the session's bridge copies.
+    /// so the command's exit removes it without disturbing the parent scratch.
     #[test]
     fn secret_files_in_a_fence_scratch_release_with_the_command() {
         let scratch = tempfile::tempdir().expect("a fence scratch");
-        // A bridge copy the session keeps in the same scratch.
-        let bridge = scratch.path().join("neha-cli/codex/auth.json");
-        std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();
-        std::fs::write(&bridge, "bridge-login").unwrap();
 
         let files = SecretFiles::in_directory(
             scratch.path(),
@@ -4155,7 +4243,6 @@ mod secret_tests {
             !secret.parent().unwrap().exists(),
             "the command's private directory is removed too"
         );
-        assert!(bridge.is_file(), "a bridge copy is not command-scoped");
         assert!(scratch.path().is_dir(), "the fence scratch itself remains");
     }
 
@@ -5416,7 +5503,7 @@ mod path_tests {
         // `process_start` uses `spawn_session` -> `shell_command_with` ->
         // `configure_shell_command`, so it must see the exact same PATH.
         let mut session = runtime
-            .spawn_session(command, false, &[], &[])
+            .spawn_session(command, None, false, &[], &[])
             .await
             .expect("full-access process session spawns");
         let mut stdout = String::new();
@@ -5432,5 +5519,643 @@ mod path_tests {
                 "process session output missing {marker}: {stdout}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn full_access_preserves_host_terminal_env_strips_neha_vars_and_sets_workspace() {
+        // Unique variable names: non-NEHA dev/proxy vars must survive, while
+        // every `NEHA_*` (any ASCII case) from the daemon's environment must be
+        // stripped and replaced only by `NEHA_WORKSPACE` + `io.env`.
+        const HOST_PROXY_VAR: &str = "HTTPS_PROXY_NEHA_FULL_ACCESS_TEST";
+        const HOST_DEV_VAR: &str = "CARGO_REGISTRIES_NEHA_FULL_ACCESS_TEST";
+        const STRIP_UPPER: &str = "NEHA_MASTER_KEY_FULL_ACCESS_TEST";
+        const STRIP_LOWER: &str = "neha_provider_key_full_access_test";
+        // SAFETY: uniquely named test env vars restored before returning.
+        unsafe {
+            std::env::set_var(HOST_PROXY_VAR, "http://127.0.0.1:7890");
+            std::env::set_var(HOST_DEV_VAR, "custom-registry");
+            std::env::set_var(STRIP_UPPER, "daemon-master-secret");
+            std::env::set_var(STRIP_LOWER, "daemon-lower-secret");
+        }
+        let host_home = std::env::var("HOME").ok().filter(|value| !value.is_empty());
+
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace_dir = fixture.path().join("workspace");
+        let workspace = LocalRuntime::open_workspace(&workspace_dir).unwrap();
+        let runtime = LocalRuntime::full_access(&workspace, "bot-1")
+            .unwrap()
+            .with_env(vec![
+                ("NEHA_BOT_TOKEN".to_owned(), "run-bot-token".to_owned()),
+                ("CUSTOM_IO_VAR".to_owned(), "from-io-env".to_owned()),
+                (
+                    "NEHA_WORKSPACE".to_owned(),
+                    "/shadowed-caller-workspace".to_owned(),
+                ),
+            ]);
+
+        let command = format!(
+            "printf 'HOME=%s\\nWS=%s\\nPROXY=%s\\nDEV=%s\\nUPPER=%s\\nLOWER=%s\\nTOKEN=%s\\nIO=%s\\n' \
+             \"$HOME\" \"$NEHA_WORKSPACE\" \"${HOST_PROXY_VAR}\" \"${HOST_DEV_VAR}\" \
+             \"${STRIP_UPPER}\" \"${STRIP_LOWER}\" \"$NEHA_BOT_TOKEN\" \"$CUSTOM_IO_VAR\""
+        );
+        let shell_result = runtime.shell(&command).await;
+        // Also verify a Managed (non-full-access) runtime still clears env and
+        // isolates HOME to its workspace.
+        let managed_dir = fixture.path().join("managed");
+        let managed = LocalRuntime::new(&managed_dir).unwrap();
+        let managed_result = managed.shell(&command).await;
+
+        // SAFETY: remove the uniquely named test env vars.
+        unsafe {
+            std::env::remove_var(HOST_PROXY_VAR);
+            std::env::remove_var(HOST_DEV_VAR);
+            std::env::remove_var(STRIP_UPPER);
+            std::env::remove_var(STRIP_LOWER);
+        }
+
+        assert_eq!(
+            shell_result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{shell_result:?}"
+        );
+        let out = &shell_result.output.shell.as_ref().unwrap().stdout;
+        if let Some(expected_home) = &host_home {
+            assert!(
+                out.contains(&format!("HOME={expected_home}\n")),
+                "full access must preserve host HOME ({expected_home}): {out}"
+            );
+            assert_ne!(
+                Path::new(expected_home),
+                runtime.workspace(),
+                "test fixture workspace must differ from host HOME"
+            );
+        }
+        assert!(
+            out.contains(&format!("WS={}\n", runtime.workspace().display())),
+            "full access must set NEHA_WORKSPACE to bot root: {out}"
+        );
+        assert!(
+            out.contains("PROXY=http://127.0.0.1:7890\n"),
+            "full access must preserve host proxy var: {out}"
+        );
+        assert!(
+            out.contains("DEV=custom-registry\n"),
+            "full access must preserve host dev var: {out}"
+        );
+        assert!(
+            out.contains("UPPER=\n"),
+            "full access must strip NEHA_* host var: {out}"
+        );
+        assert!(
+            out.contains("LOWER=\n"),
+            "full access must strip lowercase neha_* host var: {out}"
+        );
+        assert!(
+            out.contains("TOKEN=run-bot-token\n"),
+            "full access must inject io.env NEHA_BOT_TOKEN: {out}"
+        );
+        assert!(
+            out.contains("IO=from-io-env\n"),
+            "full access must inject io.env entries: {out}"
+        );
+
+        assert_eq!(
+            managed_result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{managed_result:?}"
+        );
+        let managed_out = &managed_result.output.shell.as_ref().unwrap().stdout;
+        assert!(
+            managed_out.contains(&format!("HOME={}\n", managed.workspace().display())),
+            "managed runtime keeps HOME pinned to workspace: {managed_out}"
+        );
+        assert!(
+            managed_out.contains("WS=\n") && managed_out.contains("PROXY=\n"),
+            "managed runtime keeps cleared environment: {managed_out}"
+        );
+
+        // Full-access terminal session preserves a non-empty inherited TERM, or
+        // falls back to TERM_DEFAULT when absent/empty, while explicit io.env
+        // TERM still wins.
+        let expected_term = std::env::var("TERM")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| super::TERM_DEFAULT.to_owned());
+        let manager = super::super::ProcessManager::new();
+        let owner = super::super::ProcessOwner {
+            bot: "bot-1",
+            run: "run-term",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                super::super::ProcessStartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf 'TERM=%s\\n' \"$TERM\"",
+                    cwd: None,
+                    pty: true,
+                    wait: std::time::Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("full-access PTY session spawns");
+        let finished = manager
+            .read(
+                owner,
+                &started.session,
+                super::super::ProcessCursors {
+                    stdout: started.stdout.next_cursor,
+                    stderr: started.stderr.next_cursor,
+                },
+                std::time::Duration::from_secs(5),
+                true,
+            )
+            .await
+            .expect("full-access PTY session finishes");
+        let pty_out = format!("{}{}", started.stdout.text, finished.stdout.text);
+        assert!(finished.exited, "PTY session exited: {finished:?}");
+        assert_eq!(finished.exit_code, Some(0), "{pty_out:?}");
+        assert!(
+            pty_out.contains(&format!("TERM={expected_term}")),
+            "expected TERM={expected_term}, got: {pty_out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_cwd_enforces_boundaries_across_full_access_managed_and_fenced_modes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path().canonicalize().unwrap();
+        let workspace_dir = base.join("workspace");
+        let bot_dir = workspace_dir.join("bot-1");
+        let sub_in_bot = bot_dir.join("sub");
+        let outside = base.join("outside");
+        let outside_sub = outside.join("nested");
+        let write_grant = base.join("write-grant");
+        let write_grant_sub = write_grant.join("sub");
+        let read_grant = base.join("read-grant");
+        let read_grant_sub = read_grant.join("sub");
+        let one_off_write = base.join("one-off");
+        let hidden = base.join("hidden");
+        let home = base.join("home");
+        let ssh = home.join(".ssh");
+        for dir in [
+            &sub_in_bot,
+            &outside_sub,
+            &write_grant_sub,
+            &read_grant_sub,
+            &one_off_write,
+            &hidden,
+            &ssh,
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let regular_file = bot_dir.join("file.txt");
+        std::fs::write(&regular_file, "x").unwrap();
+        let symlink_to_outside = read_grant.join("link-out");
+        symlink(&outside, &symlink_to_outside).unwrap();
+
+        // 1. Full access accepts relative, absolute outside, and symlink cwd;
+        // refuses empty, NUL, non-dir, and missing paths.
+        let ws_fd = LocalRuntime::open_workspace(&workspace_dir).unwrap();
+        let full = LocalRuntime::full_access(&ws_fd, "bot-1").unwrap();
+        assert_eq!(full.resolve_session_cwd(None).unwrap(), None);
+        assert_eq!(
+            full.resolve_session_cwd(Some("sub")).unwrap(),
+            Some(bot_dir.join("sub"))
+        );
+        assert_eq!(
+            full.resolve_session_cwd(Some(outside_sub.to_str().unwrap()))
+                .unwrap(),
+            Some(outside_sub.clone())
+        );
+        assert_eq!(
+            full.resolve_session_cwd(Some(symlink_to_outside.to_str().unwrap()))
+                .unwrap(),
+            Some(symlink_to_outside.clone())
+        );
+        for bad in [
+            "",
+            "   ",
+            "sub\0bad",
+            regular_file.to_str().unwrap(),
+            base.join("does-not-exist").to_str().unwrap(),
+        ] {
+            assert!(
+                full.resolve_session_cwd(Some(bad)).is_err(),
+                "full access should refuse {bad:?}"
+            );
+        }
+        // Real spawn in full access lands in requested outside cwd.
+        let mut session = full
+            .spawn_session("pwd", Some(outside_sub.to_str().unwrap()), false, &[], &[])
+            .await
+            .expect("full-access session spawns in requested cwd");
+        let mut pwd = String::new();
+        if let Some(mut reader) = session.stdout.take() {
+            reader.read_to_string(&mut pwd).await.unwrap();
+        }
+        let SessionWait::Child(mut child) = session.wait;
+        assert!(child.wait().await.unwrap().success());
+        assert_eq!(
+            std::fs::canonicalize(pwd.trim()).unwrap(),
+            outside_sub,
+            "full-access process ran in requested cwd"
+        );
+
+        // 2. Managed mode accepts subdirectories inside root (keeping HOME
+        // unchanged) and refuses paths outside root.
+        let managed = LocalRuntime::new(&bot_dir).unwrap();
+        assert_eq!(
+            managed.resolve_session_cwd(Some("sub")).unwrap(),
+            Some(sub_in_bot.clone())
+        );
+        assert!(
+            managed
+                .resolve_session_cwd(Some(outside.to_str().unwrap()))
+                .is_err()
+        );
+        assert!(managed.resolve_session_cwd(Some("../..")).is_err());
+        let mut managed_session = managed
+            .spawn_session(
+                "printf '%s|%s' \"$(pwd)\" \"$HOME\"",
+                Some("sub"),
+                false,
+                &[],
+                &[],
+            )
+            .await
+            .expect("managed session spawns in workspace subdir");
+        let mut managed_out = String::new();
+        if let Some(mut reader) = managed_session.stdout.take() {
+            reader.read_to_string(&mut managed_out).await.unwrap();
+        }
+        let SessionWait::Child(mut child) = managed_session.wait;
+        assert!(child.wait().await.unwrap().success());
+        assert_eq!(
+            managed_out,
+            format!("{}|{}", sub_in_bot.display(), bot_dir.display()),
+            "managed cwd changes pwd without changing HOME"
+        );
+
+        // 3. Fenced mode accepts workspace, standing write/read grants, and run
+        // cwd; refuses outside grants, symlinks escaping grants, one-off roots,
+        // hidden/protected paths, and NEVER elevates write_roots.
+        let mut fenced_base = LocalRuntime::full_access(&ws_fd, "bot-1")
+            .unwrap()
+            .with_read_isolation(ReadIsolation::for_home(&home));
+        fenced_base.full_access = false;
+        fenced_base.system_hidden = vec![hidden.clone()];
+        let write_grants = vec![
+            write_grant.to_string_lossy().into_owned(),
+            one_off_write.to_string_lossy().into_owned(),
+        ];
+        let standing_writes = vec![write_grant.to_string_lossy().into_owned()];
+        let standing_reads = vec![read_grant.to_string_lossy().into_owned()];
+        let fenced = fenced_base
+            .with_request_access(
+                false,
+                &write_grants,
+                &standing_reads,
+                None,
+                Some(&standing_writes),
+                Some(&standing_reads),
+            )
+            .unwrap();
+        let write_roots_before: Vec<PathBuf> = fenced
+            .write_roots
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert_eq!(
+            fenced.resolve_session_cwd(Some("sub")).unwrap(),
+            Some(sub_in_bot.clone())
+        );
+        assert_eq!(
+            fenced
+                .resolve_session_cwd(Some(write_grant_sub.to_str().unwrap()))
+                .unwrap(),
+            Some(write_grant_sub.clone())
+        );
+        assert_eq!(
+            fenced
+                .resolve_session_cwd(Some(read_grant_sub.to_str().unwrap()))
+                .unwrap(),
+            Some(read_grant_sub.clone())
+        );
+        for refused in [
+            outside.to_str().unwrap(),
+            one_off_write.to_str().unwrap(),
+            symlink_to_outside.to_str().unwrap(),
+            hidden.to_str().unwrap(),
+            ssh.to_str().unwrap(),
+        ] {
+            assert!(
+                fenced.resolve_session_cwd(Some(refused)).is_err(),
+                "fenced mode must refuse cwd {refused:?}"
+            );
+        }
+        let write_roots_after: Vec<PathBuf> = fenced
+            .write_roots
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert_eq!(
+            write_roots_after, write_roots_before,
+            "resolve_session_cwd must never widen write_roots"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn fenced_bwrap_process_start_cwd_never_elevates_read_only_grant_to_writable() {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping bwrap cwd test: NEHA_TEST_BWRAP is not set");
+            return;
+        }
+        // Place fixture outside /tmp because bwrap replaces /tmp with a fresh tmpfs.
+        let base_parent = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir())
+            .unwrap_or_else(|| PathBuf::from("/var/tmp"));
+        let fixture = tempfile::tempdir_in(base_parent).unwrap();
+        let base = fixture.path().canonicalize().unwrap();
+        let bot = base.join("bot");
+        let bot_sub = bot.join("work");
+        let ro_grant = base.join("ro-grant");
+        let ro_sub = ro_grant.join("sub");
+        let outside = base.join("outside");
+        for dir in [&bot_sub, &ro_sub, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let ro_str = ro_grant.to_string_lossy().into_owned();
+        let runtime = LocalRuntime::machine_with_hidden(&bot, Vec::new())
+            .expect("bwrap starts")
+            .with_request_access(
+                false,
+                &[],
+                std::slice::from_ref(&ro_str),
+                None,
+                Some(&[]),
+                Some(std::slice::from_ref(&ro_str)),
+            )
+            .unwrap();
+
+        // 1. Subdirectory inside workspace is writable and keeps HOME = bot.
+        let mut ok_session = runtime
+            .spawn_session(
+                "printf '%s|%s' \"$(pwd)\" \"$HOME\" && printf ok > note.txt",
+                Some("work"),
+                false,
+                &[],
+                &[],
+            )
+            .await
+            .expect("fenced session spawns in workspace subdir");
+        let mut out = String::new();
+        if let Some(mut reader) = ok_session.stdout.take() {
+            reader.read_to_string(&mut out).await.unwrap();
+        }
+        let SessionWait::Child(mut child) = ok_session.wait;
+        assert!(child.wait().await.unwrap().success(), "{out}");
+        assert_eq!(out, format!("{}|{}", bot_sub.display(), bot.display()));
+        assert_eq!(
+            std::fs::read_to_string(bot_sub.join("note.txt")).unwrap(),
+            "ok"
+        );
+
+        // 2. Subdirectory inside read-only grant runs with pwd there, but writes fail.
+        let mut ro_session = runtime
+            .spawn_session(
+                "printf '%s|' \"$(pwd)\"; if (printf bad > forbidden.txt) 2>/dev/null; then printf WROTE; else printf READONLY; fi",
+                Some(ro_sub.to_str().unwrap()),
+                false,
+                &[],
+                &[],
+            )
+            .await
+            .expect("fenced session spawns in read-only grant subdir");
+        let mut ro_out = String::new();
+        if let Some(mut reader) = ro_session.stdout.take() {
+            reader.read_to_string(&mut ro_out).await.unwrap();
+        }
+        let SessionWait::Child(mut child) = ro_session.wait;
+        assert!(child.wait().await.unwrap().success(), "{ro_out}");
+        assert_eq!(ro_out, format!("{}|READONLY", ro_sub.display()));
+        assert!(!ro_sub.join("forbidden.txt").exists());
+
+        // 3. Path outside grants is refused before spawning.
+        let refused = runtime
+            .spawn_session("pwd", Some(outside.to_str().unwrap()), false, &[], &[])
+            .await;
+        assert!(refused.is_err(), "cwd outside grants must be refused");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn hosted_bwrap_process_start_cwd_maps_into_workspace_and_keeps_home() {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping hosted bwrap cwd test: NEHA_TEST_BWRAP is not set");
+            return;
+        }
+        let fixture = tempfile::tempdir().unwrap();
+        let ws = fixture.path().join("workspace");
+        let sub = ws.join("repo/worktree");
+        std::fs::create_dir_all(&sub).unwrap();
+        let runtime = LocalRuntime::hosted(&ws).expect("hosted bwrap starts");
+
+        for requested in ["repo/worktree", "/workspace/repo/worktree"] {
+            let mut session = runtime
+                .spawn_session(
+                    "printf '%s|%s' \"$(pwd)\" \"$HOME\"",
+                    Some(requested),
+                    false,
+                    &[],
+                    &[],
+                )
+                .await
+                .expect("hosted session spawns in workspace subdir");
+            let mut out = String::new();
+            if let Some(mut reader) = session.stdout.take() {
+                reader.read_to_string(&mut out).await.unwrap();
+            }
+            let SessionWait::Child(mut child) = session.wait;
+            assert!(child.wait().await.unwrap().success(), "{out}");
+            assert_eq!(out, "/workspace/repo/worktree|/workspace");
+        }
+        let host_prefix = fixture.path().to_string_lossy().into_owned();
+        for bad in [
+            "/etc",
+            "/workspace/../etc",
+            "../outside",
+            "/workspace/nonexistent",
+        ] {
+            let err = runtime
+                .spawn_session("pwd", Some(bad), false, &[], &[])
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("hosted mode must refuse cwd {bad:?}"));
+            let message = err.error.unwrap_or(err.output.text);
+            assert!(
+                !message.contains(&host_prefix),
+                "hosted cwd error for {bad:?} leaked host path ({host_prefix}): {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_cwd_refusals_do_not_touch_unauthorized_paths_or_leak_host_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path().canonicalize().unwrap();
+        let host_prefix = base.to_string_lossy().into_owned();
+        let workspace_dir = base.join("workspace");
+        let bot_dir = workspace_dir.join("bot-1");
+        let read_grant = base.join("read-grant");
+        let secret_outside = base.join("secret-canonical-target");
+        let hidden = base.join("hidden-config");
+        let home = base.join("home");
+        let ssh = home.join(".ssh");
+        for dir in [&bot_dir, &read_grant, &secret_outside, &hidden, &ssh] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let symlink_escape = read_grant.join("link-out");
+        symlink(&secret_outside, &symlink_escape).unwrap();
+
+        let ws_fd = LocalRuntime::open_workspace(&workspace_dir).unwrap();
+        let mut fenced_base = LocalRuntime::full_access(&ws_fd, "bot-1")
+            .unwrap()
+            .with_read_isolation(ReadIsolation::for_home(&home));
+        fenced_base.full_access = false;
+        fenced_base.system_hidden = vec![hidden.clone()];
+        let ro_grant = read_grant.to_string_lossy().into_owned();
+        let fenced = fenced_base
+            .with_request_access(
+                false,
+                &[],
+                std::slice::from_ref(&ro_grant),
+                None,
+                Some(&[]),
+                Some(std::slice::from_ref(&ro_grant)),
+            )
+            .unwrap();
+
+        let err_msg = |res: Result<Option<PathBuf>, crate::action::ActionResult>| -> String {
+            let err = res.expect_err("cwd must be refused");
+            err.error.unwrap_or(err.output.text)
+        };
+
+        // 1. Out-of-bounds nonexistent path is rejected lexically (not ENOENT)
+        // and never reveals host workspace path.
+        let oob = err_msg(fenced.resolve_session_cwd(Some("/nonexistent-neha-probe-xyz")));
+        assert!(
+            oob.contains("outside this Computer's authorized folders"),
+            "must reject lexically before disk: {oob}"
+        );
+        assert!(!oob.contains(&host_prefix), "leaked host path: {oob}");
+
+        // 2. Relative escape to protected ~/.ssh (existing or missing child)
+        // is rejected lexically without leaking host path.
+        for rel in ["../../home/.ssh", "../../home/.ssh/nonexistent"] {
+            let msg = err_msg(fenced.resolve_session_cwd(Some(rel)));
+            assert!(
+                msg.contains("hidden or protected"),
+                "protected path {rel:?} must fail lexically: {msg}"
+            );
+            assert!(!msg.contains(&host_prefix), "leaked host path: {msg}");
+        }
+
+        // 3. UNC-like paths never reveal host path; forward-slash UNC fails
+        // lexically before touching disk.
+        let unc_fwd = err_msg(fenced.resolve_session_cwd(Some("//evil.invalid/share")));
+        assert!(
+            unc_fwd.contains("outside this Computer's authorized folders"),
+            "{unc_fwd}"
+        );
+        assert!(
+            !unc_fwd.contains(&host_prefix),
+            "leaked host path: {unc_fwd}"
+        );
+        let unc_back = err_msg(fenced.resolve_session_cwd(Some(r"\\evil.invalid\share")));
+        assert!(
+            !unc_back.contains(&host_prefix),
+            "leaked host path: {unc_back}"
+        );
+
+        // 4. Symlink escape inside an authorized grant fails without revealing
+        // the canonical target path.
+        let escaped = err_msg(fenced.resolve_session_cwd(Some(symlink_escape.to_str().unwrap())));
+        assert!(
+            escaped.contains("outside this Computer's authorized folders"),
+            "{escaped}"
+        );
+        assert!(
+            !escaped.contains("secret-canonical-target"),
+            "leaked canonical symlink target: {escaped}"
+        );
+
+        // 5. Managed and Container modes refuse denied directories (existing
+        // and non-existing) and symlinks, without leaking host paths.
+        let managed_root = base.join("managed-ws");
+        let denied_dir = managed_root.join("denied-dir");
+        std::fs::create_dir_all(&denied_dir).unwrap();
+        let managed_symlink = managed_root.join("sym-escape");
+        symlink(&secret_outside, &managed_symlink).unwrap();
+        for runtime in [
+            LocalRuntime::new(&managed_root)
+                .unwrap()
+                .with_denied(vec![denied_dir.clone()]),
+            LocalRuntime::worker(&managed_root)
+                .unwrap()
+                .with_denied(vec![denied_dir.clone()]),
+        ] {
+            for rel in ["denied-dir", "denied-dir/missing"] {
+                let msg = err_msg(runtime.resolve_session_cwd(Some(rel)));
+                assert!(
+                    msg.contains("hidden or protected"),
+                    "denied path {rel:?} must be refused: {msg}"
+                );
+                assert!(!msg.contains(&host_prefix), "leaked host path: {msg}");
+            }
+            let sym_msg = err_msg(runtime.resolve_session_cwd(Some("sym-escape")));
+            assert!(
+                sym_msg.contains("symlink"),
+                "symlink in workspace must be refused: {sym_msg}"
+            );
+            assert!(
+                !sym_msg.contains("secret-canonical-target") && !sym_msg.contains(&host_prefix),
+                "leaked target or host path: {sym_msg}"
+            );
+            let miss_msg = err_msg(runtime.resolve_session_cwd(Some("does-not-exist")));
+            assert!(
+                !miss_msg.contains(&host_prefix),
+                "missing relative path leaked host path: {miss_msg}"
+            );
+        }
+
+        // 6. Hosted mode (without needing bwrap) maps /workspace/nonexistent,
+        // refuses host self.root paths directly, and never leaks host paths.
+        let mut hosted_like = LocalRuntime::new(&managed_root).unwrap();
+        hosted_like.hosted = Some(PathBuf::from("/nonexistent/bwrap"));
+        let host_root_str = managed_root.to_string_lossy().into_owned();
+        for bad in [
+            "/workspace/nonexistent",
+            "/workspace/../etc",
+            "/etc",
+            "../outside",
+            "/workspace/sym-escape",
+        ] {
+            let msg = err_msg(hosted_like.resolve_session_cwd(Some(bad)));
+            assert!(
+                !msg.contains(&host_prefix) && !msg.contains("secret-canonical-target"),
+                "hosted error for {bad:?} leaked host/target path: {msg}"
+            );
+        }
+        let host_root_msg = err_msg(hosted_like.resolve_session_cwd(Some(&host_root_str)));
+        assert!(
+            host_root_msg.contains("must stay inside this Hosted Computer's workspace"),
+            "hosted mode must refuse raw host self.root path: {host_root_msg}"
+        );
     }
 }

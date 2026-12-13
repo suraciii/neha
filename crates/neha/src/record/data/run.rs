@@ -506,9 +506,12 @@ pub struct RunAccess {
 }
 
 /// One Computer's file access inside a Run.
-#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+///
+/// Unknown fields are rejected on decode except the retired `cli_bridges`
+/// field, so historical `neha.run.access` records and hot-entity snapshots
+/// replay cleanly while preserving strict record validation.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct RunComputerAccess {
     /// The Computer this access applies to.
     pub computer: Id,
@@ -524,13 +527,36 @@ pub struct RunComputerAccess {
     /// Whether the run's directory was recorded as a write root for it.
     #[serde(default)]
     pub cwd_writable: bool,
-    /// The coding-agent CLI logins this Computer bridges into the Run's
-    /// shells, as the owner had them when the Run started.
-    ///
-    /// A record written before bridges existed replays with none, so an older
-    /// Run never claims a login it did not carry.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub cli_bridges: std::collections::BTreeSet<crate::surface::CliBridge>,
+}
+
+impl<'de> Deserialize<'de> for RunComputerAccess {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            computer: Id,
+            full_access: bool,
+            #[serde(default)]
+            grants: Vec<String>,
+            #[serde(default)]
+            read_grants: Vec<String>,
+            #[serde(default)]
+            cwd_writable: bool,
+            #[serde(default, rename = "cli_bridges")]
+            _legacy_cli_bridges: Option<serde::de::IgnoredAny>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            computer: wire.computer,
+            full_access: wire.full_access,
+            grants: wire.grants,
+            read_grants: wire.read_grants,
+            cwd_writable: wire.cwd_writable,
+        })
+    }
 }
 
 /// The data of `neha.run.finished`.

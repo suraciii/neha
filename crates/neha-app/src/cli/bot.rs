@@ -6,9 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
-use neha::surface::{
-    BotComputer, BotCreate, BotSharing, BotUpdate, CliBridge, CommandCall, ThinkingLevel,
-};
+use neha::surface::{BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ThinkingLevel};
 use neha_space::commands::responses::{
     BotCreateResult, BotDeleteResult, BotListEntry, BotMcpResult, BotMoveResult, BotSharingResult,
     BotShowResult, BotSkillResult, BotUpdateResult, MemoryListResult, MemoryRemoveResult,
@@ -21,13 +19,11 @@ use crate::client;
 use crate::client::Credential;
 
 mod access;
-mod bridges;
 mod memory;
 mod sharing;
 
 pub(super) use access::{checked_grant, revocable_grant};
 use access::{parse_full_access, print_access, update_access, write_access};
-use bridges::parse_cli_bridge;
 use memory::{MemoryCommand, memory_rows};
 use neha::memory::MemoryScope;
 use sharing::{
@@ -106,16 +102,6 @@ pub(super) enum BotCommand {
     Access {
         /// The Bot identifier.
         bot: Id,
-    },
-    /// List, add, or remove a coding-agent CLI login bridge on a Local
-    /// Computer.
-    ///
-    /// A bridge copies one CLI's existing login into the Bot's shells for one
-    /// command at a time; it never mounts the login directory, and the owner
-    /// can remove it at any time.
-    Bridge {
-        #[command(subcommand)]
-        command: BotBridgeCommand,
     },
     /// Grant your Bot write access to another folder.
     Grant {
@@ -240,41 +226,6 @@ pub(super) enum BotPrimaryCommand {
     },
 }
 
-/// The CLI login bridge an owner manages on one Local Computer.
-#[derive(Subcommand)]
-pub(super) enum BotBridgeCommand {
-    /// Show which CLI logins the Bot's Computer would bridge.
-    List {
-        /// The Bot identifier.
-        bot: Id,
-        /// The Computer whose bridges to read; absent reads the Home Computer.
-        #[arg(long)]
-        computer: Option<Id>,
-    },
-    /// Let the Bot's shells use one installed CLI login.
-    Add {
-        /// The Bot identifier.
-        bot: Id,
-        /// The CLI whose existing login to bridge: codex, pi, or claude-code.
-        #[arg(value_parser = parse_cli_bridge)]
-        bridge: CliBridge,
-        /// The Computer whose access to change; absent changes the Home Computer.
-        #[arg(long)]
-        computer: Option<Id>,
-    },
-    /// Take one CLI login away from the Bot's shells.
-    Remove {
-        /// The Bot identifier.
-        bot: Id,
-        /// The CLI whose bridge to remove: codex, pi, or claude-code.
-        #[arg(value_parser = parse_cli_bridge)]
-        bridge: CliBridge,
-        /// The Computer whose access to change; absent changes the Home Computer.
-        #[arg(long)]
-        computer: Option<Id>,
-    },
-}
-
 #[derive(Subcommand)]
 pub(super) enum BotMcpCommand {
     /// Give a Bot the tools of an MCP server.
@@ -296,7 +247,6 @@ pub(super) enum BotMcpCommand {
 /// A Bot update that changes nothing yet, for a caller to name its one change.
 fn access_update(bot: Id) -> BotUpdate {
     BotUpdate {
-        cli_bridges: None,
         picture: None,
         bot,
         computer: None,
@@ -448,21 +398,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
         BotCommand::Move { bot, computer } => move_bot(&credential, bot, computer).await?,
         BotCommand::Rename { bot, name } => rename(&credential, bot, name).await?,
         BotCommand::Access { bot } => access(&credential, bot).await?,
-        BotCommand::Bridge { command } => match command {
-            BotBridgeCommand::List { bot, computer } => {
-                bridges::list(&credential, bot, computer).await?
-            }
-            BotBridgeCommand::Add {
-                bot,
-                bridge,
-                computer,
-            } => bridges::write(&credential, bot, bridge, true, computer).await?,
-            BotBridgeCommand::Remove {
-                bot,
-                bridge,
-                computer,
-            } => bridges::write(&credential, bot, bridge, false, computer).await?,
-        },
         BotCommand::Grant {
             bot,
             path,
@@ -573,7 +508,6 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
     let result: BotUpdateResult = client::command_typed(
         credential,
         CommandCall::BotUpdate(BotUpdate {
-            cli_bridges: None,
             model,
             thinking,
             reset_model,
@@ -663,7 +597,6 @@ async fn rename(credential: &Credential, bot: Id, name: String) -> Result<()> {
     let result: BotUpdateResult = client::command_typed(
         credential,
         CommandCall::BotUpdate(BotUpdate {
-            cli_bridges: None,
             name: Some(name),
             ..access_update(bot)
         }),
@@ -740,7 +673,6 @@ async fn revoke(
 /// the other list stays untouched so the two levels are independent.
 fn grant_change(bot: Id, granted: String, read_only: bool, computer: Option<Id>) -> BotUpdate {
     BotUpdate {
-        cli_bridges: None,
         computer,
         grant_add: (!read_only).then(|| granted.clone()),
         read_grant_add: read_only.then_some(granted),
@@ -751,7 +683,6 @@ fn grant_change(bot: Id, granted: String, read_only: bool, computer: Option<Id>)
 /// The one access change a revoke writes, for the level it names.
 fn revoke_change(bot: Id, revoked: String, read_only: bool, computer: Option<Id>) -> BotUpdate {
     BotUpdate {
-        cli_bridges: None,
         computer,
         grant_remove: (!read_only).then(|| revoked.clone()),
         read_grant_remove: read_only.then_some(revoked),
@@ -780,7 +711,6 @@ async fn set_full_access(
     let result = update_access(
         credential,
         BotUpdate {
-            cli_bridges: None,
             computer,
             full_access: Some(full_access),
             // The confirmation asked for this range under this rule;

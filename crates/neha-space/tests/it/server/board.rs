@@ -1149,7 +1149,6 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            cli_bridges: None,
             picture: None,
             bot,
             name: None,
@@ -1223,7 +1222,6 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            cli_bridges: None,
             picture: None,
             bot,
             name: None,

@@ -331,13 +331,8 @@ fn a_run_access_event_scopes_each_computer() {
         access.access_for(home, laptop).read_grants,
         vec!["/laptop/read".to_owned()]
     );
-    // A Bridge is per Computer: only the laptop carries the one the record
-    // pinned, and the Home Computer never inherits it.
-    assert_eq!(
-        access.access_for(home, laptop).cli_bridges,
-        std::collections::BTreeSet::from([neha::surface::CliBridge::Codex])
-    );
-    assert!(access.access_for(home, home).cli_bridges.is_empty());
+    // Historical `cli_bridges` fields on `RunComputerAccess` decode and replay
+    // cleanly without error while being ignored.
     // A Computer the record never named gets no grants.
     let other = access.access_for(home, Id::new());
     assert!(!other.full_access);

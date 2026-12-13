@@ -1500,6 +1500,22 @@ pub struct BotMoved {
     pub to: Id,
 }
 
+/// A retired field kept only to allow `#[serde(deny_unknown_fields)]` event
+/// records to replay historical payloads cleanly while ignoring its value and
+/// comparing equal across re-serialization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RetiredField;
+
+impl<'de> Deserialize<'de> for RetiredField {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
+    }
+}
+
 /// The data of `neha.bot.updated`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -1570,14 +1586,13 @@ pub struct BotUpdated {
     /// Whether it goes back to having no instructions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_instructions: bool,
-    /// The complete set of coding-agent CLI logins this Local Computer may
-    /// bridge into the Bot's shells.
+    /// Retired coding-agent CLI login bridges from historical records.
     ///
-    /// The presets are symbolic and carry no host path. `Some(empty)` removes
-    /// every bridge; `None` leaves them unchanged, and a record written before
-    /// the field existed replays with none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cli_bridges: Option<Vec<crate::surface::CliBridge>>,
+    /// Current writes never emit this field; old `neha.bot.updated` records
+    /// that carried it still decode cleanly on replay and ignore it.
+    #[serde(default, skip_serializing, rename = "cli_bridges")]
+    #[ts(skip)]
+    legacy_cli_bridges: RetiredField,
 }
 
 impl BotCreated {

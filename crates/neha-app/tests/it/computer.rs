@@ -1523,7 +1523,6 @@ async fn a_lost_channel_ends_a_full_access_actions_process_tree() {
                     },
                     working_dir: None,
                     access: AccessFrame {
-                        cli_bridges: Default::default(),
                         current_grants: None,
                         current_read_grants: None,
                         full_access: true,
@@ -1969,7 +1968,6 @@ async fn a_run_directory_is_a_write_root_through_the_channel() {
             },
             working_dir: Some(run_directory.path().to_string_lossy().into_owned()),
             access: AccessFrame {
-                cli_bridges: Default::default(),
                 current_grants: None,
                 current_read_grants: None,
                 full_access: false,
@@ -2022,7 +2020,6 @@ async fn a_full_access_action_opens_without_the_fence() {
             },
             working_dir: None,
             access: AccessFrame {
-                cli_bridges: Default::default(),
                 current_grants: None,
                 current_read_grants: None,
                 full_access: true,
@@ -2074,7 +2071,6 @@ async fn a_granted_run_does_not_reuse_a_full_access_base() {
             },
             working_dir: None,
             access: AccessFrame {
-                cli_bridges: Default::default(),
                 current_grants: None,
                 current_read_grants: None,
                 full_access: true,
@@ -2158,7 +2154,6 @@ async fn a_full_access_read_reaches_a_hidden_path() {
             path: secret.to_string_lossy().into_owned(),
             working_dir: None,
             access: AccessFrame {
-                cli_bridges: Default::default(),
                 current_grants: None,
                 current_read_grants: None,
                 full_access: true,
@@ -2201,7 +2196,6 @@ async fn a_full_access_file_delivery_stays_inside_the_bot_folder() {
             path: target.to_string_lossy().into_owned(),
             bytes: bytes.clone(),
             access: AccessFrame {
-                cli_bridges: Default::default(),
                 current_grants: None,
                 current_read_grants: None,
                 full_access: true,
@@ -2229,7 +2223,6 @@ async fn a_full_access_file_delivery_stays_inside_the_bot_folder() {
             path: folder.join("delivered.bin").to_string_lossy().into_owned(),
             bytes,
             access: AccessFrame {
-                cli_bridges: Default::default(),
                 current_grants: None,
                 current_read_grants: None,
                 full_access: true,
@@ -2507,6 +2500,7 @@ async fn read_until_exit(
                 stdout_cursor: reply.stdout.next_cursor,
                 stderr_cursor: reply.stderr.next_cursor,
                 wait_ms: 5_000,
+                wait_for_exit: false,
             },
         )
         .await;
@@ -2556,6 +2550,7 @@ async fn a_pipe_process_streams_incrementally_by_cursor() {
                     command: "printf one; sleep 0.3; printf two".to_owned(),
                     pty: false,
                     working_dir: None,
+                    cwd: None,
                     access: AccessFrame::default(),
                     env: Vec::new(),
                     secret_files: Vec::new(),
@@ -2596,6 +2591,7 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
                     command: "read line; echo got:$line; sleep 30".to_owned(),
                     pty: true,
                     working_dir: None,
+                    cwd: None,
                     access: AccessFrame::default(),
                     env: Vec::new(),
                     secret_files: Vec::new(),
@@ -2633,6 +2629,7 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
                         stdout_cursor: cursors.0,
                         stderr_cursor: cursors.1,
                         wait_ms: 2_000,
+                        wait_for_exit: false,
                     },
                 )
                 .await;
@@ -2671,6 +2668,7 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
                         stdout_cursor: cursors.0,
                         stderr_cursor: cursors.1,
                         wait_ms: 2_000,
+                        wait_for_exit: false,
                     },
                 )
                 .await;
@@ -2710,6 +2708,7 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
                     command: "sleep 30".to_owned(),
                     pty: false,
                     working_dir: None,
+                    cwd: None,
                     access: AccessFrame::default(),
                     env: Vec::new(),
                     secret_files: Vec::new(),
@@ -2730,6 +2729,7 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
                     stdout_cursor: 0,
                     stderr_cursor: 0,
                     wait_ms: 3_000,
+                    wait_for_exit: false,
                 },
             )
             .await;
@@ -2797,6 +2797,7 @@ async fn a_ninth_process_session_is_refused() {
                         command: "sleep 30".to_owned(),
                         pty: false,
                         working_dir: None,
+                        cwd: None,
                         access: AccessFrame::default(),
                         env: Vec::new(),
                         secret_files: Vec::new(),
@@ -2815,6 +2816,7 @@ async fn a_ninth_process_session_is_refused() {
                     command: "sleep 30".to_owned(),
                     pty: false,
                     working_dir: None,
+                    cwd: None,
                     access: AccessFrame::default(),
                     env: Vec::new(),
                     secret_files: Vec::new(),
@@ -2869,6 +2871,7 @@ async fn process_stop_run_ends_every_session_of_a_run() {
                     ),
                     pty: false,
                     working_dir: None,
+                    cwd: None,
                     access: AccessFrame::default(),
                     env: Vec::new(),
                     secret_files: Vec::new(),
@@ -2957,6 +2960,7 @@ async fn a_lost_channel_ends_a_process_tree() {
                     ),
                     pty: false,
                     working_dir: None,
+                    cwd: None,
                     access: AccessFrame::default(),
                     env: Vec::new(),
                     secret_files: Vec::new(),
@@ -3003,6 +3007,7 @@ async fn a_natural_session_exit_is_reported_without_a_read() {
                     command: "printf done".to_owned(),
                     pty: false,
                     working_dir: None,
+                    cwd: None,
                     access: AccessFrame::default(),
                     env: Vec::new(),
                     secret_files: Vec::new(),
@@ -3070,6 +3075,7 @@ async fn two_daemon_connections_never_share_a_session_id() {
                         command: "sleep 30".to_owned(),
                         pty: false,
                         working_dir: None,
+                        cwd: None,
                         access: AccessFrame::default(),
                         env: Vec::new(),
                         secret_files: Vec::new(),
@@ -3138,8 +3144,8 @@ async fn a_revoked_grant_is_not_writable_from_a_process_session() {
                         command,
                         pty: false,
                         working_dir: None,
+                        cwd: None,
                         access: AccessFrame {
-                            cli_bridges: Default::default(),
                             full_access: false,
                             write_roots,
                             read_roots: Vec::new(),

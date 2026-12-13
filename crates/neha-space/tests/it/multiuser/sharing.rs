@@ -200,7 +200,6 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
     };
     let request = |picture, response_mode| {
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            cli_bridges: None,
             bot,
             picture,
             name: None,
@@ -493,7 +492,6 @@ async fn a_bot_owner_shares_it_with_a_member() {
         try_command(
             &mut member,
             CommandCall::BotUpdate(neha::surface::BotUpdate {
-                cli_bridges: None,
                 picture: None,
                 bot,
                 name: Some("Taken".to_owned()),

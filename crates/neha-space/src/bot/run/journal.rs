@@ -4668,7 +4668,7 @@ pub(super) fn approval_summary(
                 _ => None,
             }
         }
-        neha_loop::tools::SHELL => call
+        neha_loop::tools::SHELL | neha_loop::tools::PROCESS_START => call
             .arguments
             .get("command")
             .and_then(Value::as_str)
@@ -5310,7 +5310,6 @@ mod tests {
             chat,
             cwd: None,
             access: AccessView {
-                cli_bridges: Default::default(),
                 full_access: false,
                 grants: Vec::new(),
                 read_grants: Vec::new(),

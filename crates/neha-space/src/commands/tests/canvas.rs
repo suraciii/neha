@@ -139,7 +139,6 @@ fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
         chat: space.group,
         cwd: None,
         access: AccessView {
-            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),

@@ -1,6 +1,6 @@
 //! Managed process frames, served beside the channel reader.
 //!
-//! A `process_read` may wait thirty seconds for output. Running it where every
+//! A `process_read` may wait up to five minutes for output or exit. Running it where every
 //! other frame runs would hold a `shell` or a file read on the same machine
 //! behind it, so the reader spawns one task per process frame — the same shape
 //! a screen open uses. Each task answers through the channel's own answer queue
@@ -85,7 +85,7 @@ impl ProcessTasks {
     /// Waits for every task the set holds to finish.
     ///
     /// Only a test uses this: production teardown aborts the tasks instead of
-    /// waiting for a read that may sit out its thirty-second bound.
+    /// waiting for a read that may sit out its five-minute bound.
     #[cfg(all(test, unix))]
     pub(super) async fn join_all(&self) {
         let handles: Vec<JoinHandle<()>> = {
@@ -253,6 +253,7 @@ async fn serve(
             command,
             pty,
             working_dir,
+            cwd,
             access,
             env,
             secret_files,
@@ -316,6 +317,7 @@ async fn serve(
                         bot: &bot,
                         run: &run,
                         command: &command,
+                        cwd: cwd.as_deref(),
                         pty,
                         wait: Duration::from_millis(wait_ms),
                         env: &env,
@@ -342,6 +344,7 @@ async fn serve(
             stdout_cursor,
             stderr_cursor,
             wait_ms,
+            wait_for_exit,
         } => {
             let owner = ProcessOwner {
                 bot: &bot,
@@ -357,6 +360,7 @@ async fn serve(
                         stderr: stderr_cursor,
                     },
                     Duration::from_millis(wait_ms),
+                    wait_for_exit,
                 )
                 .await;
             session_answer(id, read)
@@ -567,6 +571,7 @@ mod tests {
             command: format!("echo $$ > '{}'; exec sleep 30", pid_file.display()),
             pty: false,
             working_dir: None,
+            cwd: None,
             access: AccessFrame::default(),
             env: Vec::new(),
             secret_files: Vec::new(),
@@ -640,6 +645,7 @@ mod tests {
             command: "printf '12345'; sleep 2".to_owned(),
             pty: false,
             working_dir: None,
+            cwd: None,
             access: AccessFrame::default(),
             env: Vec::new(),
             secret_files: Vec::new(),
@@ -667,6 +673,7 @@ mod tests {
             stdout_cursor: 0,
             stderr_cursor: 0,
             wait_ms: 0,
+            wait_for_exit: false,
         };
         let (reached, release) = super::answer_pause::arm(101);
         spawn(second_context, read(101));
@@ -720,6 +727,7 @@ mod tests {
                     stderr: 0,
                 },
                 Duration::ZERO,
+                false,
             )
             .await
             .expect("the committed boundary remains readable");
@@ -917,6 +925,7 @@ mod tests {
                 ),
                 pty: false,
                 working_dir: None,
+                cwd: None,
                 access: AccessFrame::default(),
                 env: Vec::new(),
                 secret_files: Vec::new(),
@@ -963,6 +972,7 @@ mod tests {
                 command: "exec sleep 30".to_owned(),
                 pty: false,
                 working_dir: None,
+                cwd: None,
                 access: AccessFrame::default(),
                 env: Vec::new(),
                 secret_files: Vec::new(),
@@ -996,6 +1006,7 @@ mod tests {
                 stdout_cursor: 0,
                 stderr_cursor: 0,
                 wait_ms: 30_000,
+                wait_for_exit: false,
             },
         );
         tokio::time::sleep(Duration::from_millis(50)).await;

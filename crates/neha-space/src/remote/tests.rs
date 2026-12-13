@@ -395,7 +395,6 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
                 full_access: false,
                 write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
                 read_roots: Vec::new(),
-                cli_bridges: Default::default(),
             })
             .with_once_grant("/data/once"),
     );
@@ -425,7 +424,6 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
-            cli_bridges: Default::default(),
             current_grants: None,
             current_read_grants: None,
             full_access: false,
@@ -463,7 +461,6 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
-            cli_bridges: Default::default(),
             current_grants: None,
             current_read_grants: None,
             full_access: false,
@@ -769,7 +766,6 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
         full_access: true,
         write_roots: vec!["/data/shared".to_owned()],
         read_roots: Vec::new(),
-        cli_bridges: Default::default(),
     };
     let runtime = Arc::new(runtime.with_access(access.clone()));
 
@@ -2062,4 +2058,184 @@ async fn a_process_call_is_refused_by_a_version_thirteen_computer() {
         .await;
     assert_eq!(listed.status, ActionStatus::Succeeded, "{listed:?}");
     answered.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_v16_computer_refuses_process_cwd_and_wait_for_exit_and_clamps_plain_read_wait() {
+    let (runtime, link, mut outgoing) =
+        runtime_at_version(neha_computer::channel::PROCESS_CWD_WAIT_VERSION - 1);
+
+    let cwd_refused = runtime
+        .process(
+            Id::new(),
+            neha_computer::ProcessCall::Start {
+                command: "pwd".to_owned(),
+                cwd: Some("worktrees/feat".to_owned()),
+                pty: false,
+                wait_ms: 1_000,
+            },
+            neha_computer::local::ProcessCursors::default(),
+            || None,
+        )
+        .await;
+    assert_eq!(cwd_refused.status, ActionStatus::Failed);
+    assert!(
+        cwd_refused
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("channel version") && error.contains("cwd")),
+        "{cwd_refused:?}"
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no process_start with cwd reaches a v16 Computer"
+    );
+
+    let wait_refused = runtime
+        .process(
+            Id::new(),
+            neha_computer::ProcessCall::Read {
+                session: "p1".to_owned(),
+                stdout_cursor: 0,
+                stderr_cursor: 0,
+                wait_ms: 120_000,
+                wait_for_exit: true,
+            },
+            neha_computer::local::ProcessCursors::default(),
+            || None,
+        )
+        .await;
+    assert_eq!(wait_refused.status, ActionStatus::Failed);
+    assert!(
+        wait_refused.error.as_deref().is_some_and(
+            |error| error.contains("channel version") && error.contains("wait_for_exit")
+        ),
+        "{wait_refused:?}"
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no process_read with wait_for_exit reaches a v16 Computer"
+    );
+
+    let answered = tokio::spawn(async move {
+        let frame = outgoing.recv().await.expect("the process_read frame");
+        let HostFrame::ProcessRead {
+            id,
+            wait_ms,
+            wait_for_exit,
+            ..
+        } = frame
+        else {
+            panic!("expected process_read, got {frame:?}");
+        };
+        assert_eq!(wait_ms, 30_000);
+        assert!(!wait_for_exit);
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
+                picture: None,
+            },
+        );
+    });
+    let read = runtime
+        .process(
+            Id::new(),
+            neha_computer::ProcessCall::Read {
+                session: "p1".to_owned(),
+                stdout_cursor: 0,
+                stderr_cursor: 0,
+                wait_ms: 120_000,
+                wait_for_exit: false,
+            },
+            neha_computer::local::ProcessCursors::default(),
+            || None,
+        )
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    answered.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_v17_computer_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
+    let (runtime, link, mut outgoing) =
+        runtime_at_version(neha_computer::channel::PROCESS_CWD_WAIT_VERSION);
+    let runtime = Arc::new(runtime);
+
+    let start = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .process(
+                    Id::new(),
+                    neha_computer::ProcessCall::Start {
+                        command: "pwd".to_owned(),
+                        cwd: Some("worktrees/feat".to_owned()),
+                        pty: false,
+                        wait_ms: 5_000,
+                    },
+                    neha_computer::local::ProcessCursors::default(),
+                    || None,
+                )
+                .await
+        }
+    });
+    let HostFrame::ProcessStart {
+        id, cwd, wait_ms, ..
+    } = outgoing.recv().await.expect("the process_start frame")
+    else {
+        panic!("expected process_start");
+    };
+    assert_eq!(cwd.as_deref(), Some("worktrees/feat"));
+    assert_eq!(wait_ms, 5_000);
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
+            picture: None,
+        },
+    );
+    assert_eq!(start.await.unwrap().status, ActionStatus::Succeeded);
+
+    let read = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .process(
+                    Id::new(),
+                    neha_computer::ProcessCall::Read {
+                        session: "p1".to_owned(),
+                        stdout_cursor: 0,
+                        stderr_cursor: 0,
+                        wait_ms: 300_000,
+                        wait_for_exit: true,
+                    },
+                    neha_computer::local::ProcessCursors::default(),
+                    || None,
+                )
+                .await
+        }
+    });
+    let HostFrame::ProcessRead {
+        id,
+        wait_ms,
+        wait_for_exit,
+        ..
+    } = outgoing.recv().await.expect("the process_read frame")
+    else {
+        panic!("expected process_read");
+    };
+    assert_eq!(wait_ms, 300_000);
+    assert!(wait_for_exit);
+    // Advance well past the base 200ms runtime timeout and the legacy 35s cap;
+    // the 300s read must remain alive until the Computer answers.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
+            picture: None,
+        },
+    );
+    assert_eq!(read.await.unwrap().status, ActionStatus::Succeeded);
 }

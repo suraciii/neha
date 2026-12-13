@@ -7,7 +7,7 @@
 //! a bounded ring a read can resume from at any time.
 //!
 //! Process frames do not go through the serial action queue: a wait of up to
-//! thirty seconds for output must not hold a `shell` or a file read behind it.
+//! five minutes for output or exit must not hold a `shell` or a file read behind it.
 //! The daemon channel spawns one task per process frame beside its reader,
 //! exactly as it does for a screen.
 
@@ -27,8 +27,10 @@ use super::process::{BoxedRead, Identity};
 
 /// How many sessions one Bot may keep on one Computer.
 pub const MAX_SESSIONS_PER_BOT: usize = 8;
-/// The longest one read may wait for output.
-pub const MAX_WAIT: Duration = Duration::from_secs(30);
+/// The longest one start may wait for initial output.
+pub const MAX_START_WAIT: Duration = Duration::from_secs(30);
+/// The longest one read may wait for output or exit.
+pub const MAX_WAIT: Duration = Duration::from_secs(300);
 /// The most text one write may deliver.
 pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 /// The most output one read returns across both streams.
@@ -98,6 +100,8 @@ pub struct StartRequest<'a> {
     pub run: &'a str,
     /// The command line to run.
     pub command: &'a str,
+    /// Optional working directory for this session, resolved within authorized roots.
+    pub cwd: Option<&'a str>,
     /// Whether the session gets a terminal instead of pipes.
     pub pty: bool,
     /// How long the answer waits for the first output.
@@ -199,6 +203,8 @@ pub enum ProcessCall {
     Start {
         /// The command line to run.
         command: String,
+        /// Optional working directory, resolved within authorized roots.
+        cwd: Option<String>,
         /// Whether the session gets a terminal.
         pty: bool,
         /// How long the answer waits for the first output, in milliseconds.
@@ -212,8 +218,10 @@ pub enum ProcessCall {
         stdout_cursor: u64,
         /// The first stderr byte the caller has not seen.
         stderr_cursor: u64,
-        /// How long the answer may wait for output, in milliseconds.
+        /// How long the answer may wait for output or exit, in milliseconds.
         wait_ms: u64,
+        /// Whether to wait until the process exits (or `wait_ms` expires).
+        wait_for_exit: bool,
     },
     /// Writes text, or one signal, into a session.
     Write {
@@ -318,17 +326,6 @@ struct Session {
     run: String,
     command: String,
     pty: bool,
-    /// The bridged credentials this session's output must not carry.
-    ///
-    /// The set accumulates every value a staged file ever showed, so a token
-    /// that appears in output after a later refresh is still scrubbed.
-    redactor: Mutex<super::cli_bridge::Redactor>,
-    /// The CLI login copies, held until this record is removed.
-    ///
-    /// The command ending drops its secret files but not these: a read of the
-    /// output still needs the sources to verify a refreshed credential. On
-    /// macOS the same guard owns the Seatbelt scratch those sources live in.
-    _bridges: super::shell::BridgeHome,
     /// Serializes one session's read and stop protocol.
     ///
     /// Claiming a cursor, taking the output snapshot, and committing the next
@@ -488,14 +485,13 @@ impl Session {
         last.stdout >= state.stdout.total && last.stderr >= state.stderr.total
     }
 
-    /// Accepts only a cursor this session can answer without skipping bytes.
+    /// Checks that `cursors` is a safe boundary this session can answer from,
+    /// without mutating protocol state.
     ///
-    /// The daemon decides where a credential starts in the retained stream. A
-    /// cursor inside one would begin after the match, so the rest of the token
-    /// would be answered as if it were plain output. The safe cursors are the
-    /// boundary this session left the caller at, and a retry of the boundary
-    /// the previous request asked from when its answer was lost.
-    fn claim_read(&self, cursors: Cursors) -> Result<(), String> {
+    /// Used before waiting in `wait_for_output` so an invalid or stale cursor
+    /// fails fast instead of holding `read_lock` / `answer_lock` for up to
+    /// `MAX_WAIT` (300s).
+    fn check_read_cursors(&self, cursors: Cursors) -> Result<(), String> {
         let last_read = *self
             .last_read
             .lock()
@@ -510,6 +506,16 @@ impl Session {
                 last_read.stdout, last_read.stderr
             ));
         }
+        Ok(())
+    }
+
+    /// Accepts only a cursor this session can answer without skipping bytes.
+    ///
+    /// The safe cursors are the boundary this session left the caller at, and a
+    /// retry of the boundary the previous request asked from when its answer
+    /// was lost.
+    fn claim_read(&self, cursors: Cursors) -> Result<(), String> {
+        self.check_read_cursors(cursors)?;
         let mut request = self
             .last_request
             .lock()
@@ -518,56 +524,14 @@ impl Session {
         Ok(())
     }
 
-    /// Re-reads the staged logins and accumulates every credential they carry.
-    ///
-    /// The read runs off the async worker and outside the ring's state lock.
-    /// Any expected source that cannot be read safely fails the answer closed:
-    /// a token the daemon cannot see must not be answered as plain output.
-    async fn refresh_redactor(&self) -> Result<super::cli_bridge::Redactor, String> {
-        let sources = self._bridges.redaction_sources().to_vec();
-        let refreshed = if sources.is_empty() {
-            Vec::new()
-        } else {
-            tokio::task::spawn_blocking(move || super::cli_bridge::refreshed_values(&sources))
-                .await
-                .map_err(|_| "the staged CLI login check failed".to_owned())??
-        };
-        let mut redactor = self
-            .redactor
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if !refreshed.is_empty() {
-            let mut values = redactor.values().to_vec();
-            values.extend(refreshed);
-            *redactor = super::cli_bridge::Redactor::new(values);
-        }
-        Ok(redactor.clone())
-    }
-
     /// Builds one answer from the retained output and the process state.
-    fn reply(
-        &self,
-        cursors: Cursors,
-        redactor: &super::cli_bridge::Redactor,
-    ) -> Result<ProcessReply, String> {
+    fn reply(&self, cursors: Cursors) -> Result<ProcessReply, String> {
         self.claim_read(cursors)?;
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let mut budget = MAX_READ_BYTES;
-        let stdout = chunk(
-            &state.stdout,
-            cursors.stdout,
-            budget,
-            state.stdout_closed,
-            redactor,
-        )?;
+        let stdout = chunk(&state.stdout, cursors.stdout, budget, state.stdout_closed)?;
         budget = budget.saturating_sub(stdout.text.len());
-        let stderr = chunk(
-            &state.stderr,
-            cursors.stderr,
-            budget,
-            state.stderr_closed,
-            redactor,
-        )?;
+        let stderr = chunk(&state.stderr, cursors.stderr, budget, state.stderr_closed)?;
         Ok(ProcessReply {
             session: self.id.clone(),
             stdout,
@@ -1668,7 +1632,7 @@ impl ProcessManager {
 
     /// Starts one reserved session and returns its command's first output.
     ///
-    /// The answer waits at most `request.wait` (capped at [`MAX_WAIT`]) for
+    /// The answer waits at most `request.wait` (capped at [`MAX_START_WAIT`]) for
     /// output or the command's exit. The start's record is registered before
     /// the command exists, so a cancellation that lands while it waits kills
     /// the tree and the start never commits. A successful return is a
@@ -1708,7 +1672,13 @@ impl ProcessManager {
         #[cfg(not(windows))]
         let (pty, note) = (request.pty, None);
         let spawned = runtime
-            .spawn_session(request.command, pty, request.env, request.secret_files)
+            .spawn_session(
+                request.command,
+                request.cwd,
+                pty,
+                request.env,
+                request.secret_files,
+            )
             .await
             .map_err(|result| result.error.unwrap_or(result.output.text))?;
         // A session may only signal a leader it can name. The child handle is
@@ -1737,8 +1707,6 @@ impl ProcessManager {
             run: request.run.to_owned(),
             command: request.command.to_owned(),
             pty,
-            redactor: Mutex::new(spawned.redactor),
-            _bridges: spawned.bridges,
             read_lock: tokio::sync::Mutex::new(()),
             #[cfg(feature = "daemon")]
             answer_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -1866,7 +1834,12 @@ impl ProcessManager {
             .unwrap_or_else(|error| error.into_inner()) = pumps;
         session.pumps_expected.store(expected, Ordering::SeqCst);
         let reply = match self
-            .wait_for_output(&session, Cursors::default(), request.wait)
+            .wait_for_output(
+                &session,
+                Cursors::default(),
+                request.wait.min(MAX_START_WAIT),
+                false,
+            )
             .await
         {
             Ok(reply) => reply,
@@ -1986,16 +1959,19 @@ impl ProcessManager {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Reads one session's output, waiting up to `wait` for some.
+    /// Reads one session's output, waiting up to `wait` (capped at [`MAX_WAIT`])
+    /// for new output or, when `wait_for_exit` is true, for the process to exit.
     pub async fn read(
         &self,
         owner: Owner<'_>,
         session: &str,
         cursors: Cursors,
         wait: Duration,
+        wait_for_exit: bool,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner, session)?;
-        self.wait_for_output(&session, cursors, wait).await
+        self.wait_for_output(&session, cursors, wait, wait_for_exit)
+            .await
     }
 
     /// Writes text, or delivers one signal, into one session.
@@ -2061,7 +2037,7 @@ impl ProcessManager {
         let session = self.session(owner, session)?;
         // Signal the process tree before waiting on `read_lock`: a concurrent
         // `read(wait_ms)` holding `read_lock` wakes immediately once the exit
-        // lands instead of stalling this stop for up to `MAX_WAIT` (30s).
+        // lands instead of stalling this stop for up to `MAX_WAIT` (300s).
         session.kill();
         let _read = session.read_lock.lock().await;
         let deadline = tokio::time::Instant::now() + STOP_GRACE;
@@ -2085,8 +2061,7 @@ impl ProcessManager {
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
-        let redactor = session.refresh_redactor().await?;
-        let reply = session.reply(cursors, &redactor)?;
+        let reply = session.reply(cursors)?;
         // The reply carries one snapshot of the exit, and the record goes only
         // when that same snapshot says the session ended: a second read could
         // disagree and leave the Space holding a record the Computer dropped.
@@ -2272,9 +2247,9 @@ impl ProcessManager {
     /// Signals an owned session to end before waiting on `answer_lock`.
     ///
     /// A concurrent `ProcessRead(wait_ms)` holds `answer_lock` and `read_lock`
-    /// while waiting for output; triggering `session.kill()` up front wakes
+    /// while waiting for output or exit; triggering `session.kill()` up front wakes
     /// that read as soon as the process exits so `ProcessStop` does not stall
-    /// behind a 30-second wait while still preserving commit/enqueue order.
+    /// behind a long wait while still preserving commit/enqueue order.
     #[cfg(feature = "daemon")]
     pub(crate) fn request_stop(&self, owner: Owner<'_>, session: &str) {
         if let Ok(session) = self.session(owner, session) {
@@ -2299,20 +2274,30 @@ impl ProcessManager {
     }
 
     /// Waits up to `wait` for output or the session's end, then answers.
+    ///
+    /// When `wait_for_exit` is true, intermediate output does not end the wait:
+    /// the call waits until the session exits or `wait` expires.
     async fn wait_for_output(
         &self,
         session: &Arc<Session>,
         cursors: Cursors,
         wait: Duration,
+        wait_for_exit: bool,
     ) -> Result<ProcessReply, String> {
         let _read = session.read_lock.lock().await;
+        session.check_read_cursors(cursors)?;
         let wait = wait.min(MAX_WAIT);
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             let notified = session.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if session.has_output(cursors) || session.exited() {
+            let ready = if wait_for_exit {
+                session.exited()
+            } else {
+                session.has_output(cursors) || session.exited()
+            };
+            if ready {
                 break;
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -2321,11 +2306,7 @@ impl ProcessManager {
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
-        // Refresh after the wait: a start's `wait_ms` and a read's wait are
-        // exactly the window in which a CLI can replace its login and print a
-        // new token. The answer's redaction set must include that token.
-        let redactor = session.refresh_redactor().await?;
-        let reply = session.reply(cursors, &redactor)?;
+        let reply = session.reply(cursors)?;
         session.remember_read(Cursors {
             stdout: reply.stdout.next_cursor,
             stderr: reply.stderr.next_cursor,
@@ -2500,69 +2481,12 @@ fn interrupt_note(windows: bool, pty: bool) -> Option<String> {
 /// of being replaced in the middle of the stream. A page the decoder leaves
 /// early, at an invalid byte, is not the end either: the bytes it left wait
 /// for the next page even though this one took in every remaining byte.
-fn chunk(
-    ring: &Ring,
-    cursor: u64,
-    budget: usize,
-    closed: bool,
-    redactor: &super::cli_bridge::Redactor,
-) -> Result<Chunk, String> {
-    let (mut start, mut bytes, mut lost) = ring.read(cursor, budget)?;
-    // When the 512 KiB ring evicted bytes before `start`, the retained prefix
-    // can begin with the trailing `L - 1` bytes of a bridged credential whose
-    // leading bytes were dropped. Probe directly from the ring (even when this
-    // stream's remaining `budget` is small or zero) and advance past any
-    // leading partial suffix (and any full match it straddles) so the tail is
-    // never emitted in plaintext on this or a subsequent read.
-    if lost > 0 && !redactor.is_empty() && !ring.bytes.is_empty() {
-        let max_probe = redactor.max_leading_probe_bytes();
-        let cont = ring
-            .bytes
-            .iter()
-            .take(3)
-            .take_while(|&&byte| (byte & 0xC0) == 0x80)
-            .count();
-        let probe_len = cont.saturating_add(max_probe).min(ring.bytes.len());
-        let probe: Vec<u8> = ring.bytes.iter().take(probe_len).copied().collect();
-        let probe_reaches_last = start + probe.len() as u64 == ring.total;
-        let (probe_decoded, probe_consumed) = decode(&probe[cont..], closed && probe_reaches_last);
-        let leading = redactor.leading_partial_len(&probe_decoded);
-        if leading > 0 {
-            let cut = redactor.trim_point(&probe_decoded, leading);
-            let cut_raw = if cut == probe_decoded.len() {
-                probe_consumed
-            } else {
-                raw_prefix_len(&probe[cont..], cut)
-            };
-            let skip_raw = cont + cut_raw;
-            start += skip_raw as u64;
-            lost += skip_raw as u64;
-            let (_re_start, re_bytes, _re_lost) = ring.read(start, budget)?;
-            bytes = re_bytes;
-        }
-    }
+fn chunk(ring: &Ring, cursor: u64, budget: usize, closed: bool) -> Result<Chunk, String> {
+    let (start, bytes, lost) = ring.read(cursor, budget)?;
     let reaches_last = start + bytes.len() as u64 == ring.total;
     let at_stream_end = closed && reaches_last;
-    let (decoded, consumed) = decode(&bytes, at_stream_end);
-    let decoded_len = decoded.len();
-    // A bridged credential never leaves this Computer. The scrubbed prefix
-    // covers fewer raw bytes when a token could still be completed by the
-    // next read, so the cursor stops where the answer stopped.
-    let (text, covered) = redactor.scrub_prefix(&decoded, at_stream_end);
-    // A replacement character costs three text bytes for one or more raw
-    // bytes, so a withheld prefix's text length is not its raw length. The
-    // whole decoded page is the ordinary case; only a withheld tail needs the
-    // raw position behind the answered text.
-    let consumed = if covered == decoded_len {
-        consumed
-    } else {
-        raw_prefix_len(&bytes, covered)
-    };
-    let next_cursor = if bytes.is_empty() && lost > 0 {
-        start
-    } else {
-        start + consumed as u64
-    };
+    let (text, consumed) = decode(&bytes, at_stream_end);
+    let next_cursor = start + consumed as u64;
     let at_end = closed && next_cursor == ring.total;
     Ok(Chunk {
         cursor,
@@ -2597,43 +2521,6 @@ fn decode(bytes: &[u8], at_end: bool) -> (String, usize) {
                 // unless the stream is over and it will never finish.
                 None if at_end => (String::from_utf8_lossy(bytes).into_owned(), bytes.len()),
                 None => (String::from_utf8_lossy(&bytes[..valid]).into_owned(), valid),
-            }
-        }
-    }
-}
-
-/// Returns the raw byte count behind the first `text_len` bytes of a decode.
-///
-/// [`decode`] answers one page at a time: a valid prefix, then at most one
-/// replacement character for an invalid sequence, and then it stops. The
-/// mapping is one-to-one except for that replacement, which costs three text
-/// bytes for one or more raw bytes. A redaction that withholds a tail answers
-/// fewer text bytes than the page holds, so the cursor needs this position.
-fn raw_prefix_len(bytes: &[u8], text_len: usize) -> usize {
-    if bytes.is_empty() || text_len == 0 {
-        return 0;
-    }
-    match std::str::from_utf8(bytes) {
-        Ok(_) => text_len.min(bytes.len()),
-        Err(error) => {
-            let valid = error.valid_up_to();
-            if text_len <= valid {
-                return text_len;
-            }
-            match error.error_len() {
-                Some(length) => {
-                    let end = (valid + length).min(bytes.len());
-                    let replacement_end = valid + '\u{fffd}'.len_utf8();
-                    // A caller only stops on a character boundary, so a length
-                    // inside the replacement cannot happen; answer the bytes
-                    // before it rather than past it.
-                    if text_len < replacement_end {
-                        valid
-                    } else {
-                        end
-                    }
-                }
-                None => valid,
             }
         }
     }
@@ -2752,6 +2639,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "printf 'one'; sleep 0.2; printf 'two'",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -2765,7 +2653,13 @@ mod tests {
         cursors.stdout = reply.stdout.next_cursor;
         for _ in 0..20 {
             let reply = manager
-                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .read(
+                    owner,
+                    &reply.session,
+                    cursors,
+                    Duration::from_secs(5),
+                    false,
+                )
                 .await
                 .expect("the session reads");
             text.push_str(&reply.stdout.text);
@@ -2793,6 +2687,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "sleep 0.1",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -2808,6 +2703,7 @@ mod tests {
                 &started.session,
                 Cursors::default(),
                 Duration::from_secs(10),
+                false,
             )
             .await
             .expect("the session reads");
@@ -2835,6 +2731,7 @@ mod tests {
                         bot: owner.bot,
                         run: owner.run,
                         command: "sleep 30",
+                        cwd: None,
                         pty: false,
                         wait: Duration::from_millis(0),
                         env: &[],
@@ -2852,6 +2749,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "sleep 30",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -2889,7 +2787,8 @@ mod tests {
                         ready.display(),
                         marker.display()
                     ),
-                    pty: false,
+                    cwd: None,
+            pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
                     secret_files: &[],
@@ -2934,6 +2833,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "cat",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -2954,7 +2854,13 @@ mod tests {
         let mut text = String::new();
         for _ in 0..20 {
             let reply = manager
-                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .read(
+                    owner,
+                    &reply.session,
+                    cursors,
+                    Duration::from_secs(5),
+                    false,
+                )
                 .await
                 .expect("the session reads");
             text.push_str(&reply.stdout.text);
@@ -3003,6 +2909,7 @@ mod tests {
             bot: "bot-1",
             run: "run-1",
             command: "true",
+            cwd: None,
             pty: false,
             wait: Duration::from_millis(0),
             env: &[],
@@ -3041,6 +2948,7 @@ mod tests {
                         bot: owner.bot,
                         run: owner.run,
                         command: "sleep 30",
+                        cwd: None,
                         pty: false,
                         wait: Duration::from_millis(0),
                         env: &[],
@@ -3087,6 +2995,7 @@ mod tests {
                 bot: owner.bot,
                 run: owner.run,
                 command: &command,
+                cwd: None,
                 pty: false,
                 wait: Duration::from_secs(2),
                 env: &[],
@@ -3142,6 +3051,7 @@ mod tests {
                         "echo $$ > '{}'; echo ready; exec sleep 30",
                         pid_file.display()
                     ),
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -3195,6 +3105,7 @@ mod tests {
                         bot: owner.bot,
                         run: owner.run,
                         command: "true",
+                        cwd: None,
                         pty: false,
                         wait: Duration::from_millis(0),
                         env: &[],
@@ -3223,6 +3134,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "true",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -3255,6 +3167,7 @@ mod tests {
                     // The command lingers after printing, so the file is
                     // observably present while it runs and gone after it ends.
                     command: "printf '%s' \"$NEHA_TEST_SECRET\"; sleep 1",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -3282,711 +3195,6 @@ mod tests {
         );
     }
 
-    /// A bridged credential never reaches the Model through a session read.
-    ///
-    /// The shell reads the staged login file, which is exactly what a Bot
-    /// would do after a prompt injection; the answer must carry the marker,
-    /// not the token. The staged copy goes with the session.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_bridged_credential_is_redacted_from_a_session_read() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"access-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let reply = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "cat \"$CODEX_HOME/auth.json\"; sleep 1",
-                    pty: false,
-                    wait: Duration::from_secs(5),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-            .await
-            .expect("the session starts");
-        assert!(
-            !reply.stdout.text.contains("access-token-0123456789"),
-            "the token reached the Model: {:?}",
-            reply.stdout.text
-        );
-        assert!(
-            reply
-                .stdout
-                .text
-                .contains(super::super::cli_bridge::REDACTED),
-            "the answer names the redaction: {:?}",
-            reply.stdout.text
-        );
-        let _ = manager
-            .stop(owner, &reply.session, Cursors::default())
-            .await;
-    }
-
-    /// A cursor inside a credential would answer the token's remainder after
-    /// the match, so the daemon refuses every cursor it did not hand out.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_read_cursor_inside_a_redacted_token_is_refused() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        let contents = r#"{"tokens":{"access_token":"access-token-0123456789"}}"#;
-        std::fs::write(&login, contents).unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let reply = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "cat \"$CODEX_HOME/auth.json\"; sleep 1",
-                    pty: false,
-                    wait: Duration::from_secs(5),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-            .await
-            .expect("the session starts");
-        assert!(
-            !reply.stdout.text.contains("access-token-0123456789"),
-            "the token reached the Model: {:?}",
-            reply.stdout.text
-        );
-        // The token begins at this raw byte. Starting one byte later would
-        // answer the rest of it without a whole match to replace.
-        let token_start = contents.find("access-token-0123456789").unwrap();
-        assert!(token_start > 0);
-        let inside = Cursors {
-            stdout: token_start as u64 + 1,
-            stderr: 0,
-        };
-        let refused = manager
-            .read(owner, &reply.session, inside, Duration::ZERO)
-            .await;
-        let error = refused.expect_err("a cursor inside the token is refused");
-        assert!(error.contains("cursor"), "{error}");
-        assert!(!error.contains("ccess-token"), "{error}");
-        // The boundary the answer left is still readable, and a lost answer
-        // can be retried from the cursor its request named.
-        let again = manager
-            .read(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: reply.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::from_secs(2),
-            )
-            .await
-            .expect("the answered boundary is readable");
-        assert!(
-            !again.stdout.text.contains("ccess-token"),
-            "{:?}",
-            again.stdout.text
-        );
-        let _ = manager
-            .stop(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: again.stdout.next_cursor,
-                    stderr: 0,
-                },
-            )
-            .await;
-    }
-
-    /// A coding agent may refresh its token during a session; the staged file
-    /// is re-read before each answer so the new value is scrubbed too.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_session_rescans_its_staged_login_before_each_read() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let reply = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "printf '%s\n' \"$CODEX_HOME\"; cat \"$CODEX_HOME/auth.json\"; sleep 1; cat \"$CODEX_HOME/auth.json\"",
-                    pty: false,
-                    wait: Duration::from_secs(5),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-            .await
-            .expect("the session starts");
-        let staged = reply
-            .stdout
-            .text
-            .lines()
-            .next()
-            .expect("the staged directory is named")
-            .to_owned();
-        assert!(
-            !reply.stdout.text.contains("old-token-0123456789"),
-            "the old token reached the Model: {:?}",
-            reply.stdout.text
-        );
-        // The test plays the CLI replacing its read-only copy with a refreshed
-        // login before the session prints it again.
-        let staged_login = std::path::Path::new(&staged).join("auth.json");
-        std::fs::set_permissions(
-            &staged_login,
-            std::os::unix::fs::PermissionsExt::from_mode(0o600),
-        )
-        .unwrap();
-        std::fs::write(
-            &staged_login,
-            r#"{"tokens":{"access_token":"new-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let read = manager
-            .read(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: reply.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::from_secs(3),
-            )
-            .await
-            .expect("the refreshed login is read");
-        assert!(
-            !read.stdout.text.contains("new-token-0123456789"),
-            "the refreshed token reached the Model: {:?}",
-            read.stdout.text
-        );
-        assert!(
-            read.stdout
-                .text
-                .contains(super::super::cli_bridge::REDACTED),
-            "the refreshed token is named as redacted: {:?}",
-            read.stdout.text
-        );
-        let _ = manager
-            .stop(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: read.stdout.next_cursor,
-                    stderr: 0,
-                },
-            )
-            .await;
-    }
-
-    /// A staged login that becomes unreadable fails the answer closed instead
-    /// of answering with the old redaction set.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_session_whose_staged_login_cannot_be_read_withholds_its_answer() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let reply = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "printf '%s\\n' \"$CODEX_HOME\"; printf 'ready\\n'; sleep 1; cat \"$CODEX_HOME/auth.json\"",
-                    pty: false,
-                    wait: Duration::from_secs(5),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-            .await
-            .expect("the session starts");
-        let staged = reply.stdout.text.lines().next().unwrap().to_owned();
-        std::fs::remove_file(std::path::Path::new(&staged).join("auth.json")).unwrap();
-        let refused = tokio::time::timeout(
-            Duration::from_secs(5),
-            manager.read(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: reply.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::from_secs(3),
-            ),
-        )
-        .await
-        .expect("the read must not block on the missing login")
-        .expect_err("an unreadable staged login withholds the answer");
-        assert!(refused.contains("withheld"), "{refused}");
-        assert!(!refused.contains("old-token"), "{refused}");
-        let _ = manager
-            .stop(owner, &reply.session, Cursors::default())
-            .await;
-    }
-
-    /// A command's exit drops its secret files, but the bridge sources stay
-    /// with the session record so a read of buffered output can still verify
-    /// a refreshed login. The record's removal releases them.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_exited_session_keeps_its_bridge_sources_until_its_record_is_removed() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"exit-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let reply = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "printf '%s\\n%s\\n' \"$NEHA_SECRET\" \"$CODEX_HOME\"; true",
-                    pty: false,
-                    wait: Duration::from_secs(5),
-                    env: &[],
-                    secret_files: &[("NEHA_SECRET".to_owned(), "delivered-secret".to_owned())],
-                },
-            )
-            .await
-            .expect("the session starts");
-        let mut lines = reply.stdout.text.lines();
-        let secret = std::path::PathBuf::from(lines.next().expect("the secret path is named"));
-        let staged = std::path::PathBuf::from(lines.next().expect("the staged directory is named"));
-        // Wait for the natural exit and its sweep: it drops the command's
-        // guards, so the Vault secret file is gone while the bridge source
-        // remains. Every read answer after a full wait reports the exit.
-        let mut after_exit = reply;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !after_exit.exited {
-            after_exit = manager
-                .read(
-                    owner,
-                    &after_exit.session,
-                    Cursors {
-                        stdout: after_exit.stdout.next_cursor,
-                        stderr: after_exit.stderr.next_cursor,
-                    },
-                    Duration::from_secs(2),
-                )
-                .await
-                .expect("a read after exit still verifies the login");
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the short command never reported its exit"
-            );
-        }
-        assert!(
-            after_exit.exited,
-            "the read answer reports the natural exit"
-        );
-        let listed = manager.list(owner).await.sessions;
-        assert!(
-            listed.iter().all(|info| info.exited),
-            "the manager records the exited session: {listed:?}"
-        );
-        assert!(
-            !secret.exists(),
-            "the command's exit removes its Vault secret file"
-        );
-        assert!(staged.is_dir(), "the exit removed the staged bridge source");
-        let stopped = manager
-            .stop(
-                owner,
-                &after_exit.session,
-                Cursors {
-                    stdout: after_exit.stdout.next_cursor,
-                    stderr: after_exit.stderr.next_cursor,
-                },
-            )
-            .await
-            .expect("stopping the exited session succeeds");
-        assert!(stopped.exited, "the stopped session already ended");
-        assert!(
-            manager.list(owner).await.sessions.is_empty(),
-            "the session record is removed"
-        );
-        assert!(
-            !staged.exists(),
-            "removing the session record releases the staged copy"
-        );
-    }
-
-    /// A token that was current during one refresh and replaced before the
-    /// next must still be scrubbed when the command prints it later. The set
-    /// accumulates each value a staged file ever showed.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_session_keeps_every_refreshed_credential_it_saw() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"first-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let reply = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "printf '%s\\n' \"$CODEX_HOME\"; printf 'ready\\n'; sleep 1; cat \"$HOME/second.txt\"; printf '\\n'; sleep 1; cat \"$HOME/third.txt\"",
-                    pty: false,
-                    wait: Duration::from_secs(5),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-            .await
-            .expect("the session starts");
-        let staged = reply
-            .stdout
-            .text
-            .lines()
-            .next()
-            .expect("the staged directory is named")
-            .to_owned();
-        std::fs::write(
-            runtime.workspace().join("second.txt"),
-            "second-token-0123456789",
-        )
-        .unwrap();
-        std::fs::write(
-            runtime.workspace().join("third.txt"),
-            "third-token-0123456789",
-        )
-        .unwrap();
-        let staged_login = std::path::Path::new(&staged).join("auth.json");
-        let write_token = |token: &str| {
-            std::fs::set_permissions(
-                &staged_login,
-                std::os::unix::fs::PermissionsExt::from_mode(0o600),
-            )
-            .unwrap();
-            std::fs::write(
-                &staged_login,
-                format!(r#"{{"tokens":{{"access_token":"{token}"}}}}"#),
-            )
-            .unwrap();
-        };
-        // The first refresh sees the second token, the second refresh the
-        // third; neither value has been printed before the reads.
-        write_token("second-token-0123456789");
-        let first = manager
-            .read(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: reply.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::ZERO,
-            )
-            .await
-            .expect("the first refresh answers");
-        write_token("third-token-0123456789");
-        let second = manager
-            .read(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: first.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::ZERO,
-            )
-            .await
-            .expect("the second refresh answers");
-        let shown = manager
-            .read(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: second.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::from_secs(3),
-            )
-            .await
-            .expect("the printed tokens are answered");
-        let text = format!("{}{}", reply.stdout.text, shown.stdout.text);
-        assert!(!text.contains("first-token-0123456789"), "{text}");
-        assert!(
-            !text.contains("second-token-0123456789"),
-            "a token replaced before the next refresh leaked: {text}"
-        );
-        assert!(
-            !text.contains("third-token-0123456789"),
-            "the current token leaked: {text}"
-        );
-        assert!(text.contains(super::super::cli_bridge::REDACTED), "{text}");
-        let _ = manager
-            .stop(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: shown.stdout.next_cursor,
-                    stderr: 0,
-                },
-            )
-            .await;
-    }
-
-    /// A staged login replaced by a FIFO must fail closed instead of blocking
-    /// the read (and the session's state lock) forever.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_session_whose_staged_login_becomes_a_fifo_does_not_block() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let reply = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "printf '%s\\n' \"$CODEX_HOME\"; printf 'ready\\n'; sleep 1",
-                    pty: false,
-                    wait: Duration::from_secs(5),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-            .await
-            .expect("the session starts");
-        let staged = reply.stdout.text.lines().next().unwrap().to_owned();
-        let staged_login = std::path::Path::new(&staged).join("auth.json");
-        std::fs::remove_file(&staged_login).unwrap();
-        let path = std::ffi::CString::new(staged_login.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: `mkfifo` creates the named pipe at the path that was just
-        // removed; the pointer is a valid NUL-terminated path string.
-        let created = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
-        assert_eq!(
-            created,
-            0,
-            "mkfifo failed: {}",
-            std::io::Error::last_os_error()
-        );
-        let refused = tokio::time::timeout(
-            Duration::from_secs(5),
-            manager.read(
-                owner,
-                &reply.session,
-                Cursors {
-                    stdout: reply.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::from_secs(3),
-            ),
-        )
-        .await
-        .expect("the FIFO open must not block")
-        .expect_err("a FIFO is refused");
-        assert!(refused.contains("withheld"), "{refused}");
-        let _ = manager
-            .stop(owner, &reply.session, Cursors::default())
-            .await;
-    }
-
-    /// A start waits `wait_ms` before it answers, and that window can itself
-    /// replace the staged login. The refresh must happen after the wait, so a
-    /// token printed during it is in the start answer's redaction set.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_start_refreshes_after_its_wait_window() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let reply = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "sleep 0.2; chmod 600 \"$CODEX_HOME/auth.json\"; \
-                              printf '{\"tokens\":{\"access_token\":\"waited-token-0123456789\"}}' > \"$CODEX_HOME/auth.json\"; \
-                              sleep 0.2; cat \"$CODEX_HOME/auth.json\"",
-                    pty: false,
-                    wait: Duration::from_secs(2),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-            .await
-            .expect("the session starts");
-        let text = &reply.stdout.text;
-        assert!(
-            !text.contains("waited-token-0123456789"),
-            "a token refreshed during the start's wait reached the Model: {text}"
-        );
-        assert!(
-            text.contains(super::super::cli_bridge::REDACTED),
-            "the start answer names the redaction: {text}"
-        );
-        let _ = manager
-            .stop(owner, &reply.session, Cursors::default())
-            .await;
-    }
-
     /// Two concurrent readers of one session are serialized: the same boundary
     /// may be retried, and the next boundary read after it still succeeds.
     #[tokio::test]
@@ -4004,6 +3212,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "printf 'hello'; sleep 1",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -4017,8 +3226,8 @@ mod tests {
             stderr: 0,
         };
         let (left, right) = tokio::join!(
-            manager.read(owner, &started.session, cursor, Duration::ZERO),
-            manager.read(owner, &started.session, cursor, Duration::ZERO),
+            manager.read(owner, &started.session, cursor, Duration::ZERO, false),
+            manager.read(owner, &started.session, cursor, Duration::ZERO, false),
         );
         let left = left.expect("the first same-cursor read answers");
         let right = right.expect("the second same-cursor read answers");
@@ -4034,6 +3243,7 @@ mod tests {
                     stderr: 0,
                 },
                 Duration::from_secs(1),
+                false,
             )
             .await
             .expect("the answered boundary remains readable");
@@ -4066,6 +3276,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "printf 'hello'; sleep 1",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -4083,6 +3294,7 @@ mod tests {
                     stderr: 0,
                 },
                 Duration::ZERO,
+                false,
             )
             .await
             .expect("the first read answers");
@@ -4095,8 +3307,8 @@ mod tests {
             stderr: 0,
         };
         let (left, right) = tokio::join!(
-            manager.read(owner, &started.session, retry, Duration::ZERO),
-            manager.read(owner, &started.session, next, Duration::ZERO),
+            manager.read(owner, &started.session, retry, Duration::ZERO, false),
+            manager.read(owner, &started.session, next, Duration::ZERO, false),
         );
         left.expect("the retried boundary answers");
         let right = right.expect("the next boundary answers");
@@ -4109,6 +3321,7 @@ mod tests {
                     stderr: 0,
                 },
                 Duration::ZERO,
+                false,
             )
             .await
             .expect("the committed boundary remains readable");
@@ -4122,154 +3335,6 @@ mod tests {
                 },
             )
             .await;
-    }
-
-    /// Two sessions refresh their own staged logins without blocking each
-    /// other: the per-session lock and the blocking pool keep them independent.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn two_sessions_read_concurrently_with_their_own_logins() {
-        use std::collections::BTreeSet;
-
-        use neha::surface::CliBridge;
-
-        use super::super::ReadIsolation;
-
-        let home = tempfile::tempdir().expect("a temporary home");
-        let login = home.path().join(".codex/auth.json");
-        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
-        std::fs::write(
-            &login,
-            r#"{"tokens":{"access_token":"shared-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let (_directory, runtime) = workspace();
-        let runtime = runtime
-            .with_read_isolation(ReadIsolation::for_home(home.path()))
-            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
-        let manager = ProcessManager::new();
-        let owner = Owner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let start = |run: &'static str| {
-            manager.start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run,
-                    command: "printf 'ready\\n'; cat \"$CODEX_HOME/auth.json\"; sleep 1",
-                    pty: false,
-                    wait: Duration::from_secs(5),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-        };
-        let (first, second) = tokio::join!(start("run-1"), start("run-2"));
-        let first = first.expect("the first session starts");
-        let second = second.expect("the second session starts");
-        let first_owner = Owner {
-            bot: owner.bot,
-            run: "run-1",
-        };
-        let second_owner = Owner {
-            bot: owner.bot,
-            run: "run-2",
-        };
-        let (first_read, second_read) = tokio::join!(
-            manager.read(
-                first_owner,
-                &first.session,
-                Cursors {
-                    stdout: first.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::from_secs(2),
-            ),
-            manager.read(
-                second_owner,
-                &second.session,
-                Cursors {
-                    stdout: second.stdout.next_cursor,
-                    stderr: 0,
-                },
-                Duration::from_secs(2),
-            ),
-        );
-        let sessions = [
-            (
-                first_owner,
-                first.session.clone(),
-                first_read,
-                &first.stdout,
-            ),
-            (
-                second_owner,
-                second.session.clone(),
-                second_read,
-                &second.stdout,
-            ),
-        ];
-        for (owner, session, read, started) in sessions {
-            let mut read = read.expect("both sessions answer");
-            // The start's own answer and every read answer must be token-free.
-            // The marker can arrive in a later chunk under load, so poll the
-            // session's next boundary a bounded number of times instead of
-            // assuming the first read carried it.
-            let mut text = format!("{}{}", started.text, read.stdout.text);
-            assert!(
-                !text.contains("shared-token-0123456789"),
-                "the start or first read answer carried the token: {text:?}"
-            );
-            let mut cursor = read.stdout.next_cursor;
-            let mut attempts = 0;
-            while !text.contains(super::super::cli_bridge::REDACTED) {
-                attempts += 1;
-                if attempts > 20 {
-                    panic!(
-                        "session {session:?} never answered its redacted login; last answer: {text:?}; cursor: {cursor}"
-                    );
-                }
-                let next = manager
-                    .read(
-                        owner,
-                        &session,
-                        Cursors {
-                            stdout: cursor,
-                            stderr: 0,
-                        },
-                        Duration::from_secs(1),
-                    )
-                    .await
-                    .expect("the session answers while polling");
-                assert!(
-                    !next.stdout.text.contains("shared-token-0123456789"),
-                    "a read answer carried the token: {:?}",
-                    next.stdout.text
-                );
-                text.push_str(&next.stdout.text);
-                cursor = next.stdout.next_cursor;
-                read = next;
-            }
-            let stopped = manager
-                .stop(
-                    owner,
-                    &read.session,
-                    Cursors {
-                        stdout: cursor,
-                        stderr: 0,
-                    },
-                )
-                .await
-                .expect("the session stops after its login was read");
-            assert!(
-                !stopped.stdout.text.contains("shared-token-0123456789")
-                    && !stopped.stderr.text.contains("shared-token-0123456789"),
-                "the stop answer carried the token: {:?}",
-                stopped
-            );
-        }
     }
 
     /// An interrupt sent after the leader was reaped must not signal a reused
@@ -4291,6 +3356,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "true",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -4346,6 +3412,7 @@ mod tests {
                     run: owner.run,
                     // A filter that answers the lines it is given.
                     command: "findstr x",
+                    cwd: None,
                     pty: true,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -4376,7 +3443,13 @@ mod tests {
         let mut text = reply.stdout.text.clone();
         for _ in 0..20 {
             let reply = manager
-                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .read(
+                    owner,
+                    &reply.session,
+                    cursors,
+                    Duration::from_secs(5),
+                    false,
+                )
                 .await
                 .expect("the session reads");
             text.push_str(&reply.stdout.text);
@@ -4427,6 +3500,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: &command,
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -4465,6 +3539,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "exit 0",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -4513,6 +3588,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "sleep 0.2",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -4573,6 +3649,7 @@ mod tests {
                     // The parent exits before a sample can see the child it
                     // leaves behind in its process group.
                     command: &command,
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -4616,6 +3693,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: &command,
+                    cwd: None,
                     pty: false,
                     wait: Duration::ZERO,
                     env: &[],
@@ -4670,6 +3748,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: &command,
+                    cwd: None,
                     pty: false,
                     wait: Duration::ZERO,
                     env: &[],
@@ -4723,6 +3802,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: &command,
+                    cwd: None,
                     pty: false,
                     wait: Duration::ZERO,
                     env: &[],
@@ -4767,6 +3847,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: &command,
+                    cwd: None,
                     pty: false,
                     wait: Duration::ZERO,
                     env: &[],
@@ -4830,6 +3911,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: &command,
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -4886,6 +3968,7 @@ mod tests {
                     command: "dd if=/dev/zero bs=16383 count=1 2>/dev/null | tr '\\000' a; \
                               printf '\\344\\270\\255\\346\\226\\207'; \
                               dd if=/dev/zero bs=100 count=1 2>/dev/null | tr '\\000' b",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -4910,7 +3993,7 @@ mod tests {
             reads += 1;
             assert!(reads < 6, "the pages reach their end");
             let reply = manager
-                .read(owner, &started.session, cursors, Duration::ZERO)
+                .read(owner, &started.session, cursors, Duration::ZERO, false)
                 .await
                 .expect("the session reads");
             if first_page.is_none() {
@@ -4962,6 +4045,7 @@ mod tests {
                     // The first two bytes of a three-byte character, and then
                     // the process ends.
                     command: "printf '\\344\\270'",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -4979,7 +4063,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let reply = manager
-            .read(owner, &started.session, Cursors::default(), Duration::ZERO)
+            .read(
+                owner,
+                &started.session,
+                Cursors::default(),
+                Duration::ZERO,
+                false,
+            )
             .await
             .expect("the session reads");
         assert!(reply.stdout.at_end, "the true end reports itself");
@@ -5007,6 +4097,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "dd if=/dev/zero bs=40960 count=1 2>/dev/null | tr '\\000' a",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -5033,7 +4124,7 @@ mod tests {
             reads += 1;
             assert!(reads < 6, "the pages reach their end");
             let reply = manager
-                .read(owner, &started.session, cursors, Duration::ZERO)
+                .read(owner, &started.session, cursors, Duration::ZERO, false)
                 .await
                 .expect("the session reads");
             assert!(reply.exited, "the process already ended");
@@ -5073,6 +4164,7 @@ mod tests {
                     run: owner.run,
                     // `x`, one byte that is no character, then `y`.
                     command: "printf 'x\\377y'",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -5094,7 +4186,7 @@ mod tests {
         loop {
             assert!(pages.len() < 4, "the pages reach their end");
             let reply = manager
-                .read(owner, &started.session, cursors, Duration::ZERO)
+                .read(owner, &started.session, cursors, Duration::ZERO, false)
                 .await
                 .expect("the session reads");
             cursors.stdout = reply.stdout.next_cursor;
@@ -5135,6 +4227,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "printf hi",
+                    cwd: None,
                     pty: false,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -5152,6 +4245,7 @@ mod tests {
                     stderr: 0,
                 },
                 Duration::ZERO,
+                false,
             )
             .await;
         assert!(
@@ -5178,6 +4272,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "read line; echo got:$line; sleep 30",
+                    cwd: None,
                     pty: true,
                     wait: Duration::from_secs(5),
                     env: &[],
@@ -5200,7 +4295,13 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !text.contains("got:hello") && std::time::Instant::now() < deadline {
             let reply = manager
-                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .read(
+                    owner,
+                    &reply.session,
+                    cursors,
+                    Duration::from_secs(5),
+                    false,
+                )
                 .await
                 .expect("the session reads");
             text.push_str(&reply.stdout.text);
@@ -5222,7 +4323,13 @@ mod tests {
         let mut exited = false;
         while std::time::Instant::now() < deadline {
             let reply = manager
-                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .read(
+                    owner,
+                    &reply.session,
+                    cursors,
+                    Duration::from_secs(5),
+                    false,
+                )
                 .await
                 .expect("the session reads");
             cursors.stdout = reply.stdout.next_cursor;
@@ -5234,87 +4341,6 @@ mod tests {
         }
         assert!(exited, "the interrupt ends the session");
         let _ = manager.stop(owner, &reply.session, cursors).await;
-    }
-
-    #[test]
-    fn a_replacement_character_maps_to_the_raw_bytes_it_consumed() {
-        // `x`, one invalid byte, then `y`: the page decodes to `x`, one
-        // replacement character, and the read cursor stops after two bytes.
-        let bytes = b"x\xffy";
-        let (decoded, consumed) = super::decode(bytes, true);
-        assert_eq!(decoded, "x\u{fffd}");
-        assert_eq!(consumed, 2);
-        assert_eq!(super::raw_prefix_len(bytes, 0), 0);
-        assert_eq!(super::raw_prefix_len(bytes, 1), 1);
-        // A caller that answers the replacement character covers both bytes.
-        assert_eq!(super::raw_prefix_len(bytes, decoded.len()), 2);
-        // An incomplete sequence at a non-final read answers nothing.
-        let incomplete = b"\xe4\xb8";
-        assert_eq!(super::decode(incomplete, false).0, "");
-        assert_eq!(super::raw_prefix_len(incomplete, 0), 0);
-    }
-
-    #[test]
-    fn ring_eviction_never_leaks_the_trailing_suffix_of_a_bridged_token() {
-        let token = "oauth-bridged-secret-token-9876543210";
-        let redactor = super::super::cli_bridge::Redactor::new(vec![token.to_owned()]);
-        let mut ring = super::Ring::default();
-        ring.push(token.as_bytes());
-        // Push `524_288 - L + 1` filler bytes so the first byte of `token` is
-        // evicted and its trailing `L - 1` bytes sit at `retained_start`.
-        let filler_len = super::STREAM_BUFFER_BYTES - token.len() + 1;
-        ring.push(&vec![b'x'; filler_len]);
-        assert_eq!(ring.retained_start(), 1);
-
-        // Normal read from cursor 0 must drop the `L - 1` suffix as lost.
-        let first = super::chunk(&ring, 0, super::MAX_READ_BYTES, true, &redactor).unwrap();
-        let suffix = &token[1..];
-        assert!(
-            !first.text.contains(suffix) && !first.text.contains("bridged-secret"),
-            "evicted token suffix leaked: {:?}",
-            &first.text[..first.text.len().min(64)]
-        );
-        assert_eq!(first.lost_bytes, token.len() as u64);
-        assert!(first.text.bytes().all(|byte| byte == b'x'));
-        assert_eq!(
-            first.next_cursor,
-            first.lost_bytes + first.text.len() as u64
-        );
-
-        // Even when the stream's remaining budget is 0 (e.g. stdout exhausted
-        // the 16 KiB reply budget), the cursor still advances past the `L - 1`
-        // suffix so the next read cannot emit it with `lost == 0`.
-        let zero_budget = super::chunk(&ring, 0, 0, true, &redactor).unwrap();
-        assert_eq!(zero_budget.text, "");
-        assert_eq!(zero_budget.lost_bytes, token.len() as u64);
-        assert_eq!(zero_budget.next_cursor, token.len() as u64);
-        let after_zero = super::chunk(
-            &ring,
-            zero_budget.next_cursor,
-            super::MAX_READ_BYTES,
-            true,
-            &redactor,
-        )
-        .unwrap();
-        assert!(
-            !after_zero.text.contains(suffix) && !after_zero.text.contains("bridged-secret"),
-            "token suffix leaked after zero-budget eviction read"
-        );
-        assert!(after_zero.text.bytes().all(|byte| byte == b'x'));
-
-        // A token whose first and last bytes match (`a...a`) sitting intact at
-        // `retained_start` must not be sliced open by a 1-byte leading cut.
-        let same_ends = "a-same-end-secret-a";
-        let same_redactor = super::super::cli_bridge::Redactor::new(vec![same_ends.to_owned()]);
-        let mut ring2 = super::Ring::default();
-        ring2.push(b"z");
-        ring2.push(same_ends.as_bytes());
-        ring2.push(&vec![b'x'; super::STREAM_BUFFER_BYTES - same_ends.len()]);
-        let chunk2 = super::chunk(&ring2, 0, super::MAX_READ_BYTES, true, &same_redactor).unwrap();
-        assert!(
-            !chunk2.text.contains("-same-end-secret-"),
-            "same-end token leaked remainder after leading trim"
-        );
     }
 
     #[cfg(unix)]
@@ -5334,6 +4360,7 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: "exec sleep 30",
+                    cwd: None,
                     pty: false,
                     wait: Duration::ZERO,
                     env: &[],
@@ -5358,6 +4385,7 @@ mod tests {
                     &read_session,
                     cursors,
                     Duration::from_secs(30),
+                    false,
                 )
                 .await
         });
@@ -5383,5 +4411,238 @@ mod tests {
             "stop waited {:?}",
             begin.elapsed()
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_for_exit_waits_past_intermediate_output_and_returns_on_exit() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-wfe",
+            run: "run-wfe",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf 'step1\\n'; sleep 0.15; printf 'step2\\n'; exit 7",
+                    cwd: None,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("session starts");
+        let cursors = Cursors {
+            stdout: started.stdout.next_cursor,
+            stderr: started.stderr.next_cursor,
+        };
+        let begin = std::time::Instant::now();
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                cursors,
+                Duration::from_secs(10),
+                true,
+            )
+            .await
+            .expect("wait_for_exit read succeeds");
+        let combined = format!("{}{}", started.stdout.text, reply.stdout.text);
+        assert!(reply.exited, "must wait until process exits: {reply:?}");
+        assert_eq!(reply.exit_code, Some(7));
+        assert!(combined.contains("step1"), "{combined:?}");
+        assert!(combined.contains("step2"), "{combined:?}");
+        assert!(
+            begin.elapsed() < Duration::from_secs(5),
+            "must return promptly on natural exit, waited {:?}",
+            begin.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_for_exit_returns_buffered_output_when_deadline_expires() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-wfe-timeout",
+            run: "run-wfe-timeout",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf 'still-working\\n'; exec sleep 30",
+                    cwd: None,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("session starts");
+        let cursors = Cursors {
+            stdout: started.stdout.next_cursor,
+            stderr: started.stderr.next_cursor,
+        };
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                cursors,
+                Duration::from_millis(200),
+                true,
+            )
+            .await
+            .expect("wait_for_exit timeout returns reply");
+        assert!(!reply.exited, "long process has not exited yet: {reply:?}");
+        let combined = format!("{}{}", started.stdout.text, reply.stdout.text);
+        assert!(combined.contains("still-working"), "{combined:?}");
+        let _ = manager
+            .stop(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: reply.stdout.next_cursor,
+                    stderr: reply.stderr.next_cursor,
+                },
+            )
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_stop_wakes_wait_for_exit_read_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = LocalRuntime::managed(dir.path().to_path_buf()).unwrap();
+        let manager = std::sync::Arc::new(ProcessManager::new());
+        let owner = Owner {
+            bot: "bot-wfe-stop",
+            run: "run-wfe-stop",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf 'started\\n'; exec sleep 30",
+                    cwd: None,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("session starts");
+        let cursors = Cursors {
+            stdout: started.stdout.next_cursor,
+            stderr: started.stderr.next_cursor,
+        };
+        let read_manager = std::sync::Arc::clone(&manager);
+        let read_session = started.session.clone();
+        let reader = tokio::spawn(async move {
+            read_manager
+                .read(
+                    Owner {
+                        bot: "bot-wfe-stop",
+                        run: "run-wfe-stop",
+                    },
+                    &read_session,
+                    cursors,
+                    Duration::from_secs(300),
+                    true,
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let begin = std::time::Instant::now();
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.stop(owner, &started.session, cursors),
+        )
+        .await
+        .expect("stop must not block behind a 300s wait_for_exit read")
+        .expect("stop succeeds");
+        let read_reply = tokio::time::timeout(Duration::from_secs(5), reader)
+            .await
+            .expect("wait_for_exit read wakes promptly on stop")
+            .expect("reader task finishes")
+            .expect("read succeeds");
+        assert!(stopped.exited);
+        assert!(read_reply.exited);
+        assert!(
+            begin.elapsed() < Duration::from_secs(5),
+            "stop waited {:?}",
+            begin.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invalid_cursor_fails_fast_without_waiting_for_exit() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-invalid-cursor",
+            run: "run-invalid-cursor",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "exec sleep 30",
+                    cwd: None,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("session starts");
+        let invalid = Cursors {
+            stdout: started.stdout.next_cursor + 42,
+            stderr: 0,
+        };
+        let begin = std::time::Instant::now();
+        let result = manager
+            .read(
+                owner,
+                &started.session,
+                invalid,
+                Duration::from_secs(300),
+                true,
+            )
+            .await;
+        let error = result.expect_err("invalid cursor must be refused");
+        assert!(error.contains("cursor"), "{error}");
+        assert!(
+            begin.elapsed() < Duration::from_secs(1),
+            "invalid cursor waited {:?} instead of failing fast",
+            begin.elapsed()
+        );
+        let _ = manager
+            .stop(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: started.stdout.next_cursor,
+                    stderr: started.stderr.next_cursor,
+                },
+            )
+            .await;
     }
 }

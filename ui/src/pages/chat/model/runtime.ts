@@ -4836,7 +4836,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           full_access: created.bot.full_access,
           grants: created.bot.grants,
           read_grants: created.bot.read_grants ?? [],
-          cli_bridges: [],
         },
       },
       created: new Date().toISOString(),

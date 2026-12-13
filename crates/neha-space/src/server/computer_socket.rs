@@ -1,14 +1,14 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions `N` and `N - 1` (currently 13 and
-//! 12). Both accepted versions declare screen capabilities and platform
-//! permissions; version 12 adds `HostFrame::Cancel`, which the writer never
-//! sends to a version 11 Computer. Every `ControlEvent` variant predates
-//! version 11, so control events need no version gate. Version 13 adds
-//! `HostFrame::Action`'s `secret_files`, which the writer never sends to a
-//! version 12 Computer: the run refuses such an action before it records the
-//! Vault use, and the writer still strips the field as a last guard instead of
-//! letting an action quietly miss the credential its command reads.
+//! A Space accepts Worker channel versions `N` and `N - 1` (currently 17 and
+//! 16). Every accepted version supports screen capabilities, platform
+//! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
+//! and blind secret screen typing; version 17 adds optional `cwd` on
+//! `HostFrame::ProcessStart` and `wait_for_exit` (plus waits up to five
+//! minutes) on `HostFrame::ProcessRead`. When a version 16 Computer is
+//! connected during a rolling upgrade, the Space refuses `cwd` and
+//! `wait_for_exit` before approval or dispatch and caps plain `process_read`
+//! waits to 30 seconds at the wire boundary.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -334,21 +334,34 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
             .map(|bot| bot.read_grants.clone())
             .unwrap_or_default(),
     );
-    // A bridge is an owner decision, not a snapshot: a bridge the owner
-    // removed while the Run works must stop being staged on the next frame.
-    // The config lives on the Computer's own access entry, and a Computer the
-    // Bot neither lives on nor holds a grant for gets none.
-    access.cli_bridges = if binding.is_some() || state.has_computer_grant(computer, bot) {
-        state
-            .bots
-            .get(&bot)
-            .and_then(|bot| bot.computer_access.get(&computer))
-            .map(|access| access.cli_bridges.clone())
-            .unwrap_or_default()
-    } else {
-        std::collections::BTreeSet::new()
-    };
     true
+}
+
+/// Enforces the `< PROCESS_CWD_WAIT_VERSION` wire boundary on managed process
+/// frames before serialization.
+///
+/// Refuses `cwd` on `ProcessStart` and `wait_for_exit` on `ProcessRead` with
+/// the request id and refusal message, and caps plain `ProcessRead` waits to
+/// the legacy 30-second ceiling.
+fn guard_process_frame_for_version(frame: &mut HostFrame, version: u32) -> Option<(u64, String)> {
+    match frame {
+        HostFrame::ProcessStart {
+            id, cwd: Some(_), ..
+        } => crate::remote::process_cwd_version_refusal(version).map(|reason| (*id, reason)),
+        HostFrame::ProcessRead {
+            id,
+            wait_for_exit: true,
+            ..
+        } => crate::remote::process_wait_for_exit_version_refusal(version)
+            .map(|reason| (*id, reason)),
+        HostFrame::ProcessRead { wait_ms, .. }
+            if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION =>
+        {
+            *wait_ms = (*wait_ms).min(crate::remote::LEGACY_PROCESS_READ_WAIT_MS);
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Removes file credentials an adjacent-version Computer cannot receive.
@@ -379,38 +392,6 @@ fn strip_unsupported_secret_files(frame: &mut HostFrame, version: u32) {
         channel_version = version,
         files = count,
         "a Computer on channel version {version} cannot receive secret files, so this action runs without {count} file credential(s); update the Computer to version {SECRET_FILES_VERSION}"
-    );
-}
-
-/// Removes CLI login bridges an adjacent-version Computer cannot receive.
-///
-/// A version 14 Computer ignores the unknown field, so the shell would run
-/// without the login its Owner enabled. Stripping the field keeps the frame
-/// valid and the log says the bridge was dropped; no credential or path ever
-/// reaches a log.
-fn strip_unsupported_cli_bridges(frame: &mut HostFrame, version: u32) {
-    if version >= neha_computer::channel::CLI_BRIDGES_VERSION {
-        return;
-    }
-    let (id, access) = match frame {
-        HostFrame::Action { id, access, .. } | HostFrame::ProcessStart { id, access, .. } => {
-            (*id, access)
-        }
-        _ => return,
-    };
-    if access.cli_bridges.is_empty() {
-        return;
-    }
-    let count = access.cli_bridges.len();
-    access.cli_bridges.clear();
-    tracing::warn!(
-        target: "neha::computer",
-        event = "computer.cli_bridges_unsupported",
-        request_id = id,
-        channel_version = version,
-        bridges = count,
-        "a Computer on channel version {version} cannot receive CLI login bridges, so this action runs without {count} bridge(s); update the Computer to version {}",
-        neha_computer::channel::CLI_BRIDGES_VERSION
     );
 }
 
@@ -457,7 +438,6 @@ pub(super) fn allows_unsandboxed(value: Option<&str>) -> bool {
 /// unsandboxed machine (an opted-in Windows daemon) had none of it. The
 /// explicit fields win when a newer daemon sends them.
 pub(super) fn hello_access(
-    version: u32,
     sandbox: bool,
     supports_grants: Option<bool>,
     supports_full_access: Option<bool>,
@@ -467,13 +447,6 @@ pub(super) fn hello_access(
     AccessCapabilities {
         grants: supports_grants.unwrap_or(sandbox),
         full_access: supports_full_access.unwrap_or(sandbox),
-        // The bridge arrived with channel version 15; a daemon that greets as
-        // an older version ignores the field, so the Space offers no control
-        // it would silently drop. A Windows Computer speaks the version but
-        // its restricted-token fence cannot stage a login config directory, so
-        // it declares no bridge capability either.
-        cli_bridges: version >= neha_computer::channel::CLI_BRIDGES_VERSION
-            && path_style != Some(neha::folder::PathStyle::Windows),
         supports_cwd: supports_cwd.unwrap_or_else(|| supports_grants.unwrap_or(sandbox)),
         path_style: path_style.unwrap_or_default(),
         sandboxed: sandbox,
@@ -562,7 +535,6 @@ async fn handle_computer_socket(
                             named,
                             sandbox,
                             hello_access(
-                                version,
                                 sandbox,
                                 supports_grants,
                                 supports_full_access,
@@ -893,6 +865,16 @@ async fn handle_computer_socket(
                             link.deliver(*id, crate::computer_link::Answer::Failed(reason));
                             continue;
                         }
+                        // Final wire-boundary guard: never serialize `cwd` or
+                        // `wait_for_exit` onto a `< PROCESS_CWD_WAIT_VERSION`
+                        // channel, and cap plain `process_read` waits to the
+                        // legacy 30s ceiling.
+                        if let Some((id, reason)) =
+                            guard_process_frame_for_version(&mut frame, version)
+                        {
+                            link.deliver(id, crate::computer_link::Answer::Failed(reason));
+                            continue;
+                        }
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;
@@ -910,12 +892,6 @@ async fn handle_computer_socket(
                         if !stamp_current_grants(&writer_server, computer, &mut frame) {
                             break;
                         }
-                        // The bridge gate runs after the stamp: the stamp
-                        // restores the owner's current presets, and a version
-                        // that cannot stage them must never receive the field.
-                        // The strip is the last mutation before the frame is
-                        // serialized, so no later step can put it back.
-                        strip_unsupported_cli_bridges(&mut frame, version);
                         let Ok(text) = serde_json::to_string(&frame) else { break; };
                         let deadline =
                             tokio::time::Instant::now() + computer_link::FRAME_TIMEOUT;
@@ -1492,10 +1468,10 @@ mod tests {
 #[cfg(test)]
 mod version_tests {
     use super::{
-        SECRET_FILES_VERSION, cancel_reaches, strip_unsupported_cli_bridges,
+        SECRET_FILES_VERSION, cancel_reaches, guard_process_frame_for_version,
         strip_unsupported_secret_files,
     };
-    use neha_computer::channel::{CANCEL_VERSION, CLI_BRIDGES_VERSION, HostFrame, WireAction};
+    use neha_computer::channel::{CANCEL_VERSION, HostFrame, PROCESS_CWD_WAIT_VERSION, WireAction};
 
     fn action(secret_files: Vec<(String, String)>) -> HostFrame {
         HostFrame::Action {
@@ -1565,42 +1541,57 @@ mod version_tests {
     }
 
     #[test]
-    fn a_version_fourteen_computer_gets_no_cli_bridges() {
-        let mut frame = action(Vec::new());
-        {
-            let HostFrame::Action { access, .. } = &mut frame else {
-                panic!("the frame stayed an action");
-            };
-            access.cli_bridges =
-                std::collections::BTreeSet::from([neha::surface::CliBridge::Codex]);
-        }
-        strip_unsupported_cli_bridges(&mut frame, CLI_BRIDGES_VERSION - 1);
-        let HostFrame::Action { access, .. } = &frame else {
-            panic!("the frame stayed an action");
+    fn a_v16_wire_guard_refuses_cwd_and_wait_for_exit_and_clamps_plain_read() {
+        let mut start = HostFrame::ProcessStart {
+            id: 7,
+            bot: "b1".to_owned(),
+            run: "r1".to_owned(),
+            command: "pwd".to_owned(),
+            pty: false,
+            working_dir: None,
+            cwd: Some("sub".to_owned()),
+            access: neha_computer::channel::AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            wait_ms: 1_000,
+        };
+        let refused = guard_process_frame_for_version(&mut start, PROCESS_CWD_WAIT_VERSION - 1);
+        assert!(matches!(refused, Some((7, ref msg)) if msg.contains("cwd")));
+        assert!(guard_process_frame_for_version(&mut start, PROCESS_CWD_WAIT_VERSION).is_none());
+
+        let mut wait_read = HostFrame::ProcessRead {
+            id: 8,
+            bot: "b1".to_owned(),
+            run: "r1".to_owned(),
+            session: "s1".to_owned(),
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+            wait_ms: 120_000,
+            wait_for_exit: true,
+        };
+        let refused = guard_process_frame_for_version(&mut wait_read, PROCESS_CWD_WAIT_VERSION - 1);
+        assert!(matches!(refused, Some((8, ref msg)) if msg.contains("wait_for_exit")));
+        assert!(
+            guard_process_frame_for_version(&mut wait_read, PROCESS_CWD_WAIT_VERSION).is_none()
+        );
+
+        let mut plain_read = HostFrame::ProcessRead {
+            id: 9,
+            bot: "b1".to_owned(),
+            run: "r1".to_owned(),
+            session: "s1".to_owned(),
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+            wait_ms: 180_000,
+            wait_for_exit: false,
         };
         assert!(
-            access.cli_bridges.is_empty(),
-            "a version 14 Computer receives no bridge it would ignore"
+            guard_process_frame_for_version(&mut plain_read, PROCESS_CWD_WAIT_VERSION - 1)
+                .is_none()
         );
-    }
-
-    #[test]
-    fn a_current_computer_keeps_its_cli_bridges() {
-        let mut frame = action(Vec::new());
-        let bridges = std::collections::BTreeSet::from([
-            neha::surface::CliBridge::Codex,
-            neha::surface::CliBridge::Pi,
-        ]);
-        {
-            let HostFrame::Action { access, .. } = &mut frame else {
-                panic!("the frame stayed an action");
-            };
-            access.cli_bridges = bridges.clone();
-        }
-        strip_unsupported_cli_bridges(&mut frame, CLI_BRIDGES_VERSION);
-        let HostFrame::Action { access, .. } = &frame else {
-            panic!("the frame stayed an action");
+        let HostFrame::ProcessRead { wait_ms, .. } = plain_read else {
+            panic!("expected ProcessRead");
         };
-        assert_eq!(access.cli_bridges, bridges);
+        assert_eq!(wait_ms, crate::remote::LEGACY_PROCESS_READ_WAIT_MS);
     }
 }

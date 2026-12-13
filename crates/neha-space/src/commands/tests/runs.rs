@@ -57,7 +57,6 @@ fn a_restored_run_needs_its_directory_marked_writable() {
     assert_eq!(
         resumed_access(&fresh, &bot).unwrap(),
         AccessView {
-            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),
@@ -69,7 +68,6 @@ fn a_restored_run_needs_its_directory_marked_writable() {
     // A started run keeps the access it pinned, and a started run with no
     // pinned access but no directory continues conservatively.
     let mut pinned = run_view(Some(AccessView {
-        cli_bridges: Default::default(),
         read_grants: Vec::new(),
         full_access: false,
         grants: vec!["/data/shared".to_owned()],
@@ -80,7 +78,6 @@ fn a_restored_run_needs_its_directory_marked_writable() {
     assert_eq!(
         resumed_access(&pinned, &bot).unwrap(),
         AccessView {
-            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: false,
             grants: vec!["/data/shared".to_owned()],
@@ -91,7 +88,6 @@ fn a_restored_run_needs_its_directory_marked_writable() {
     assert_eq!(
         resumed_access(&run_view(None), &bot).unwrap(),
         AccessView {
-            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),
@@ -244,7 +240,6 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
     assert!(!persistable_grant_for(r"C:\", windows));
 
     let access = AccessView {
-        cli_bridges: Default::default(),
         read_grants: Vec::new(),
         full_access: false,
         grants: vec![r"C:\Work".to_owned()],
@@ -1955,7 +1950,6 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         is_default: false,
     };
     let computer = |kind: &str| ComputerView {
-        supports_cli_bridges: false,
         id: Id::new(),
         owner: Id::new(),
         kind: kind.to_owned(),
@@ -3490,7 +3484,6 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
     assert_eq!(
         run_access(&access(false, &["/data/shared"]), Some("/data/work")),
         neha_computer::channel::AccessFrame {
-            cli_bridges: Default::default(),
             current_grants: None,
             current_read_grants: None,
             full_access: false,
@@ -3502,7 +3495,6 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
     assert_eq!(
         run_access(&access(false, &["/data/shared"]), None),
         neha_computer::channel::AccessFrame {
-            cli_bridges: Default::default(),
             current_grants: None,
             current_read_grants: None,
             full_access: false,
@@ -3517,7 +3509,6 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
     assert_eq!(
         run_access(&read_only, None),
         neha_computer::channel::AccessFrame {
-            cli_bridges: Default::default(),
             current_grants: None,
             current_read_grants: None,
             full_access: false,
@@ -3530,7 +3521,6 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
     assert_eq!(
         run_access(&access(true, &["/data/shared"]), Some("/data/work")),
         neha_computer::channel::AccessFrame {
-            cli_bridges: Default::default(),
             current_grants: None,
             current_read_grants: None,
             full_access: true,
@@ -3786,7 +3776,6 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         chat,
         cwd: None,
         access: AccessView {
-            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),

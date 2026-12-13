@@ -1727,10 +1727,11 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
     close_sqlite(record, projected).await;
 }
 
-/// A v18 hot state rebuilt by the current writer keeps the owner's CLI login
-/// bridge, and the old writer cannot append the marker back without rebuilding.
+/// A v18 hot state rebuilt by the current writer tolerates historical
+/// `cli_bridges` fields on `BotUpdated` events, and the old writer cannot
+/// append the marker back without rebuilding.
 #[tokio::test]
-async fn sqlite_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
+async fn sqlite_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
     let (directory, home, record, projected) = sqlite_fixture().await;
     let owner = Id::new();
     let computer = Id::new();
@@ -1751,7 +1752,7 @@ async fn sqlite_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
         EventDraft::new(
             EventKind::BotUpdated,
             Author::User(owner),
-            json!({"bot":bot,"cli_bridges":["codex"]}),
+            json!({"bot":bot,"cli_bridges":["codex"],"grants":["/tmp/shared"]}),
         ),
     ];
     projected
@@ -1800,9 +1801,9 @@ async fn sqlite_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
     );
     pool.close().await;
 
-    // The current writer rebuilds from seq0 and keeps the bridge.
+    // The current writer rebuilds from seq0 and tolerates the historical field.
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-    let bridge = {
+    let grants = {
         let state = projected.shared_state();
         let state = state.read().unwrap();
         state
@@ -1812,12 +1813,10 @@ async fn sqlite_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
             .computer_access
             .get(&computer)
             .expect("the bot keeps its per-Computer access")
-            .cli_bridges
-            .iter()
-            .copied()
-            .collect::<Vec<_>>()
+            .grants
+            .clone()
     };
-    assert_eq!(bridge, vec![neha::surface::CliBridge::Codex]);
+    assert_eq!(grants, vec!["/tmp/shared".to_owned()]);
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
@@ -2284,11 +2283,12 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
         .unwrap();
 }
 
-/// A PostgreSQL v18 hot state rebuilt by the current writer keeps the owner's CLI
-/// login bridge, and the old writer cannot append under the newer marker.
+/// A PostgreSQL v18 hot state rebuilt by the current writer tolerates
+/// historical `cli_bridges` fields on `BotUpdated` events, and the old writer
+/// cannot append under the newer marker.
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
+async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
@@ -2313,7 +2313,7 @@ async fn postgres_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
         EventDraft::new(
             EventKind::BotUpdated,
             Author::User(owner),
-            json!({"bot":bot,"cli_bridges":["codex"]}),
+            json!({"bot":bot,"cli_bridges":["codex"],"grants":["/tmp/shared"]}),
         ),
     ];
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
@@ -2383,9 +2383,9 @@ async fn postgres_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
     assert_eq!(marker_after_refusal.as_deref(), Some("18"));
     assert_eq!(record.last_seq().await.unwrap(), last);
 
-    // The current writer rebuilds from seq0 and keeps the bridge.
+    // The current writer rebuilds from seq0 and tolerates the historical field.
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-    let bridge = {
+    let grants = {
         let state = projected.shared_state();
         let state = state.read().unwrap();
         state
@@ -2395,12 +2395,10 @@ async fn postgres_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
             .computer_access
             .get(&computer)
             .expect("the bot keeps its per-Computer access")
-            .cli_bridges
-            .iter()
-            .copied()
-            .collect::<Vec<_>>()
+            .grants
+            .clone()
     };
-    assert_eq!(bridge, vec![neha::surface::CliBridge::Codex]);
+    assert_eq!(grants, vec!["/tmp/shared".to_owned()]);
     let marker_after_rebuild: Option<String> = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await

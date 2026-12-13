@@ -458,6 +458,62 @@ pub(crate) fn process_version_refusal(version: u32) -> Option<String> {
     ))
 }
 
+/// The longest wait a pre-v17 Computer accepts on `HostFrame::ProcessRead`.
+pub(crate) const LEGACY_PROCESS_READ_WAIT_MS: u64 = 30_000;
+
+/// Returns why a Computer of one channel version cannot serve `process_start`
+/// with an explicit `cwd`.
+#[must_use]
+pub(crate) fn process_cwd_version_refusal(version: u32) -> Option<String> {
+    if version >= neha_computer::channel::PROCESS_CWD_WAIT_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which does not support process_start with cwd; update the Computer to channel version {} and reconnect it, then try again",
+        neha_computer::channel::PROCESS_CWD_WAIT_VERSION
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot serve `process_read`
+/// with `wait_for_exit`.
+#[must_use]
+pub(crate) fn process_wait_for_exit_version_refusal(version: u32) -> Option<String> {
+    if version >= neha_computer::channel::PROCESS_CWD_WAIT_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which does not support process_read with wait_for_exit; update the Computer to channel version {} and reconnect it, then try again",
+        neha_computer::channel::PROCESS_CWD_WAIT_VERSION
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot serve one managed
+/// process call.
+///
+/// A daemon older than [`neha_computer::PROCESS_VERSION`] would drop the whole
+/// channel on any process frame, and a daemon older than
+/// [`neha_computer::channel::PROCESS_CWD_WAIT_VERSION`] would silently ignore
+/// `cwd` or `wait_for_exit`.
+#[must_use]
+pub(crate) fn process_call_version_refusal(
+    version: u32,
+    call: &neha_computer::ProcessCall,
+) -> Option<String> {
+    if let Some(reason) = process_version_refusal(version) {
+        return Some(reason);
+    }
+    match call {
+        neha_computer::ProcessCall::Start { cwd: Some(_), .. } => {
+            process_cwd_version_refusal(version)
+        }
+        neha_computer::ProcessCall::Read {
+            wait_for_exit: true,
+            ..
+        } => process_wait_for_exit_version_refusal(version),
+        _ => None,
+    }
+}
+
 /// Returns why a Computer of one channel version cannot blindly type a Vault
 /// secret into a Screen or desktop app.
 ///
@@ -890,63 +946,6 @@ impl RemoteRuntime {
         cursors: neha_computer::local::ProcessCursors,
         authorize: impl FnOnce() -> Option<String> + Send,
     ) -> ActionResult {
-        let id = self.next_id();
-        let bot = self.bot.to_string();
-        let run = run.to_string();
-        let frame = match call {
-            neha_computer::ProcessCall::Start {
-                command,
-                pty,
-                wait_ms,
-            } => HostFrame::ProcessStart {
-                id,
-                bot,
-                run,
-                command,
-                pty,
-                working_dir: self.working_dir.clone(),
-                access: self.access.clone(),
-                env: self.env.lock().map(|env| env.clone()).unwrap_or_default(),
-                secret_files: self
-                    .secret_files
-                    .lock()
-                    .map(|files| files.clone())
-                    .unwrap_or_default(),
-                wait_ms,
-            },
-            neha_computer::ProcessCall::Read {
-                session, wait_ms, ..
-            } => HostFrame::ProcessRead {
-                id,
-                bot,
-                run,
-                session,
-                stdout_cursor: cursors.stdout,
-                stderr_cursor: cursors.stderr,
-                wait_ms,
-            },
-            neha_computer::ProcessCall::Write {
-                session,
-                input,
-                signal,
-            } => HostFrame::ProcessWrite {
-                id,
-                bot,
-                run,
-                session,
-                input,
-                signal,
-            },
-            neha_computer::ProcessCall::Stop { session } => HostFrame::ProcessStop {
-                id,
-                bot,
-                run,
-                session,
-                stdout_cursor: cursors.stdout,
-                stderr_cursor: cursors.stderr,
-            },
-            neha_computer::ProcessCall::List => HostFrame::ProcessList { id, bot, run },
-        };
         // A lazy runtime binds its channel on the first call, which also holds
         // the Run's demand against the Worker: a process_start may be the first
         // thing a Run does on a sleeping Computer.
@@ -954,14 +953,111 @@ impl RemoteRuntime {
             Ok(link) => link,
             Err(message) => return ActionResult::failed(message),
         };
+        let version = link.channel_version();
         // The gate belongs here, not only at the caller: a lazy runtime has no
         // negotiated version until this bind, and a frame an older daemon does
-        // not know would drop the whole channel.
-        if let Some(reason) = process_version_refusal(link.channel_version()) {
+        // not know would drop the whole channel or silently ignore `cwd` /
+        // `wait_for_exit`.
+        if let Some(reason) = process_call_version_refusal(version, &call) {
             return ActionResult::failed(reason);
         }
+        let id = self.next_id();
+        let bot = self.bot.to_string();
+        let run = run.to_string();
+        let (frame, timeout) = match call {
+            neha_computer::ProcessCall::Start {
+                command,
+                cwd,
+                pty,
+                wait_ms,
+            } => {
+                let wait_ms =
+                    wait_ms.min(neha_computer::local::MAX_PROCESS_START_WAIT.as_millis() as u64);
+                let timeout = self
+                    .timeout
+                    .max(Duration::from_millis(wait_ms).saturating_add(TIMEOUT_GRACE));
+                (
+                    HostFrame::ProcessStart {
+                        id,
+                        bot,
+                        run,
+                        command,
+                        pty,
+                        working_dir: self.working_dir.clone(),
+                        cwd,
+                        access: self.access.clone(),
+                        env: self.env.lock().map(|env| env.clone()).unwrap_or_default(),
+                        secret_files: self
+                            .secret_files
+                            .lock()
+                            .map(|files| files.clone())
+                            .unwrap_or_default(),
+                        wait_ms,
+                    },
+                    timeout,
+                )
+            }
+            neha_computer::ProcessCall::Read {
+                session,
+                wait_ms,
+                wait_for_exit,
+                ..
+            } => {
+                let max_wait_ms = if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION {
+                    LEGACY_PROCESS_READ_WAIT_MS
+                } else {
+                    neha_computer::local::MAX_PROCESS_WAIT.as_millis() as u64
+                };
+                let wait_ms = wait_ms.min(max_wait_ms);
+                let timeout = self
+                    .timeout
+                    .max(Duration::from_millis(wait_ms).saturating_add(TIMEOUT_GRACE));
+                (
+                    HostFrame::ProcessRead {
+                        id,
+                        bot,
+                        run,
+                        session,
+                        stdout_cursor: cursors.stdout,
+                        stderr_cursor: cursors.stderr,
+                        wait_ms,
+                        wait_for_exit,
+                    },
+                    timeout,
+                )
+            }
+            neha_computer::ProcessCall::Write {
+                session,
+                input,
+                signal,
+            } => (
+                HostFrame::ProcessWrite {
+                    id,
+                    bot,
+                    run,
+                    session,
+                    input,
+                    signal,
+                },
+                self.timeout,
+            ),
+            neha_computer::ProcessCall::Stop { session } => (
+                HostFrame::ProcessStop {
+                    id,
+                    bot,
+                    run,
+                    session,
+                    stdout_cursor: cursors.stdout,
+                    stderr_cursor: cursors.stderr,
+                },
+                self.timeout,
+            ),
+            neha_computer::ProcessCall::List => {
+                (HostFrame::ProcessList { id, bot, run }, self.timeout)
+            }
+        };
         let answer =
-            tokio::time::timeout(self.timeout, link.request_authorized(id, frame, authorize)).await;
+            tokio::time::timeout(timeout, link.request_authorized(id, frame, authorize)).await;
         match answer {
             Ok(Answer::ActionResult { result, .. }) => result,
             Ok(Answer::Bytes(_)) => {

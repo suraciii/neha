@@ -1212,8 +1212,8 @@ mod tests {
     }
 
     /// The writer manifest covers `BoardDto.failed`, `BoardDto.deleted_bots`,
-    /// standalone Board deletion projection cleanup, Vault secure-form DTO
-    /// fields (`ephemeral_only` and `one_time_code`), and CLI login bridges.
+    /// standalone Board deletion projection cleanup, and Vault secure-form DTO
+    /// fields (`ephemeral_only` and `one_time_code`).
     /// Older writers cannot certify them, so their snapshots are untrusted and
     /// rebuild instead of hydrating stale or incompatible rows.
     #[test]

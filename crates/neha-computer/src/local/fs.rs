@@ -754,7 +754,7 @@ pub(super) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_reparse_point(_metadata: &std::fs::Metadata) -> bool {
+pub(super) fn is_reparse_point(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
@@ -795,7 +795,7 @@ fn is_hard_link(_path: &std::path::Path, _metadata: &std::fs::Metadata) -> bool 
 
 /// Normalizes `.` and `..` without touching the file system; an absolute path
 /// stops at `/`.
-fn normalize_path(path: &Path) -> PathBuf {
+pub(super) fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "claude-code",
+  "version": "1.0.0",
+  "description": "Build and verify a small app end to end by driving the installed Claude Code CLI in an isolated worktree.",
+  "author": { "name": "Neha" },
+  "homepage": "https://docs.anthropic.com/en/docs/claude-code",
+  "keywords": ["claude-code", "coding-agent", "worktree", "build", "verify"],
+  "extensions": {
+    "ai.neha": {
+      "engines": { "neha": ">=2026.12.0" }
+    }
+  }
+}

@@ -3158,7 +3158,6 @@ async fn enable_management(local: &mut LocalBot) {
         &mut local.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            cli_bridges: None,
             picture: None,
             bot: local.bot,
             name: None,

@@ -4150,6 +4150,34 @@ mod read_isolation {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_fenced_shell_runs_installed_clis_from_rustup_and_nvm_toolchain_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = Fixture::new();
+        let rustup_cli = fixture.home.join(".rustup/toolchains/stable/bin/fakecodex");
+        std::fs::create_dir_all(rustup_cli.parent().unwrap()).unwrap();
+        std::fs::write(&rustup_cli, "#!/bin/sh\nprintf 'rustup-cli-ok\\n'\n").unwrap();
+        std::fs::set_permissions(&rustup_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nvm_cli = fixture.home.join(".nvm/versions/node/v20.0.0/bin/fakenode");
+        std::fs::create_dir_all(nvm_cli.parent().unwrap()).unwrap();
+        std::fs::write(&nvm_cli, "#!/bin/sh\nprintf 'nvm-cli-ok\\n'\n").unwrap();
+        std::fs::set_permissions(&nvm_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let Some(runtime) = machine_runtime(&fixture) else {
+            return;
+        };
+        let result = runtime
+            .execute(Action::Shell {
+                command: "fakecodex && fakenode".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        assert!(result.output.text.contains("rustup-cli-ok"), "{result:?}");
+        assert!(result.output.text.contains("nvm-cli-ok"), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_real_sandbox_does_not_publish_an_unmounted_home() {
         if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
             eprintln!("skipping the real-sandbox test: NEHA_TEST_BWRAP is not set");
@@ -4621,6 +4649,7 @@ async fn a_hosted_terminal_session_reads_its_input_and_opens_dev_tty() {
                 run: owner.run,
                 command: "echo READY; read line; echo GOT:$line; \
                           exec 3</dev/tty && echo TTY_OK || echo TTY_FAIL",
+                cwd: None,
                 pty: true,
                 wait: Duration::from_secs(5),
                 env: &[],
@@ -4642,7 +4671,13 @@ async fn a_hosted_terminal_session_reads_its_input_and_opens_dev_tty() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !text.contains("TTY_OK") && tokio::time::Instant::now() < deadline {
         let reply = manager
-            .read(owner, &started.session, cursors, Duration::from_secs(5))
+            .read(
+                owner,
+                &started.session,
+                cursors,
+                Duration::from_secs(5),
+                false,
+            )
             .await
             .expect("the session reads");
         cursors = ProcessCursors {
@@ -4691,6 +4726,7 @@ async fn a_process_local_computer_serves_its_own_sessions() {
             run,
             ProcessCall::Start {
                 command: "printf hello".to_owned(),
+                cwd: None,
                 pty: false,
                 wait_ms: 1_000,
             },
@@ -4718,6 +4754,7 @@ async fn a_process_local_computer_serves_its_own_sessions() {
                     stdout_cursor: cursors.stdout,
                     stderr_cursor: cursors.stderr,
                     wait_ms: 5_000,
+                    wait_for_exit: false,
                 },
                 cursors,
             )
@@ -4751,445 +4788,4 @@ async fn a_process_local_computer_serves_its_own_sessions() {
         .process(bot, run, ProcessCall::List, ProcessCursors::default())
         .await;
     assert_eq!(refused.status, ActionStatus::Failed);
-}
-
-/// The owner's CLI login bridges: only the one auth file is staged, the token
-/// never reaches the Model, and the host login directory stays closed.
-#[cfg(unix)]
-mod cli_bridges {
-    use std::collections::BTreeSet;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::path::PathBuf;
-
-    use neha::surface::CliBridge;
-    use neha_computer::test_support::{LocalRuntime, ReadIsolation, full_access_runtime};
-    use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
-
-    use super::outside_tempdir;
-
-    /// A machine fixture with signed-in Codex and Pi CLIs and a protected
-    /// store.
-    struct Fixture {
-        _directory: tempfile::TempDir,
-        home: PathBuf,
-        bot: PathBuf,
-        config: PathBuf,
-        auth: String,
-        pi_auth: String,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            let directory = outside_tempdir();
-            let base = directory.path().canonicalize().unwrap();
-            let home = base.join("home");
-            let bot = home.join("Neha/bot");
-            let config = base.join("config");
-            std::fs::create_dir_all(&bot).unwrap();
-            std::fs::create_dir_all(&config).unwrap();
-            let auth = r#"{"tokens":{"access_token":"access-token-0123456789","refresh_token":"refresh-token-0123456789"}}"#.to_owned();
-            let write = |relative: &str, contents: &str| {
-                let path = home.join(relative);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, contents).unwrap();
-            };
-            write(".codex/auth.json", &auth);
-            write(".codex/config.toml", "model = 'private-config'");
-            write(".codex/sessions/s1.jsonl", "private-session");
-            write(".codex/extensions/ext.js", "private-extension");
-            let pi_auth = r#"{"anthropic":{"type":"oauth","access":"pi-access-token-0123456789","refresh":"pi-refresh-token-0123456789"}}"#.to_owned();
-            write(".pi/agent/auth.json", &pi_auth);
-            write(".pi/agent/sessions/s1.json", "private-session");
-            write(".pi/extensions/ext.js", "private-extension");
-            write(".ssh/id_ed25519", "private key");
-            // CLIs the Owner installed under toolchain roots. Each reads its
-            // login exactly as a prompt-injected command would. The Node one
-            // sits below an nvm version, which the shell PATH must discover.
-            let cli = home.join(".rustup/toolchains/stable/bin/fakecodex");
-            std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
-            std::fs::write(
-                &cli,
-                "#!/bin/sh\ntouch .codex-ran\nprintf 'fakecodex-ran\\n'\ncat \"$CODEX_HOME/auth.json\"\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let codex = home.join(".rustup/toolchains/stable/bin/codex");
-            std::fs::write(
-                &codex,
-                "#!/bin/sh\ntouch .codex-ran\nprintf 'fakecodex-ran\\n'\ncat \"$CODEX_HOME/auth.json\"\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let node = home.join(".nvm/versions/node/v20.0.0/bin/fakenode");
-            std::fs::create_dir_all(node.parent().unwrap()).unwrap();
-            std::fs::write(
-                &node,
-                "#!/bin/sh\nprintf 'fakenode-ran\\n'\ncat \"$PI_CODING_AGENT_DIR/auth.json\"\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Self {
-                _directory: directory,
-                home,
-                bot,
-                config,
-                auth,
-                pi_auth,
-            }
-        }
-
-        fn bridges(&self) -> BTreeSet<CliBridge> {
-            BTreeSet::from([CliBridge::Codex, CliBridge::Pi])
-        }
-
-        fn staged_runtime(&self) -> LocalRuntime {
-            full_access_runtime(&self.bot, &self.config)
-                .with_read_isolation(ReadIsolation::for_home(&self.home))
-                .with_cli_bridges(self.bridges())
-        }
-
-        fn fenced_runtime(&self) -> Option<LocalRuntime> {
-            if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-                eprintln!("skipping the real-sandbox test: NEHA_TEST_BWRAP is not set");
-                return None;
-            }
-            let runtime = LocalRuntime::machine_with_hidden(&self.bot, vec![self.config.clone()])
-                .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
-                .with_read_isolation(ReadIsolation::for_home(&self.home))
-                .with_cli_bridges(self.bridges());
-            Some(runtime)
-        }
-    }
-
-    fn path(path: &std::path::Path) -> String {
-        path.to_string_lossy().into_owned()
-    }
-
-    #[tokio::test]
-    async fn a_host_shell_reads_only_its_staged_login_and_its_token_is_redacted() {
-        let fixture = Fixture::new();
-        let runtime = fixture.staged_runtime();
-        let result = runtime
-            .execute(Action::Shell {
-                command: "printf '%s\\n' \"$CODEX_HOME\"; \
-                          printf '%s\\n' \"$PI_CODING_AGENT_DIR\"; \
-                          cat \"$CODEX_HOME/auth.json\"; \
-                          printf '\\n'; ls -A \"$CODEX_HOME\"; \
-                          cat \"$CODEX_HOME/sessions/s1.jsonl\" 2>&1; \
-                          cat \"$PI_CODING_AGENT_DIR/auth.json\"; true"
-                    .to_owned(),
-            })
-            .await;
-        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-        let output = &result.output.text;
-        for token in ["access-token-0123456789", "pi-access-token-0123456789"] {
-            assert!(
-                !output.contains(token),
-                "the login token reached the Model: {output}"
-            );
-        }
-        assert!(output.contains("[redacted]"), "{output}");
-        // The staged directory holds the one auth file, not the sessions. The
-        // unit test checks the 0400 mode with portable Rust metadata.
-        assert!(output.contains("auth.json"), "{output}");
-        assert!(!output.contains("private-session"), "{output}");
-        assert!(!output.contains("private-config"), "{output}");
-        // The source logins are copied, never moved or changed.
-        assert_eq!(
-            std::fs::read_to_string(fixture.home.join(".codex/auth.json")).unwrap(),
-            fixture.auth
-        );
-        assert_eq!(
-            std::fs::read_to_string(fixture.home.join(".pi/agent/auth.json")).unwrap(),
-            fixture.pi_auth
-        );
-        // Both copies live exactly as long as the command.
-        for staged in output.lines().take(2) {
-            assert!(
-                !std::path::Path::new(staged).exists(),
-                "the staged directory lives with the command: {staged}"
-            );
-        }
-    }
-
-    /// A token that crosses the 8 KiB truncation boundary must be scrubbed
-    /// before the head is chosen: scrubbing the cut fragments would see no
-    /// whole match and answer a token prefix.
-    #[tokio::test]
-    async fn a_staged_token_crossing_the_truncation_boundary_is_scrubbed() {
-        let fixture = Fixture::new();
-        let runtime = fixture.staged_runtime();
-        // The token value begins 12 bytes before the 8 KiB head ends.
-        let padding = 8180 - 26;
-        let result = runtime
-            .execute(Action::Shell {
-                command: format!(
-                    "head -c {padding} /dev/zero | tr '\\0' 'A'; \
-                     cat \"$CODEX_HOME/auth.json\"; \
-                     head -c 30000 /dev/zero | tr '\\0' 'B'"
-                ),
-            })
-            .await;
-        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-        let output = &result.output.text;
-        assert!(
-            !output.contains("access-token"),
-            "a token prefix survived the truncation boundary: {output}"
-        );
-        assert!(output.contains("[redacted]"), "{output}");
-        let shell = result
-            .output
-            .shell
-            .as_ref()
-            .expect("the shell result carries its full stdout");
-        assert!(
-            !shell.stdout.contains("access-token-0123456789"),
-            "the token survived in the structured stdout: {}",
-            shell.stdout
-        );
-    }
-
-    /// A CLI that refreshes its token during one shell action writes the new
-    /// value into the staged copy. The action re-reads the sources before
-    /// rendering, so the new token is scrubbed too.
-    #[tokio::test]
-    async fn a_staged_login_refreshed_during_a_shell_is_scrubbed() {
-        let fixture = Fixture::new();
-        let runtime = fixture.staged_runtime();
-        let result = runtime
-            .execute(Action::Shell {
-                command: "chmod 600 \"$CODEX_HOME/auth.json\"; \
-                          printf '{\"tokens\":{\"access_token\":\"fresh-token-0123456789\"}}' > \"$CODEX_HOME/auth.json\"; \
-                          cat \"$CODEX_HOME/auth.json\""
-                    .to_owned(),
-            })
-            .await;
-        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-        assert!(
-            !result.output.text.contains("fresh-token-0123456789"),
-            "a refreshed token reached the Model: {}",
-            result.output.text
-        );
-        assert!(
-            result.output.text.contains("[redacted]"),
-            "{}",
-            result.output.text
-        );
-        let shell = result
-            .output
-            .shell
-            .as_ref()
-            .expect("the shell result carries its stdout");
-        assert!(
-            !shell.stdout.contains("fresh-token-0123456789"),
-            "a refreshed token reached the structured stdout: {}",
-            shell.stdout
-        );
-    }
-
-    /// When a staged login can no longer be read safely before rendering, the
-    /// action fails closed instead of answering output the daemon cannot
-    /// guarantee is scrubbed.
-    #[tokio::test]
-    async fn a_staged_login_that_becomes_unreadable_fails_the_action() {
-        let fixture = Fixture::new();
-        let runtime = fixture.staged_runtime();
-        let result = runtime
-            .execute(Action::Shell {
-                command: "rm -f \"$CODEX_HOME/auth.json\"; printf 'plain output'".to_owned(),
-            })
-            .await;
-        assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-        let error = result.error.as_deref().unwrap_or_default();
-        assert!(error.contains("withheld"), "{error}");
-        assert!(
-            !result.output.text.contains("plain output"),
-            "output the daemon could not check was answered: {}",
-            result.output.text
-        );
-    }
-
-    /// The Skill's whole loop inside the real sandbox: a managed
-    /// `process_start` runs the in-repository worktree command with the staged
-    /// Codex login, and the same worktree then produces its verification
-    /// artifact. The staged token never reaches a session read.
-    ///
-    /// The verification steps are plain shell commands rather than `npm test`:
-    /// the fence's PATH keeps the runner's ambient entries ahead of the
-    /// fixture's toolchain bins, so a runner with a real npm would execute it
-    /// instead of the test's script. The S7 test already covers the exact
-    /// `npm test && npm run build` command shape; this test owns the real
-    /// sandbox, worktree, and bridge staging.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_fenced_managed_process_runs_the_skill_worktree_with_its_bridge() {
-        use std::time::Duration;
-
-        use neha_computer::local::{
-            ProcessCursors as Cursors, ProcessOwner, ProcessStartRequest as StartRequest,
-        };
-
-        let fixture = Fixture::new();
-        let Some(runtime) = fixture.fenced_runtime() else {
-            return;
-        };
-        let repo = fixture.bot.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let git = |arguments: &[&str]| {
-            let status = std::process::Command::new("git")
-                .args(arguments)
-                .current_dir(&repo)
-                .status()
-                .expect("git runs");
-            assert!(status.success(), "git {arguments:?} failed");
-        };
-        git(&["init", "-q"]);
-        git(&["config", "user.name", "Neha Test"]);
-        git(&["config", "user.email", "neha-test@example.invalid"]);
-        std::fs::write(repo.join("README.md"), "tiny app\n").unwrap();
-        git(&["add", "README.md"]);
-        git(&["commit", "-qm", "initial"]);
-
-        let manager = neha_computer::ProcessManager::new();
-        let owner = ProcessOwner {
-            bot: "bot-1",
-            run: "run-1",
-        };
-        let started = manager
-            .start_now(
-                &runtime,
-                StartRequest {
-                    bot: owner.bot,
-                    run: owner.run,
-                    command: "cd repo \\
-                              && git worktree add worktrees/tiny-app -b task/tiny-app \\
-                              && cd worktrees/tiny-app \\
-                              && codex exec 'build the tiny app' \\
-                              && cat \"$CODEX_HOME/auth.json\" \\
-                              && printf '2 tests passed\\n' \\
-                              && mkdir -p dist",
-                    pty: false,
-                    wait: Duration::from_secs(20),
-                    env: &[],
-                    secret_files: &[],
-                },
-            )
-            .await
-            .expect("the sandboxed managed process starts");
-        let mut text = started.stdout.text.clone();
-        text.push_str(&started.stderr.text);
-        let mut cursors = Cursors {
-            stdout: started.stdout.next_cursor,
-            stderr: started.stderr.next_cursor,
-        };
-        let mut exited = started.exited;
-        for _ in 0..20 {
-            if exited {
-                break;
-            }
-            let next = manager
-                .read(owner, &started.session, cursors, Duration::from_secs(10))
-                .await
-                .expect("the sandboxed process answers");
-            text.push_str(&next.stdout.text);
-            text.push_str(&next.stderr.text);
-            cursors.stdout = next.stdout.next_cursor;
-            cursors.stderr = next.stderr.next_cursor;
-            exited = next.exited;
-        }
-        assert!(exited, "the managed process ends: {text}");
-        assert!(
-            !text.contains("access-token-0123456789"),
-            "the staged token reached a session read: {text}"
-        );
-        assert!(text.contains("[redacted]"), "{text}");
-        assert!(text.contains("fakecodex-ran"), "{text}");
-        assert!(text.contains("2 tests passed"), "{text}");
-        let worktree = repo.join("worktrees/tiny-app");
-        assert!(worktree.is_dir(), "the worktree exists under the repo");
-        assert!(
-            worktree.join(".codex-ran").is_file(),
-            "the coding agent ran inside the worktree"
-        );
-        assert!(
-            worktree.join("dist").is_dir(),
-            "the verification build wrote dist/"
-        );
-        let branches = std::process::Command::new("git")
-            .args(["branch", "--list", "task/tiny-app"])
-            .current_dir(&repo)
-            .output()
-            .unwrap();
-        assert!(
-            String::from_utf8_lossy(&branches.stdout).contains("task/tiny-app"),
-            "the Task branch exists"
-        );
-        let _ = manager.stop(owner, &started.session, cursors).await;
-    }
-
-    #[tokio::test]
-    async fn a_fenced_shell_reads_its_staged_login_and_the_toolchain_only() {
-        let fixture = Fixture::new();
-        let Some(runtime) = fixture.fenced_runtime() else {
-            return;
-        };
-        let host = path(&fixture.home);
-        let result = runtime
-            .execute(Action::Shell {
-                command: format!(
-                    "printf 'CODEX:%s\\n' \"$CODEX_HOME\"; \
-                     printf 'PI:%s\\n' \"$PI_CODING_AGENT_DIR\"; \
-                     cat \"$CODEX_HOME/auth.json\"; printf '\\n'; \
-                     cat \"$PI_CODING_AGENT_DIR/auth.json\"; printf '\\n'; \
-                     ls -A \"$CODEX_HOME\"; \
-                     fakecodex; printf '\\n'; \
-                     fakenode; printf '\\n'; \
-                     cat '{host}/.codex/config.toml' 2>&1; \
-                     cat '{host}/.pi/agent/sessions/s1.json' 2>&1; \
-                     cat '{host}/.pi/extensions/ext.js' 2>&1; \
-                     cat '{host}/.ssh/id_ed25519' 2>&1; \
-                     printf pwned >> '{host}/.codex/auth.json' 2>&1; \
-                     printf pwned >> '{host}/.pi/agent/auth.json' 2>&1; \
-                     printf pwned > \"$CODEX_HOME/auth.json\" 2>&1; true"
-                ),
-            })
-            .await;
-        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-        let output = &result.output.text;
-        assert!(output.contains("CODEX:/tmp/neha-cli/codex"), "{output}");
-        assert!(output.contains("PI:/tmp/neha-cli/pi"), "{output}");
-        for token in [
-            "access-token-0123456789",
-            "pi-access-token-0123456789",
-            "refresh-token-0123456789",
-            "pi-refresh-token-0123456789",
-        ] {
-            assert!(
-                !output.contains(token),
-                "the login token reached the Model: {output}"
-            );
-        }
-        assert!(output.contains("[redacted]"), "{output}");
-        // Only the minimal auth file is staged, never the config or sessions.
-        assert!(output.contains("auth.json"), "{output}");
-        assert!(!output.contains("private-config"), "{output}");
-        assert!(!output.contains("private-session"), "{output}");
-        assert!(!output.contains("private-key"), "{output}");
-        assert!(!output.contains("private-extension"), "{output}");
-        // Installed CLIs are found through the toolchain PATH: one below a
-        // rustup toolchain and one below an nvm Node version. Each reads the
-        // staged login, so `codex`/`pi`/`claude` run without a wider grant.
-        for marker in ["fakecodex-ran", "fakenode-ran"] {
-            assert!(output.contains(marker), "{marker} absent: {output}");
-        }
-        // Neither the host login nor the staged copy can be written.
-        assert_eq!(
-            std::fs::read_to_string(fixture.home.join(".codex/auth.json")).unwrap(),
-            fixture.auth
-        );
-        assert_eq!(
-            std::fs::read_to_string(fixture.home.join(".pi/agent/auth.json")).unwrap(),
-            fixture.pi_auth
-        );
-    }
 }
