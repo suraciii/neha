@@ -133,7 +133,9 @@ function groupFixture(): Group {
 describe("App roster", () => {
   it("names the avatar and opens the New menu from the plus", async () => {
     const view = await openChat();
-    expect(element(view, ".roster button").getAttribute("aria-label")).toBe("Account menu for Ada");
+    expect(element(view, ".roster__account").getAttribute("aria-label")).toBe(
+      "Account menu for Ada",
+    );
     const plus = element<HTMLButtonElement>(view, ".roster__head .roster__new");
     expect(plus.getAttribute("aria-label")).toBe("New");
     expect(plus.getAttribute("aria-haspopup")).toBe("menu");

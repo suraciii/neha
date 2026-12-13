@@ -1,5 +1,5 @@
-// The chat page's surface: the ChatViews the page keeps mounted, the Computer
-// panel a wide viewport adds, and the setup surface a Space without a Bot
+// The chat page's surface: the ChatViews the page keeps mounted, the Bot
+// sidebar a wide viewport offers, and the setup surface a Space without a Bot
 // shows. The app shell renders it inside the signed-in frame and keeps the
 // connection, the route and the effects that decide what it shows.
 import type { JSX } from "@solidjs/web";
@@ -45,6 +45,8 @@ import { computerCanControl } from "../model/computer";
 import type { ChatPane, FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
 import { type ChatSetter, type ChatState, setDraft } from "../model/store";
+import type { BotPanelEntry } from "./BotPanel";
+import ChatSidebar from "./ChatSidebar";
 import ChatView from "./ChatView";
 import ComputerPanel from "./ComputerPanel";
 import { SubagentList } from "./chat/ChatHeader";
@@ -68,6 +70,7 @@ export interface ChatPageProps {
   // Moves when the record reports a Page change, so Page Cards and an open
   // Page viewer read their Page again.
   pageEvents: number;
+  fileEvents: number;
   taskEvents: number;
   threadRequest: { group: string; thread: string; request: number } | null;
   // The chat page's own state and setter; the page writes through them.
@@ -170,7 +173,7 @@ export interface ChatPageProps {
   takeoverIntent: Accessor<{ run: string; request: string } | null>;
   clearTakeoverIntent: () => void;
   closeChat: () => void;
-  openBotPanel: (bot: Bot) => void;
+  openBotPanel: (bot: Bot, tab?: BotPanelEntry) => void;
   finishChatRetire: (id: string) => void;
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -222,7 +225,26 @@ export default function ChatPage(props: ChatPageProps) {
   // row as active.
   const [groupRecent, setGroupRecent] = createSignal<SubagentListItem[]>([]);
   const [groupRevision, setGroupRevision] = createSignal(0);
-  const [computerPanelOpen, setComputerPanelOpen] = createSignal(true);
+  // Inspecting one Bot never takes reading space from another Chat.
+  const [inspectedBot, setInspectedBot] = createSignal<string | null>(null);
+  const sidebarBot = () => {
+    const bot = props.chat.activeBot;
+    return props.isWide() &&
+      props.chat.activeChat?.bot_usable !== false &&
+      bot?.id === inspectedBot()
+      ? bot
+      : null;
+  };
+  function closeSidebar() {
+    setInspectedBot(null);
+    queueMicrotask(() => {
+      document
+        .querySelector<HTMLButtonElement>(
+          ".chat-pane:not(.chat-pane--retiring) .chat__panel-toggle",
+        )
+        ?.focus();
+    });
+  }
   let groupGeneration = 0;
   let groupIdentity: string | undefined;
   createEffect(
@@ -643,22 +665,17 @@ export default function ChatPage(props: ChatPageProps) {
                   setScreenOpen(!screenOpen());
                   setTakeoverClaim(false);
                 }}
-                computerPanelOpen={isWide() && computerPanelOpen()}
-                onComputerPanelToggle={
-                  isWide() && bot() !== null && openChat()?.bot_usable !== false && group() === null
+                onOpenSidebar={
+                  isWide() &&
+                  !sidebarBot() &&
+                  bot() !== null &&
+                  openChat()?.bot_usable !== false &&
+                  group() === null
                     ? () => {
-                        const next = !computerPanelOpen();
-                        setComputerPanelOpen(next);
+                        if (retiring()) return;
+                        setInspectedBot(bot()?.id ?? null);
                         queueMicrotask(() => {
-                          if (next) {
-                            document.querySelector<HTMLButtonElement>(".computer__close")?.focus();
-                          } else {
-                            document
-                              .querySelector<HTMLButtonElement>(
-                                ".chat-pane:not(.chat-pane--retiring) .chat__panel-toggle",
-                              )
-                              ?.focus();
-                          }
+                          document.querySelector<HTMLButtonElement>(".computer__close")?.focus();
                         });
                       }
                     : undefined
@@ -678,46 +695,39 @@ export default function ChatPage(props: ChatPageProps) {
           );
         }}
       </For>
-      {/* The Chat's Computer panel: the third column a wide
-            viewport adds beside the roster and the conversation. It
-            shows the visible Chat's Computer and work, and its
-            placeholder says what the client does not show yet. */}
-      <Show
-        when={
-          chatSurface() &&
-          chat.activeBot !== null &&
-          chat.activeChat?.bot_usable !== false &&
-          isWide() &&
-          computerPanelOpen()
-        }
-      >
-        <ComputerPanel
-          bot={chat.activeBot}
-          computer={chat.activeComputer}
-          computers={chat.computers}
-          accountId={account().id}
-          commands={props.commands}
-          conversationId={chat.activeChat?.id ?? null}
-          background={chat.activeChat?.background}
-          localComputerId={localComputerId()}
-          status={chatStatus()}
-          activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
-          screenOpen={!leavingChat() && screenOpen()}
-          onWatch={() => {
-            setScreenOpen(true);
-            setTakeoverClaim(false);
-          }}
-          onClose={() => {
-            setComputerPanelOpen(false);
-            queueMicrotask(() => {
-              document
-                .querySelector<HTMLButtonElement>(
-                  ".chat-pane:not(.chat-pane--retiring) .chat__panel-toggle",
-                )
-                ?.focus();
-            });
-          }}
-        />
+      <Show when={chatSurface() && sidebarBot()}>
+        {(bot) => (
+          <ChatSidebar
+            bot={bot()}
+            account={account()}
+            users={props.users}
+            boards={props.boards}
+            commands={props.commands}
+            pageEvents={props.pageEvents}
+            fileEvents={props.fileEvents}
+            automations={chat.standing.supported}
+            onBot={(tab) => openBotPanel(bot(), tab)}
+            onClose={closeSidebar}
+          >
+            <ComputerPanel
+              bot={bot()}
+              computer={chat.activeComputer}
+              computers={chat.computers}
+              accountId={account().id}
+              commands={props.commands}
+              conversationId={chat.activeChat?.id ?? null}
+              background={chat.activeChat?.background}
+              localComputerId={localComputerId()}
+              status={chatStatus()}
+              activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
+              screenOpen={!leavingChat() && screenOpen()}
+              onWatch={() => {
+                setScreenOpen(true);
+                setTakeoverClaim(false);
+              }}
+            />
+          </ChatSidebar>
+        )}
       </Show>
       {/* A Group has no single Computer column, but its background Runs are
           still one conversation's work; a wide viewport gets the same

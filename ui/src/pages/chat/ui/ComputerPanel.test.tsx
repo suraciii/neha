@@ -146,12 +146,10 @@ function view(
     screenOpen?: boolean;
     status?: ChatStatus;
     accountId?: string;
-    onClose?: () => void;
     activity?: RunActivity | null;
     computers?: Computer[];
   } = {},
 ) {
-  const onClose = options.onClose;
   const onWatch = vi.fn();
   const commands =
     options.commands ??
@@ -171,7 +169,6 @@ function view(
       status={options.status ?? "idle"}
       activity={options.activity ?? null}
       screenOpen={options.screenOpen}
-      onClose={onClose}
       onWatch={onWatch}
     />
   ));
@@ -193,6 +190,7 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(navigator, "clipboard");
   flush(() => setLocale("en-US"));
 });
 
@@ -205,7 +203,7 @@ describe("ComputerPanel screen capability", () => {
     const screen = view({ kind: "hosted", screen: true });
     const frame = screen.container.querySelector(".computer__screen");
     expect(frame?.className).not.toContain("computer__screen--compact");
-    expect(frame?.textContent).toContain("Opens the Screen");
+    expect(frame?.textContent).toContain("Open screen");
     expect(screen.container.querySelector(".computer__permissions")).toBeNull();
   });
 
@@ -387,6 +385,48 @@ describe("ComputerPanel screen preload", () => {
   });
 });
 
+describe("ComputerPanel activity and details", () => {
+  it("shows work before the computer only while the Chat has work", () => {
+    const idle = view();
+    expect(idle.container.querySelector(".computer__work")).toBeNull();
+
+    const working = view({}, null, bot, {
+      status: "working",
+      activity: activityAt("p1"),
+    });
+    const work = element(working.container, ".computer__work");
+    const machine = element(working.container, ".computer__machine");
+    expect(work.textContent).toContain("Working");
+    expect(work.compareDocumentPosition(machine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the record facts and Workspace folded in a native disclosure", () => {
+    const panel = view({});
+    const details = element<HTMLDetailsElement>(panel.container, "details.computer__more");
+    expect(details.open).toBe(false);
+    expect(element(details, "summary").textContent).toContain("Details");
+    expect(element(details, ".computer__facts").textContent).toContain("Workspace");
+    expect(element(details, ".computer__copy")).toBeTruthy();
+    // The card above the fold already names the machine and its real state.
+    expect(element(panel.container, ".computer__screen-state").textContent).toContain("Online");
+    fireEvent.click(element(details, "summary"));
+    expect(details.open).toBe(true);
+  });
+
+  it("copies the Workspace from the disclosure", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const panel = view({});
+    const copy = element<HTMLButtonElement>(panel.container, ".computer__copy");
+    fireEvent.click(copy);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("/work"));
+    await waitFor(() => expect(copy.getAttribute("aria-label")).toBe("Workspace path copied"));
+  });
+});
+
 describe("ComputerPanel Subagents", () => {
   it("lists active and recent work, expands details, and stops only active work", async () => {
     const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
@@ -538,7 +578,8 @@ describe("ComputerPanel Subagents", () => {
         onWatch={vi.fn()}
       />
     ));
-    expect(panel.container.querySelector(".computer__state")?.textContent).toBe("Not running");
+    // An idle Chat has no work line to explain.
+    expect(panel.container.querySelector(".computer__work")).toBeNull();
     expect(panel.container.querySelector(".computer__now")).toBeNull();
     expect(panel.container.querySelector(".computer__progress")).toBeNull();
   });
@@ -633,7 +674,7 @@ describe("ComputerPanel Hosted Compute controls", () => {
     return { command } as unknown as Commands;
   }
 
-  it("offers the owner Stop only while the Chat is idle and closes the panel after it", async () => {
+  it("offers the owner Stop only while the Chat is idle", async () => {
     const commands = hostedCommands({ stop: true });
     const working = view(
       { kind: "hosted", screen: true, online: true, awake_since: "2026-12-10T10:00:00Z" },
@@ -647,12 +688,11 @@ describe("ComputerPanel Hosted Compute controls", () => {
     );
     expect(working.container.querySelector(".computer__stop")).toBeNull();
 
-    const onClose = vi.fn();
     const panel = view(
       { kind: "hosted", screen: true, online: true, awake_since: "2026-12-10T10:00:00Z" },
       null,
       bot,
-      { commands, onClose },
+      { commands },
     );
     const stop = await waitFor(() => {
       const found = panel.container.querySelector<HTMLButtonElement>(".computer__stop");
@@ -662,7 +702,9 @@ describe("ComputerPanel Hosted Compute controls", () => {
     // The control takes the design system's compact button step.
     expect(stop.classList.contains("btn--sm")).toBe(true);
     fireEvent.click(stop);
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(commands.command).toHaveBeenCalledWith("computer_stop", { computer: "p1" }),
+    );
   });
 
   it("never reads a Local Computer as awake from the Space's Compute capability", () => {
@@ -671,9 +713,7 @@ describe("ComputerPanel Hosted Compute controls", () => {
     // that runs worker-backed Hosted Computers must not turn it into a Desktop.
     const commands = hostedCommands({});
     const panel = view({ kind: "local", screen: false, online: true }, null, bot, { commands });
-    expect(
-      panel.container.querySelector(".computer__details .computer__facts")?.textContent,
-    ).toContain("Online");
+    expect(panel.container.querySelector(".computer__facts")?.textContent).toContain("Online");
     expect(panel.container.textContent).not.toContain("Awake");
     expect(commands.command).not.toHaveBeenCalledWith("computer_capabilities");
   });
@@ -767,7 +807,7 @@ describe("ComputerPanel Computer targets", () => {
   it("keeps the single-Computer panel free of the target row", () => {
     const panel = view({}, null, bot);
     expect(panel.container.querySelector(".computer__targets")).toBeNull();
-    expect(panel.container.querySelector(".computer__target-detail")).toBeNull();
+    expect(panel.container.querySelector(".computer__screen--compact")).toBeTruthy();
   });
 
   it("shows the Home Computer and each granted Local Computer with its state", () => {
@@ -787,7 +827,9 @@ describe("ComputerPanel Computer targets", () => {
     expect(pills[1]?.textContent).toContain("Offline");
     expect(pills[2]?.textContent).toContain("Online");
     // No Run is in flight: the Home Computer stays the one the panel shows.
-    expect(panel.container.querySelector(".computer__target-detail")).toBeNull();
+    expect(panel.container.querySelector(".computer__screen-title")?.textContent).toBe(
+      "Studio Laptop",
+    );
   });
 
   it("follows the in-flight Run's newest action to a granted Computer", () => {
@@ -803,10 +845,12 @@ describe("ComputerPanel Computer targets", () => {
     expect(pills[1]?.querySelector(".computer__target-pulse")).toBeTruthy();
     // The chosen machine's summary replaces the Home Computer's card, and the
     // Chat's own Screen controls are not offered for it.
-    const detail = panel.container.querySelector(".computer__target-detail");
-    expect(detail?.textContent).toContain("Kitchen PC");
-    expect(detail?.textContent).toContain("Local Computer");
-    expect(detail?.querySelector(".computer__watch")).toBeNull();
+    const machine = panel.container.querySelector(".computer__screen--compact[data-computer='p2']");
+    expect(machine?.textContent).toContain("Kitchen PC");
+    expect(panel.container.querySelector(".computer__facts")?.textContent).toContain(
+      "Local Computer",
+    );
+    expect(panel.container.querySelector(".computer__watch")).toBeNull();
   });
 
   it("returns to Home when the newest Computer action ran there", () => {
@@ -827,7 +871,9 @@ describe("ComputerPanel Computer targets", () => {
       activity,
     });
     expect(targetPills(panel.container)[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(panel.container.querySelector(".computer__target-detail")).toBeNull();
+    expect(
+      panel.container.querySelector(".computer__screen--compact[data-computer='p1']"),
+    ).toBeTruthy();
   });
 
   it("keeps the reader's pick when the Run moves, and marks the machine it works on", () => {
@@ -851,7 +897,9 @@ describe("ComputerPanel Computer targets", () => {
     // Choosing the Home Computer pins it.
     flush(() => fireEvent.click(targetPills(panel.container)[0] as HTMLButtonElement));
     expect(targetPills(panel.container)[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(panel.container.querySelector(".computer__target-detail")).toBeNull();
+    expect(
+      panel.container.querySelector(".computer__screen--compact[data-computer='p1']"),
+    ).toBeTruthy();
     // The next action moves to another granted Computer: the pick stays, while
     // the machine now working keeps its live mark.
     flush(() => setActivity(activityAt("p3")));
@@ -863,9 +911,9 @@ describe("ComputerPanel Computer targets", () => {
     // Choosing the working machine switches the summary to it.
     flush(() => fireEvent.click(working as HTMLButtonElement));
     expect(targetPills(panel.container)[2]?.getAttribute("aria-pressed")).toBe("true");
-    expect(panel.container.querySelector(".computer__target-detail")?.textContent).toContain(
-      "Lab Box",
-    );
+    expect(
+      panel.container.querySelector(".computer__screen--compact[data-computer='p3']")?.textContent,
+    ).toContain("Lab Box");
   });
 
   it("explains why a granted Computer's own screen stays out of this Chat", () => {
@@ -880,11 +928,11 @@ describe("ComputerPanel Computer targets", () => {
       status: "working",
       activity: activityAt("p2"),
     });
-    const detail = panel.container.querySelector(".computer__target-detail");
-    expect(detail?.querySelector(".computer__screen-text")?.textContent).toBe(
+    const machine = panel.container.querySelector(".computer__screen--compact[data-computer='p2']");
+    expect(machine?.querySelector(".computer__screen-text")?.textContent).toBe(
       "This Chat cannot show this Computer's screen.",
     );
-    expect(detail?.querySelector(".computer__note")?.textContent).toBe(
+    expect(panel.container.querySelector(".computer__note")?.textContent).toBe(
       "The Screen in this Chat belongs to the Bot's Home Computer, so this Computer's screen is not shown here.",
     );
   });
@@ -900,9 +948,11 @@ describe("ComputerPanel SSH Computers", () => {
   it("names an SSH Computer's own state and never reads as loading", () => {
     const panel = view(sshComputer);
     expect(panel.container.textContent).not.toContain(t("chat.loading"));
-    // The compact frame says the SSH Computer has no Screen, and the note says
-    // what its lack of a folder fence means.
-    expect(panel.container.querySelector(".computer__screen--compact")?.textContent).toBe(
+    // The compact card names the SSH Computer, says its real state, and gives
+    // the reason it has no Screen; the note explains what that means.
+    const machine = panel.container.querySelector(".computer__screen--compact");
+    expect(machine?.querySelector(".computer__screen-title")?.textContent).toBe("Build Box");
+    expect(machine?.querySelector(".computer__screen-text")?.textContent).toBe(
       t("computer.panel.sshNoScreen"),
     );
     expect(panel.container.querySelector(".computer__note")?.textContent).toBe(
@@ -925,14 +975,16 @@ describe("ComputerPanel SSH Computers", () => {
     const pill = targetPills(panel.container)[1];
     expect(pill?.textContent).toContain(t("computer.state.sshUnreachable"));
     flush(() => fireEvent.click(pill as HTMLButtonElement));
-    const detail = panel.container.querySelector(".computer__target-detail");
-    expect(detail?.textContent).toContain(t("chat.sshComputer"));
-    expect(detail?.textContent).toContain(
+    const machine = panel.container.querySelector(".computer__screen--compact[data-computer='p5']");
+    expect(panel.container.querySelector(".computer__facts")?.textContent).toContain(
+      t("chat.sshComputer"),
+    );
+    expect(machine?.textContent).toContain(
       t("computer.state.sshUnreachableWithReason", { reason: "connection refused" }),
     );
     // The granted target says an SSH Computer has no Screen instead of reading
     // as a Local Computer's unavailable local screen.
-    expect(detail?.querySelector(".computer__screen-text")?.textContent).toBe(
+    expect(machine?.querySelector(".computer__screen-text")?.textContent).toBe(
       t("computer.panel.sshNoScreen"),
     );
   });

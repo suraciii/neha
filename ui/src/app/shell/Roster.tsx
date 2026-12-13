@@ -464,8 +464,7 @@ export default function Roster(props: RosterProps) {
   );
 
   // The desktop shell gives a Space page its own name and a count of the waits
-  // in the other Spaces, never the list itself. Its chip shares the identity
-  // row with the account. The browser client reaches only one Space.
+  // in the other Spaces, never the list itself. The browser reaches one Space.
   const spaces = spacePageBridge();
   const [spaceLabel, setSpaceLabel] = createSignal<string | null>(null);
   const [otherWaiting, setOtherWaiting] = createSignal(0);
@@ -827,84 +826,89 @@ export default function Roster(props: RosterProps) {
     };
   });
 
+  const accountMenu = () => (
+    <div class="roster__account-wrap">
+      <button
+        class="roster__account"
+        type="button"
+        ref={accountButton}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen() ? "true" : "false"}
+        aria-label={t("roster.accountFor", { name: props.account.display_name })}
+        title={t("roster.accountFor", { name: props.account.display_name })}
+        onClick={() => setMenuOpen(!menuOpen())}
+      >
+        <Avatar name={props.account.display_name} small />
+        <span class="roster__account-name">{props.account.display_name}</span>
+        <Icon name="chevron-up" size="sm" />
+      </button>
+      <Popover
+        anchor={accountButton}
+        open={menuOpen()}
+        onClose={(reason) => (reason === "escape" ? closeMenu() : setMenuOpen(false))}
+        align="start"
+        minWidth={212}
+        maxWidth={260}
+        role="menu"
+        label={t("roster.account")}
+        class="action-menu"
+        panelRef={(element) => {
+          menu = element;
+        }}
+        onKeyDown={onMenuKeydown}
+        onFocusOut={(event) => {
+          const next = event.relatedTarget;
+          if (!(next instanceof Node)) return;
+          if (!event.currentTarget.contains(next) && !accountButton?.contains(next)) {
+            setMenuOpen(false);
+          }
+        }}
+      >
+        <div class="action-menu__head">
+          <span class="action-menu__name">{props.account.display_name}</span>
+          <span class="action-menu__role">{roleLabel()}</span>
+        </div>
+        <button
+          class="action-menu__item"
+          type="button"
+          role="menuitem"
+          onClick={() => chooseMenu(props.onSettings)}
+        >
+          <Icon name="settings" size="sm" />
+          {t("roster.settings")}
+        </button>
+        <Show when={!props.hostedSpace && props.adminUrl}>
+          {(url) => (
+            <a
+              class="action-menu__item"
+              role="menuitem"
+              href={url()}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setMenuOpen(false)}
+            >
+              <Icon name="shield" size="sm" />
+              {t("settings.adminConsole")}
+              <Icon name="arrow-up-right" size="sm" />
+            </a>
+          )}
+        </Show>
+        <button
+          class="action-menu__item"
+          type="button"
+          role="menuitem"
+          onClick={() => chooseMenu(props.onSignOut)}
+        >
+          <Icon name="arrow-right" size="sm" />
+          {t("roster.signOut")}
+        </button>
+      </Popover>
+    </div>
+  );
+
   return (
     <aside class="roster" aria-label={t("roster.list")}>
       <header class="roster__head">
-        <div class="roster__account-wrap">
-          <button
-            class="roster__account"
-            type="button"
-            ref={accountButton}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen() ? "true" : "false"}
-            aria-label={t("roster.accountFor", { name: props.account.display_name })}
-            title={t("roster.accountFor", { name: props.account.display_name })}
-            onClick={() => setMenuOpen(!menuOpen())}
-          >
-            <Avatar name={props.account.display_name} small />
-          </button>
-          <Popover
-            anchor={accountButton}
-            open={menuOpen()}
-            onClose={(reason) => (reason === "escape" ? closeMenu() : setMenuOpen(false))}
-            align="start"
-            minWidth={212}
-            maxWidth={260}
-            role="menu"
-            label={t("roster.account")}
-            class="action-menu"
-            panelRef={(element) => {
-              menu = element;
-            }}
-            onKeyDown={onMenuKeydown}
-            onFocusOut={(event) => {
-              const next = event.relatedTarget;
-              if (!(next instanceof Node)) return;
-              if (!event.currentTarget.contains(next) && !accountButton?.contains(next)) {
-                setMenuOpen(false);
-              }
-            }}
-          >
-            <div class="action-menu__head">
-              <span class="action-menu__name">{props.account.display_name}</span>
-              <span class="action-menu__role">{roleLabel()}</span>
-            </div>
-            <button
-              class="action-menu__item"
-              type="button"
-              role="menuitem"
-              onClick={() => chooseMenu(props.onSettings)}
-            >
-              <Icon name="settings" size="sm" />
-              {t("roster.settings")}
-            </button>
-            <Show when={!props.hostedSpace && props.adminUrl}>
-              {(url) => (
-                <a
-                  class="action-menu__item"
-                  role="menuitem"
-                  href={url()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => setMenuOpen(false)}
-                >
-                  <Icon name="shield" size="sm" />
-                  {t("settings.adminConsole")}
-                  <Icon name="arrow-up-right" size="sm" />
-                </a>
-              )}
-            </Show>
-            <button
-              class="action-menu__item"
-              type="button"
-              role="menuitem"
-              onClick={() => chooseMenu(props.onSignOut)}
-            >
-              <Icon name="arrow-right" size="sm" />
-              {t("roster.signOut")}
-            </button>
-          </Popover>
-        </div>
         <Show when={spaces}>
           <button
             class="spacechip"
@@ -939,8 +943,20 @@ export default function Roster(props: RosterProps) {
             />
           )}
         </Show>
+        <button
+          class="roster__search"
+          type="button"
+          title={t("search.open")}
+          aria-haspopup="dialog"
+          aria-expanded={props.searchOpen ? "true" : "false"}
+          aria-keyshortcuts="Meta+K Control+K"
+          onClick={props.onSearch}
+        >
+          <Icon name="search" />
+          <span class="sr-only">{t("search.open")}</span>
+        </button>
         <Show when={newActions() > 0 && !naming()}>
-          <div class="roster__account-wrap roster__new-wrap">
+          <div class="roster__new-wrap">
             <button
               class="roster__new"
               type="button"
@@ -1004,18 +1020,6 @@ export default function Roster(props: RosterProps) {
       </header>
 
       {props.homeBanner}
-
-      <button
-        class="roster__search"
-        type="button"
-        aria-haspopup="dialog"
-        aria-expanded={props.searchOpen ? "true" : "false"}
-        aria-keyshortcuts="Meta+K Control+K"
-        onClick={props.onSearch}
-      >
-        <Icon name="search" size="sm" />
-        <span class="roster__search-text">{t("search.open")}</span>
-      </button>
 
       <nav class="roster__nav" aria-label={t("roster.nav")}>
         <div class="roster__list" ref={list}>
@@ -1247,7 +1251,15 @@ export default function Roster(props: RosterProps) {
                               backgroundLabel(chat()) ? (
                                 <span class="roster__preview">{backgroundLabel(chat())}</span>
                               ) : (
-                                <span class="roster__preview">{preview()}</span>
+                                <span
+                                  class={
+                                    isPrimary() && !props.mobile
+                                      ? "roster__preview sr-only"
+                                      : "roster__preview"
+                                  }
+                                >
+                                  {preview()}
+                                </span>
                               )
                             }
                           >
@@ -1531,6 +1543,7 @@ export default function Roster(props: RosterProps) {
           </button>
         </nav>
       </footer>
+      {accountMenu()}
       <Show when={newGroupOpen()}>
         <NewGroupSheet
           account={props.account}

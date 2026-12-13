@@ -9,10 +9,12 @@ import type { PageView } from "@/shared/api";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
 import {
   button,
+  desktop,
   element,
   openBotPanel,
   openBotTab,
   openChat,
+  openComputerPanel,
   record,
   useView,
   type View,
@@ -65,6 +67,35 @@ function groupKeys(view: View, title: string): string[] {
 }
 
 describe("the Bot's Library tab", () => {
+  it("opens the sidebar Library on demand and returns from a Page without losing the Chat draft", async () => {
+    desktop();
+    space.pages = [page({ id: "pg1", title: "Report" })];
+    const view = await openChat();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "Review this" } }));
+    openComputerPanel(view);
+    expect(space.asked).not.toContain("page_library");
+    const activity = view.getByRole("tab", { name: "Activity" });
+    flush(() => fireEvent.keyDown(activity, { key: "ArrowRight" }));
+    expect(document.activeElement).toBe(view.getByRole("tab", { name: "Library" }));
+    const row = await view.findByRole("button", { name: /Open.*Report/ });
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    expect(input.closest("[inert]")).toBeTruthy();
+    space.pages = [page({ id: "pg1", title: "Revised report" })];
+    record("neha.page.renamed", { page: "pg1", title: "Revised report" });
+    await waitFor(() =>
+      expect(element(view, ".bot-library__name").textContent).toBe("Revised report"),
+    );
+    expect(element(view, '[data-library-page="pg1"]').closest("[inert]")).toBeTruthy();
+    flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(view, '[data-library-page="pg1"]')),
+    );
+    expect(input.value).toBe("Review this");
+    expect(input.closest("[inert]")).toBeNull();
+  });
+
   it("lists the Bot's Pages and the Files it delivered", async () => {
     space.pages = [page({ id: "pg1", title: "Q3 report", current_version: 2 })];
     space.files = [fileOf({ id: "lf1", name: "report.html", size: 2048 })];

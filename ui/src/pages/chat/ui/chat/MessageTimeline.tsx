@@ -190,16 +190,16 @@ function RunSummaryLine(props: { summary: RunSummary }) {
     return ordered;
   };
   const line = () => {
-    const visible = groups().slice(0, 3);
+    const count = t(total() === 1 ? "runSummary.line.one" : "runSummary.line", { count: total() });
+    if (!expanded()) return count;
+    const all = groups();
+    const visible = all.slice(0, 3);
     const items = visible.map((group) =>
       group.count === 1 ? group.label : t("runSummary.times", group),
     );
-    const hidden = groups().length - visible.length;
+    const hidden = all.length - visible.length;
     if (hidden > 0) items.push(t("runSummary.moreGroups", { count: hidden }));
-    return t(total() === 1 ? "runSummary.line.one" : "runSummary.line", {
-      count: total(),
-      items: items.join(", "),
-    });
+    return items.length ? `${count} · ${items.join(", ")}` : count;
   };
 
   return (

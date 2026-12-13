@@ -289,7 +289,8 @@ describe("the Chat's Model value", () => {
         onModel={async () => true}
       />
     ));
-    expect(view.container.textContent).toContain("Follow default · GPT-4o · Low");
+    const trigger = view.getByRole("button", { name: /Follow default · GPT-4o · Low/ });
+    expect(trigger.textContent).toBe("GPT-4o · Low");
   });
 
   it("puts the Bot's value back when the Space refuses the choice", async () => {

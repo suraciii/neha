@@ -5,17 +5,20 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type {
   Account,
+  BoardView,
   Bot,
   Commands,
   FileSummary,
   PageLibraryView,
   PageSummary,
+  User,
 } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
+import PageViewer from "@/shared/ui/PageViewer";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import {
   fileDownloadUrl,
@@ -35,18 +38,19 @@ import {
 interface BotLibraryProps {
   bot: Bot;
   account: Account;
+  users: User[];
+  boards: BoardView[];
   commands: Commands;
   // Move when the record reports a Page or File change, so the open Library
   // reads its answer again rather than polling.
   pageEvents: number;
   fileEvents: number;
-  // Opens the Page's current version in the panel's own viewer.
-  onOpenPage: (page: string, trigger: HTMLElement) => void;
 }
 
 type LibraryStatus = "loading" | "ready" | "failed";
 
 export default function BotLibrary(props: BotLibraryProps) {
+  const [openPage, setOpenPage] = createSignal<string | null>(null);
   const [answer, setAnswer] = createSignal<PageLibraryView | null>(null);
   const [status, setStatus] = createSignal<LibraryStatus>("loading");
   const [error, setError] = createSignal<string | null>(null);
@@ -72,6 +76,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     ({ bot, commands }) => {
       if (bot !== shownBot) {
         shownBot = bot;
+        setOpenPage(null);
         setAnswer(null);
         setFilter("all");
         setPins(untrack(() => readPins(pinStorageKey(props.account.id, bot))));
@@ -127,6 +132,19 @@ export default function BotLibrary(props: BotLibraryProps) {
     return pins().has(itemKey(item));
   }
 
+  // A refresh can replace or remove the row while its Page covers the Library.
+  function closePage(id: string) {
+    setOpenPage(null);
+    queueMicrotask(() => {
+      if (!root?.isConnected) return;
+      const row = [...root.querySelectorAll<HTMLButtonElement>("[data-library-page]")].find(
+        (button) => button.dataset.libraryPage === id,
+      );
+      const tab = root.closest('[role="tabpanel"]')?.getAttribute("aria-labelledby");
+      (row ?? (tab ? document.getElementById(tab) : null))?.focus();
+    });
+  }
+
   function pageRow(page: PageSummary) {
     const shared = page.owner !== props.account.id;
     return (
@@ -135,7 +153,7 @@ export default function BotLibrary(props: BotLibraryProps) {
         type="button"
         data-library-page={page.id}
         aria-label={t("page.card.open", { title: page.title })}
-        onClick={(event) => props.onOpenPage(page.id, event.currentTarget)}
+        onClick={() => setOpenPage(page.id)}
       >
         <span class="bot-library__glyph">
           <Icon name="presentation" size="sm" />
@@ -210,68 +228,84 @@ export default function BotLibrary(props: BotLibraryProps) {
   }
 
   return (
-    <div class="bot-library" ref={root}>
-      <SegmentedControl<LibraryFilter>
-        class="bot-library__filters"
-        label={t("bot.library.filters")}
-        value={filter()}
-        items={LIBRARY_FILTERS.map((value) => ({
-          value,
-          label: t(`bot.library.filter.${value}`),
-        }))}
-        onChange={setFilter}
-      />
+    <>
+      <div class="bot-library" ref={root}>
+        <SegmentedControl<LibraryFilter>
+          class="bot-library__filters"
+          label={t("bot.library.filters")}
+          value={filter()}
+          items={LIBRARY_FILTERS.map((value) => ({
+            value,
+            label: t(`bot.library.filter.${value}`),
+          }))}
+          onChange={setFilter}
+        />
 
-      <Show
-        when={answer()}
-        fallback={
+        <Show
+          when={answer()}
+          fallback={
+            <Show
+              when={status() === "failed"}
+              fallback={
+                <p class="rows__empty" role="status">
+                  {t("bot.library.loading")}
+                </p>
+              }
+            >
+              <div class="bot-library__state" role="alert">
+                <p>{error() ?? t("bot.library.failed")}</p>
+                <button class="btn btn--quiet" type="button" onClick={() => void load()}>
+                  {t("bot.library.retry")}
+                </button>
+              </div>
+            </Show>
+          }
+        >
+          <Show when={error()}>
+            {(reason) => (
+              <div class="banner banner--error bot-library__error" role="alert">
+                <span>{reason()}</span>
+                <button class="bot-library__retry" type="button" onClick={() => void load()}>
+                  {t("bot.library.retry")}
+                </button>
+              </div>
+            )}
+          </Show>
           <Show
-            when={status() === "failed"}
+            when={groups().length > 0}
             fallback={
-              <p class="rows__empty" role="status">
-                {t("bot.library.loading")}
+              <p class="bot-library__empty" role="status">
+                {t(filter() === "all" ? "bot.library.empty" : "bot.library.empty.filter")}
               </p>
             }
           >
-            <div class="bot-library__state" role="alert">
-              <p>{error() ?? t("bot.library.failed")}</p>
-              <button class="btn btn--quiet" type="button" onClick={() => void load()}>
-                {t("bot.library.retry")}
-              </button>
-            </div>
+            <For each={groups()}>
+              {(group) => (
+                <section class="bot-library__group" aria-label={t(`bot.library.group.${group.id}`)}>
+                  <h2 class="bot-library__group-title">{t(`bot.library.group.${group.id}`)}</h2>
+                  <ul class="bot-library__rows">
+                    <For each={group.items}>{(item) => row(item)}</For>
+                  </ul>
+                </section>
+              )}
+            </For>
           </Show>
-        }
-      >
-        <Show when={error()}>
-          {(reason) => (
-            <div class="banner banner--error bot-library__error" role="alert">
-              <span>{reason()}</span>
-              <button class="bot-library__retry" type="button" onClick={() => void load()}>
-                {t("bot.library.retry")}
-              </button>
-            </div>
-          )}
         </Show>
-        <Show
-          when={groups().length > 0}
-          fallback={
-            <p class="bot-library__empty" role="status">
-              {t(filter() === "all" ? "bot.library.empty" : "bot.library.empty.filter")}
-            </p>
-          }
-        >
-          <For each={groups()}>
-            {(group) => (
-              <section class="bot-library__group" aria-label={t(`bot.library.group.${group.id}`)}>
-                <h2 class="bot-library__group-title">{t(`bot.library.group.${group.id}`)}</h2>
-                <ul class="bot-library__rows">
-                  <For each={group.items}>{(item) => row(item)}</For>
-                </ul>
-              </section>
-            )}
-          </For>
-        </Show>
+      </div>
+      {/* Keep the whole list inert while its rows refresh under the viewer. */}
+      <Show when={openPage()}>
+        {(id) => (
+          <PageViewer
+            page={id()}
+            commands={props.commands}
+            account={props.account}
+            users={props.users}
+            boards={props.boards}
+            pageEvents={props.pageEvents}
+            onClose={() => closePage(id())}
+          />
+        )}
       </Show>
-    </div>
+    </>
   );
 }
