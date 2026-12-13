@@ -331,6 +331,9 @@ async fn handle_socket(
     let (mut sink, mut stream) = socket.split();
     let mut computer_changes = server.links.changes();
     let wants_computer_changes = capabilities.contains(neha::surface::COMPUTER_CHANGES_CAPABILITY);
+    let mut background_changes = server.links.background_changes();
+    let wants_background_changes =
+        capabilities.contains(neha::surface::BACKGROUND_PROCESSES_CAPABILITY);
     let (out, mut pending) = mpsc::channel::<ServerFrame>(128);
     let close_server = Arc::clone(&server);
     let writer = tokio::spawn(async move {
@@ -388,6 +391,20 @@ async fn handle_socket(
                         break;
                     }
                     if send(&out, ServerFrame::ComputerChanged { computer }).await.is_err() { break; }
+                }
+            }
+            changed = background_changes.recv(), if wants_background_changes => {
+                let Ok(computer) = changed else { break; };
+                let readable = {
+                    let Ok(state) = server.state.read() else { break; };
+                    state.computers.get(&computer).is_some_and(|c| c.owner == account.id)
+                        || state.bots.values().any(|bot| bot.computer == computer && state.can_use_bot(bot.id, account.id).is_some())
+                };
+                if readable {
+                    if !server.session_is_live_with_source(account.id, &session).await.unwrap_or(false) {
+                        break;
+                    }
+                    if send(&out, ServerFrame::BackgroundProcessesChanged { computer }).await.is_err() { break; }
                 }
             }
             revoked = revocations.recv() => {

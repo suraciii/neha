@@ -54,8 +54,10 @@ use neha::folder::PathStyle;
 /// start, a screen read, or a watch on a version 17 Computer instead of
 /// silently dropping the request, and drops a
 /// [`HostFrame::ProcessStopScope`] it cannot send instead of closing the
-/// channel.
-pub const CHANNEL_VERSION: u32 = 18;
+/// channel. Version 19 adds [`HostFrame::ProcessPeek`], a cursor-free read for
+/// a person watching a terminal; a Space sends it only to a version 19
+/// Computer and refuses the client inspect command on an older one.
+pub const CHANNEL_VERSION: u32 = 19;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -103,6 +105,14 @@ pub const PROCESS_CWD_WAIT_VERSION: u32 = 17;
 /// [`HostFrame::ProcessStopScope`] to one: an older daemon would reject the
 /// unknown frame and drop the whole channel.
 pub const PROCESS_BACKGROUND_VERSION: u32 = 18;
+
+/// The channel version that first carries [`HostFrame::ProcessPeek`].
+///
+/// A person inspecting a terminal must not move the Bot's shared read cursor,
+/// so the peek has its own frame. A Space refuses a client inspect on a
+/// Computer that speaks an older version instead of sending a frame the daemon
+/// would reject.
+pub const PROCESS_PEEK_VERSION: u32 = 19;
 
 /// How a [`HostFrame::ProcessRead`] renders its answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,6 +479,24 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         watch_idle_secs: Option<u32>,
     },
+    /// Reads a session without moving the Bot's shared cursor.
+    ///
+    /// A person watching a terminal sees the retained screen or stream, but
+    /// their view never consumes bytes the Model has not read. The Computer
+    /// answers from the start of its retained output for the stream view.
+    ProcessPeek {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Bot whose session this is.
+        bot: String,
+        /// The session to read.
+        session: String,
+        /// The ownership key of a background session.
+        owner_key: String,
+        /// Whether to answer the rendered screen or the raw stream.
+        #[serde(default, skip_serializing_if = "ProcessReadView::is_stream")]
+        view: ProcessReadView,
+    },
     /// Writes text, or one signal, into a session.
     ProcessWrite {
         /// The id the Space assigned this request.
@@ -643,6 +671,7 @@ impl HostFrame {
             | Self::Write { id, .. }
             | Self::ProcessStart { id, .. }
             | Self::ProcessRead { id, .. }
+            | Self::ProcessPeek { id, .. }
             | Self::ProcessWrite { id, .. }
             | Self::ProcessStop { id, .. }
             | Self::ProcessList { id, .. } => Some(*id),
@@ -1046,8 +1075,8 @@ mod tests {
     use super::{
         CANCEL_VERSION, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
         MAX_CHANNEL_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
-        PROCESS_VERSION, ProcessReadView, ProcessSignal, SECRET_SCREEN_VERSION,
-        SyncedProcessSession, WatchReason, WireAction, WirePicture,
+        PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal,
+        SECRET_SCREEN_VERSION, SyncedProcessSession, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
 
@@ -1056,18 +1085,20 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_eighteen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 18);
+    fn the_channel_is_pinned_to_version_nineteen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 19);
         assert_eq!(CANCEL_VERSION, 12);
         assert_eq!(PROCESS_VERSION, 14);
         assert_eq!(SECRET_SCREEN_VERSION, 16);
         assert_eq!(PROCESS_CWD_WAIT_VERSION, 17);
         assert_eq!(PROCESS_BACKGROUND_VERSION, 18);
+        assert_eq!(PROCESS_PEEK_VERSION, 19);
         const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
         const { assert!(PROCESS_VERSION <= CHANNEL_VERSION) };
         const { assert!(SECRET_SCREEN_VERSION <= CHANNEL_VERSION) };
         const { assert!(PROCESS_CWD_WAIT_VERSION <= CHANNEL_VERSION) };
         const { assert!(PROCESS_BACKGROUND_VERSION <= CHANNEL_VERSION) };
+        const { assert!(PROCESS_PEEK_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -1633,6 +1664,23 @@ mod tests {
                     "stdout_cursor": 40,
                     "wait_ms": 1000,
                     "wait_for_exit": true,
+                }),
+            ),
+            (
+                HostFrame::ProcessPeek {
+                    id: 33,
+                    bot: "bot-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    owner_key: "owner-1".to_owned(),
+                    view: ProcessReadView::Screen,
+                },
+                json!({
+                    "type": "process_peek",
+                    "id": 33,
+                    "bot": "bot-1",
+                    "session": "session-1",
+                    "owner_key": "owner-1",
+                    "view": "screen",
                 }),
             ),
             (

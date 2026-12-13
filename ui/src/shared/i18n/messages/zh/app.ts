@@ -666,6 +666,24 @@ const app: Record<AppKey, string> = {
   "chat.placeholder.empty": "给 Bot 发消息…",
   "chat.placeholder.modelUnavailable": "恢复或切换 {name} 的模型后即可继续对话。",
   "chat.placeholder.needsModel": "连接模型后，{name} 就能开始工作。",
+  "chat.processes.count.one": "1 个后台进程",
+  "chat.processes.count.other": "{count} 个后台进程",
+  "chat.processes.confirmStop": "停止进程",
+  "chat.processes.exitCode": "退出码 {code}",
+  "chat.processes.exited": "已退出",
+  "chat.processes.hide": "收起终端",
+  "chat.processes.loadFailed": "无法读取终端。",
+  "chat.processes.loading": "正在加载终端…",
+  "chat.processes.noScreen": "该进程没有终端画面。",
+  "chat.processes.streamEnd": "这是保留输出的结束。",
+  "chat.processes.other": "其他用户的进程",
+  "chat.processes.running": "运行中",
+  "chat.processes.show": "查看终端",
+  "chat.processes.stop": "停止",
+  "chat.processes.stopAria": "停止 {name}",
+  "chat.processes.stopFailed": "无法停止该进程。",
+  "chat.processes.stopping": "正在停止…",
+  "chat.processes.title": "后台进程",
   "chat.question.addNote": "添加说明",
   "chat.question.answer": "你的回答",
   "chat.question.closed": "问题已关闭",
@@ -774,6 +792,16 @@ const app: Record<AppKey, string> = {
   "computer.panel.sshNoScreenNote":
     "它只执行命令和读写文件，没有文件夹围栏；远端账户本身的权限就是它的权限。",
   "computer.panel.stop": "停止",
+  "computer.panel.stop.confirm": "停止 {name}？",
+  "computer.panel.stop.confirmProcesses.one": "停止 {name} 并终止 1 个后台进程？",
+  "computer.panel.stop.confirmProcesses.other": "停止 {name} 并终止 {count} 个后台进程？",
+  "computer.panel.stop.hint": "这台托管计算机将休眠，文件和 Workspace 会保留。",
+  "computer.panel.stop.hintUnknown":
+    "这台托管计算机将休眠，文件和 Workspace 会保留；正在运行的后台进程也可能一并终止。",
+  "computer.panel.stop.hintProcesses.one":
+    "这台托管计算机将休眠，1 个后台进程将终止，文件和 Workspace 会保留。",
+  "computer.panel.stop.hintProcesses.other":
+    "这台托管计算机将休眠，{count} 个后台进程将终止，文件和 Workspace 会保留。",
   "computer.panel.stopFailed": "无法停止这台计算机。",
   "computer.panel.stopping": "正在停止…",
   "computer.panel.title": "计算机",
@@ -1485,8 +1513,17 @@ const app: Record<AppKey, string> = {
   "settings.computers.desktop.quota.one": "已用 {used}/{limit} 台托管计算机",
   "settings.computers.desktop.stop": "停止",
   "settings.computers.desktop.stop.confirm": "停止 {name}？",
+  "settings.computers.desktop.stop.confirmProcesses.one": "停止 {name} 并终止 1 个后台进程？",
+  "settings.computers.desktop.stop.confirmProcesses.other":
+    "停止 {name} 并终止 {count} 个后台进程？",
   "settings.computers.desktop.stop.hint":
     "托管计算机没有运行中的任务且无人观看屏幕时才能停止。文件和 Workspace 会保留。",
+  "settings.computers.desktop.stop.hintUnknown":
+    "仅在没有运行中的任务且无人查看屏幕时停止该托管计算机。文件和 Workspace 会保留；正在运行的后端进程也可能一并结束。",
+  "settings.computers.desktop.stop.hintProcesses.one":
+    "托管计算机没有运行中的任务且无人观看屏幕时才能停止。文件和 Workspace 会保留；其上运行的 1 个后台进程也会终止。",
+  "settings.computers.desktop.stop.hintProcesses.other":
+    "托管计算机没有运行中的任务且无人观看屏幕时才能停止。文件和 Workspace 会保留；其上运行的 {count} 个后台进程也会终止。",
   "settings.computers.desktop.unavailable":
     "这个 Space 不提供托管计算机。Bot 运行在默认计算机或已配对的计算机上。",
   "settings.computers.desktop.userFull": "你的托管计算机数量已达上限。",
@@ -1523,9 +1560,17 @@ const app: Record<AppKey, string> = {
   "settings.computers.rename.done": "托管计算机已重命名",
   "settings.computers.rename.name": "名称",
   "settings.computers.reset.confirm": "重置 {name}？",
+  "settings.computers.reset.confirmProcesses.one": "重置 {name} 并终止 1 个后台进程？",
+  "settings.computers.reset.confirmProcesses.other": "重置 {name} 并终止 {count} 个后台进程？",
   "settings.computers.reset.done": "Workspace 已清空",
   "settings.computers.reset.hint":
     "这会清空这个计算机的 Workspace 中所有 Bot 的目录。每个 Bot 的记忆和聊天会保留。",
+  "settings.computers.reset.hintUnknown":
+    "清空该计算机 Workspace 中每个 Bot 的目录。正在运行的后端进程也可能一并结束。每个 Bot 会保留记忆和聊天。",
+  "settings.computers.reset.hintProcesses.one":
+    "这会清空这个计算机的 Workspace 中所有 Bot 的目录，并终止其上运行的 1 个后台进程。每个 Bot 的记忆和聊天会保留。",
+  "settings.computers.reset.hintProcesses.other":
+    "这会清空这个计算机的 Workspace 中所有 Bot 的目录，并终止其上运行的 {count} 个后台进程。每个 Bot 的记忆和聊天会保留。",
   "settings.computers.revoke": "解除配对",
   "settings.computers.revoke.armed": "解除 {name} 的配对？",
   "settings.computers.revoke.done": "已解除配对",

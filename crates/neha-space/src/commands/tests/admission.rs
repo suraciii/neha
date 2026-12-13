@@ -11,7 +11,7 @@ fn the_command_spec_classifies_every_variant_once() {
     // prove an arm was not duplicated or dropped without updating this pin.
     assert_eq!(
         super::super::admission::SPEC_READ_ARMS,
-        62,
+        65,
         "reads include Board Library"
     );
     assert_eq!(
@@ -21,7 +21,7 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        172,
+        175,
         "CommandCall's variant count"
     );
 }

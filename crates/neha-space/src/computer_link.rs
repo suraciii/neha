@@ -800,6 +800,8 @@ pub struct ComputerLinks {
     /// `draining`, `start_failed`) reach clients without feeding back into the
     /// manager's reconcile or backoff loop.
     channel_changes: tokio::sync::broadcast::Sender<Id>,
+    /// Background-process changes, so a capable client re-reads its view.
+    background_changes: tokio::sync::broadcast::Sender<Id>,
     /// Whether Hosted Computers run in worker containers, so a Hosted
     /// Computer's channel is as necessary as a Local Computer's.
     hosted_workers: bool,
@@ -863,6 +865,7 @@ impl ComputerLinks {
             links: Mutex::new(HashMap::new()),
             changes: tokio::sync::broadcast::Sender::new(128),
             channel_changes: tokio::sync::broadcast::Sender::new(128),
+            background_changes: tokio::sync::broadcast::Sender::new(128),
             hosted_workers: false,
             public_host: Mutex::new(None),
             access: Mutex::new(HashMap::new()),
@@ -969,6 +972,16 @@ impl ComputerLinks {
     /// Subscribes only to channel connect/disconnect notifications.
     pub(crate) fn channel_changes(&self) -> tokio::sync::broadcast::Receiver<Id> {
         self.channel_changes.subscribe()
+    }
+
+    /// Subscribes to background-process changes.
+    pub(crate) fn background_changes(&self) -> tokio::sync::broadcast::Receiver<Id> {
+        self.background_changes.subscribe()
+    }
+
+    /// Tells capable clients that one Computer's background processes changed.
+    pub(crate) fn notify_background_changed(&self, computer: Id) {
+        let _ = self.background_changes.send(computer);
     }
 
     pub(crate) fn update_permissions(

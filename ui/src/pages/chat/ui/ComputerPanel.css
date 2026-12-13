@@ -620,7 +620,8 @@
    open. A tool log belongs to the Run's record, never to this overview. */
 
   .computer__work,
-  .computer__subagents {
+  .computer__subagents,
+  .computer__processes {
     display: flex;
     flex-direction: column;
     gap: 6px;

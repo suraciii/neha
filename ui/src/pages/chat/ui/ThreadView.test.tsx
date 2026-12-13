@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
   Bot,
+  CommandResultMap,
   Commands,
   Group,
   Message,
@@ -80,9 +81,11 @@ function threadView(
     groupApprovals?: Parameters<typeof ThreadView>[0]["groupApprovals"];
     background?: typeof background;
     credentials?: VaultRequest[];
+    processes?: CommandResultMap["process_session_list"]["sessions"];
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; thread?: string }) => {
+    if (name === "process_session_list") return { sessions: options.processes ?? [] };
     if (name === "conversation_read") return [root];
     if (name === "subagent_show") {
       return {
@@ -366,5 +369,43 @@ describe("ThreadView Subagent panel", () => {
     const status = element(view.container, ".thread-view__status");
     expect(status.classList.contains("thread-view__status--attention")).toBe(true);
     expect(status.textContent).toBe("Waiting");
+  });
+});
+
+describe("ThreadView background processes", () => {
+  it("scopes the pill to the Group container and the open Thread", async () => {
+    const view = threadView({
+      processes: [
+        {
+          session_id: "s1",
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          started_at: new Date(Date.now() - 60_000).toISOString(),
+          can_inspect: true,
+          can_stop: true,
+          label: "Test suite",
+          command: "bun test",
+          cwd: "/workspace/neha/ui",
+          pty: true,
+        },
+        {
+          session_id: "s2",
+          computer: "p1",
+          bot: "b1",
+          status: "exited",
+          can_inspect: true,
+          can_stop: true,
+        },
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view__head .chat__processes")).not.toBeNull(),
+    );
+    expect(view.container.querySelector(".chat__processes-count")?.textContent).toBe("1");
+    expect(view.command).toHaveBeenCalledWith("process_session_list", {
+      chat: "g1",
+      thread: "t1",
+    });
   });
 });

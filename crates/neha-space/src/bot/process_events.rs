@@ -375,6 +375,7 @@ async fn on_ended(deps: &crate::bot::run::RunDeps, computer: Id, ended: SessionE
     plane
         .process_sessions()
         .background_ended(computer, &session);
+    plane.links.notify_background_changed(computer);
     wake_ended(
         deps,
         computer,
@@ -456,6 +457,7 @@ async fn on_watch_fired(
             "a fired background watch could not be recorded"
         );
     }
+    plane.links.notify_background_changed(computer);
 }
 
 /// Delivers a watch that fired before its start answer wrote the row.
@@ -532,6 +534,7 @@ async fn deliver_early_watch(
             "an early background watch could not be cleared"
         );
     }
+    plane.links.notify_background_changed(computer);
 }
 
 /// Wakes one Bot's queue after a wake record was appended.
@@ -611,6 +614,7 @@ async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<Sync
                 )
                 .await;
             sessions.background_ended(computer, &sync.session);
+            plane.links.notify_background_changed(computer);
             wake_ended(
                 deps,
                 computer,
@@ -668,6 +672,7 @@ pub(crate) async fn ended_elsewhere(
             .await;
     }
     sessions.background_ended(computer, &session);
+    plane.links.notify_background_changed(computer);
     wake_ended(deps, computer, &session, None, None, Some(reason), None).await;
 }
 
@@ -699,6 +704,7 @@ pub(crate) async fn stop_background(
             plane
                 .process_sessions()
                 .forget_background(computer, &row.session_id);
+            plane.links.notify_background_changed(computer);
         }
         Ok(Some(_)) | Ok(None) => {}
         Err(error) => log_failure("stop", error),
@@ -891,6 +897,7 @@ impl<'a> Cleanup<'a> {
             delete_launch_secrets(self.secrets, row.computer_id, &row.session_id).await;
             self.sessions
                 .forget_background(row.computer_id, &row.session_id);
+            self.links.notify_background_changed(row.computer_id);
         }
     }
 
@@ -1058,6 +1065,7 @@ async fn stop_and_forget(
                     now_millis(),
                 )
                 .await;
+            plane.links.notify_background_changed(row.computer_id);
         }
         if running
             && row.notify_on_exit
@@ -1085,14 +1093,14 @@ async fn stop_and_forget(
         plane
             .process_sessions()
             .forget_background(row.computer_id, &row.session_id);
+        plane.links.notify_background_changed(row.computer_id);
     }
 }
 
 /// Corrects the stored watch state after one read or write armed or spent it.
 ///
-/// The Computer owns the watch generation and does not echo it on a read
-/// answer, so the Space stores the requested bounds with no generation and
-/// learns the generation only from the frame that fires.
+/// The Computer echoes the generation it armed on the start/read/write answer;
+/// the Space stores it so a late fired frame can only clear its own watch.
 pub(crate) async fn record_watch_request(
     plane: &EventPlane,
     computer: Id,
@@ -1117,6 +1125,7 @@ pub(crate) async fn record_watch_request(
             "a background watch request could not be recorded"
         );
     }
+    plane.links.notify_background_changed(computer);
 }
 
 /// Resets the automatic-wake budget of one ownership domain.

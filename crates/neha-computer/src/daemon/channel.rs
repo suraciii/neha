@@ -882,6 +882,7 @@ pub(super) async fn serve_channel(
                             Ok(
                                 frame @ (HostFrame::ProcessStart { .. }
                                 | HostFrame::ProcessRead { .. }
+                                | HostFrame::ProcessPeek { .. }
                                 | HostFrame::ProcessWrite { .. }
                                 | HostFrame::ProcessStop { .. }
                                 | HostFrame::ProcessList { .. }
@@ -1410,6 +1411,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         // support question, not an action.
         HostFrame::ProcessStart { id, .. }
         | HostFrame::ProcessRead { id, .. }
+        | HostFrame::ProcessPeek { id, .. }
         | HostFrame::ProcessWrite { id, .. }
         | HostFrame::ProcessStop { id, .. }
         | HostFrame::ProcessList { id, .. } => DeviceFrame::Failed {

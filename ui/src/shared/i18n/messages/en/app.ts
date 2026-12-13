@@ -687,6 +687,24 @@ const app = {
   "chat.placeholder.empty": "Message the Bot…",
   "chat.placeholder.modelUnavailable": "Restore or switch {name}'s model to continue.",
   "chat.placeholder.needsModel": "Connect a model and {name} is ready to work.",
+  "chat.processes.count.one": "1 background process",
+  "chat.processes.count.other": "{count} background processes",
+  "chat.processes.confirmStop": "Stop process",
+  "chat.processes.exitCode": "Exit code {code}",
+  "chat.processes.exited": "Exited",
+  "chat.processes.hide": "Hide terminal",
+  "chat.processes.loadFailed": "The terminal could not be read.",
+  "chat.processes.loading": "Loading the terminal…",
+  "chat.processes.noScreen": "This process has no terminal screen.",
+  "chat.processes.streamEnd": "This is the end of the retained output.",
+  "chat.processes.other": "Another user's process",
+  "chat.processes.running": "Running",
+  "chat.processes.show": "Show terminal",
+  "chat.processes.stop": "Stop",
+  "chat.processes.stopAria": "Stop {name}",
+  "chat.processes.stopFailed": "This process could not be stopped.",
+  "chat.processes.stopping": "Stopping…",
+  "chat.processes.title": "Background processes",
   "chat.question.addNote": "Add a note",
   "chat.question.answer": "Your answer",
   "chat.question.closed": "Question closed",
@@ -803,6 +821,16 @@ const app = {
   "computer.panel.sshNoScreenNote":
     "Commands and files over SSH, with no folder fence: the remote account's own rights apply.",
   "computer.panel.stop": "Stop",
+  "computer.panel.stop.confirm": "Stop {name}?",
+  "computer.panel.stop.confirmProcesses.one": "Stop {name} and 1 background process?",
+  "computer.panel.stop.confirmProcesses.other": "Stop {name} and {count} background processes?",
+  "computer.panel.stop.hint": "The Hosted Computer sleeps and its files and Workspace stay saved.",
+  "computer.panel.stop.hintUnknown":
+    "The Hosted Computer sleeps and its files and Workspace stay saved. Background processes it is running may end too.",
+  "computer.panel.stop.hintProcesses.one":
+    "The Hosted Computer sleeps, 1 background process ends, and its files and Workspace stay saved.",
+  "computer.panel.stop.hintProcesses.other":
+    "The Hosted Computer sleeps, {count} background processes end, and its files and Workspace stay saved.",
   "computer.panel.stopFailed": "The Computer could not be stopped.",
   "computer.panel.stopping": "Stopping…",
   "computer.panel.title": "Computer",
@@ -1540,8 +1568,17 @@ const app = {
   "settings.computers.desktop.quota.one": "{used} of {limit} Hosted Computer used",
   "settings.computers.desktop.stop": "Stop",
   "settings.computers.desktop.stop.confirm": "Stop {name}?",
+  "settings.computers.desktop.stop.confirmProcesses.one": "Stop {name} and 1 background process?",
+  "settings.computers.desktop.stop.confirmProcesses.other":
+    "Stop {name} and {count} background processes?",
   "settings.computers.desktop.stop.hint":
     "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved.",
+  "settings.computers.desktop.stop.hintUnknown":
+    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved. Background processes running there may end too.",
+  "settings.computers.desktop.stop.hintProcesses.one":
+    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved; 1 background process running there ends too.",
+  "settings.computers.desktop.stop.hintProcesses.other":
+    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved; {count} background processes running there end too.",
   "settings.computers.desktop.unavailable":
     "This Space does not run managed Hosted Computers. Bots run on the Default Computer or a paired Computer.",
   "settings.computers.desktop.userFull": "You have reached your Hosted Computer limit.",
@@ -1579,9 +1616,18 @@ const app = {
   "settings.computers.rename.done": "Hosted Computer renamed",
   "settings.computers.rename.name": "Name",
   "settings.computers.reset.confirm": "Reset {name}?",
+  "settings.computers.reset.confirmProcesses.one": "Reset {name} and 1 background process?",
+  "settings.computers.reset.confirmProcesses.other":
+    "Reset {name} and {count} background processes?",
   "settings.computers.reset.done": "Workspace cleared",
   "settings.computers.reset.hint":
     "This clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and Chats.",
+  "settings.computers.reset.hintUnknown":
+    "This clears every Bot's directory in this Computer's Workspace. Background processes running there may end too. Each Bot keeps its memory and Chats.",
+  "settings.computers.reset.hintProcesses.one":
+    "This clears every Bot's directory in this Computer's Workspace and ends 1 background process running there. Each Bot keeps its memory and Chats.",
+  "settings.computers.reset.hintProcesses.other":
+    "This clears every Bot's directory in this Computer's Workspace and ends {count} background processes running there. Each Bot keeps its memory and Chats.",
   "settings.computers.revoke": "Unpair computer",
   "settings.computers.revoke.armed": "Unpair {name}?",
   "settings.computers.revoke.done": "Computer unpaired",

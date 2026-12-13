@@ -202,6 +202,7 @@ function defaults(): Props {
       onDelete: async () => true,
       onShare: async () => true,
       onReset: async () => true,
+      onRunningProcesses: async () => 0,
       onAdd: async () => true,
       onRevoke: async () => true,
       onGrantBot: async () => true,

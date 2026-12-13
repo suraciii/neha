@@ -23,6 +23,7 @@ import {
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
+import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
@@ -473,70 +474,75 @@ export default function BoardView(props: BoardViewProps) {
             backLabel={t("boards.back")}
             onBack={props.onBack}
             actions={
-              <Show
-                when={!narrow()}
-                fallback={
-                  <ActionMenu
-                    label={t("boards.more", { name: current().name })}
-                    items={overflowItems()}
-                    disabled={actionBusy()}
-                    onTrigger={(trigger) => {
-                      moreTrigger = trigger;
-                    }}
-                  />
-                }
-              >
-                <div class="board-view__actions">
-                  <IconButton
-                    icon="bell"
-                    label={muted() ? t("boards.unmute") : t("boards.mute")}
-                    ariaPressed={muted()}
-                    disabled={props.notificationBusy(muteScope())}
-                    onClick={() => void toggleMute()}
-                  />
-                  <Show when={manage()}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      onClick={() => setSettingsOpen(true)}
-                    >
-                      {t("boards.share")}
-                    </button>
-                  </Show>
-                  <Show when={manage() && !archived()}>
-                    <button
-                      ref={archiveTrigger}
-                      class="btn btn--quiet"
-                      type="button"
+              <>
+                {/* The Board's background processes are the container's, so the
+                    top bar reads them without a Thread filter. */}
+                <BackgroundProcessesPill commands={props.commands} chat={current().board} />
+                <Show
+                  when={!narrow()}
+                  fallback={
+                    <ActionMenu
+                      label={t("boards.more", { name: current().name })}
+                      items={overflowItems()}
                       disabled={actionBusy()}
-                      onClick={armArchive}
-                    >
-                      {t("boards.archive")}
-                    </button>
-                  </Show>
-                  <Show when={manage() && archived()}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      disabled={actionBusy()}
-                      onClick={() => void restore()}
-                    >
-                      {t("boards.restore")}
-                    </button>
-                  </Show>
-                  <Show when={owner()}>
-                    <button
-                      ref={deleteTrigger}
-                      class="btn btn--quiet"
-                      type="button"
-                      disabled={actionBusy()}
-                      onClick={armDelete}
-                    >
-                      {t("boards.delete")}
-                    </button>
-                  </Show>
-                </div>
-              </Show>
+                      onTrigger={(trigger) => {
+                        moreTrigger = trigger;
+                      }}
+                    />
+                  }
+                >
+                  <div class="board-view__actions">
+                    <IconButton
+                      icon="bell"
+                      label={muted() ? t("boards.unmute") : t("boards.mute")}
+                      ariaPressed={muted()}
+                      disabled={props.notificationBusy(muteScope())}
+                      onClick={() => void toggleMute()}
+                    />
+                    <Show when={manage()}>
+                      <button
+                        class="btn btn--quiet"
+                        type="button"
+                        onClick={() => setSettingsOpen(true)}
+                      >
+                        {t("boards.share")}
+                      </button>
+                    </Show>
+                    <Show when={manage() && !archived()}>
+                      <button
+                        ref={archiveTrigger}
+                        class="btn btn--quiet"
+                        type="button"
+                        disabled={actionBusy()}
+                        onClick={armArchive}
+                      >
+                        {t("boards.archive")}
+                      </button>
+                    </Show>
+                    <Show when={manage() && archived()}>
+                      <button
+                        class="btn btn--quiet"
+                        type="button"
+                        disabled={actionBusy()}
+                        onClick={() => void restore()}
+                      >
+                        {t("boards.restore")}
+                      </button>
+                    </Show>
+                    <Show when={owner()}>
+                      <button
+                        ref={deleteTrigger}
+                        class="btn btn--quiet"
+                        type="button"
+                        disabled={actionBusy()}
+                        onClick={armDelete}
+                      >
+                        {t("boards.delete")}
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+              </>
             }
           />
 

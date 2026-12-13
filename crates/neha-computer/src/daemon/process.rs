@@ -463,6 +463,19 @@ async fn serve(
                 .await;
             session_answer(id, read)
         }
+        HostFrame::ProcessPeek {
+            id,
+            bot,
+            session,
+            owner_key,
+            view,
+        } => {
+            let peeked = context
+                .processes
+                .peek(session_owner(&bot, "", Some(&owner_key)), &session, view)
+                .await;
+            session_answer(id, peeked)
+        }
         HostFrame::ProcessWrite {
             id,
             bot,

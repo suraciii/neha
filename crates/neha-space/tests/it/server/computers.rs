@@ -2896,15 +2896,11 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
     socket.close(None).await.unwrap();
 }
 
-/// A Computer speaking channel v17 (`PROCESS_BACKGROUND_VERSION - 1`)
-/// connects during a rolling upgrade, refuses a background start before
-/// writing an Approval Card, and receives no `ProcessStart` frame.
-///
-/// Version 17 is the oldest channel this Space accepts, and it still serves
-/// plain Run-bound sessions: only the persistent background fields are
-/// refused, so a rolling upgrade keeps every earlier process tool working.
+/// A Computer speaking channel v18 still serves background terminals, but a
+/// person's read-only inspect needs the v19 peek: the command tells the User
+/// to update instead of sending a frame the daemon would reject.
 #[tokio::test(flavor = "multi_thread")]
-async fn channel_v17_computer_refuses_background_before_approval() {
+async fn channel_v18_refuses_a_client_inspect_before_it_reaches_the_computer() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (computer, machine) =
@@ -2912,7 +2908,7 @@ async fn channel_v17_computer_refuses_background_before_approval() {
     let mut device = raw_computer(&running, &machine).await;
     let hello = json!({
         "type": "hello",
-        "version": neha_computer::channel::PROCESS_BACKGROUND_VERSION - 1,
+        "version": neha_computer::channel::PROCESS_BACKGROUND_VERSION,
         "computer": computer,
         "workspace": MACHINE_WORKSPACE,
         "sandbox": true,
@@ -2923,41 +2919,72 @@ async fn channel_v17_computer_refuses_background_before_approval() {
         .unwrap();
     wait_online(&mut socket, computer).await;
 
-    let created = command(&mut socket, Id::new(), add_bot("Legacy", Some(computer))).await;
+    let created = command(&mut socket, Id::new(), add_bot("Previous", Some(computer))).await;
     let chat = id_of(&created["chat"]["id"]);
-
-    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
         tool(
             "process_start",
             json!({
-                "command": "pwd",
+                "command": "sleep 30",
                 "background": true,
             }),
         ),
-        text("Cannot keep a background process on a v17 daemon."),
+        text("Started it on the previous channel."),
     ])
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
-
     let run = run_of(&submit(&mut socket, chat, "keep a background process", None).await);
+    let approval = approval_for_run(&mut socket, run).await;
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    let (id, owner_key) = match next_salient_frame(&mut device).await {
+        HostFrame::ProcessStart { id, owner_key, .. } => {
+            (id, owner_key.expect("the background start names its owner"))
+        }
+        other => panic!("expected a background start, got {other:?}"),
+    };
+    reply_process(&mut device, id, &process_reply("bg-1", 0, 0, "", false)).await;
     let finished = wait_run(&mut socket, run).await;
     assert_eq!(finished["status"], "succeeded", "{finished}");
 
-    assert!(
-        requested_approvals(&running, run).await.is_empty(),
-        "a v17 background refusal stops before writing an Approval Card"
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProcessSessionInspect(neha::surface::ProcessSessionInspect {
+            computer,
+            session_id: "bg-1".to_owned(),
+            view: neha::surface::ProcessSessionView::Screen,
+        }),
+    )
+    .await
+    .expect_err("a v18 Computer cannot inspect");
+    assert_eq!(
+        refused.0,
+        neha::error::ErrorCode::Unavailable,
+        "{refused:?}"
     );
-    let context = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
     assert!(
-        context.contains("channel version 17") && context.contains("background"),
-        "Model reads the channel version refusal: {context}"
+        refused.1.contains("too old"),
+        "the refusal names the update: {}",
+        refused.1
     );
-    let stray =
-        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut device)).await;
-    assert!(
-        stray.is_err(),
-        "no process start frame was sent to the v17 daemon: {stray:?}"
-    );
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, next_host_frame(&mut device)).await {
+            Ok(HostFrame::ProcessList { id, .. }) => {
+                reply_empty_process_list(&mut device, id).await;
+            }
+            Ok(HostFrame::ProcessPeek { .. }) => {
+                panic!("a peek frame reached the v18 daemon")
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = owner_key;
 
     device.close(None).await.unwrap();
     provider_task.abort();
@@ -3384,6 +3411,192 @@ async fn a_watch_that_fires_before_the_start_answer_is_not_lost() {
         json!("the silence watch woke me")
     );
 
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A background-process change reaches a client that named the capability,
+/// and a client that did not never decodes a frame kind it does not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn background_changes_reach_only_a_capable_client() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "sleep 30", "background": true}),
+            ),
+            text("started it in the background"),
+        ],
+    )
+    .await;
+    let mut notices = open_socket_with(
+        &running,
+        &local.token,
+        &[neha::surface::BACKGROUND_PROCESSES_CAPABILITY],
+    )
+    .await;
+    let mut plain = open_socket_with(&running, &local.token, &[]).await;
+    let run = run_of(
+        &submit(
+            &mut local.socket,
+            local.chat,
+            "keep a process in the background",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut local.socket, run).await;
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let id = match next_salient_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, .. } => id,
+        other => panic!("expected a background start, got {other:?}"),
+    };
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("bg-1", 0, 0, "", false),
+    )
+    .await;
+    let changed = loop {
+        match next_frame(&mut notices, Some(std::time::Duration::from_secs(2))).await {
+            ServerFrame::BackgroundProcessesChanged { computer } => break computer,
+            ServerFrame::Heartbeat { .. } => {}
+            other => panic!("expected a background change, got {other:?}"),
+        }
+    };
+    assert_eq!(changed, local.computer);
+
+    // The uncapable socket may see heartbeats, but never this frame kind.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(400);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, plain.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let frame: ServerFrame = serde_json::from_str(&text).unwrap();
+                assert!(
+                    !matches!(frame, ServerFrame::BackgroundProcessesChanged { .. }),
+                    "a client without the capability received a background change"
+                );
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+        }
+    }
+    notices.close(None).await.unwrap();
+    plain.close(None).await.unwrap();
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// The author reads the rendered terminal through the client command, and the
+/// Computer sees a normal background read for that owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_reads_its_background_terminal_through_the_command_surface() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "npm run dev", "background": true, "pty": true}),
+            ),
+            text("the dev server runs in the background"),
+        ],
+    )
+    .await;
+    let mut client = open_socket_with(&running, &local.token, &[]).await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "run the dev server", None).await);
+    let approval = approval_for_run(&mut local.socket, run).await;
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let (id, owner_key) = match next_salient_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, owner_key, .. } => {
+            (id, owner_key.expect("a background start names its owner"))
+        }
+        other => panic!("expected a background start, got {other:?}"),
+    };
+    reply_process(
+        &mut local.device,
+        id,
+        &json!({
+            "session": "bg-1",
+            "stdout": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0},
+            "stderr": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0},
+            "exited": false,
+            "exit_code": null,
+            "signal": null,
+            "pty": true,
+            "written": 0,
+            "note": null
+        }),
+    )
+    .await;
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    let inspect = command(
+        &mut client,
+        Id::new(),
+        CommandCall::ProcessSessionInspect(neha::surface::ProcessSessionInspect {
+            computer: local.computer,
+            session_id: "bg-1".to_owned(),
+            view: neha::surface::ProcessSessionView::Screen,
+        }),
+    );
+    let (result, _) = tokio::join!(inspect, async {
+        match next_host_frame(&mut local.device).await {
+            HostFrame::ProcessPeek {
+                id,
+                session,
+                owner_key: read_owner,
+                view,
+                ..
+            } => {
+                assert_eq!(session, "bg-1");
+                assert_eq!(read_owner, owner_key);
+                assert_eq!(view, neha_computer::ProcessReadView::Screen);
+                reply_process(
+                    &mut local.device,
+                    id,
+                    &json!({
+                        "session": "bg-1",
+                        "stdout": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0},
+                        "stderr": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0},
+                        "exited": false,
+                        "exit_code": null,
+                        "signal": null,
+                        "pty": true,
+                        "screen": {
+                            "columns": 80,
+                            "rows": 24,
+                            "cursor_row": 1,
+                            "cursor_col": 0,
+                            "content": "VITE ready",
+                            "hash": 9
+                        },
+                        "written": 0,
+                        "note": null
+                    }),
+                )
+                .await;
+            }
+            other => panic!("expected a background read, got {other:?}"),
+        }
+    });
+    assert_eq!(result["screen"]["content"], json!("VITE ready"));
+    assert_eq!(result["pty"], json!(true));
+    assert_eq!(result["can_stop"], json!(true));
+
+    client.close(None).await.unwrap();
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();

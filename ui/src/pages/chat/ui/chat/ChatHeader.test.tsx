@@ -7,6 +7,7 @@ import type {
   Bot,
   Chat,
   ChatStatus,
+  CommandResultMap,
   Commands,
   Computer,
   Group,
@@ -99,9 +100,14 @@ function header(
     onGroupView?: HeaderProps["onGroupView"];
     computer?: Computer | null;
     localComputerId?: string | null;
+    processes?: CommandResultMap["process_session_list"]["sessions"];
   } = {},
 ) {
-  const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
+  const command = vi.fn(async (name: string, args?: { subagent?: string; session_id?: string }) => {
+    if (name === "process_session_list") return { sessions: options.processes ?? [] };
+    if (name === "process_session_stop") {
+      return { session_id: args?.session_id ?? "", stopped: true };
+    }
     if (name === "subagent_show") {
       return {
         subagent: args?.subagent,
@@ -517,5 +523,61 @@ describe("ChatHeader Group Canvas tab", () => {
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Home" });
     expect(view.onGroupView).toHaveBeenLastCalledWith("stream");
     expect(document.activeElement).toBe(element(view.container, "#group-view-stream"));
+  });
+});
+
+describe("ChatHeader background processes", () => {
+  const running: CommandResultMap["process_session_list"]["sessions"][number] = {
+    session_id: "s1",
+    computer: "p1",
+    bot: "b1",
+    status: "running",
+    started_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+    can_inspect: true,
+    can_stop: true,
+    label: "Dev server",
+    command: "bun dev",
+    cwd: "/workspace/neha/ui",
+    pty: true,
+  };
+
+  it("keeps the pill to the Conversation's running processes", async () => {
+    const view = header({
+      processes: [
+        running,
+        { ...running, session_id: "s2", label: "Build", status: "exited", exit_code: 0 },
+      ],
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__processes")).not.toBeNull());
+    expect(view.container.querySelector(".chat__processes-count")?.textContent).toBe("1");
+    expect(view.container.querySelector(".chat__processes")?.getAttribute("aria-label")).toBe(
+      "1 background process",
+    );
+    expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" });
+
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".chat__processes-panel");
+      if (!found) throw new Error("the process panel did not open");
+      return found;
+    });
+    expect(panel.querySelectorAll(".process-row")).toHaveLength(1);
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("process_session_stop", {
+        computer: "p1",
+        session_id: "s1",
+      }),
+    );
+  });
+
+  it("keeps the pill out when every process of the Conversation ended", async () => {
+    const view = header({
+      processes: [{ ...running, status: "exited", exit_code: 1 }],
+    });
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" }),
+    );
+    expect(view.container.querySelector(".chat__processes")).toBeNull();
   });
 });

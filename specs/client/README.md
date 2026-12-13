@@ -8,7 +8,7 @@ Neha serves one Space-hosted web client over HTTP and WebSocket so any browserâ€
 
 - **Space-served canonical origin**: Serving the web client from the Space's own origin keeps browser cookies tightly scoped, works offline/locally without external CDNs, and guarantees version alignment between client and server.
 - **No client-side second Record**: Reading all persistent Space state from the Space's Record and projections prevents split-brain sync bugs; only personal UI preferences live locally in the browser.
-- **Calm, progressive surface**: Everyday Chat opens immediately; Boards, Plugins, Automations, Settings, and tool execution traces stay folded out of sight until asked for.
+- **Calm, progressive surface**: Everyday Chat opens immediately; Boards, Plugins, Automations, Settings, and tool execution traces stay folded out of sight until asked for. Background processes appear only while they exist or run.
 - **One responsive client across desktop and phone**: Wide screens pair roster, conversation, and optional Computer panel. Narrow screens show one surface at a time with predictable Back unwinding.
 
 ## Principles
@@ -17,6 +17,8 @@ Neha serves one Space-hosted web client over HTTP and WebSocket so any browserâ€
 - **Browser session and DOM isolation**: Host Session tokens stay strictly in `HttpOnly` cookies, never JavaScript state, storage, or URLs. Untrusted HTML and Bot Markdown are sanitized, and Sandboxed Pages run without Space or network access.
 - **Capability-driven views**: Clients read Control Plane and Space bootstrap capabilities instead of guessing deployment topology from hostnames, and never leak sibling Space metadata or host paths.
 - **Content-free push notifications**: Web Push is opt-in and sends content-free notices that open the destination without exposing work content on lock screens.
+- **Background read scope**: only the User who authorized a background process, and still reads its Conversation, sees its terminal or command. A Computer's owner sees only a resource line, and Space administration never reveals another member's terminal.
+- **Background controls stay minimal**: the terminal is a read-only snapshot. A Computer's owner can stop another member's process but cannot inspect it.
 
 ## Gaps
 

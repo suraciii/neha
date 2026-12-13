@@ -34,6 +34,7 @@ import {
   QuestionCard,
   TakeoverCard,
 } from "@/shared/ui/AnswerCards";
+import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import FileCard from "@/shared/ui/FileCard";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Markdown from "@/shared/ui/Markdown";
@@ -577,6 +578,13 @@ export default function BoardThread(props: BoardThreadProps) {
         onBack={props.onClose}
         actions={
           <div class="board-thread__actions">
+            {/* This Thread's own processes: the Board's container plus the
+                Task Thread, so another Task's command never shows here. */}
+            <BackgroundProcessesPill
+              commands={props.commands}
+              chat={props.board.board}
+              thread={props.task.thread}
+            />
             <StatePill state={taskPillState()} label={t(`task.state.${props.task.state}`)} />
             <Show when={!archived() && (manageable() || reopenable() || stoppable())}>
               <Show when={stoppable()}>

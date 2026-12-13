@@ -11,6 +11,7 @@ mod oauth;
 mod oauth_client;
 mod page;
 mod plugins;
+mod processes;
 mod provider_add;
 mod provider_management;
 mod readers;

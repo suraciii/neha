@@ -266,6 +266,8 @@ export interface SettingsDialogActions {
   onShare: (computer: string) => Promise<boolean>;
   /** From createSettings().resetComputer. */
   onReset: (computer: string) => Promise<boolean>;
+  /** How many background processes one Computer is running, for the stop and reset confirmations. */
+  onRunningProcesses: (computer: string) => Promise<number | null>;
   /** From createSettings().addComputer. */
   onAdd: (code: string) => Promise<boolean>;
   /** From createSettings().revokeComputer. */
@@ -940,6 +942,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onDelete={props.actions.onDelete}
               onShare={props.actions.onShare}
               onReset={props.actions.onReset}
+              onRunningProcesses={props.actions.onRunningProcesses}
               onAdd={props.actions.onAdd}
               onRevoke={props.actions.onRevoke}
               onGrantBot={props.actions.onGrantBot}
