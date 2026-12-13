@@ -4,7 +4,9 @@ import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Group, User } from "@/shared/api";
+import { t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
+import { botUsageOf } from "@/test/fakeSpace";
 import GroupMembers from "./GroupMembers";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" };
@@ -21,6 +23,29 @@ const group: Group = {
 
 const users: User[] = [{ id: "u1", display_name: "Ada" } as User];
 const bots: Bot[] = [];
+
+function botOf(id: string, name: string): Bot {
+  return {
+    id,
+    owner: "u1",
+    name,
+    computer: "p1",
+    chat: `h-${id}`,
+    created: "2026-01-01T00:00:00.000Z",
+    access: { kind: "owner_only" },
+    computer_access: {},
+    manage_bots: false,
+    full_access: false,
+    grants: [],
+    read_grants: [],
+    thinking: null,
+    model: null,
+    response_mode: "mentions",
+    usage: botUsageOf(),
+    skills: [],
+    mcps: [],
+  };
+}
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -61,5 +86,108 @@ describe("GroupMembers", () => {
     expect(onClose).toHaveBeenCalled();
     view.unmount();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it("tells same-named Bots apart in the roster and the add picker", async () => {
+    const twins = [botOf("bot-1", "Scout"), botOf("bot-2", "Scout")];
+    const withBots: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "bot-1" }, role: "post" },
+      ],
+    } as Group;
+    const onChange = vi.fn(async () => null);
+    const view = render(() => (
+      <GroupMembers
+        account={account}
+        group={withBots}
+        users={users}
+        bots={twins}
+        onChange={onChange}
+        onChangeGrant={async () => null}
+        onChangeSubscription={async () => null}
+        onOpenThreads={() => undefined}
+        onClose={() => {}}
+      />
+    ));
+
+    const members = document.getElementById("group-members-bots")?.closest("section");
+    const memberName = members?.querySelector(".group-members__name")?.textContent?.trim();
+    expect(memberName).toContain("Scout");
+    expect(memberName).not.toBe("Scout");
+
+    const add = document.querySelector<HTMLSelectElement>(
+      `select[aria-label="${t("group.members.chooseBot")}"]`,
+    );
+    if (!add) throw new Error("no Bot add picker");
+    const labels = [...add.options]
+      .filter((option) => option.value !== "")
+      .map((option) => option.textContent?.trim() ?? "");
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toContain("Scout");
+    expect(labels[0]).not.toBe(memberName);
+
+    const addButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === t("common.add"),
+    );
+    if (!addButton) throw new Error("no Add button");
+    flush(() => fireEvent.change(add, { target: { value: "bot-2" } }));
+    flush(() => fireEvent.click(addButton));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ kind: "bot", id: "bot-2" }, true));
+    view.unmount();
+  });
+
+  it("names unlisted Bot members apart and puts each action on its own Bot", async () => {
+    const unlisted: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "bot-a1" }, role: "post" },
+        { member: { kind: "bot", id: "bot-b2" }, role: "post" },
+      ],
+    } as Group;
+    const onChangeGrant = vi.fn(async () => null);
+    render(() => (
+      <GroupMembers
+        account={account}
+        group={unlisted}
+        users={users}
+        bots={[]}
+        onChange={async () => null}
+        onChangeGrant={onChangeGrant}
+        onChangeSubscription={async () => null}
+        onOpenThreads={() => undefined}
+        onClose={() => {}}
+      />
+    ));
+
+    const section = document.getElementById("group-members-bots")?.closest("section");
+    if (!section) throw new Error("no Bot members section");
+    const names = [...section.querySelectorAll(".group-members__name")].map(
+      (element) => element.textContent?.trim() ?? "",
+    );
+    // Shared "Member" labels would leave the rows and their actions ambiguous;
+    // the numbered labels stay readable and carry no identifier fragment.
+    expect(names).toEqual([t("bot.unlisted", { number: 1 }), t("bot.unlisted", { number: 2 })]);
+    const [first, second] = names;
+    if (first === undefined || second === undefined) throw new Error("expected two Bot names");
+
+    const subscriptions = [...section.querySelectorAll<HTMLSelectElement>("select")].map((select) =>
+      select.getAttribute("aria-label"),
+    );
+    expect(subscriptions).toEqual([
+      t("group.members.subscriptionFor", { name: first }),
+      t("group.members.subscriptionFor", { name: second }),
+    ]);
+
+    const revoke = section.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("group.members.revokeBot", { name: second })}"]`,
+    );
+    if (!revoke) throw new Error("no Revoke control for the second unlisted Bot");
+    flush(() => fireEvent.click(revoke));
+    await waitFor(() =>
+      expect(onChangeGrant).toHaveBeenCalledWith({ kind: "bot", id: "bot-b2" }, null),
+    );
   });
 });

@@ -9,6 +9,7 @@ import type {
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { taskTags } from "@/shared/lib/domain";
 import DialogShell from "@/shared/ui/DialogShell";
 import { boardCommandError } from "../model/errors";
@@ -42,7 +43,12 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
   const owner = () => props.board().owner;
   const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
-  const botName = (id: string) => props.bots.find((known) => known.id === id)?.name ?? id;
+  // The sheet reads no Computers, so same-named Bots are told apart by ID tail.
+  const botLabel = (known: Bot) => botDisplayName(known, props.bots, []);
+  const botName = (id: string) => {
+    const known = props.bots.find((bot) => bot.id === id);
+    return known ? botLabel(known) : id;
+  };
   const roleName = (role: GroupRole | undefined): string =>
     role === undefined ? "—" : t(`group.role.${role}`);
   const userMembers = () =>
@@ -212,7 +218,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                   disabled={busy()}
                   onChange={() => void toggleClaimant(bot.id)}
                 />
-                <span>{bot.name}</span>
+                <span>{botLabel(bot)}</span>
               </label>
             )}
           </For>
@@ -352,7 +358,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             >
               <option value="">{t("boards.grants.chooseBot")}</option>
               <For each={grantableBots()}>
-                {(bot) => <option value={bot.id}>{bot.name}</option>}
+                {(bot) => <option value={bot.id}>{botLabel(bot)}</option>}
               </For>
             </select>
           </label>

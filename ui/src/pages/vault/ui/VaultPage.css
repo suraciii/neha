@@ -154,26 +154,16 @@
     flex: 1;
     min-width: 0;
     border: 0;
-    background: none;
-    color: var(--ink);
-    font: inherit;
-    outline: none;
-    height: 100%;
-  }
-
-  .vault-search__input::placeholder {
-    color: var(--ink-4);
+    padding-inline: 0;
+    background-color: transparent;
   }
 
   .vault-search__scope {
     flex: none;
     max-width: 132px;
     border: 0;
-    background: none;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
+    background-color: transparent;
     text-overflow: ellipsis;
-    cursor: pointer;
   }
 
   .vault-search:focus-within {

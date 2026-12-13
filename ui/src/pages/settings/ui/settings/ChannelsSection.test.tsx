@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, ChannelAuthPoll, ChannelSummary, ChannelsResponse } from "@/shared/api";
 import { api } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import ChannelsSection from "./ChannelsSection";
 
@@ -306,6 +306,62 @@ describe("the WeChat channel section", () => {
     await waitFor(() =>
       expect(view.getByRole<HTMLInputElement>("radio", { name: /WeChat only/ }).checked).toBe(true),
     );
+  });
+
+  it("keeps same-named Bots apart in the target picker", async () => {
+    const twins = [botOf("wx-1", "Scout"), botOf("wx-2", "Scout")];
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [connected({ target_bot_id: "wx-1", target_bot_name: "Scout" })],
+    });
+    const patch = vi
+      .spyOn(api, "patchChannel")
+      .mockImplementation(async (_kind, values) => connected(values));
+    const view = renderSection({ bots: twins });
+
+    const target = await waitFor(() => {
+      const select = view.container.querySelector<HTMLSelectElement>(
+        'select[name="channel_target_bot"]',
+      );
+      if (!select) throw new Error("no target Bot select");
+      return select;
+    });
+    const labels = [...target.options].map((option) => option.textContent);
+    expect(labels).toHaveLength(2);
+    expect(labels.every((label) => label?.includes("Scout"))).toBe(true);
+    // An indistinguishable pair would leave both options reading "Scout".
+    expect(new Set(labels).size).toBe(2);
+
+    fireEvent.change(target, { target: { value: "wx-2" } });
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { target_bot_id: "wx-2" }));
+  });
+
+  it("marks a target Bot the Bot list no longer offers", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [connected({ target_bot_id: "wx-old", target_bot_name: "Scout" })],
+    });
+    const patch = vi
+      .spyOn(api, "patchChannel")
+      .mockImplementation(async (_kind, values) => connected(values));
+    const view = renderSection({ bots: [botOf("wx-1", "Scout")] });
+
+    const target = await waitFor(() => {
+      const select = view.container.querySelector<HTMLSelectElement>(
+        'select[name="channel_target_bot"]',
+      );
+      if (!select) throw new Error("no target Bot select");
+      return select;
+    });
+    const stale = [...target.options].find((option) => option.value === "wx-old");
+    const listed = [...target.options].find((option) => option.value === "wx-1");
+    // Both Bots are called Scout, so the stale option says why it has no peer row.
+    expect(stale?.textContent?.trim()).toBe(t("bot.notInList", { name: "Scout" }));
+    expect(listed?.textContent?.trim()).toBe("Scout");
+
+    // Choosing the listed Bot writes its own ID, never the stale target's.
+    fireEvent.change(target, { target: { value: "wx-1" } });
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { target_bot_id: "wx-1" }));
   });
 
   it("stops polling the login when the QR dialog closes", async () => {

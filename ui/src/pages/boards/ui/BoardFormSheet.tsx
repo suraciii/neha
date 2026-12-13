@@ -1,6 +1,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { Account, Bot, Commands, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { taskTags } from "@/shared/lib/domain";
 import DialogShell from "@/shared/ui/DialogShell";
 import { boardCommandError } from "../model/errors";
@@ -29,6 +30,8 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
   onSettled(() => input?.focus());
 
   const people = () => props.users.filter((known) => known.id !== props.account.id);
+  // The sheet reads no Computers, so same-named Bots are told apart by ID tail.
+  const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
 
   function toggle(list: () => string[], set: (next: string[]) => void, id: string) {
     set(list().includes(id) ? list().filter((known) => known !== id) : [...list(), id]);
@@ -134,7 +137,7 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
                 checked={bots().includes(bot.id)}
                 onChange={() => toggleBot(bot.id)}
               />
-              <span>{bot.name}</span>
+              <span>{botLabel(bot)}</span>
             </label>
           )}
         </For>
@@ -156,7 +159,7 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
                   checked={claimants().includes(bot.id)}
                   onChange={() => toggleClaimant(bot.id)}
                 />
-                <span>{bot.name}</span>
+                <span>{botLabel(bot)}</span>
               </label>
             )}
           </For>

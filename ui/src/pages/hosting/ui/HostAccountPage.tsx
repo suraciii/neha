@@ -192,6 +192,7 @@ export default function HostAccountPage(props: {
             () => void refreshSessions(),
           )
         }
+        onRevokeOtherSessions={() => write(api.revokeOtherSessions, () => void refreshSessions())}
         onRefreshSessions={refreshSessions}
         onSignOut={signOut}
         onSessionExpired={props.onSignedOut}

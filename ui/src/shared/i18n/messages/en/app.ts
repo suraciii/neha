@@ -1678,6 +1678,7 @@ const app = {
   "settings.invitations.empty": "No pending invitations.",
   "settings.invitations.hint":
     "Create invitation links to admit new Members. Only the Space Owner and Admins manage invitations.",
+  "settings.invitations.active": "Active invitations",
   "settings.invitations.status.expired": "Expired",
   "settings.invitations.status.pending": "Pending",
   "settings.invitations.status.revoked": "Revoked",
@@ -1788,12 +1789,10 @@ const app = {
   "settings.people.invite.action": "Invite member",
   "settings.people.invite.again":
     "That link was already shown and cannot be shown again. Create a new one.",
+  "settings.people.invite.back": "Back to members",
   "settings.people.invite.cancel": "Cancel invitation",
-  "settings.people.invite.for": "For (optional)",
-  "settings.people.invite.for.hint":
-    "A short name shown in the list, like the person you are inviting.",
-  "settings.people.invite.hint":
-    "Pending links stay active until their uses run out, they are revoked, or they expire.",
+  "settings.people.invite.created": "Invitation created",
+  "settings.people.invite.done": "Done",
   "settings.people.invite.link": "Invitation link",
   "settings.people.invite.local":
     "A Local Space's link works only from a device that can reach this machine.",
@@ -1806,9 +1805,14 @@ const app = {
   "settings.people.invite.memberMulti": "It admits up to {max} Users as Members.",
   "settings.people.invite.memberUnlimited":
     "It admits any number of Users as Members until revoked or expired.",
-  "settings.people.invite.once": "This link is shown only once. Copy it now.",
-  "settings.people.invite.placeholder": "e.g. Grace",
+  "settings.people.invite.new": "New invitation",
+  "settings.people.invite.note": "Note (optional)",
+  "settings.people.invite.once": "This link is shown only once. Copy it before leaving this page.",
+  "settings.people.invite.placeholder": "e.g. Design team",
+  "settings.people.invite.revoke": "Revoke link",
+  "settings.people.invite.unnamed": "Invitation link",
   "settings.people.invite.usesCount": "{used} / {max} used",
+  "settings.people.invite.usesOne": "Single use",
   "settings.people.invite.usesUnlimited": "{used} used · Unlimited",
   "settings.people.pending": "Pending invitation",
   "settings.people.pending.expires": "Expires {time}",
@@ -1816,6 +1820,9 @@ const app = {
   "settings.people.revoke": "Revoke",
   "settings.people.revoke.armed": "Confirm revoke",
   "settings.people.revoke.done": "Invitation revoked",
+  "settings.people.revoke.named": "Revoke {name}",
+  "settings.people.revoke.named.hint":
+    "Revoke “{name}”? The link stops admitting anyone, and people who already joined keep their access.",
   "settings.people.role.confirm": "Confirm change",
   "settings.people.role.makeAdmin.hint":
     "{name} will be able to manage member invitations, shared Models, and Members' usage limits.",
@@ -2232,7 +2239,8 @@ const app = {
   "vault.field.ariaValue": "Value for {title}",
   "vault.field.bots": "Bots that may use it",
   "vault.field.bots.all": "All current and future Bots",
-  "vault.field.bots.chosen": "Only the Bots selected below",
+  "vault.field.bots.chosen": "Selected Bots",
+  "vault.field.bots.unavailable": "Unavailable Bot",
   "vault.field.bots.none": "No Bot can use it yet.",
   "vault.field.choose": "Choose…",
   "vault.field.database": "Database",
@@ -2321,6 +2329,7 @@ const app = {
   "vault.row.bots.all": "All Bots",
   "vault.row.bots.chosen": "Bots: {names}",
   "vault.row.bots.none": "No Bot can use it",
+  "vault.row.bots.unavailable": "Unavailable ({count})",
   "vault.row.lastUsed": "Last used {time} by {name}",
   "vault.row.lastUsed.unnamed": "Last used {time}",
   "vault.row.needsAttention.text":

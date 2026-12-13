@@ -53,6 +53,7 @@ export default function CreateCredentialPage(props: {
   // The add menu chose the template; the page never offers another one.
   template: VaultTemplate;
   bots: Bot[];
+  botNames: ReadonlyMap<string, string>;
   // The names the User already holds, so a taken name is said before a write.
   entries: VaultEntry[];
   busy: boolean;
@@ -406,6 +407,7 @@ export default function CreateCredentialPage(props: {
           <div class="vault-form__section">
             <BotAccessFields
               bots={props.bots}
+              botNames={props.botNames}
               allBots={everyBot()}
               chosen={chosen()}
               disabled={props.busy}

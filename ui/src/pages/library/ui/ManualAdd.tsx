@@ -1,6 +1,8 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { Field, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 
@@ -162,6 +164,7 @@ function CustomSkill(props: {
   onAdd: ManualAddProps["onAddSkill"];
 }) {
   const owned = () => props.bots.filter((bot) => bot.owner === props.accountId);
+  const libraryId = createUniqueId();
   const [name, setName] = createSignal("");
   const [description, setDescription] = createSignal("");
   const [body, setBody] = createSignal("");
@@ -247,10 +250,9 @@ function CustomSkill(props: {
             onInput={(event) => setBody(event.currentTarget.value)}
           />
         </label>
-        <label class="field">
-          <span class="field__label">{t("skills.library")}</span>
-          <select
-            class="input"
+        <Field forId={libraryId} label={t("skills.library")}>
+          <Select
+            id={libraryId}
             name="skill_library"
             value={chosenLibrary()}
             onChange={(event) => setLibrary(event.currentTarget.value)}
@@ -258,9 +260,11 @@ function CustomSkill(props: {
             <Show when={props.isAdmin}>
               <option value="space">{t("skills.spaceOption")}</option>
             </Show>
-            <For each={owned()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-          </select>
-        </label>
+            <For each={owned()}>
+              {(bot) => <option value={bot.id}>{botDisplayName(bot, owned(), [])}</option>}
+            </For>
+          </Select>
+        </Field>
         <div class="library__scripts">
           <span class="field__label">{t("skills.scripts")}</span>
           <For each={scripts()}>

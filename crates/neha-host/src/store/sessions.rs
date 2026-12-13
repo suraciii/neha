@@ -509,6 +509,24 @@ impl HostStore {
         account: Id,
         caller: Id,
     ) -> Result<Option<SessionRevocation>, HostError> {
+        self.revoke_for_caller(account, caller, false).await
+    }
+
+    /// End all other clients without revoking this client's Space credentials.
+    pub(crate) async fn revoke_others_for_caller(
+        &self,
+        account: Id,
+        caller: Id,
+    ) -> Result<Option<SessionRevocation>, HostError> {
+        self.revoke_for_caller(account, caller, true).await
+    }
+
+    async fn revoke_for_caller(
+        &self,
+        account: Id,
+        caller: Id,
+        keep_caller: bool,
+    ) -> Result<Option<SessionRevocation>, HostError> {
         let mut tx = self.begin_write().await?;
         let revoked = 'tx: {
             let mut exec = tx.exec();
@@ -531,14 +549,18 @@ impl HostStore {
                 .push(" AND last_seen > ")
                 .bind(idle)
                 .push(" AND created_at > ")
-                .bind(age);
+                .bind(age)
+                .for_update();
             if exec.fetch_optional(live).await?.is_none() {
                 break 'tx None;
             }
             let mut del = exec.sql();
             del.push("DELETE FROM host_sessions WHERE account_id = ")
-                .bind(account)
-                .push(" RETURNING id");
+                .bind(account);
+            if keep_caller {
+                del.push(" AND id <> ").bind(caller);
+            }
+            del.push(" RETURNING id");
             let (removed_ids, sessions) = extract_session_ids(exec.fetch_all(del).await?)?;
             let credentials = delete_space_sessions_for_hosts(&mut exec, &removed_ids).await?;
             Some(SessionRevocation {

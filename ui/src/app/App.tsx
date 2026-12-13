@@ -2077,6 +2077,7 @@ export default function App() {
                                 mcpEvents={libraryEvents}
                                 commands={commands}
                                 bots={() => chatState.bots}
+                                computers={() => chatState.computers}
                                 entries={() => settingsState.vault}
                                 status={() => settingsState.vaultStatus}
                                 onRefresh={refreshVault}

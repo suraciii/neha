@@ -1237,6 +1237,25 @@ impl ControlPlane {
         Ok(())
     }
 
+    /// Revokes the other Sessions as one change. The caller remains signed in
+    /// and the account's work continues, as with a single Session revocation.
+    pub(super) async fn revoke_other_sessions(
+        &self,
+        account: Id,
+        caller: Id,
+    ) -> Result<(), HostingError> {
+        let space_ids = self.account_space_ids(account).await?;
+        let revoked = self
+            .store
+            .revoke_others_for_caller(account, caller)
+            .await?
+            .ok_or(HostingError::NotFound("no such session"))?;
+        self.space_control()?
+            .notify_revoked_sessions(&space_ids, &revoked, false)
+            .await?;
+        Ok(())
+    }
+
     /// Revokes every Session of an Account while its caller still holds one.
     pub async fn revoke_all_sessions(&self, account: Id, caller: Id) -> Result<(), HostingError> {
         let space_ids = self.account_space_ids(account).await?;

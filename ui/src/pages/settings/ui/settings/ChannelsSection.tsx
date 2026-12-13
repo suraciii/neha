@@ -8,6 +8,7 @@ import {
   type ChannelSyncMode,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -342,6 +343,13 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
   const targetId = () => connection()?.target_bot_id ?? null;
   const targetInList = () => props.bots.some((bot) => bot.id === targetId());
   const targetName = () => connection()?.target_bot_name ?? t("settings.channels.target.none");
+  // A named target outside the list can repeat a listed Bot's name; the marker
+  // says why it has no peer row. Without a name there is nothing to repeat.
+  const staleTargetName = () =>
+    connection()?.target_bot_name ? t("bot.notInList", { name: targetName() }) : targetName();
+  // The section never reads Computers, so two same-named Bots fall back to the
+  // shortest ID tail that tells them apart; the option value stays the ID.
+  const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
   const statusText = (current: Scan) =>
     current.status === "scanned"
       ? t("settings.channels.scan.scanned")
@@ -480,10 +488,10 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                             <option value="">{t("settings.channels.target.placeholder")}</option>
                           </Show>
                           <Show when={targetId() !== null && !targetInList()}>
-                            <option value={targetId() ?? ""}>{targetName()}</option>
+                            <option value={targetId() ?? ""}>{staleTargetName()}</option>
                           </Show>
                           <For each={props.bots}>
-                            {(bot) => <option value={bot.id}>{bot.name}</option>}
+                            {(bot) => <option value={bot.id}>{botLabel(bot)}</option>}
                           </For>
                         </select>
                       </Show>

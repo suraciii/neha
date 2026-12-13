@@ -150,8 +150,24 @@
     min-width: 0;
   }
 
-  /* The other Sessions share one line: their count is the current state, and
-     the list itself opens on request. */
+  .settings-account__sessions-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+
+  .settings-account__session.row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--sp-3);
+    align-items: center;
+  }
+
+  .settings-account__session > .icon {
+    color: var(--ink-3);
+  }
 
   .settings-account__more {
     display: flex;

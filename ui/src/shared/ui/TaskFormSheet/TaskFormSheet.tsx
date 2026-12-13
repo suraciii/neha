@@ -11,6 +11,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computerIdentity";
 import {
   assignableBoardBots,
   assignableBots,
@@ -88,6 +89,8 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       ? (writableBoards().find((known) => known.board === selectedBoardId()) ?? null)
       : standalone();
   const scope = () => selectedBoard()?.board ?? (props.group as Group).id;
+  // The form reads no Computers, so same-named Bots are told apart by ID tail.
+  const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
   const bots = () =>
     props.mode === "promote"
       ? assignableBoardBots(selectedBoard(), props.bots)
@@ -345,7 +348,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
             onChange={(event) => setAssignee(event.currentTarget.value)}
           >
             <option value="">{t("task.unassigned")}</option>
-            <For each={bots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
+            <For each={bots()}>{(bot) => <option value={bot.id}>{botLabel(bot)}</option>}</For>
           </select>
         </label>
         <label class="field">

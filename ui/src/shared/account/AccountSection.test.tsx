@@ -74,6 +74,7 @@ function renderSection(
       onAuthenticatorConfirm={async () => false}
       onAuthenticatorRemove={async () => false}
       onRevokeSession={async () => false}
+      onRevokeOtherSessions={async () => false}
       onRefreshSessions={async () => {}}
       onSignOut={() => {}}
       onSessionExpired={() => {}}
@@ -753,7 +754,7 @@ describe("AccountSection host-root surface", () => {
 
     await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
     // Host-root renders inline account security and suppresses subdomain redirect links.
-    expect(view.getByText("Signed-in devices")).toBeTruthy();
+    expect(view.getByText("Sessions")).toBeTruthy();
     // Passkeys are managed on request: the row opens the list and its actions.
     flush(() => fireEvent.click(view.getByRole("button", { name: "Manage passkeys" })));
     await waitFor(() => expect(view.getByText("No passkey yet.")).toBeTruthy());
@@ -787,7 +788,7 @@ describe("AccountSection Local loopback mode", () => {
     expect(loopback.queryByRole("button", { name: "Add a passkey" })).toBeNull();
     expect(loopback.queryByRole("heading", { name: "Authenticator" })).toBeNull();
     expect(loopback.queryByRole("heading", { name: "Change password" })).toBeNull();
-    expect(loopback.getByText("Signed-in devices")).toBeTruthy();
+    expect(loopback.getByText("Sessions")).toBeTruthy();
     expect(loopback.getByText(/Remote access is off/)).toBeTruthy();
     cleanup();
 

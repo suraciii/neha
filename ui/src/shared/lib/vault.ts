@@ -5,6 +5,8 @@
 // listing show before a write.
 
 import type {
+  Bot,
+  Computer,
   VaultBots,
   VaultEntry,
   VaultFieldSpec,
@@ -13,6 +15,31 @@ import type {
   VaultTemplate,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "./computerIdentity";
+
+// Identical names can refer to different Bots. The saved grant is always
+// addressed by ID; a Bot absent from this roster isn't necessarily deleted.
+export function vaultBotNames(
+  bots: readonly Pick<Bot, "id" | "name" | "computer">[],
+  computers: readonly Computer[] = [],
+): ReadonlyMap<string, string> {
+  return new Map(bots.map((bot) => [bot.id, botDisplayName(bot, bots, computers)]));
+}
+
+export function vaultBotsLabel(
+  bots: VaultBots,
+  names: ReadonlyMap<string, string>,
+  format: "row" | "detail" = "row",
+): string {
+  if (bots === "all") return format === "row" ? t("vault.row.bots.all") : t("vault.field.bots.all");
+  const ids = bots.chosen ?? [];
+  if (!ids.length) return t("vault.row.bots.none");
+  const shown = ids.flatMap((id) => names.get(id) ?? []);
+  const missing = ids.length - shown.length;
+  if (missing) shown.push(t("vault.row.bots.unavailable", { count: missing }));
+  const list = shown.join(", ");
+  return format === "row" ? t("vault.row.bots.chosen", { names: list }) : list;
+}
 
 // Whether two Bots choices allow the same Bots. The Space keeps a chosen list
 // in the order it was given, so the two are compared as sets.

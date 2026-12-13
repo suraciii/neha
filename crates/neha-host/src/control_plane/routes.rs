@@ -108,6 +108,10 @@ pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/api/host/email/change/confirm", post(confirm_email_change))
         .route("/api/host/logout", post(logout))
         .route("/api/host/sessions", get(list_sessions))
+        .route(
+            "/api/host/sessions/revoke-others",
+            post(revoke_other_sessions),
+        )
         .route("/api/host/sessions/{id}", delete(revoke_session))
         .route("/api/host/me", get(me))
         .route(
@@ -2249,6 +2253,21 @@ async fn list_sessions(
         })
         .collect();
     Ok(Json(sessions))
+}
+
+// This is deliberately not a flag on logout: an older host must never
+// interpret the request as a sign-out of this client. Never clear its cookie.
+async fn revoke_other_sessions(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    committed_no_content(
+        hosting
+            .revoke_other_sessions(authed.account.id, authed.session.id)
+            .await,
+    )
 }
 
 async fn revoke_session(

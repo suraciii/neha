@@ -88,7 +88,7 @@ describe("the desktop Connect phone entry", () => {
       expect(screen.getByRole("img", { name: "Connection QR code" })).toBeTruthy(),
     );
     // The pane underneath is the Account section, where the entry lives.
-    expect(view.baseElement.textContent).toContain("Signed-in devices");
+    expect(view.baseElement.textContent).toContain("Sessions");
   });
 
   it("opens the same dialog from the shell's menu event on an open Space", async () => {

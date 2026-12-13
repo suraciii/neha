@@ -1,0 +1,140 @@
+// One Board's management sheet grants and revokes Bots by ID. Two Bots named
+// alike must read apart wherever the sheet lets the User act on one.
+import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Account, BoardView, Bot, Commands } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { botUsageOf } from "@/test/fakeSpace";
+import BoardSettingsSheet from "./BoardSettingsSheet";
+
+const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" };
+const twins = [botOf("bot-1", "Scout"), botOf("bot-2", "Scout")];
+
+function botOf(id: string, name: string): Bot {
+  return {
+    id,
+    owner: "u1",
+    name,
+    computer: "p1",
+    chat: `h-${id}`,
+    created: "2026-01-01T00:00:00.000Z",
+    access: { kind: "owner_only" },
+    computer_access: {},
+    manage_bots: false,
+    full_access: false,
+    grants: [],
+    read_grants: [],
+    thinking: null,
+    model: null,
+    response_mode: "mentions",
+    usage: botUsageOf(),
+    skills: [],
+    mcps: [],
+  };
+}
+
+function boardOf(overrides: Partial<BoardView> = {}): BoardView {
+  return {
+    board: "board1",
+    owner: "u1",
+    name: "Launch Board",
+    claimants: [],
+    tags: [],
+    created: "2026-01-01T00:00:00.000Z",
+    standalone: true,
+    members: [],
+    archived: false,
+    ...overrides,
+  };
+}
+
+function renderSheet(board: BoardView) {
+  const command = vi.fn(async () => ({}));
+  const onRefresh = vi.fn(async () => {});
+  render(() => (
+    <BoardSettingsSheet
+      board={() => board}
+      account={account}
+      users={[]}
+      bots={twins}
+      commands={{ command } as unknown as Commands}
+      onRefresh={onRefresh}
+      onClose={() => {}}
+    />
+  ));
+  return { command, onRefresh };
+}
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+describe("BoardSettingsSheet", () => {
+  it("grants the Bot whose ID the User chose, not one sharing its name", async () => {
+    const { command } = renderSheet(boardOf());
+
+    const choices = [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")];
+    const labels = choices.map((choice) => choice.textContent?.trim() ?? "");
+    expect(labels).toHaveLength(2);
+    expect(labels.every((label) => label.includes("Scout"))).toBe(true);
+    expect(new Set(labels).size).toBe(2);
+
+    const add = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.addBot"),
+    });
+    const options = [...add.options]
+      .filter((option) => option.value !== "")
+      .map((option) => option.value);
+    expect(options).toEqual(["bot-1", "bot-2"]);
+
+    const claimant = choices[1]?.querySelector<HTMLInputElement>("input");
+    if (!claimant) throw new Error("no claimant checkbox");
+    flush(() => fireEvent.click(claimant));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_set", {
+        board: "board1",
+        principal: { kind: "bot", id: "bot-2" },
+        role: "post",
+      }),
+    );
+
+    await waitFor(() => expect(claimant.disabled).toBe(false));
+    const form = document.querySelector("form");
+    if (!form) throw new Error("no Board settings form");
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith(
+        "board_update",
+        expect.objectContaining({ claimants: ["bot-2"] }),
+      ),
+    );
+  });
+
+  it("names same-named Bot grants apart, including their remove controls", async () => {
+    renderSheet(
+      boardOf({
+        members: [
+          { member: { kind: "bot", id: "bot-1" }, role: "post" },
+          { member: { kind: "bot", id: "bot-2" }, role: "post" },
+        ],
+      }),
+    );
+
+    const removals = [...document.querySelectorAll<HTMLButtonElement>(".board-settings__remove")];
+    const names = removals.map(
+      (button) =>
+        button
+          .closest(".board-settings__grant")
+          ?.querySelector(".board-settings__who")
+          ?.textContent?.trim() ?? "",
+    );
+    expect(names).toHaveLength(2);
+    expect(names.every((name) => name.includes("Scout"))).toBe(true);
+    expect(new Set(names).size).toBe(2);
+
+    const labels = removals.map((button) => button.getAttribute("aria-label"));
+    expect(labels.every((label) => label?.includes("Scout"))).toBe(true);
+    expect(new Set(labels).size).toBe(2);
+  });
+});
