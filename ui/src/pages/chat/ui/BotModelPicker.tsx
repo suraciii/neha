@@ -9,9 +9,13 @@ import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import {
   modelEnabled,
+  modelLabel,
+  modelNeedsSource,
+  modelProviderSource,
+  modelSourceLabel,
   modelThinks,
-  providerChooserName,
   providerEnabled,
+  providerSourceName,
 } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
@@ -110,9 +114,21 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   const providerName = (id: string) => {
     const provider = props.providers.find((known) => known.id === id);
-    if (provider === undefined) return id;
-    return providerChooserName(provider, props.vendors ?? [], props.providers);
+    if (provider === undefined) return t("settings.models.provider.unknown");
+    return providerSourceName(provider, props.vendors ?? [], props.providers);
   };
+
+  // The Provider a row names when another Provider offers a Model with the
+  // same label. A unique label keeps the group heading as its only source.
+  const modelSource = (model: Model) =>
+    modelNeedsSource(model, props.models)
+      ? modelProviderSource(model, props.models, props.providers, props.vendors ?? [])
+      : "";
+
+  // The value a reader sees for a Model: its Provider joins it only when the
+  // name alone would not say which Model is meant.
+  const sourceLabel = (model: Model) =>
+    modelSourceLabel(model, props.models, props.providers, props.vendors ?? []);
 
   const groups = createMemo(() => {
     const needle = query().trim().toLowerCase();
@@ -143,7 +159,12 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (multiScope()) {
       grouped.sort((left, right) => scopeRank(left.scope) - scopeRank(right.scope));
     }
-    return grouped;
+    return grouped.map((group) => ({
+      ...group,
+      heading: group.models.some((model) => !modelNeedsSource(model, props.models))
+        ? providerName(group.provider)
+        : null,
+    }));
   });
 
   const personalBlocked = (model: Model) =>
@@ -203,12 +224,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
         : t("bot.model.unavailable");
     }
     if (props.model === "" && !followsDefault()) return t("bot.model.none");
+    const held = props.models.find((known) => known.id === props.model);
     const model =
-      props.model === ""
-        ? t("bot.model.default")
-        : (props.models.find((known) => known.id === props.model)?.display_name ??
-          props.models.find((known) => known.id === props.model)?.name ??
-          props.model);
+      props.model === "" ? t("bot.model.default") : held ? sourceLabel(held) : props.model;
     if (props.thinking === "") {
       return props.defaultThinking
         ? `${model} · ${t("bot.model.thinking.runsAt", {
@@ -223,7 +241,8 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // level it runs at, without the row's longer caption.
   function pillValue(compact = false): string {
     if (gone()) return props.modelName ?? t("bot.model.unavailable");
-    const name = chosen()?.display_name ?? chosen()?.name ?? t("bot.model.default");
+    const chosenModel = chosen();
+    const name = chosenModel === undefined ? t("bot.model.default") : sourceLabel(chosenModel);
     const model =
       props.model === "" && !compact ? t("bot.model.follow.current", { model: name }) : name;
     const level = props.thinking !== "" ? props.thinking : (props.defaultThinking ?? "");
@@ -380,13 +399,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
               <span class="bot-model__text">
                 <span class="bot-model__name">{t("bot.model.follow")}</span>
                 <Show when={defaultModel()}>
-                  {(model) => (
-                    <span class="bot-model__meta">
-                      {t("bot.model.follow.current", {
-                        model: model().display_name ?? model().name,
-                      })}
-                    </span>
-                  )}
+                  {(model) => <span class="bot-model__meta">{sourceLabel(model())}</span>}
                 </Show>
               </span>
               <Show when={props.model === ""}>
@@ -408,7 +421,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                   >
                     <p class="bot-model__scope">{scopeLabel(group.scope)}</p>
                   </Show>
-                  <p class="bot-model__group">{providerName(group.provider)}</p>
+                  <Show when={group.heading}>
+                    <p class="bot-model__group">{group.heading}</p>
+                  </Show>
                   <For each={group.models}>
                     {(model) => (
                       <label
@@ -431,7 +446,14 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                           onChange={() => chooseModel(model.id)}
                         />
                         <span class="bot-model__text">
-                          <span class="bot-model__name">{model.display_name ?? model.name}</span>
+                          <span class="bot-model__name">{modelLabel(model)}</span>
+                          <Show when={modelSource(model)}>
+                            {(source) => (
+                              <span class={source() === group.heading ? "sr-only" : "caption"}>
+                                {source()}
+                              </span>
+                            )}
+                          </Show>
                           <span class="bot-model__meta-line">
                             <ModelCaps model={model} class="bot-model__meta" />
                             <Show when={metadataUnavailable(model)}>
@@ -497,9 +519,6 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                 </span>
               </Show>
             </div>
-          </Show>
-          <Show when={chosen() && !modelThinks(chosen() as Model)}>
-            <p class="bot-model__note bot-model__effort-none">{t("bot.model.thinking.none")}</p>
           </Show>
           <Show when={!chosen() && props.model !== ""}>
             <p class="bot-model__note">{gone() ? t("bot.model.unavailable.hint") : null}</p>

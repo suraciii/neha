@@ -1,7 +1,8 @@
 @layer pages {
   /* Personal usage is a bill, not a dashboard: one total, its non-overlapping
-     sources, one row of counters, one dimension of detail. The section keeps
-     the dialog's spacing and never becomes its own card. */
+     sources, one dimension of detail at a time, and the supporting counts one
+     disclosure away. The section keeps the dialog's spacing and never becomes
+     its own card. */
 
   .personal-usage {
     display: grid;
@@ -42,116 +43,32 @@
     color: var(--danger);
   }
 
-  .personal-usage > .usage-kinds {
+  /* The family control exists only when a second family can answer, and it
+     stays reachable whenever a non-default family is already chosen. */
+
+  .usage-scope {
     justify-self: start;
+    max-width: 100%;
   }
 
-  /* The total and its sources share one reading line on a wide pane and stack
-     in billing order when the pane narrows. No source repeats another. */
+  /* One active breakdown dimension. The control names the views; the list
+     below is rows of who and how much, never a table of counters. */
 
-  .usage-bill {
+  .usage-breakdown {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(220px, 0.9fr);
-    align-items: start;
-    gap: var(--sp-6);
-  }
-
-  .usage-bill__total {
-    display: grid;
-    align-content: start;
-    gap: var(--sp-1);
-  }
-
-  .usage-bill__label {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .usage-bill__value {
-    color: var(--ink);
-    font-size: 30px;
-    font-weight: 600;
-    line-height: 1.1;
-    letter-spacing: -0.02em;
-    font-variant-numeric: tabular-nums;
-    overflow-wrap: anywhere;
-  }
-
-  .usage-bill__savings {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .usage-sources {
-    display: grid;
-    gap: 0;
-    margin: 0;
-  }
-
-  .usage-source {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding: 7px 0;
-    border-bottom: 1px solid var(--line-soft);
-  }
-
-  .usage-source:first-child {
-    padding-top: 0;
-  }
-
-  .usage-source:last-child {
-    padding-bottom: 0;
-    border-bottom: 0;
-  }
-
-  .usage-source__label {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-1) var(--sp-2);
+    gap: var(--sp-2);
     min-width: 0;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
   }
 
-  /* The source label itself opens Personal Models: one phrase, one quiet
-     affordance, no second button beside it. */
-
-  .usage-source__link {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    min-height: var(--h-ctl-sm);
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--ink-2);
-    font: inherit;
-    font-size: var(--text-sm);
-    text-align: start;
-    cursor: pointer;
-  }
-
-  .usage-source__link:hover {
-    color: var(--ink);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-
-  .usage-source__link .icon {
-    color: var(--ink-3);
-  }
-
-  .usage-source__amount {
+  .usage-breakdown__title {
     margin: 0;
     color: var(--ink);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .usage-breakdown__switch {
+    max-width: 100%;
   }
 
   /* The monthly Space limit is not the selected usage period; its label names
@@ -160,6 +77,15 @@
   .usage-quota {
     display: grid;
     gap: var(--sp-2);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .usage-credit {
+    display: grid;
+    gap: var(--sp-2);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
   }
 
   .usage-quota__head,
@@ -185,18 +111,9 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .usage-credit {
-    display: grid;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
-  }
-
   .usage-quota__meter,
   .usage-credit__meter {
-    height: 8px;
+    height: 6px;
     border-radius: var(--r-pill);
     background: var(--sunken);
     overflow: hidden;
@@ -215,266 +132,38 @@
     background: var(--danger);
   }
 
-  /* Runs, calls, tokens, and runtime keep one rhythm; no counter repeats its
-     unit in both the label and the value. Three columns on a phone keep the
-     three Model counters together instead of leaving one alone on a row. */
+  /* A single day is one line, not a full-width bar that looks like a limit. A
+     longer trend folds to its peak and shows the date and amount beside every
+     bar once opened. */
 
-  .usage-strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
-    gap: 0;
-    margin: 0;
-    padding: var(--sp-3) var(--sp-4);
-    border-radius: var(--r-lg);
-    background: var(--sidebar);
-  }
-
-  .usage-strip__item {
-    display: grid;
-    align-content: start;
-    gap: 2px;
-    min-width: 0;
-    padding-inline: var(--sp-4);
-  }
-
-  .usage-strip__item:first-child {
-    padding-inline-start: 0;
-  }
-
-  .usage-strip__item:last-child {
-    padding-inline-end: 0;
-  }
-
-  @media (min-width: 561px) {
-    /* One separator per boundary; the strip's ground already groups them. */
-    .usage-strip__item + .usage-strip__item {
-      border-inline-start: 1px solid var(--line-strong);
-    }
-  }
-
-  .usage-strip__label {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .usage-strip__value {
-    margin: 0;
-    color: var(--ink);
-    font-size: var(--text-lg);
-    font-weight: 600;
-    line-height: 1.2;
-    font-variant-numeric: tabular-nums;
-    overflow-wrap: anywhere;
-  }
-
-  .usage-strip__sub {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* One active breakdown dimension, laid out as the prototype's desktop table:
-     aligned columns and right-aligned numbers. A phone folds each row into the
-     name and amount line plus one supporting line. */
-
-  .usage-detail {
+  .usage-daily {
     display: grid;
     gap: var(--sp-2);
     padding-top: var(--sp-3);
     border-top: 1px solid var(--line-soft);
   }
 
-  .usage-detail__head {
-    display: flex;
-    flex-wrap: wrap;
+  .usage-daily__head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-  }
-
-  .usage-detail__title {
-    margin: 0;
-    color: var(--ink);
-    font-size: var(--text-md);
-    font-weight: 600;
-  }
-
-  .usage-detail__switch {
-    max-width: 100%;
-  }
-
-  .usage-ledger {
-    width: 100%;
-    border-collapse: collapse;
-    table-layout: fixed;
-    font-size: var(--text-sm);
-  }
-
-  .usage-ledger thead th {
-    padding: 0 var(--sp-2) var(--sp-2);
-    border-bottom: 1px solid var(--line-soft);
-    color: var(--ink-3);
-    font-weight: 500;
-    text-align: start;
-  }
-
-  /* The header still carries the column's alignment: a number column ends at
-     the same edge as its values, not at the start of the header cell. */
-  .usage-ledger thead th.usage-ledger__num {
-    text-align: end;
-  }
-
-  .usage-ledger tbody td {
-    padding: 10px var(--sp-2);
-    border-bottom: 1px solid var(--line-soft);
+    gap: var(--sp-1) var(--sp-3);
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) 0;
     color: var(--ink-2);
-    vertical-align: top;
-    overflow-wrap: anywhere;
+    list-style: none;
+    cursor: pointer;
   }
 
-  .usage-ledger__num {
-    text-align: end;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
-  .usage-ledger__name {
-    color: var(--ink);
-    font-size: var(--text-md);
-  }
-
-  .usage-ledger__provider span {
-    display: block;
-  }
-
-  .usage-ledger__provider-name {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    overflow-wrap: anywhere;
-  }
-
-  .usage-ledger__cost {
-    color: var(--ink);
-    font-weight: 500;
-  }
-
-  /* A partly priced row names how many calls are outside its amount. The
-     phone repeats that fact in the row's supporting line instead. */
-  .usage-ledger__unpriced {
-    display: block;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 400;
-    white-space: normal;
-  }
-
-  /* The supporting line is the phone row; a wide table already has columns. */
-  .usage-ledger__meta {
+  .usage-daily__head::-webkit-details-marker {
     display: none;
   }
 
-  .usage-ledger--model th:nth-child(1) {
-    width: 24%;
-  }
-
-  .usage-ledger--model th:nth-child(2) {
-    width: 30%;
-  }
-
-  .usage-ledger--model th:nth-child(3) {
-    width: 12%;
-  }
-
-  .usage-ledger--model th:nth-child(4) {
-    width: 16%;
-  }
-
-  .usage-ledger--model th:nth-child(5) {
-    width: 18%;
-  }
-
-  .usage-ledger--bot th:nth-child(1) {
-    width: 32%;
-  }
-
-  .usage-ledger--bot th:nth-child(2) {
-    width: 12%;
-  }
-
-  .usage-ledger--bot th:nth-child(3) {
-    width: 12%;
-  }
-
-  .usage-ledger--bot th:nth-child(4) {
-    width: 22%;
-  }
-
-  .usage-ledger--bot th:nth-child(5) {
-    width: 22%;
-  }
-
-  .usage-ledger--origin th:nth-child(1) {
-    width: 40%;
-  }
-
-  .usage-ledger--origin th:nth-child(2) {
-    width: 15%;
-  }
-
-  .usage-ledger--origin th:nth-child(3) {
-    width: 20%;
-  }
-
-  .usage-ledger--origin th:nth-child(4) {
-    width: 25%;
-  }
-
-  .usage-ledger--computer th:nth-child(1) {
-    width: 40%;
-  }
-
-  .usage-ledger--computer th:nth-child(2) {
-    width: 18%;
-  }
-
-  .usage-ledger--computer th:nth-child(3) {
-    width: 14%;
-  }
-
-  .usage-ledger--computer th:nth-child(4) {
-    width: 28%;
-  }
-
-  .usage-ledger--computer-local th:nth-child(1) {
-    width: 50%;
-  }
-
-  .usage-ledger--computer-local th:nth-child(2) {
-    width: 25%;
-  }
-
-  .usage-ledger--computer-local th:nth-child(3) {
-    width: 25%;
-  }
-
-  /* A single day is one line, not a full-width bar that looks like a limit. A
-     longer trend shows the date and amount beside every bar. */
-
-  .usage-daily {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .usage-daily__head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-1) var(--sp-3);
+  .usage-daily__head::marker {
+    content: "";
   }
 
   .usage-daily__title {
-    margin: 0;
     color: var(--ink);
     font-size: var(--text-md);
     font-weight: 600;
@@ -484,6 +173,22 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
+  }
+
+  .usage-daily__disclosure {
+    flex: none;
+    color: var(--ink-3);
+    transition: transform 140ms var(--ease-soft);
+  }
+
+  .usage-daily[open] > .usage-daily__head .usage-daily__disclosure {
+    transform: rotate(180deg);
+  }
+
+  .usage-daily__body {
+    display: grid;
+    gap: var(--sp-2);
+    padding-top: var(--sp-1);
   }
 
   .usage-daily__single {
@@ -623,13 +328,7 @@
     content: "";
   }
 
-  .usage-daily__disclosure {
-    flex: none;
-    color: var(--ink-3);
-    transition: transform 140ms var(--ease-soft);
-  }
-
-  .usage-daily__item[open] .usage-daily__disclosure {
+  .usage-daily__item[open] > .usage-daily__row .usage-daily__disclosure {
     transform: rotate(180deg);
   }
 
@@ -669,35 +368,7 @@
   }
 
   @media (max-width: 560px) {
-    .usage-bill {
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--sp-4);
-    }
-
-    .usage-bill__value {
-      font-size: 26px;
-    }
-
-    .usage-strip {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: var(--sp-2);
-      padding: var(--sp-3);
-    }
-
-    .usage-strip--four {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      row-gap: var(--sp-3);
-    }
-
-    .usage-strip--one {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .usage-strip__item {
-      padding-inline: 0;
-    }
-
-    .usage-detail__switch {
+    .usage-breakdown__switch {
       display: flex;
       flex-wrap: wrap;
       height: auto;
@@ -705,67 +376,24 @@
       width: 100%;
     }
 
-    .usage-detail__switch .segmented__item {
+    .usage-breakdown__switch .segmented__item {
       flex: 1 1 auto;
       min-height: var(--h-ctl-sm);
       padding-inline: var(--sp-2);
     }
 
-    .usage-ledger {
-      display: block;
+    .usage-scope {
+      display: flex;
+      flex-wrap: wrap;
+      height: auto;
+      overflow: visible;
+      width: 100%;
     }
 
-    .usage-ledger caption,
-    .usage-ledger thead {
-      display: none;
-    }
-
-    .usage-ledger tbody {
-      display: block;
-    }
-
-    .usage-ledger tbody tr {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      column-gap: var(--sp-3);
-      row-gap: 2px;
-      padding: var(--sp-3) 0;
-      border-bottom: 1px solid var(--line-soft);
-    }
-
-    .usage-ledger tbody td {
-      display: block;
-      padding: 0;
-      border: 0;
-    }
-
-    .usage-ledger tbody td.usage-ledger__name {
-      grid-column: 1;
-      grid-row: 1;
-    }
-
-    .usage-ledger tbody td.usage-ledger__cost {
-      grid-column: 2;
-      grid-row: 1;
-      text-align: end;
-    }
-
-    .usage-ledger tbody td.usage-ledger__provider,
-    .usage-ledger tbody td.usage-ledger__num:not(.usage-ledger__cost) {
-      display: none;
-    }
-
-    .usage-ledger tbody td.usage-ledger__cost .usage-ledger__unpriced {
-      display: none;
-    }
-
-    .usage-ledger tbody td.usage-ledger__meta {
-      display: block;
-      grid-column: 1 / -1;
-      grid-row: 2;
-      color: var(--ink-3);
-      font-size: var(--text-sm);
-      font-variant-numeric: tabular-nums;
+    .usage-scope .segmented__item {
+      flex: 1 1 auto;
+      min-height: var(--h-ctl-lg);
+      padding-inline: var(--sp-2);
     }
 
     .usage-daily__rows--year .usage-daily__row {
@@ -774,6 +402,10 @@
 
     .usage-daily__rows--year .usage-daily__row--runtime {
       grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .usage-daily__head {
+      min-height: var(--h-ctl-lg);
     }
 
     .usage-daily__split {

@@ -180,6 +180,49 @@ describe("BotModelPicker", () => {
     expect(names()).not.toContain("Local Model");
   });
 
+  it("names the real Provider on the value and the rows when Model names collide", () => {
+    const colliding = [
+      model("atlas-east", "atlas", "p1", { display: "Atlas", isDefault: true }),
+      model("atlas-west", "atlas", "p2", { display: "Atlas" }),
+    ];
+    const namedProviders: Provider[] = [
+      {
+        id: "p1",
+        protocol: "chat_completions",
+        base_url: "https://east.example/v1",
+        vendor: null,
+      },
+      {
+        id: "p2",
+        protocol: "chat_completions",
+        base_url: "https://west.example/v1",
+        vendor: null,
+      },
+    ];
+    const onModel = vi.fn();
+    renderPicker({
+      models: colliding,
+      providers: namedProviders,
+      model: "atlas-east",
+      onModel,
+    });
+    expect(trigger().textContent).toContain("Atlas · east.example");
+
+    const surface = open();
+    const sources = [...surface.querySelectorAll(".bot-model__row .caption")].map(
+      (source) => source.textContent,
+    );
+    expect(sources).toEqual(["east.example", "west.example"]);
+    expect(surface.querySelector(".bot-model__group")).toBeNull();
+
+    const west = [...surface.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find((row) =>
+      row.textContent?.includes("west.example"),
+    );
+    if (!west) throw new Error("no west Model row");
+    flush(() => fireEvent.click(west.querySelector('input[type="radio"]') as HTMLInputElement));
+    expect(onModel).toHaveBeenCalledWith("atlas-west");
+  });
+
   it("leaves paused Models and Providers out of the list", () => {
     const paused = [...models, model("paused", "paused-model", "p1", { enabled: false })];
     const off = providers.map((provider) =>
@@ -244,10 +287,10 @@ describe("BotModelPicker", () => {
     expect(onThinking).toHaveBeenCalledWith("low");
   });
 
-  it("says a Model does not think rather than showing an empty level row", () => {
+  it("omits the effort row when the Model has no thinking levels", () => {
     renderPicker({ model: "local", levels: [] });
     const surface = open();
-    expect(surface.textContent).toContain("This Model does not think.");
+    expect(surface.querySelector(".bot-model__effort")).toBeNull();
     expect(surface.querySelector(".bot-model__segmented")).toBeNull();
     // The old Done footer is gone: a choice saves itself.
     expect(surface.querySelector(".bot-model__foot")).toBeNull();

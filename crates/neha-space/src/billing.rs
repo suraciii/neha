@@ -1079,23 +1079,117 @@ pub fn unpriced_space_models(state: &State) -> Vec<UnpricedModelHint> {
     hints
 }
 
-/// Readable display label for a Space or Personal Provider.
+/// Readable, credential-free display label for a Space or Personal Provider.
+///
+/// A friendly name wins over a catalog vendor, and an unnamed Provider
+/// contributes its endpoint's host. The ledger snapshots this label, so it
+/// must never carry URL credentials.
 #[must_use]
 pub fn provider_label(provider: &crate::state::ProviderView) -> String {
-    if let Some(name) = provider.name.as_deref().filter(|name| !name.is_empty()) {
-        return name.to_owned();
-    }
-    if let Some(vendor) = provider.vendor.as_deref().filter(|v| !v.is_empty()) {
-        return vendor.to_owned();
-    }
-    if let Some(vendor) = provider
-        .metadata_vendor
+    let label = provider
+        .name
         .as_deref()
-        .filter(|v| !v.is_empty())
-    {
-        return vendor.to_owned();
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            provider
+                .vendor
+                .as_deref()
+                .filter(|vendor| !vendor.is_empty())
+        })
+        .or_else(|| {
+            provider
+                .metadata_vendor
+                .as_deref()
+                .filter(|vendor| !vendor.is_empty())
+        })
+        .unwrap_or(provider.base_url.as_str());
+    safe_provider_label(label)
+}
+
+/// Returns a Provider label that is safe to snapshot, report, and print.
+///
+/// A URL or bare endpoint label (an unnamed Provider falls back to its
+/// address) reduces to its host and port, so userinfo, path, query, and
+/// fragment never reach the immutable ledger, a usage report, or a terminal.
+/// Any other label is kept, with a recognized credential masked. Reports pass
+/// historical snapshots through the same rule because those rows predate it.
+#[must_use]
+pub fn safe_provider_label(label: &str) -> String {
+    let label = label.trim();
+    // A slash in a friendly name (AC/DC) is not by itself an endpoint.
+    let authority = label
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let acronym_pair = label.split_once('/').is_some_and(|(left, right)| {
+        !left.is_empty()
+            && !right.is_empty()
+            && left
+                .bytes()
+                .chain(right.bytes())
+                .all(|b| b.is_ascii_uppercase())
+    });
+    let address = label.contains("://")
+        || label.starts_with("//")
+        || (authority.contains(':') && authority.contains('@'))
+        || (authority != label
+            && (authority.contains(['.', ':', '['])
+                || authority.eq_ignore_ascii_case("localhost")
+                || label.contains('=')
+                || (!label.contains(char::is_whitespace) && !acronym_pair)));
+    if !address {
+        return crate::redaction::mask(label);
     }
-    provider.base_url.clone()
+    // Intranet authorities need not be dotted. An invalid address must not
+    // fall back to the original string: its query may still be a credential.
+    let candidate = if label.contains("://") {
+        label.to_owned()
+    } else {
+        format!("https://{}", label.trim_start_matches("//"))
+    };
+    reqwest::Url::parse(&candidate)
+        .ok()
+        .and_then(|url| {
+            let host = url.host_str()?;
+            Some(
+                url.port()
+                    .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")),
+            )
+        })
+        .unwrap_or_else(|| "Provider".to_owned())
+}
+
+/// Returns the Provider id a usage report may name for one ledger row.
+///
+/// The ledger snapshots the label with every call, while the id is a live
+/// reference: it is only reported for a source the caller can still see in
+/// the Space directory. A removed Personal or Space Provider keeps its
+/// snapshot label, usage, and cost in history without naming an identifier
+/// that no longer resolves, and a Personal Provider is never named to anyone
+/// but its owner. Only Deployment Providers in the current catalog qualify.
+#[must_use]
+fn visible_provider_id(
+    row: &UsageRecordRow,
+    caller_id: Id,
+    state: &State,
+    hosted: &[crate::state::ProviderView],
+) -> Option<Id> {
+    match row.provider_scope {
+        ProviderScope::Personal => state
+            .providers
+            .get(&row.provider_id)
+            .filter(|provider| provider.owner == Some(caller_id))
+            .map(|_| row.provider_id),
+        ProviderScope::Space => state
+            .providers
+            .get(&row.provider_id)
+            .filter(|provider| provider.owner.is_none())
+            .map(|_| row.provider_id),
+        ProviderScope::Deployment => hosted
+            .iter()
+            .find(|p| p.id == row.provider_id)
+            .map(|p| p.id),
+    }
 }
 
 /// One Member's Hosted Compute usage over a query window.
@@ -1174,6 +1268,7 @@ pub fn aggregate_usage_summary(
     rows: &[UsageRecordRow],
     compute_rows: &[ComputeUsageRecordRow],
     state: &State,
+    hosted: &[crate::state::ProviderView],
     policy: &StoredQuotaPolicy,
     member_overrides: &[StoredMemberQuota],
     month_spend_by_member: &HashMap<Id, u64>,
@@ -1203,7 +1298,10 @@ pub fn aggregate_usage_summary(
     }
 
     let mut daily_map: BTreeMap<String, DailyUsagePoint> = BTreeMap::new();
-    let mut model_map: HashMap<(ProviderScope, String, String), ModelUsageRow> = HashMap::new();
+    // The id keeps two Providers that share a name and Model apart, while the
+    // snapshotted label and Model name keep each row faithful to the ledger
+    // as it was written (including across a rename).
+    let mut model_map: HashMap<(ProviderScope, Id, String, String), ModelUsageRow> = HashMap::new();
     let mut bot_map: HashMap<Option<Id>, BotAggregate> = HashMap::new();
     let mut origin_map: HashMap<UsageCallKind, OriginUsageRow> = HashMap::new();
     let mut member_period_map: HashMap<Id, (u64, u64, u64, Usage, u64, u64)> = HashMap::new();
@@ -1276,15 +1374,20 @@ pub fn aggregate_usage_summary(
             }
         }
 
+        // A snapshot written before labels were credential-free may carry a
+        // URL with userinfo or query tokens; reports scrub it on read too.
+        let provider_name = safe_provider_label(&row.provider_name);
         let model_entry = model_map
             .entry((
                 row.provider_scope,
-                row.provider_name.clone(),
+                row.provider_id,
+                provider_name.clone(),
                 row.model_name.clone(),
             ))
             .or_insert_with(|| ModelUsageRow {
                 provider_scope: row.provider_scope,
-                provider_name: row.provider_name.clone(),
+                provider_id: visible_provider_id(row, caller_id, state, hosted),
+                provider_name,
                 model_name: row.model_name.clone(),
                 calls: 0,
                 usage: Usage::default(),
@@ -1469,7 +1572,7 @@ pub fn aggregate_usage_summary(
         }
     }
     let compute_sessions = compute_session_ids.len() as u64;
-    let mut by_computer: Vec<ComputerUsageRow> = computer_map
+    let mut by_computer: Vec<(Id, ComputerUsageRow)> = computer_map
         .into_iter()
         .map(|(computer_id, agg)| {
             let view = state.computers.get(&computer_id);
@@ -1479,35 +1582,51 @@ pub fn aggregate_usage_summary(
                 .then(|| state.users.get(&agg.owner_user_id))
                 .flatten()
                 .map(|user| (user.id, user.display_name.clone()));
-            ComputerUsageRow {
-                computer_id: view.is_some().then_some(computer_id),
-                computer_name: view.map_or(agg.name, |view| view.name.clone()),
-                is_default: view.map_or(agg.is_default, |view| view.space),
-                deleted: view.is_none(),
-                sessions: agg.sessions.len() as u64,
-                seconds: agg.seconds,
-                cost_micro_usd: agg.cost_micro_usd,
-                owner_user_id: owner.as_ref().map(|(user, _)| *user),
-                owner_name: owner.map(|(_, name)| name),
-            }
+            (
+                computer_id,
+                ComputerUsageRow {
+                    computer_id: view.is_some().then_some(computer_id),
+                    computer_name: view.map_or(agg.name, |view| view.name.clone()),
+                    is_default: view.map_or(agg.is_default, |view| view.space),
+                    deleted: view.is_none(),
+                    sessions: agg.sessions.len() as u64,
+                    seconds: agg.seconds,
+                    cost_micro_usd: agg.cost_micro_usd,
+                    owner_user_id: owner.as_ref().map(|(user, _)| *user),
+                    owner_name: owner.map(|(_, name)| name),
+                },
+            )
         })
         .collect();
-    by_computer.sort_by(|a, b| {
+    // A deleted Computer hides its id but still sorts by it, so two same-named
+    // deleted Computers keep one stable order.
+    by_computer.sort_by(|(a_id, a), (b_id, b)| {
         b.cost_micro_usd
             .cmp(&a.cost_micro_usd)
             .then_with(|| b.seconds.cmp(&a.seconds))
             .then_with(|| a.computer_name.cmp(&b.computer_name))
+            .then_with(|| a_id.cmp(b_id))
     });
+    let by_computer: Vec<ComputerUsageRow> = by_computer.into_iter().map(|(_, row)| row).collect();
     let model_cost_micro_usd = total_cost_micro_usd;
     let total_cost_micro_usd = model_cost_micro_usd.saturating_add(compute_cost_micro_usd);
 
-    let mut by_model: Vec<ModelUsageRow> = model_map.into_values().collect();
-    by_model.sort_by(|a, b| {
+    let mut by_model: Vec<(Id, ModelUsageRow)> = model_map
+        .into_iter()
+        .map(|((_, provider_id, _, _), row)| (provider_id, row))
+        .collect();
+    // A withheld Provider id still sorts by the real one, so same-named
+    // removed sources keep one stable order without exposing the id.
+    by_model.sort_by(|(a_id, a), (b_id, b)| {
         b.cost_micro_usd
             .cmp(&a.cost_micro_usd)
             .then_with(|| b.usage.budgeted().cmp(&a.usage.budgeted()))
             .then_with(|| a.model_name.cmp(&b.model_name))
+            .then_with(|| a.provider_name.cmp(&b.provider_name))
+            .then_with(|| a.provider_scope.as_str().cmp(b.provider_scope.as_str()))
+            .then_with(|| a_id.cmp(b_id))
     });
+    let by_model: Vec<ModelUsageRow> = by_model.into_iter().map(|(_, row)| row).collect();
 
     let mut by_bot: Vec<BotUsageRow> = bot_map
         .into_iter()
@@ -1527,6 +1646,7 @@ pub fn aggregate_usage_summary(
             .cmp(&a.cost_micro_usd)
             .then_with(|| b.usage.budgeted().cmp(&a.usage.budgeted()))
             .then_with(|| a.bot_name.cmp(&b.bot_name))
+            .then_with(|| a.bot_id.cmp(&b.bot_id))
     });
 
     let mut by_origin: Vec<OriginUsageRow> = origin_map.into_values().collect();
@@ -1534,6 +1654,7 @@ pub fn aggregate_usage_summary(
         b.cost_micro_usd
             .cmp(&a.cost_micro_usd)
             .then_with(|| b.calls.cmp(&a.calls))
+            .then_with(|| a.kind.as_str().cmp(b.kind.as_str()))
     });
 
     let by_member = if scope == UsageQueryScope::Space {
@@ -1618,6 +1739,7 @@ pub fn build_member_usage_rows(
             user_id: user.id,
             display_name: user.display_name.clone(),
             role: user.role,
+            former: None,
             month_spent_micro_usd: month_spent,
             period_spent_micro_usd: period_spent.saturating_add(compute.cost_micro_usd),
             space_cost_micro_usd: space_cost,
@@ -1655,6 +1777,7 @@ pub fn build_member_usage_rows(
             user_id: uid,
             display_name: "Former member".to_owned(),
             role: Role::Member,
+            former: Some(true),
             month_spent_micro_usd: month_spent,
             period_spent_micro_usd: period_spent.saturating_add(compute.cost_micro_usd),
             space_cost_micro_usd: space_cost,
@@ -1666,7 +1789,7 @@ pub fn build_member_usage_rows(
             calls,
             unpriced_calls,
             mode: MemberQuotaMode::Default,
-            effective_limit_micro_usd: policy.default_monthly_limit_micro_usd,
+            effective_limit_micro_usd: None,
             exhausted: false,
         });
     }
@@ -1674,6 +1797,7 @@ pub fn build_member_usage_rows(
         b.month_spent_micro_usd
             .cmp(&a.month_spent_micro_usd)
             .then_with(|| a.display_name.cmp(&b.display_name))
+            .then_with(|| a.user_id.cmp(&b.user_id))
     });
     rows
 }
@@ -3226,6 +3350,204 @@ mod tests {
         }
     }
 
+    fn provider_fixture(id: Id, name: &str, owner: Option<Id>) -> crate::state::ProviderView {
+        crate::state::ProviderView {
+            id,
+            protocol: "chat_completions".to_owned(),
+            base_url: "https://example.invalid/v1".to_owned(),
+            vendor: None,
+            metadata_vendor: None,
+            discovery_mode: None,
+            owner,
+            scope: if owner.is_some() {
+                ProviderScope::Personal
+            } else {
+                ProviderScope::Space
+            },
+            name: Some(name.to_owned()),
+            enabled: None,
+        }
+    }
+
+    fn model_row(
+        user: Id,
+        day: &str,
+        provider_scope: ProviderScope,
+        provider_id: Id,
+        provider_name: &str,
+        cost_micro_usd: u64,
+    ) -> UsageRecordRow {
+        let mut row = summary_model_row(user, day, cost_micro_usd);
+        row.provider_scope = provider_scope;
+        row.provider_id = provider_id;
+        row.provider_name = provider_name.to_owned();
+        row.model_name = "shared-model".to_owned();
+        row
+    }
+
+    fn space_row(user: Id, day: &str, provider: Id, name: &str, cost: u64) -> UsageRecordRow {
+        model_row(user, day, ProviderScope::Space, provider, name, cost)
+    }
+
+    #[test]
+    fn usage_summary_splits_sources_and_withholds_hidden_ids() {
+        let now = Timestamp::now();
+        let day = now.date();
+        let [
+            user,
+            other_user,
+            renamed,
+            twin,
+            deleted,
+            deployment,
+            personal,
+            other_personal,
+        ] = std::array::from_fn(|_| Id::new());
+        let mut state = State::default();
+        state
+            .providers
+            .insert(renamed, provider_fixture(renamed, "Twin", None));
+        state
+            .providers
+            .insert(twin, provider_fixture(twin, "Twin", None));
+        state
+            .providers
+            .insert(personal, provider_fixture(personal, "Mine", Some(user)));
+        state.providers.insert(
+            other_personal,
+            provider_fixture(other_personal, "Theirs", Some(other_user)),
+        );
+        // One Provider was renamed from "Twin (old)" while another now carries
+        // that name; their equal costs tie the sort. The deleted row keeps a
+        // snapshot written before labels were credential-free.
+        let rows = vec![
+            space_row(user, &day, renamed, "Twin (old)", 50),
+            space_row(user, &day, twin, "Twin", 700),
+            space_row(user, &day, renamed, "Twin", 700),
+            space_row(
+                user,
+                &day,
+                deleted,
+                "https://user:s3cret@deleted.invalid/v1?token=abc",
+                200,
+            ),
+            model_row(
+                user,
+                &day,
+                ProviderScope::Deployment,
+                deployment,
+                "deployment.invalid",
+                300,
+            ),
+            model_row(user, &day, ProviderScope::Personal, personal, "Mine", 400),
+            model_row(
+                user,
+                &day,
+                ProviderScope::Personal,
+                other_personal,
+                "Theirs",
+                600,
+            ),
+        ];
+
+        let me = aggregate_usage_summary(
+            UsageQueryScope::Me,
+            UsagePeriod::Month,
+            UsageKindFilter::All,
+            user,
+            &rows,
+            &[],
+            &state,
+            &[provider_fixture(deployment, "Hosted", None)],
+            &StoredQuotaPolicy::default(),
+            &[],
+            &HashMap::new(),
+            None,
+            None,
+            ComputePolicy::free(),
+            now,
+        );
+        assert_eq!((me.call_count, me.total_cost_micro_usd), (7, 2_950));
+        assert_eq!(me.by_model.len(), 7);
+        let tied: Vec<_> = me
+            .by_model
+            .iter()
+            .take(2)
+            .map(|row| row.provider_id)
+            .collect();
+        assert!(tied[0] < tied[1], "a tie orders by the real Provider id");
+        let renamed_rows: Vec<_> = me
+            .by_model
+            .iter()
+            .filter(|row| row.provider_id == Some(renamed))
+            .collect();
+        assert_eq!(renamed_rows.len(), 2);
+        assert!(
+            renamed_rows
+                .iter()
+                .any(|row| row.provider_name == "Twin (old)" && row.cost_micro_usd == 50)
+        );
+        assert!(
+            renamed_rows
+                .iter()
+                .any(|row| row.provider_name == "Twin" && row.cost_micro_usd == 700)
+        );
+        assert_eq!(
+            me.by_model
+                .iter()
+                .find(|row| row.provider_id == Some(twin))
+                .map(|row| row.cost_micro_usd),
+            Some(700),
+            "the other Twin keeps only its own amount, never the old label's"
+        );
+        let row = |name: &str| {
+            me.by_model
+                .iter()
+                .find(|row| row.provider_name == name)
+                .expect("a by_model row for the snapshot label")
+        };
+        for (name, id) in [
+            ("deployment.invalid", Some(deployment)),
+            ("Mine", Some(personal)),
+            ("deleted.invalid", None),
+            ("Theirs", None),
+        ] {
+            assert_eq!(row(name).provider_id, id, "{name}");
+        }
+        assert_eq!(row("deleted.invalid").cost_micro_usd, 200);
+        let hosted = rows
+            .iter()
+            .find(|r| r.provider_scope == ProviderScope::Deployment)
+            .unwrap();
+        assert_eq!(visible_provider_id(hosted, user, &state, &[]), None);
+        assert_eq!(
+            [
+                safe_provider_label("https://user:s3cret@api.example.invalid/v1?token=abc"),
+                safe_provider_label("gateway:8080/v1?api_key=SECRET"),
+                safe_provider_label("[::1]:8080/v1?key=SECRET"),
+                safe_provider_label("//internal_api/v1?key=SECRET"),
+                safe_provider_label("gateway?token=SECRET"),
+                safe_provider_label("https://bad address/?key=SECRET"),
+            ],
+            [
+                "api.example.invalid",
+                "gateway:8080",
+                "[::1]:8080",
+                "internal_api",
+                "gateway",
+                "Provider"
+            ]
+        );
+        for name in ["AC/DC", "North / South", "What? Models"] {
+            assert_eq!(safe_provider_label(name), name);
+        }
+        assert_eq!(safe_provider_label("gateway/token-secret"), "gateway");
+        let mut unnamed = provider_fixture(Id::new(), "unused", None);
+        unnamed.name = None;
+        unnamed.base_url = "https://user:s3cret@api.example.invalid/v1?token=abc".to_owned();
+        assert_eq!(provider_label(&unnamed), "api.example.invalid");
+    }
+
     #[test]
     fn usage_summary_splits_compute_and_applies_the_kind_filter() {
         let now = Timestamp::now();
@@ -3253,6 +3575,7 @@ mod tests {
                 &model_rows,
                 &compute_rows,
                 &State::default(),
+                &[],
                 &policy,
                 &[],
                 &month,
@@ -3336,6 +3659,7 @@ mod tests {
             &model_rows,
             &compute_rows,
             &state,
+            &[],
             &StoredQuotaPolicy::default(),
             &[],
             &month,

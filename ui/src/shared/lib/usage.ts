@@ -1,5 +1,7 @@
 import type { ModelPricing, Usage, UsageKindFilter, UsageSummaryResult } from "@/shared/api";
 import { type Locale, locale, t } from "@/shared/i18n";
+import { distinctName } from "./computerIdentity";
+import { safeProviderName } from "./modelPresentation";
 
 export const MICRO_USD_PER_USD = 1_000_000;
 
@@ -47,6 +49,7 @@ export function formatMicroUsd(microUsd: number): string {
   const safe = Number.isFinite(microUsd) && microUsd > 0 ? Math.round(microUsd) : 0;
   const usd = safe / MICRO_USD_PER_USD;
   if (safe === 0) return "$0.00";
+  if (safe < 100) return "<$0.0001";
   if (safe < 10_000) return `$${usd.toFixed(4)}`;
   return `$${usd.toFixed(2)}`;
 }
@@ -80,6 +83,64 @@ export function scopeCoverage(
     unpriced += row.unpriced_calls;
   }
   return { calls, unpriced };
+}
+
+/**
+ * The Provider identifier a newer Space attaches to each Model row. Older
+ * Spaces aggregate by the captured Provider name only and omit it, so every
+ * reader treats this as optional rather than inventing a source.
+ */
+export function modelProviderId(row: UsageSummaryResult["by_model"][number]): string | null {
+  const value = row.provider_id;
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+type UsageIdentity = { id: string | null | undefined; name: string };
+
+// Do not fabricate an identity for a withheld or historical id. If several
+// such rows have the same label, number the rows, not the underlying records.
+export function usageEntityNames(rows: readonly UsageIdentity[]): string[] {
+  const peers = rows.map((row) => ({ ...row, id: row.id ?? "" }));
+  const unnamed = new Map<string, typeof peers>();
+  for (const row of peers) {
+    if (row.id) continue;
+    const group = unnamed.get(row.name) ?? [];
+    group.push(row);
+    unnamed.set(row.name, group);
+  }
+  return peers.map((row) => {
+    if (row.id) return distinctName(row, peers, (item) => item.name);
+    const group = unnamed.get(row.name);
+    return group && group.length > 1 ? `${row.name} (${group.indexOf(row) + 1})` : row.name;
+  });
+}
+
+// Scope is already on the row. Only show a source when that scope has more
+// than one charge with the same Model name. Never join different Models just
+// because their Provider names happen to match.
+export function modelSourceLabels(
+  rows: readonly UsageSummaryResult["by_model"][number][],
+): (string | null)[] {
+  const labels = Array<string | null>(rows.length).fill(null);
+  const groups = new Map<string, (UsageIdentity & { index: number })[]>();
+  for (const [index, row] of rows.entries()) {
+    const key = `${row.provider_scope}\u0000${row.model_name}`;
+    const group = groups.get(key) ?? [];
+    group.push({
+      index,
+      id: modelProviderId(row),
+      name: safeProviderName(row.provider_name) || t("settings.models.provider.unknown"),
+    });
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const names = usageEntityNames(group);
+    group.forEach(({ index }, i) => {
+      labels[index] = names[i] ?? null;
+    });
+  }
+  return labels;
 }
 
 /** Formats a Run's recorded cost; a Run has no call count beside it. */

@@ -64,6 +64,7 @@ export default function ConnectedProviderCards(props: {
         {(provider) => (
           <ProviderCard
             provider={provider}
+            siblings={props.providers}
             models={props.modelsFor(provider.id)}
             total={props.totalFor?.(provider.id)}
             enabledCount={props.enabledFor?.(provider.id)}

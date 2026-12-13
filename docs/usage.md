@@ -14,7 +14,9 @@ Every Provider belongs to one of three scopes:
 
 Open **Settings → Personal → Usage**. Choose the period beside the title. Today and This month start at midnight UTC on the first day of the period. The 7-day and 30-day options count back from now. The monthly limit always refers to the current UTC month, regardless of the selected period.
 
-Check the total against its sources. The price already reflects cache savings; do not subtract them again. One Run can make several Model calls. Switch the breakdown to see which Models, Bots or types of work account for the same spend. A Computer breakdown shows runtime and sessions when available. You can also run `neha usage me` in the CLI.
+Check the total against its sources. The price already reflects cache savings; do not subtract them again. One Run can make several Model calls. Switch the breakdown by Bot, Model, call type or Computer, then open a row for its counts. **Usage details** shows the period's token counts and cache savings. You can also run `neha usage me` in the CLI.
+
+When Providers offer Models with the same name, check the source in the Model picker. The usage report keeps separate charges for each Provider, even if their display names match. Each charge keeps the Provider name recorded at the time of the call, so an older name can still appear after a rename or removal.
 
 Expanding a Run's Activity row, opening Run details, or opening **Advanced settings → Usage & runs** in the Bot's settings shows cost and token counters.
 
@@ -36,7 +38,7 @@ The folded line counts actions, not tokens; the token counters and cost stay in 
 
 ## Space Member quotas
 
-In multi-Member Spaces, the Space Owner and Admins manage team spend in **Settings → Space → Usage & Limits** (or with `neha quota`).
+In multi-Member Spaces, the Space Owner and Admins manage team spend in **Settings → Space → Usage & Limits** (or with `neha quota`). The Member breakdown includes charges from the selected period even after a Member leaves. Former Members' charges appear together, without a limit to edit. Personal Providers are outside this report.
 
 - **Default monthly limit**: the Space Owner can edit the dollar amount inherited by Members without an override. Entering `0` gives them a zero allowance. To remove the cap, explicitly choose unlimited and confirm. Clearing the amount does not remove the cap.
 - **Per-Member overrides**: the Space Owner may customize any User's monthly limit (`custom`, `$0`, or `unlimited`); an Admin may customize Members.

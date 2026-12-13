@@ -1141,10 +1141,6 @@
     font-size: var(--text-sm);
   }
 
-  .bot-model__effort-none {
-    padding: 8px 12px 12px;
-  }
-
   /* What a Run is doing now, and why it stopped. */
 
   .bot-status {

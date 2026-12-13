@@ -1,6 +1,6 @@
-// Space Usage & Limits: the bill's figures, the quota editing boundaries, and
-// the confirmations that protect a removed limit. A Local Deployment keeps
-// runtime but hides the compute price.
+// Space Usage & Limits: the Space bill, who or what it belongs to, the
+// privacy-safe former-Member total, and the quota editing boundaries that keep
+// a removed limit confirmed.
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +25,27 @@ const emptyUsage = {
   output: 0,
   reasoning: 0,
 };
+
+type FormerMemberRow = MemberUsageRow & { former?: boolean };
+
+function member(overrides: Partial<FormerMemberRow> = {}): FormerMemberRow {
+  return {
+    user_id: "u1",
+    display_name: "Ada",
+    role: "owner",
+    month_spent_micro_usd: 1_000_000,
+    period_spent_micro_usd: 1_000_000,
+    space_cost_micro_usd: 600_000,
+    deployment_cost_micro_usd: 0,
+    compute_cost_micro_usd: 400_000,
+    compute_seconds: 3_600,
+    compute_sessions: 2,
+    usage: emptyUsage,
+    calls: 2,
+    unpriced_calls: 1,
+    ...overrides,
+  } as FormerMemberRow;
+}
 
 function summary(overrides: Partial<UsageSummaryResult> = {}): UsageSummaryResult {
   return {
@@ -90,26 +111,7 @@ function summary(overrides: Partial<UsageSummaryResult> = {}): UsageSummaryResul
         cost_micro_usd: 100_000,
       },
     ] as unknown as UsageSummaryResult["by_computer"],
-    by_member: [
-      {
-        user_id: "u1",
-        display_name: "Ada",
-        role: "owner",
-        month_spent_micro_usd: 1_000_000,
-        period_spent_micro_usd: 1_000_000,
-        space_cost_micro_usd: 600_000,
-        deployment_cost_micro_usd: 400_000,
-        compute_cost_micro_usd: 400_000,
-        compute_seconds: 3_600,
-        compute_sessions: 2,
-        usage: emptyUsage,
-        calls: 2,
-        unpriced_calls: 1,
-        mode: "unlimited",
-        effective_limit_micro_usd: undefined,
-        exhausted: false,
-      },
-    ],
+    by_member: [member()],
     ...overrides,
   };
 }
@@ -122,7 +124,7 @@ function quotaMember(overrides: Partial<MemberUsageRow> = {}): MemberUsageRow {
     month_spent_micro_usd: 1_000_000,
     period_spent_micro_usd: 1_000_000,
     space_cost_micro_usd: 600_000,
-    deployment_cost_micro_usd: 400_000,
+    deployment_cost_micro_usd: 0,
     compute_cost_micro_usd: 400_000,
     compute_seconds: 3_600,
     compute_sessions: 2,
@@ -141,7 +143,23 @@ function quota(overrides: Partial<SpaceQuotaGetResult> = {}): SpaceQuotaGetResul
     month_key: "2026-12",
     resets_at: "2027-01-01T00:00:00Z",
     default_monthly_limit_micro_usd: 25_000_000,
-    members: [quotaMember()],
+    members: [
+      quotaMember({ mode: "unlimited", effective_limit_micro_usd: undefined }),
+      quotaMember({
+        user_id: "u3",
+        display_name: "Linus",
+        role: "member",
+        month_spent_micro_usd: 0,
+        period_spent_micro_usd: 0,
+        space_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+        calls: 0,
+        unpriced_calls: 0,
+        mode: "default",
+      }),
+    ],
     unpriced_space_models: [],
     deployment_credit: {
       granted_micro_usd: 100_000_000,
@@ -198,13 +216,33 @@ function renderSection(
   ));
 }
 
-function memberRow(view: ReturnType<typeof renderSection>): HTMLTableRowElement {
+function ledgerRows(view: ReturnType<typeof renderSection>): HTMLElement[] {
+  return Array.from(view.container.querySelectorAll<HTMLElement>(".usage-ledger__item"));
+}
+
+function ledgerRow(view: ReturnType<typeof renderSection>, name: string): HTMLElement {
+  const row = ledgerRows(view).find((element) =>
+    element.querySelector(".usage-ledger__name")?.textContent?.includes(name),
+  );
+  if (!row) throw new Error(`missing usage row: ${name}`);
+  return row;
+}
+
+function openLedgerRow(view: ReturnType<typeof renderSection>, name: string) {
+  const row = ledgerRow(view, name);
+  const disclosure = row.querySelector("summary");
+  if (!disclosure) throw new Error(`row is not expandable: ${name}`);
+  flush(() => fireEvent.click(disclosure));
+  return row;
+}
+
+function memberTableRow(view: ReturnType<typeof renderSection>, name: string): HTMLTableRowElement {
   const row = [
     ...view.container.querySelectorAll<HTMLTableRowElement>(
       ".space-usage__table--members tbody tr",
     ),
-  ].find((candidate) => candidate.textContent?.includes("Ada"));
-  if (!row) throw new Error("missing member row");
+  ].find((candidate) => candidate.textContent?.includes(name));
+  if (!row) throw new Error(`missing quota row: ${name}`);
   return row;
 }
 
@@ -224,32 +262,265 @@ beforeEach(() => setLocale("en-US"));
 
 afterEach(() => cleanup());
 
-describe("SpaceUsageSection Space Computers", () => {
-  it("names each Computer's owner and falls back to the Member list or id", () => {
+describe("SpaceUsageSection bill", () => {
+  it("leads with the Space total, sources, and the By member reading", () => {
     const view = renderSection();
-    expect(view.getByRole("columnheader", { name: "Owner" })).toBeTruthy();
-    const rows = [...view.container.querySelectorAll<HTMLTableRowElement>("tbody tr")];
-    const defaultRow = rows.find((row) => row.textContent?.includes("Default Computer"));
-    const buildRow = rows.find((row) => row.textContent?.includes("Build"));
-    const deletedRow = rows.find((row) => row.textContent?.includes("Old (deleted)"));
-    expect(defaultRow?.textContent).toContain("Linus");
-    expect(buildRow?.textContent).toContain("u2");
-    expect(deletedRow?.textContent).toContain("—");
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("$1.00+");
+    const sources = view.container.querySelector(".usage-bill__sources")?.textContent;
+    expect(sources).toContain("Space models $0.60+");
+    expect(sources).toContain("Hosted Computers $0.40");
+    expect(view.getByText("Personal models are not included.")).toBeTruthy();
+    expect(view.getByRole("button", { name: "By member" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    const ada = ledgerRow(view, "Ada");
+    expect(ada.querySelector(".usage-ledger__amount")?.textContent).toBe("$1.00+");
+    expect(ada.textContent).toContain("You");
+    expect(ada.textContent).toContain("Owner");
+    const linus = ledgerRow(view, "Linus");
+    expect(linus.querySelector(".usage-ledger__amount")?.textContent).toBe("$0.00");
   });
 
-  it("marks an unpriced Member month total with the same coverage suffix as Personal Usage", () => {
-    const view = renderSection();
-    const row = memberRow(view);
-    const cells = [...row.querySelectorAll("td")].map((cell) => cell.textContent?.trim());
-    expect(cells).toContain("$1.00+");
-    // The unpriced call count sits beside the total, not only behind the "+".
-    expect(view.getByText("Unpriced calls: 1")).toBeTruthy();
-    // The split by source keeps the unpriced mark too, so $0.60 never reads as
-    // fully priced.
-    expect(view.container.textContent).toContain("$0.60+");
+  it("keeps a Member's month, calls, split, and token counters in the row detail", () => {
+    const view = renderSection({
+      summary: summary({
+        by_member: [
+          member({
+            usage: {
+              uncached_input: 1_000,
+              cache_read: 0,
+              cache_write: 0,
+              output: 2_000,
+              reasoning: 0,
+            },
+          }),
+        ],
+      }),
+    });
+    expect(view.container.querySelector<HTMLDetailsElement>(".usage-ledger__details")?.open).toBe(
+      false,
+    );
+    const row = openLedgerRow(view, "Ada");
+    expect(row.textContent).toContain("Month spend");
+    expect(row.textContent).toContain("$1.00+");
+    expect(row.textContent).toContain("Calls");
+    expect(row.textContent).toContain("Models");
+    expect(row.textContent).toContain("$0.60+");
+    expect(row.textContent).toContain("Computers");
+    expect(row.textContent).toContain("$0.40 · 1h");
+    expect(row.textContent).toContain("Uncached input");
+    expect(row.textContent).toContain("1,000 tokens");
   });
 
-  it("marks unpriced by-Model rows and the Model split instead of $0.00", () => {
+  it("folds only server-marked former Members into one privacy-safe total", () => {
+    const view = renderSection({
+      summary: summary({
+        by_member: [
+          member(),
+          member({
+            user_id: "u8",
+            display_name: "Former One",
+            role: "member",
+            period_spent_micro_usd: 2_000_000,
+            space_cost_micro_usd: 2_000_000,
+            compute_cost_micro_usd: 0,
+            compute_seconds: 0,
+            calls: 2,
+            unpriced_calls: 0,
+            former: true,
+          }),
+          member({
+            user_id: "u9",
+            display_name: "Former Two",
+            role: "member",
+            period_spent_micro_usd: 3_000_000,
+            space_cost_micro_usd: 3_000_000,
+            compute_cost_micro_usd: 0,
+            compute_seconds: 0,
+            calls: 3,
+            unpriced_calls: 0,
+            former: true,
+          }),
+        ],
+      }),
+    });
+    const former = ledgerRow(view, "Former members");
+    expect(former.querySelector(".usage-ledger__amount")?.textContent).toBe("$5.00");
+    expect(former.textContent).toContain("2 members");
+    expect(former.classList.contains("usage-ledger__item--muted")).toBe(true);
+    expect(view.container.textContent).not.toContain("Former One");
+    expect(view.container.textContent).not.toContain("Former Two");
+  });
+
+  it("keeps named Member costs when the quota read fails and does not guess", () => {
+    const view = renderSection({
+      quota: null,
+      quotaStatus: "error",
+      summary: summary({
+        by_member: [
+          member(),
+          member({
+            user_id: "u8",
+            display_name: "Past person",
+            role: "member",
+            period_spent_micro_usd: 2_000_000,
+            space_cost_micro_usd: 2_000_000,
+            compute_cost_micro_usd: 0,
+            compute_seconds: 0,
+            calls: 2,
+            unpriced_calls: 0,
+          }),
+        ],
+      }),
+    });
+    expect(ledgerRow(view, "Past person")).toBeTruthy();
+    expect(ledgerRow(view, "Ada")).toBeTruthy();
+    expect(view.queryByText("Former members")).toBeNull();
+    expect(
+      view.getByText("Member limits couldn't be read. Editing stays off until they load."),
+    ).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+
+  it("keeps a roster-lagging Member named instead of folding them into former", () => {
+    const view = renderSection({
+      summary: summary({
+        by_member: [
+          member(),
+          member({
+            user_id: "u8",
+            display_name: "New Member",
+            role: "member",
+            period_spent_micro_usd: 2_000_000,
+            space_cost_micro_usd: 2_000_000,
+            compute_cost_micro_usd: 0,
+            compute_seconds: 0,
+            calls: 2,
+            unpriced_calls: 0,
+          }),
+        ],
+      }),
+    });
+    expect(ledgerRow(view, "New Member")).toBeTruthy();
+    expect(view.queryByText("Former members")).toBeNull();
+  });
+
+  it("leaves a departed Member out of the editable limit table", () => {
+    const view = renderSection({
+      summary: summary({
+        by_member: [
+          member(),
+          member({
+            user_id: "u8",
+            display_name: "Former Member",
+            role: "member",
+            period_spent_micro_usd: 2_000_000,
+            space_cost_micro_usd: 2_000_000,
+            compute_cost_micro_usd: 0,
+            compute_seconds: 0,
+            calls: 2,
+            unpriced_calls: 0,
+            former: true,
+          }),
+        ],
+      }),
+      quota: quota({
+        members: [
+          quotaMember({ mode: "unlimited", effective_limit_micro_usd: undefined }),
+          quotaMember({
+            user_id: "u3",
+            display_name: "Linus",
+            role: "member",
+            mode: "default",
+          }),
+          // The old server may still include a departed Member here without a
+          // marker; the period summary's authoritative flag removes the row.
+          quotaMember({
+            user_id: "u8",
+            display_name: "Former Member",
+            role: "member",
+            mode: "custom",
+            effective_limit_micro_usd: 1_000_000,
+          }),
+        ],
+      }),
+    });
+    const rows = [
+      ...view.container.querySelectorAll<HTMLTableRowElement>(
+        ".space-usage__table--members tbody tr",
+      ),
+    ];
+    expect(rows.some((row) => row.textContent?.includes("Former Member"))).toBe(false);
+    expect(rows.some((row) => row.textContent?.includes("Linus"))).toBe(true);
+    // The ledger still folds the departed spend into one name-free total.
+    expect(ledgerRow(view, "Former members").textContent).not.toContain("Former Member");
+    expect(view.queryByRole("button", { name: "Edit Former Member's monthly limit" })).toBeNull();
+  });
+
+  it("reads a Local Deployment with only Computer runtime as runtime on bill and members", () => {
+    const view = renderSection({
+      isLocalDeployment: true,
+      summary: summary({
+        total_cost_micro_usd: 0,
+        model_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 3_600,
+        compute_sessions: 2,
+        call_count: 0,
+        run_count: 0,
+        unpriced_calls: 0,
+        by_model: [],
+        by_computer: [
+          {
+            computer_name: "Default Computer",
+            is_default: true,
+            deleted: false,
+            owner_name: "Ada",
+            owner_user_id: "u1",
+            sessions: 2,
+            seconds: 3_600,
+            cost_micro_usd: 0,
+          },
+        ] as unknown as UsageSummaryResult["by_computer"],
+        by_member: [
+          member({
+            month_spent_micro_usd: 0,
+            period_spent_micro_usd: 0,
+            space_cost_micro_usd: 0,
+            deployment_cost_micro_usd: 0,
+            compute_cost_micro_usd: 0,
+            compute_seconds: 1_800,
+            calls: 0,
+            unpriced_calls: 0,
+          }),
+          member({
+            user_id: "old",
+            former: true,
+            period_spent_micro_usd: 0,
+            compute_seconds: 1_800,
+            calls: 0,
+            unpriced_calls: 0,
+          }),
+        ],
+      }),
+    });
+    expect(view.container.querySelector(".usage-bill__label")?.textContent).toBe("Hosted Compute");
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("1h");
+    expect(view.container.querySelector(".usage-bill__sources")?.textContent).toContain(
+      "Hosted Computers 1h",
+    );
+    for (const name of ["Ada", "Former members"]) {
+      expect(ledgerRow(view, name).querySelector(".usage-ledger__amount")?.textContent).toBe("30m");
+    }
+
+    click(view.getByRole("button", { name: "Space Computers" }));
+    expect(
+      ledgerRow(view, "Default Computer").querySelector(".usage-ledger__amount")?.textContent,
+    ).toBe("1h");
+  });
+
+  it("marks unpriced Models and amounts instead of claiming $0.00", () => {
     const view = renderSection({
       summary: summary({
         total_cost_micro_usd: 0,
@@ -261,6 +532,8 @@ describe("SpaceUsageSection Space Computers", () => {
         deployment_cost_micro_usd: 0,
         call_count: 2,
         unpriced_calls: 2,
+        by_computer: [],
+        by_member: [],
         by_model: [
           {
             provider_scope: "space",
@@ -275,31 +548,122 @@ describe("SpaceUsageSection Space Computers", () => {
         ],
       }),
     });
-    const row = [...view.container.querySelectorAll<HTMLTableRowElement>("tbody tr")].find(
-      (known) => known.textContent?.includes("Unpriced Model"),
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("Unknown");
+    expect(view.container.querySelector(".usage-bill__sources")?.textContent).toContain(
+      "Space models Unknown",
     );
-    if (!row) throw new Error("missing by-Model row");
+    click(view.getByRole("button", { name: "By Model" }));
+    const row = ledgerRow(view, "Unpriced Model");
     expect(row.textContent).toContain("Unknown");
-    expect(row.textContent).toContain("2 unpriced");
     expect(row.textContent).not.toContain("$0.00");
-    expect(view.container.textContent).toContain("Deployment Models $0.00 · Space Models Unknown");
+    expect(openLedgerRow(view, "Unpriced Model").textContent).toContain("Unpriced calls");
   });
 
-  it("hides the compute price in a Local Deployment but keeps the runtime", () => {
-    const view = renderSection({ isLocalDeployment: true });
-    const computer = view.getByText("Build").closest("table");
-    expect(computer?.querySelector("thead")?.textContent).not.toContain("Cost");
-    expect(view.container.textContent).toContain("1h");
-    expect(view.container.textContent).not.toContain("Hosted Computers $0.40");
-    const cells = [...memberRow(view).querySelectorAll("td")].map((cell) =>
-      cell.textContent?.trim(),
-    );
-    expect(cells.some((cell) => cell?.includes("$0.40"))).toBe(false);
-  });
-
-  it("marks the no-Compute cost split instead of $0.00 when pricing is missing", () => {
+  it("opens a compute-only empty member list on the Model or Computer view", () => {
     const view = renderSection({
-      computeSupported: false,
+      summary: summary({ by_member: [] }),
+      quota: quota({ members: [] }),
+    });
+    expect(view.getByRole("button", { name: "By Model" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(ledgerRow(view, "Chat")).toBeTruthy();
+    click(view.getByRole("button", { name: "Space Computers" }));
+    expect(ledgerRow(view, "Default Computer").textContent).toContain("$0.40");
+    expect(ledgerRow(view, "Default Computer").textContent).toContain("Linus");
+    expect(ledgerRow(view, "Build").textContent).toContain("—");
+    expect(ledgerRow(view, "Old (deleted)")).toBeTruthy();
+  });
+
+  it("hides the Compute price in a Local Deployment but keeps the runtime", () => {
+    const view = renderSection({
+      isLocalDeployment: true,
+      summary: summary({
+        total_cost_micro_usd: 600_000,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 3_600,
+        by_computer: [
+          {
+            computer_name: "Build",
+            is_default: false,
+            deleted: false,
+            sessions: 1,
+            seconds: 600,
+            cost_micro_usd: 0,
+          },
+        ] as unknown as UsageSummaryResult["by_computer"],
+        by_member: [
+          member({
+            period_spent_micro_usd: 600_000,
+            compute_cost_micro_usd: 0,
+            calls: 2,
+            unpriced_calls: 0,
+          }),
+        ],
+      }),
+    });
+    expect(view.container.textContent).not.toContain("Hosted Computers $");
+    const memberRow = openLedgerRow(view, "Ada");
+    expect(memberRow.textContent).toContain("Computers");
+    expect(memberRow.textContent).toContain("1h");
+    expect(memberRow.textContent).not.toContain("$0.00 · 1h");
+
+    click(view.getByRole("button", { name: "Space Computers" }));
+    expect(ledgerRow(view, "Build").querySelector(".usage-ledger__amount")?.textContent).toBe(
+      "10m",
+    );
+  });
+});
+
+describe("SpaceUsageSection reads", () => {
+  it("keeps last period's figures out of a pending read and offers one retry", async () => {
+    const stale = summary({ period: "month" });
+    const view = renderSection({ period: "days7", summary: stale, summaryStatus: "ready" });
+    expect(view.queryByText("$1.00+")).toBeNull();
+    expect(view.getByText("Loading…")).toBeTruthy();
+    expect(view.container.textContent).toContain("$25.00");
+
+    cleanup();
+    const onRefresh = vi.fn(async () => {});
+    const failed = renderSection({
+      summary: null,
+      summaryStatus: "error",
+      onRefresh,
+    });
+    expect(failed.getByText("Usage for this period couldn't be read.")).toBeTruthy();
+    click(failed.getByRole("button", { name: "Try again" }));
+    await Promise.resolve();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the credit balance and limits without a period summary", () => {
+    const view = renderSection({ summary: null, summaryStatus: "idle" });
+    expect(view.getByText("Deployment credit balance")).toBeTruthy();
+    expect(view.getByText(/\$87\.50/)).toBeTruthy();
+    expect(view.getAllByText("$25.00").length).toBeGreaterThan(0);
+  });
+
+  it("keeps a same-period bill after a failed retry but not another period's", () => {
+    const refreshing = renderSection({ summary: summary(), summaryStatus: "loading" });
+    expect(refreshing.container.querySelector(".usage-bill__value")?.textContent).toBe("$1.00+");
+    cleanup();
+    const view = renderSection({ summary: summary(), summaryStatus: "error" });
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("$1.00+");
+    expect(view.getByText("Usage for this period couldn't be read.")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
+
+    cleanup();
+    const stale = renderSection({
+      period: "days7",
+      summary: summary({ period: "month" }),
+      summaryStatus: "error",
+    });
+    expect(stale.container.querySelector(".usage-bill")).toBeNull();
+    expect(stale.getByText("Usage for this period couldn't be read.")).toBeTruthy();
+  });
+
+  it("shows one empty message but keeps the limits readable", () => {
+    const view = renderSection({
       summary: summary({
         total_cost_micro_usd: 0,
         model_cost_micro_usd: 0,
@@ -308,110 +672,26 @@ describe("SpaceUsageSection Space Computers", () => {
         compute_sessions: 0,
         space_owned_cost_micro_usd: 0,
         deployment_cost_micro_usd: 0,
-        call_count: 3,
-        unpriced_calls: 3,
-        by_model: [
-          {
-            provider_scope: "space",
-            provider_name: "Space",
-            model_name: "Unpriced",
-            calls: 3,
-            usage: emptyUsage,
-            cost_micro_usd: 0,
-            cache_savings_micro_usd: 0,
-            unpriced_calls: 3,
-          },
-        ],
+        call_count: 0,
+        run_count: 0,
+        unpriced_calls: 0,
+        by_model: [],
+        by_member: [],
         by_computer: [],
+        daily: [],
       }),
     });
-    expect(view.container.textContent).toContain("Deployment $0.00 · Space Unknown");
-  });
-});
-
-describe("SpaceUsageSection period reads", () => {
-  it("keeps former members' costs readable when the quota read fails", () => {
-    const view = renderSection({
-      period: "all",
-      summary: summary({
-        period: "all",
-        by_member: [quotaMember({ display_name: "Former member" })],
-      }),
-      quota: null,
-      quotaStatus: "error",
-    });
-    const entry = view.getByText("Former member").parentElement;
-    expect(entry?.textContent).toContain("$0.60+");
-    expect(entry?.textContent).toContain("$0.40");
-    expect(entry?.textContent).toContain("1h");
-    expect(entry?.textContent).toContain("$1.00+");
-    expect(entry?.querySelector("button")).toBeNull();
-  });
-
-  it("never shows another period's summary under the chosen period", () => {
-    const stale = summary({
-      total_cost_micro_usd: 7_770_000,
-      model_cost_micro_usd: 7_770_000,
-      compute_cost_micro_usd: 0,
-      compute_seconds: 0,
-      compute_sessions: 0,
-      deployment_cost_micro_usd: 7_770_000,
-      space_owned_cost_micro_usd: 0,
-      call_count: 1,
-      unpriced_calls: 0,
-      by_computer: [],
-      by_member: [],
-    });
-    // A ready-but-mismatched answer still came from the previous period; the
-    // component must show a pending read, not lend those figures to "Last 7 days".
-    const view = renderSection({ period: "days7", summary: stale, summaryStatus: "ready" });
-    expect(view.queryByText("$7.77")).toBeNull();
-    expect(view.getByText("Loading…")).toBeTruthy();
-    expect(view.container.textContent).toContain("$25.00");
-  });
-
-  it("offers one explicit retry when the period read failed", async () => {
-    const onRefresh = vi.fn(async () => {});
-    const view = renderSection({
-      summary: null,
-      summaryStatus: "error",
-      onRefresh,
-    });
-    expect(view.getByText("Usage for this period couldn't be read.")).toBeTruthy();
-    click(view.getByRole("button", { name: "Try again" }));
-    await Promise.resolve();
-    expect(onRefresh).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("SpaceUsageSection quota reads and edits", () => {
-  it("keeps limit editing off and offers a retry when the quota read failed", () => {
-    // Keep the last successful quota around to prove a failed refresh shows no
-    // confirmed figures and no editor, rather than silently reusing the old cap.
-    const view = renderSection({ summaryStatus: "ready", quota: quota(), quotaStatus: "error" });
-    expect(
-      view.getByText("Member limits couldn't be read. Editing stays off until they load."),
-    ).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(view.queryByText("Unlimited")).toBeNull();
-    expect(view.queryByText("$25.00")).toBeNull();
-    expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
-  });
-
-  it("does not offer an editor while the quota read is loading", () => {
-    const view = renderSection({ quota: quota(), quotaStatus: "loading" });
-    expect(view.queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(view.queryByText("$25.00")).toBeNull();
-  });
-
-  it("shows the quota's credit balance without a usage summary", () => {
-    // The quota read and the period read fail independently: the balance is
-    // confirmed by the quota, so an idle/period-error summary must not hide it.
-    const view = renderSection({ summary: null, summaryStatus: "idle", quota: quota() });
-    expect(view.getByText("Deployment credit balance")).toBeTruthy();
-    expect(view.getByText(/\$87\.50/)).toBeTruthy();
-    // Limits still come from the same successful quota read.
+    expect(view.getByText("No recorded usage in this period.")).toBeTruthy();
+    expect(view.container.querySelector(".usage-bill")).toBeNull();
     expect(view.getAllByText("$25.00").length).toBeGreaterThan(0);
+  });
+});
+
+describe("SpaceUsageSection limits", () => {
+  it("keeps editing off while the quota is loading", () => {
+    const view = renderSection({ quotaStatus: "loading" });
+    expect(view.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(view.queryByText("$25.00")).toBeNull();
   });
 
   it("rejects an empty default limit, saves 0 explicitly, and keeps full USD precision", async () => {
@@ -452,7 +732,7 @@ describe("SpaceUsageSection quota reads and edits", () => {
     click(view.getByRole("button", { name: "Set unlimited" }));
     expect(onSetDefaultLimit).not.toHaveBeenCalled();
     expect(view.container.textContent).toContain(
-      "This removes the monthly limit for Ada. They and future Members will no longer have a default cap.",
+      "This removes the monthly limit for Linus. They and future Members will no longer have a default cap.",
     );
     click(view.getByRole("button", { name: "Confirm unlimited" }));
     await Promise.resolve();
@@ -476,36 +756,21 @@ describe("SpaceUsageSection quota reads and edits", () => {
     ).toBeTruthy();
   });
 
-  it("shows a zero custom Member limit as $0.00, not unlimited", () => {
-    const view = renderSection({
-      quota: quota({
-        members: [quotaMember({ mode: "custom", effective_limit_micro_usd: 0 })],
-      }),
-    });
-    const row = memberRow(view);
-    expect(row.textContent).toContain("$0.00");
-    expect(row.textContent).toContain("Custom");
-    expect(row.textContent).not.toContain("Unlimited");
-    expect(row.querySelector("button")).not.toBeNull();
-  });
-
   it("confirms before a Member's limit becomes unlimited", async () => {
     const onSetMemberLimit = vi.fn(async () => true).mockResolvedValueOnce(false);
     const view = renderSection({ onSetMemberLimit });
-    const row = memberRow(view);
-    click(within(row).getByRole("button", { name: "Edit Ada's monthly limit" }));
-    const mode = row.querySelector<HTMLSelectElement>('[name="member_quota_mode_u1"]');
+    const row = memberTableRow(view, "Linus");
+    click(within(row).getByRole("button", { name: "Edit Linus's monthly limit" }));
+    const mode = row.querySelector<HTMLSelectElement>('[name="member_quota_mode_u3"]');
     if (!mode) throw new Error("missing member mode");
     choose(mode, "unlimited");
     click(within(row).getByRole("button", { name: "Save" }));
     expect(onSetMemberLimit).not.toHaveBeenCalled();
-    expect(view.container.textContent).toContain(
-      "Remove Ada's monthly limit? This Member will no longer have a spending cap.",
-    );
+    expect(view.container.textContent).toContain("Remove Linus's monthly limit?");
     click(view.getByRole("button", { name: "Confirm unlimited" }));
     await Promise.resolve();
     flush();
-    expect(onSetMemberLimit).toHaveBeenCalledWith("u1", "unlimited", null);
+    expect(onSetMemberLimit).toHaveBeenCalledWith("u3", "unlimited", null);
     expect(view.getByRole("alert")).toBeTruthy();
     await waitFor(() =>
       expect(
@@ -523,19 +788,28 @@ describe("SpaceUsageSection quota reads and edits", () => {
   it("saves a custom Member amount, including 0 as a real allowance", async () => {
     const onSetMemberLimit = vi.fn(async () => true);
     const view = renderSection({
+      summary: summary({ by_member: [] }),
       quota: quota({
-        members: [quotaMember({ mode: "custom", effective_limit_micro_usd: 0 })],
+        members: [
+          quotaMember({
+            user_id: "u3",
+            display_name: "Linus",
+            role: "member",
+            mode: "custom",
+            effective_limit_micro_usd: 0,
+          }),
+        ],
       }),
       onSetMemberLimit,
     });
-    const row = memberRow(view);
-    click(within(row).getByRole("button", { name: "Edit Ada's monthly limit" }));
-    const input = row.querySelector<HTMLInputElement>('[name="member_quota_usd_u1"]');
+    const row = memberTableRow(view, "Linus");
+    click(within(row).getByRole("button", { name: "Edit Linus's monthly limit" }));
+    const input = row.querySelector<HTMLInputElement>('[name="member_quota_usd_u3"]');
     if (!input) throw new Error("missing member amount");
     expect(input.value).toBe("0");
     click(within(row).getByRole("button", { name: "Save" }));
     await Promise.resolve();
     flush();
-    expect(onSetMemberLimit).toHaveBeenCalledWith("u1", "custom", 0);
+    expect(onSetMemberLimit).toHaveBeenCalledWith("u3", "custom", 0);
   });
 });

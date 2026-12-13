@@ -1358,5 +1358,11 @@ async fn space_usage_attributes_computers_to_their_owner() {
     );
     assert!(theirs_row.get("owner_name").is_none());
 
+    // The departed owner's history stays in the report, but the editable
+    // quota roster lists current Members only.
+    let quota = command(&mut owner_ws, Id::new(), CommandCall::SpaceQuotaGet).await;
+    assert_eq!(quota["members"].as_array().unwrap().len(), 1, "{quota}");
+    assert_eq!(quota["members"][0]["user_id"], json!(owner_id));
+
     running.shutdown().await;
 }

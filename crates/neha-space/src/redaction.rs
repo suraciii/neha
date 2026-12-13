@@ -1,7 +1,7 @@
 //! Recognition of high-confidence credentials in free text.
 //!
-//! Auto review masks what a review must not read, and the `remember` tool
-//! refuses to keep a value the Vault owns. Both callers share this hand-written
+//! Auto review and billing mask what a reader must not see, and `remember`
+//! refuses to keep a value the Vault owns. All three share this hand-written
 //! scan: it names only shapes that identify a credential, so ordinary prose, a
 //! UUID, a git object hash, and a SHA-256 digest are never mistaken for a
 //! secret, and the Space adds no dependency for it.

@@ -22,9 +22,12 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   modelEnabled,
-  providerChooserName,
-  providerDisplayName,
+  modelLabel,
+  modelNeedsSource,
+  modelProviderSource,
   providerEnabled,
+  providerSourceName,
+  safeProviderName,
 } from "@/shared/lib/modelPresentation";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
@@ -178,15 +181,17 @@ export default function ModelSection(props: ModelSectionProps) {
       (model) => model.tools && modelEnabled(model) && providerActive(model.provider),
     ),
   );
-  const defaultProvider = createMemo(() => {
+  const defaultSource = () => {
     const model = defaultModel();
     return model === undefined
-      ? undefined
-      : props.providers.find((provider) => provider.id === model.provider);
-  });
-  const defaultVendor = () => {
-    const provider = defaultProvider();
-    return provider === undefined ? "" : providerDisplayName(provider, props.vendors);
+      ? ""
+      : modelProviderSource(model, spaceAndDeploymentModels(), props.providers, props.vendors);
+  };
+  // A chooser row names its Provider only when another Provider offers a Model
+  // with the same label; otherwise its group heading already says it.
+  const modelSource = (model: Model) => {
+    if (!modelNeedsSource(model, spaceAndDeploymentModels())) return "";
+    return modelProviderSource(model, spaceAndDeploymentModels(), props.providers, props.vendors);
   };
   const modelsOf = (provider: string) =>
     props.models.filter((model) => model.provider === provider);
@@ -235,11 +240,7 @@ export default function ModelSection(props: ModelSectionProps) {
       .concat(deploymentProviders())
       .flatMap((provider) => {
         if (!providerEnabled(provider)) return [];
-        const name = providerChooserName(
-          provider,
-          props.vendors,
-          spaceProviders().concat(deploymentProviders()),
-        );
+        const name = providerSourceName(provider, props.vendors, props.providers);
         const models = modelsOf(provider.id).filter(
           (model) =>
             modelEnabled(model) &&
@@ -247,7 +248,10 @@ export default function ModelSection(props: ModelSectionProps) {
               (model.display_name ?? "").trim().toLowerCase().includes(needle) ||
               name.trim().toLowerCase().includes(needle)),
         );
-        return models.length === 0 ? [] : [{ name, models, vendor: provider.vendor }];
+        const heading = models.some((model) => !modelNeedsSource(model, spaceAndDeploymentModels()))
+          ? name
+          : null;
+        return models.length === 0 ? [] : [{ heading, models, vendor: provider.vendor }];
       });
   });
 
@@ -357,16 +361,7 @@ export default function ModelSection(props: ModelSectionProps) {
     const model = props.lastProviderDefault ?? null;
     if (model === null) return t("settings.providers.added");
     const known = vendorId === null ? undefined : props.vendors.find((v) => v.id === vendorId);
-    let address = "";
-    if (baseUrl !== null) {
-      try {
-        address = new URL(baseUrl).host;
-      } catch {
-        address = baseUrl;
-      }
-    }
-    const vendor =
-      known?.name ?? (address !== "" ? address : vendorId) ?? t("setup.provider.custom");
+    const vendor = known?.name || safeProviderName(baseUrl ?? "") || t("setup.provider.custom");
     return t("settings.providers.added.default", { vendor, model });
   }
 
@@ -391,9 +386,6 @@ export default function ModelSection(props: ModelSectionProps) {
               <Icon name="alert" size="sm" class="model-default-card__mark" />
             </Show>
             {t("settings.models.default")}
-            <Show when={defaultVendor()}>
-              {(vendor) => <span class="model-default-card__vendor"> · {vendor()}</span>}
-            </Show>
           </span>
           <button
             ref={trigger}
@@ -411,7 +403,12 @@ export default function ModelSection(props: ModelSectionProps) {
               >
                 {(model) => (
                   <>
-                    <span class="model-default__name">{model().display_name ?? model().name}</span>
+                    <span class="model-default__name">
+                      {modelLabel(model())}
+                      <Show when={defaultSource()}>
+                        {(source) => <span class="model-default-card__vendor"> · {source()}</span>}
+                      </Show>
+                    </span>
                     <ModelCaps model={model()} />
                   </>
                 )}
@@ -513,7 +510,9 @@ export default function ModelSection(props: ModelSectionProps) {
               <For each={filteredGroups()}>
                 {(group) => (
                   <>
-                    <p class="model-picker__group">{group.name}</p>
+                    <Show when={group.heading}>
+                      <p class="model-picker__group">{group.heading}</p>
+                    </Show>
                     <For each={group.models}>
                       {(model) => (
                         <label
@@ -530,7 +529,18 @@ export default function ModelSection(props: ModelSectionProps) {
                             onKeyDown={radioKeyDown}
                           />
                           <span class="model-picker__name">
-                            <span>{model.display_name ?? model.name}</span>
+                            <span>{modelLabel(model)}</span>
+                            <Show when={modelSource(model)}>
+                              {(source) => (
+                                <span
+                                  class={
+                                    source() === group.heading ? "sr-only" : "model-picker__id"
+                                  }
+                                >
+                                  {source()}
+                                </span>
+                              )}
+                            </Show>
                             <ModelCaps model={model} />
                           </span>
                           <Show when={model.is_default}>
@@ -552,14 +562,13 @@ export default function ModelSection(props: ModelSectionProps) {
       <Show when={props.providersStatus === "error"}>
         <div class="settings-error-bar">
           <p class="panel__note">{t("settings.read.error")}</p>
-          <button
-            class="btn btn--quiet"
-            type="button"
+          <Button
+            variant="quiet"
             disabled={props.busy || props.providersStatus === "loading"}
             onClick={() => void props.onRefreshProviders()}
           >
             {t("common.retry")}
-          </button>
+          </Button>
         </div>
       </Show>
       <Show when={props.providersStatus === "idle" || props.providersStatus === "loading"}>

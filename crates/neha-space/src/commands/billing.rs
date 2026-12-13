@@ -133,6 +133,16 @@ pub(super) async fn usage_summary(
     ));
     let deployment_credit = load_space_credit(context).await;
 
+    // Match provider_list visibility without a catalog lookup for local-only
+    // bills. If the catalog is unavailable, keep the snapshots but omit ids.
+    let hosted = if rows
+        .iter()
+        .any(|row| row.provider_scope == neha::usage::ProviderScope::Deployment)
+    {
+        super::providers::load_deployment_catalog(context.delegated_models()).await
+    } else {
+        None
+    };
     let result = {
         let state = context
             .state
@@ -146,6 +156,9 @@ pub(super) async fn usage_summary(
             &rows,
             &compute_rows,
             &state,
+            hosted
+                .as_ref()
+                .map_or(&[], |catalog| catalog.providers.as_slice()),
             &policy,
             &member_overrides,
             &month_spend_by_member,
@@ -227,7 +240,7 @@ async fn build_space_quota_result(
     let compute_by_member = compute_totals_by_member(&compute_rows);
     let period_map = model_period_spend_by_member(&month_spend, &compute_by_member);
     let deployment_credit = load_space_credit(context).await;
-    let (members, unpriced) = {
+    let (mut members, unpriced) = {
         let state = context
             .state
             .read()
@@ -245,6 +258,9 @@ async fn build_space_quota_result(
             unpriced_space_models(&state),
         )
     };
+    // The Quota editor lists only current Members. A departed Member's spend
+    // stays in the period report, but there is no roster row to edit.
+    members.retain(|row| row.former.is_none());
     Ok(SpaceQuotaGetResult {
         default_monthly_limit_micro_usd: policy.default_monthly_limit_micro_usd,
         month_key,

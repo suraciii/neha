@@ -1,4 +1,4 @@
-import { createRoot, createStore } from "solid-js";
+import { createRoot, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Account,
@@ -209,6 +209,35 @@ describe("Usage reads", () => {
     expect(state.myUsage).toBeNull();
     expect(state.spaceUsageStatus).toBe("error");
     expect(state.spaceUsage).toBeNull();
+  });
+
+  it("retains the same-period bill for Retry, but not across a loss of admin access", async () => {
+    const [viewer, setViewer] = createStore({ ...account });
+    const { settings, state, command } = harness(viewer);
+    flush();
+    command.mockResolvedValueOnce(usageSummary("space"));
+    await settings.refreshSpaceUsage("month");
+    expect(state.spaceUsage?.scope).toBe("space");
+    expect(state.spaceUsage?.period).toBe("month");
+
+    command.mockRejectedValue(new Error("offline"));
+    await settings.refreshSpaceUsage();
+    expect(state.spaceUsageStatus).toBe("error");
+    // The same period's figures stay readable under the retry; nothing is
+    // relabelled and no other account's bill is invented.
+    expect(state.spaceUsage?.period).toBe("month");
+
+    command.mockResolvedValueOnce(usageSummary("space"));
+    const pending = settings.refreshSpaceUsage();
+    flush(() =>
+      setViewer((me) => {
+        me.is_admin = false;
+        me.role = "member";
+      }),
+    );
+    await pending;
+    expect(state.spaceUsage).toBeNull();
+    expect(state.spaceUsageStatus).toBe("idle");
   });
 });
 
