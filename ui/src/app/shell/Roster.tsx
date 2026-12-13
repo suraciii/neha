@@ -418,6 +418,19 @@ export default function Roster(props: RosterProps) {
     showArchivedBoards() ? (props.archivedBoards ?? []) : (props.boards ?? []);
   const hasBoards = () =>
     (props.boards ?? []).length > 0 || (props.archivedBoards ?? []).length > 0;
+  // A Board is not a Chat or Group, so the attention entries keep no resolved
+  // Conversation for it. The request they carry still names its Board, which is
+  // enough to mark the row that waits.
+  const boardConversation = (entry: AttentionEntry): string | null => {
+    if (entry.kind === "question") return entry.question.chat;
+    if (entry.kind === "approval") {
+      return "conversation" in entry.approval ? entry.approval.conversation : entry.approval.chat;
+    }
+    if (entry.kind === "credential") return entry.request.chat;
+    return entry.conversation?.id ?? null;
+  };
+  const boardWaiting = (id: string): boolean =>
+    props.attention.some((entry) => boardConversation(entry) === id);
   let botMenuTrigger: HTMLElement | undefined;
   let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
   let longPressTrigger: HTMLElement | null = null;
@@ -1451,8 +1464,15 @@ export default function Roster(props: RosterProps) {
                           <span class="roster__top">
                             <span class="roster__name">{board.name}</span>
                           </span>
-                          <span class="roster__preview">
-                            {board.tags.length > 0 ? board.tags.join(" · ") : t("boards.tab.tasks")}
+                          <span
+                            class={`roster__preview${boardWaiting(board.board) ? " roster__preview--waiting" : ""}`}
+                            data-board-waiting={boardWaiting(board.board) ? "true" : undefined}
+                          >
+                            {boardWaiting(board.board)
+                              ? t("roster.waiting")
+                              : board.tags.length > 0
+                                ? board.tags.join(" · ")
+                                : t("boards.tab.tasks")}
                           </span>
                         </span>
                       </button>

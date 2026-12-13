@@ -3959,6 +3959,7 @@ export class FakeCommands {
           const group = space.groups.find((known) => known.id === sent.chat);
           const board = group ? undefined : space.boards.find((known) => known.board === sent.chat);
           if (group ?? board) {
+            if (board?.archived) throw refuseCommand("conflict", "the Board is archived");
             const containerId = group ? group.id : board!.board;
             const members = group ? group.members : board!.members;
             const memberBots = members.flatMap((known) =>

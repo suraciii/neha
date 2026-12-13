@@ -14,7 +14,12 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { canManageBoard, canPostBoard, taskTitle } from "@/shared/lib/domain";
+import {
+  type BoardFocusRequest,
+  canManageBoard,
+  canPostBoard,
+  taskTitle,
+} from "@/shared/lib/domain";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -32,6 +37,12 @@ type BoardTab = "tasks" | "canvas" | "outputs";
 
 interface BoardViewProps {
   boardId: string;
+  // The Task whose Thread is open, owned by the route so phone Back closes it.
+  taskId: string | null;
+  onOpenTask: (task: string) => void;
+  onCloseTask: () => void;
+  // Where a Search result lands inside this Board, once.
+  focus: BoardFocusRequest | null;
   account: Account;
   // Every readable Board, so a Page in Outputs names its Board.
   boards: Board[];
@@ -41,6 +52,8 @@ interface BoardViewProps {
   // Every credential request the page knows; the Board's own are shown here.
   credentials: VaultRequest[];
   vaultEntries: VaultEntry[];
+  // Re-reads the User's Vault after a Board Credential Card answers.
+  onVaultChanged: () => void;
   commands: Commands;
   // Moves when a Board, Task, Canvas, or Message event arrives.
   events: () => number;
@@ -66,10 +79,12 @@ export default function BoardView(props: BoardViewProps) {
   const [titles, setTitles] = createSignal<Record<string, string>>({});
   const [files, setFiles] = createSignal<Record<string, FileSummary>>({});
   const [tab, setTab] = createSignal<BoardTab>("tasks");
-  const [openTaskId, setOpenTaskId] = createSignal<string | null>(null);
   const [threadSnapshot, setThreadSnapshot] = createSignal<TaskView | null>(null);
   const [taskFormOpen, setTaskFormOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // The File a Search result landed on in Outputs.
+  const [outputFocus, setOutputFocus] = createSignal<string | null>(null);
+  let appliedFocus = 0;
   const [archiveArmed, setArchiveArmed] = createSignal(false);
   const [deleteArmed, setDeleteArmed] = createSignal(false);
   const [actionBusy, setActionBusy] = createSignal(false);
@@ -82,9 +97,12 @@ export default function BoardView(props: BoardViewProps) {
   const owner = () => board()?.owner === props.account.id;
   const archived = () => board()?.archived === true;
   const openTask = createMemo(() => {
-    const id = openTaskId();
+    const id = props.taskId;
     if (id === null) return null;
-    return tasks().find((task) => task.task === id) ?? threadSnapshot();
+    return (
+      tasks().find((task) => task.task === id || task.thread === id) ??
+      (threadSnapshot()?.task === id ? threadSnapshot() : null)
+    );
   });
   const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
 
@@ -111,13 +129,23 @@ export default function BoardView(props: BoardViewProps) {
     }
   }
 
+  // A refused read is usually a momentary connection problem. Retry the Board
+  // rather than making the reader leave and find it again.
+  async function retry(): Promise<void> {
+    setStatus("loading");
+    setError(null);
+    await Promise.all([loadBoard(), loadTasks()]);
+  }
+
   async function loadTasks(): Promise<void> {
     const current = ++taskGeneration;
     try {
       const answer = await props.commands.command("task_list", { board: props.boardId });
       if (current !== taskGeneration) return;
-      setTasks(Array.isArray(answer) ? answer : []);
+      const rows = Array.isArray(answer) ? answer : [];
+      setTasks(rows);
       setTasksError(null);
+      applyFocus(rows);
       void loadThreads();
       void loadFiles();
     } catch (reason) {
@@ -154,6 +182,61 @@ export default function BoardView(props: BoardViewProps) {
     }
   }
 
+  // Opens the place a Search result named: a File in Outputs, a Task by id, or
+  // the Task whose Thread carries a searched Message. A Message may be a reply,
+  // so the Board's messages name its Thread when the Task list alone cannot.
+  function applyFocus(rows: TaskView[]): void {
+    const focus = props.focus;
+    if (focus === null || focus.request === appliedFocus) return;
+    appliedFocus = focus.request;
+
+    // Reveal on a later task, not inside the effect that read the Task list.
+    // The components this opens (a Thread, Outputs) then own their own data
+    // reads; mounting them inside a computation would block their writes.
+    window.setTimeout(() => {
+      if (props.focus?.request !== focus.request) return;
+      if (focus.tab !== undefined) setTab(focus.tab);
+      if (focus.file !== null && focus.file !== undefined) {
+        setTab("outputs");
+        setOutputFocus(focus.file);
+      }
+      if (focus.task !== null && focus.task !== undefined) {
+        setTab("tasks");
+        return;
+      }
+      if (focus.message === null || focus.message === undefined) return;
+      const message = focus.message;
+      const direct = rows.find(
+        (known) => known.thread === message || known.root_message === message,
+      );
+      if (direct !== undefined) {
+        openThread(direct);
+        return;
+      }
+      void (async () => {
+        try {
+          const messages = await props.commands.command("conversation_read", {
+            conversation: props.boardId,
+          });
+          if (props.focus?.request !== focus.request) return;
+          const found = messages.find((known) => known.id === message);
+          const thread = found?.thread_id ?? found?.id ?? null;
+          if (thread === null) return;
+          const task = rows.find(
+            (known) => known.thread === thread || known.root_message === thread,
+          );
+          if (task === undefined) return;
+          window.setTimeout(() => {
+            if (props.focus?.request === focus.request) openThread(task);
+          }, 0);
+        } catch {
+          // A failed read leaves the Board on the Tasks list rather than
+          // pretending the result opened.
+        }
+      })();
+    }, 0);
+  }
+
   // Every Board, Task, Canvas, or Message event re-reads the Board quietly;
   // the first read and a changed Board show the loading state.
   createEffect(
@@ -164,7 +247,6 @@ export default function BoardView(props: BoardViewProps) {
         setStatus("loading");
         setBoard(null);
         setTab("tasks");
-        setOpenTaskId(null);
         setThreadSnapshot(null);
         setTasks([]);
         setTasksLoading(true);
@@ -172,6 +254,12 @@ export default function BoardView(props: BoardViewProps) {
         setFiles({});
         setActionError(null);
         setSettingsOpen(false);
+        setArchiveArmed(false);
+        setDeleteArmed(false);
+        setTaskFormOpen(false);
+        setActionBusy(false);
+        setOutputFocus(null);
+        appliedFocus = 0;
       }
       void loadBoard();
       void loadTasks();
@@ -185,7 +273,7 @@ export default function BoardView(props: BoardViewProps) {
 
   function openThread(task: TaskView) {
     setThreadSnapshot(task);
-    setOpenTaskId(task.task);
+    props.onOpenTask(task.task);
   }
 
   async function archive(): Promise<void> {
@@ -252,7 +340,7 @@ export default function BoardView(props: BoardViewProps) {
         aria-pressed={tab() === next ? "true" : "false"}
         onClick={() => {
           setTab(next);
-          setOpenTaskId(null);
+          props.onCloseTask();
         }}
       >
         {label}
@@ -270,9 +358,14 @@ export default function BoardView(props: BoardViewProps) {
             fallback={
               <div class="boards-page__empty">
                 <h2>{error() ?? t("boards.error.notFound")}</h2>
-                <button class="btn btn--quiet" type="button" onClick={props.onBack}>
-                  {t("boards.back")}
-                </button>
+                <div class="board-view__recover">
+                  <button class="btn btn--primary" type="button" onClick={() => void retry()}>
+                    {t("boards.retry")}
+                  </button>
+                  <button class="btn btn--quiet" type="button" onClick={props.onBack}>
+                    {t("boards.back")}
+                  </button>
+                </div>
               </div>
             }
           >
@@ -303,7 +396,7 @@ export default function BoardView(props: BoardViewProps) {
                   disabled={props.notificationBusy(muteScope())}
                   onClick={() => void toggleMute()}
                 />
-                <Show when={manage() && !archived()}>
+                <Show when={manage()}>
                   <button
                     class="btn btn--quiet"
                     type="button"
@@ -384,12 +477,13 @@ export default function BoardView(props: BoardViewProps) {
                   computers={props.computers}
                   credentials={props.credentials}
                   vaultEntries={props.vaultEntries}
+                  onVaultChanged={props.onVaultChanged}
                   files={files()}
                   tasks={tasks()}
                   titles={titles()}
                   commands={props.commands}
                   events={props.events}
-                  onClose={() => setOpenTaskId(null)}
+                  onClose={props.onCloseTask}
                   onTaskChanged={() => {
                     void loadTasks();
                   }}
@@ -481,6 +575,7 @@ export default function BoardView(props: BoardViewProps) {
                   commands={props.commands}
                   events={props.events}
                   pageEvents={props.pageEvents}
+                  focusFile={outputFocus()}
                 />
               </Show>
             </div>

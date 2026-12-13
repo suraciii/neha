@@ -378,7 +378,9 @@ describe("App Tasks and Boards", () => {
       expect(element(view, ".boards-page").textContent).toContain("No readable Tasks yet"),
     );
     const empty = element(view, ".boards-page__empty");
-    expect(empty.textContent).toContain("Tasks you can read in your Groups appear here.");
+    expect(empty.textContent).toContain(
+      "Tasks you can read in your Groups and Boards appear here.",
+    );
     expect(empty.querySelector("button")).toBeNull();
   });
 

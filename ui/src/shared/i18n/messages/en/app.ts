@@ -2,7 +2,7 @@
 // Loaded only by the entry points that render these surfaces.
 const app = {
   "all.empty": "No readable Tasks yet.",
-  "all.empty.text": "Tasks you can read in your Groups appear here.",
+  "all.empty.text": "Tasks you can read in your Groups and Boards appear here.",
   "all.title": "All Tasks",
   "approval.caution.changesSecurity": "This changes sign-in or security settings",
   "approval.caution.sharesData": "This shares your data outside this chat",
@@ -58,10 +58,13 @@ const app = {
   "boards.archiveConfirm":
     "Archive {name}? Running Tasks stop and the Board leaves the active roster.",
   "boards.archived": "Archived",
+  "boards.archivedManage":
+    "This Board is archived. Messages, Canvas, and Tasks stay read-only; Grants and Board settings can still change.",
   "boards.archivedHint": "Archived Boards stay readable in Search.",
   "boards.back": "All Boards",
   "boards.claimants": "Claimant Bots",
-  "boards.claimantsHint": "Built-in Bots that may pick up ready Tasks.",
+  "boards.claimantsHint":
+    "Built-in Bots that may pick up ready Tasks. Checking a Bot that is not a member grants it Post.",
   "boards.close": "Close Board form",
   "boards.create": "Create Board",
   "boards.created": "Created {when}",
@@ -101,7 +104,7 @@ const app = {
   "boards.grants.addedBy": "Added by {name}",
   "boards.grants.everyone": "Everyone",
   "boards.grants.everyoneHint": "Every User in the Space holds this role.",
-  "boards.grants.none": "No one else can read this Board yet.",
+  "boards.grants.none": "No individual members yet.",
   "boards.grants.noneRole": "No access",
   "boards.grants.owner": "Board Owner",
   "boards.grants.readOnly": "Only a Board manager changes these Grants.",
@@ -164,6 +167,7 @@ const app = {
   "boards.canvasDocuments": "Documents",
   "boards.canvasEmpty": "No Canvas documents yet.",
   "boards.canvasEmptyDoc": "This document is empty.",
+  "boards.canvasExists": "A document named {name} already exists.",
   "boards.canvasEmpty.edit": "Create the first document to start the Canvas.",
   "boards.canvasEmpty.read": "No Canvas documents yet.",
   "boards.canvasLimit": "This Board has reached its 16-document limit.",
@@ -171,7 +175,7 @@ const app = {
   "boards.canvasNew": "New document",
   "boards.canvasNewName": "Document name",
   "boards.canvasOpen": "Open {name}",
-  "boards.canvasReadOnly": "Only a Board manager edits the Canvas.",
+  "boards.canvasReadOnly": "A Board Post or Manage member edits the Canvas.",
   "boot.offline.local.text":
     "The computer running this Space may be offline or asleep. Wake it, make sure Neha is running, and try again.",
   "boot.offline.local.title": "This computer cannot be reached.",

@@ -167,6 +167,12 @@ export function boardTaskCommand(
   const requireWritable = (board: BoardView): void => {
     if (board.archived) throw refuse("conflict", "the Board is archived");
   };
+  // Grant, name, and claimant writes stay open on an archived Board; only a
+  // Task's own writes follow the read-only rule.
+  const requireTaskWritable = (task: TaskView): void => {
+    const board = helpers.boardFor(task.group);
+    if (board?.archived === true) throw refuse("conflict", "the Board is archived");
+  };
   switch (name) {
     case "board_create": {
       const asked = args as {
@@ -223,8 +229,8 @@ export function boardTaskCommand(
       };
       const known = state.boards.find((board) => board.board === asked.board);
       if (!known) throw refuse("not_found", "no such Board");
-      if (known.owner !== account.id) {
-        throw refuse("forbidden", "only the Board owner changes it");
+      if (boardRole(known) !== "manage") {
+        throw refuse("forbidden", "only a Board manager changes it");
       }
       state.boardUpdates.push(asked);
       const next: BoardView = {
@@ -278,7 +284,6 @@ export function boardTaskCommand(
       const asked = args as { board: string; principal: GroupPrincipal; role: GroupRole };
       const known = requireBoard(asked.board);
       requireBoardManager(known);
-      requireWritable(known);
       if (asked.principal.kind === "user" && asked.principal.id === known.owner) {
         throw refuse("invalid_argument", "the Board Owner's role is implicit");
       }
@@ -312,7 +317,6 @@ export function boardTaskCommand(
       const asked = args as { board: string; principal: GroupPrincipal };
       const known = requireBoard(asked.board);
       requireBoardManager(known);
-      requireWritable(known);
       state.boardGrantRevokes.push(asked);
       if (asked.principal.kind === "everyone") delete known.everyone;
       else {
@@ -572,6 +576,7 @@ export function boardTaskCommand(
       const known = state.tasks.find((task) => task.task === asked.task);
       if (!known) throw refuse("not_found", "no such Task");
       requireTaskManager(known);
+      requireTaskWritable(known);
       const group = state.groups.find((candidate) => candidate.id === known.group);
       const board = group ? undefined : helpers.boardFor(known.group);
       if (!group && !board) throw refuse("not_found", "no such Group or Board");
@@ -661,6 +666,7 @@ export function boardTaskCommand(
       const known = state.tasks.find((task) => task.task === asked.task);
       if (!known) throw refuse("not_found", "no such Task");
       requireTaskManager(known);
+      requireTaskWritable(known);
       if (["completed", "failed", "canceled"].includes(known.state)) {
         throw refuse("invalid_argument", "a finished or canceled Task cannot be canceled again");
       }
@@ -685,6 +691,7 @@ export function boardTaskCommand(
       const known = state.tasks.find((task) => task.task === asked.task);
       if (!known) throw refuse("not_found", "no such Task");
       requireTask(known);
+      requireTaskWritable(known);
       if (known.owner !== account.id) {
         throw refuse("forbidden", "only the Task owner reopens it");
       }

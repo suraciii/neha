@@ -46,6 +46,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   const [conflict, setConflict] = createSignal<number | null>(null);
   const [creating, setCreating] = createSignal(false);
   const [newName, setNewName] = createSignal("");
+  const [createError, setCreateError] = createSignal<string | null>(null);
   let docsGeneration = 0;
   let docGeneration = 0;
   let saveGeneration = 0;
@@ -209,6 +210,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
 
   function startCreate() {
     setNewName(summaries().length === 0 ? FIRST_DOCUMENT : "");
+    setCreateError(null);
     setCreating(true);
   }
 
@@ -216,7 +218,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     const name = newName().trim();
     if (name === "" || saving() || !writable()) return;
     setSaving(true);
-    setSaveError(null);
+    setCreateError(null);
     try {
       const saved = await props.commands.command("board_canvas_save", {
         board: props.board.board,
@@ -230,7 +232,12 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       setDoc(saved);
       await readDocs();
     } catch (reason) {
-      setSaveError(boardCommandError(reason));
+      // A duplicate name is refused as a lost revision race (the current
+      // document is ahead of the zero this create names), so say what the
+      // reader has to change instead of repeating the conflict wording.
+      setCreateError(
+        isCanvasConflict(reason) ? t("boards.canvasExists", { name }) : boardCommandError(reason),
+      );
     } finally {
       setSaving(false);
     }
@@ -304,9 +311,19 @@ export default function BoardCanvas(props: BoardCanvasProps) {
                       type="text"
                       value={newName()}
                       disabled={saving()}
-                      onInput={(event) => setNewName(event.currentTarget.value)}
+                      onInput={(event) => {
+                        setNewName(event.currentTarget.value);
+                        setCreateError(null);
+                      }}
                     />
                   </label>
+                  <Show when={createError()}>
+                    {(said) => (
+                      <p class="field__error" role="alert">
+                        {said()}
+                      </p>
+                    )}
+                  </Show>
                   <div class="board-canvas__create-actions">
                     <button
                       class="btn btn--quiet"

@@ -412,6 +412,8 @@ export default function App() {
     hostedSpaceName: () =>
       hostedSpace()?.name ??
       (!isLocalDeployment(deployment()) ? (deployment()?.space_name ?? null) : null),
+    isBoard: (conversation) =>
+      [...boards.active(), ...boards.archived()].some((board) => board.board === conversation),
     updateChat,
     updateSettings,
     ready: () => session?.ready() ?? false,
@@ -433,8 +435,12 @@ export default function App() {
     boardContentEvents,
     boardOpenings,
     board,
+    boardTask,
+    boardFocus,
     openBoard,
+    openBoardTask,
     closeBoard,
+    closeBoardTask,
     threadRequest,
     openGroupThread,
     peopleEvents,
@@ -687,6 +693,7 @@ export default function App() {
     isMobile,
     restoreScreen,
     resetRoute: () => route.reset(),
+    resetBoards: () => boards.reset(),
     deviceRouteOwnsScreen: () => readDeviceRoute() !== undefined,
   });
   const {
@@ -708,15 +715,20 @@ export default function App() {
   // read is lazy, so a waiting request pulls the Vault in as soon as it
   // appears instead of waiting for Settings to open.
   let vaultPulledForRequest = false;
+  const requestWaits = (request: {
+    saved?: boolean;
+    declined?: boolean;
+    granted_entry?: string | null;
+    expired?: boolean;
+  }): boolean =>
+    request.saved !== true &&
+    request.declined !== true &&
+    request.granted_entry == null &&
+    request.expired !== true;
   createEffect(
     () =>
-      chatState.credentials.some(
-        (request) =>
-          request.saved !== true &&
-          request.declined !== true &&
-          request.granted_entry == null &&
-          request.expired !== true,
-      ),
+      chatState.credentials.some(requestWaits) ||
+      Object.values(chatState.requests).some(requestWaits),
     (waiting) => {
       if (!waiting) {
         vaultPulledForRequest = false;
@@ -1386,14 +1398,10 @@ export default function App() {
   async function openTask(task: TaskView) {
     const group = chatState.groups.find((known) => known.id === task.group);
     if (!group) {
-      // A standalone Board's Task opens in the Board container; a Task whose
-      // container is gone stays where it is rather than landing as a Chat.
-      if (
-        boards.active().some((known) => known.board === task.group) ||
-        boards.archived().some((known) => known.board === task.group)
-      ) {
-        openBoard(task.group);
-      }
+      // A standalone Board's Task opens in its Board, at the Task's Thread. The
+      // Board read answers whether the container still exists; the row must
+      // not become inert while the Board list is still loading.
+      openBoard(task.group, { focus: { task: task.task } });
       return;
     }
     setView("chats");
@@ -1632,6 +1640,10 @@ export default function App() {
                             <BoardsPage
                               section={boardSection}
                               boardId={board}
+                              boardTask={boardTask()}
+                              onOpenBoardTask={openBoardTask}
+                              onCloseBoardTask={closeBoardTask}
+                              focus={boardFocus()}
                               account={account}
                               commands={commands}
                               boards={boards.active}
@@ -1645,6 +1657,7 @@ export default function App() {
                               computers={() => chatState.computers}
                               credentials={() => Object.values(chatState.requests)}
                               vaultEntries={() => settingsState.vault}
+                              onVaultChanged={refreshVault}
                               events={() => boardEvents() + boardContentEvents() + taskEvents()}
                               openings={boardOpenings}
                               pageEvents={pageEvents}

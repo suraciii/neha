@@ -14,6 +14,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { BoardFocusRequest } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
 import PageHeader from "@/shared/ui/PageHeader";
@@ -27,8 +28,13 @@ export type BoardSection = "boards" | "all-tasks" | "board";
 
 interface BoardsPageProps {
   section: () => BoardSection | null;
-  // The Board an open Board view shows.
+  // The Board an open Board view shows, and where a Search result lands.
   boardId: () => string | null;
+  // The Board Task whose Thread is open, as a route step.
+  boardTask: string | null;
+  onOpenBoardTask: (task: string) => void;
+  onCloseBoardTask: () => void;
+  focus: BoardFocusRequest | null;
   account: () => Account;
   commands: Commands;
   boards: () => Board[];
@@ -45,6 +51,8 @@ interface BoardsPageProps {
   computers: () => Computer[];
   credentials: () => VaultRequest[];
   vaultEntries: () => VaultEntry[];
+  // Re-reads the User's Vault after a Board Credential Card saves or grants.
+  onVaultChanged: () => void;
   groups: () => Group[];
   notificationMuted: (scope: NotificationScope) => boolean;
   notificationBusy: (scope: NotificationScope) => boolean;
@@ -65,6 +73,10 @@ export default function BoardsPage(props: BoardsPageProps) {
         {(board) => (
           <BoardView
             boardId={board()}
+            taskId={props.boardTask}
+            onOpenTask={props.onOpenBoardTask}
+            onCloseTask={props.onCloseBoardTask}
+            focus={props.focus}
             account={props.account()}
             boards={[...props.boards(), ...props.archivedBoards()]}
             users={props.users()}
@@ -72,6 +84,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             computers={props.computers()}
             credentials={props.credentials()}
             vaultEntries={props.vaultEntries()}
+            onVaultChanged={props.onVaultChanged}
             commands={props.commands}
             events={props.events}
             openings={props.openings()}

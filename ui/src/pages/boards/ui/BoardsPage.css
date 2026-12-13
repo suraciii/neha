@@ -125,6 +125,12 @@
     gap: var(--sp-2);
   }
 
+  .board-view__recover {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
   .board-view__tags {
     display: flex;
     flex-wrap: wrap;

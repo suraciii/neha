@@ -46,8 +46,11 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
   }
 
   function toggleBot(id: string) {
+    const granted = bots().includes(id);
     toggle(bots, setBots, id);
-    if (bots().includes(id)) setClaimants(claimants().filter((known) => known !== id));
+    // Removing a Bot's grant removes its claim too: a claimant that is not a
+    // member never schedules anything.
+    if (granted) setClaimants(claimants().filter((known) => known !== id));
   }
 
   async function submit(event: SubmitEvent) {

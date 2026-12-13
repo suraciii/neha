@@ -1004,6 +1004,17 @@
     font-size: var(--text-sm);
   }
 
+  .roster__preview--waiting {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  @media (max-width: 900px) {
+    .roster__boards-toggle {
+      min-height: var(--h-ctl-md);
+    }
+  }
+
   .roster__board-avatar {
     display: grid;
     place-items: center;

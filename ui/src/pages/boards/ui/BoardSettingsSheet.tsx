@@ -28,7 +28,9 @@ const ROLES: GroupRole[] = ["read", "post", "manage"];
 
 // One Board's management sheet: its name, labels, claimant Bots, and Grants.
 // Every Grant write is immediate; the name and labels save together. An
-// archived Board shows the same facts without a control that would be refused.
+// archived Board keeps these writes: the Space only withholds Messages,
+// Canvas, and Task changes, so a manager can still revoke a leaked Grant
+// without restoring the Board's scheduling.
 export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   const [name, setName] = createSignal(props.board().name);
   const [claimants, setClaimants] = createSignal<string[]>([...props.board().claimants]);
@@ -38,7 +40,6 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   const [addUser, setAddUser] = createSignal("");
   const [addBot, setAddBot] = createSignal("");
 
-  const writable = () => !props.board().archived;
   const owner = () => props.board().owner;
   const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
   const botName = (id: string) => props.bots.find((known) => known.id === id)?.name ?? id;
@@ -62,16 +63,34 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           .members.some((member) => member.member.kind === "bot" && member.member.id === known.id),
     );
 
-  function toggleClaimant(id: string) {
-    setClaimants(
-      claimants().includes(id) ? claimants().filter((known) => known !== id) : [...claimants(), id],
+  async function toggleClaimant(id: string): Promise<void> {
+    if (claimants().includes(id)) {
+      setClaimants(claimants().filter((known) => known !== id));
+      return;
+    }
+    // A claimant only schedules when it also holds a Board Post Grant. Checking
+    // a Bot that is not yet a member grants it Post first, so the choice takes
+    // effect instead of naming a Bot the scheduler never sees.
+    const member = botMembers().some(
+      (known) => known.member.kind === "bot" && known.member.id === id,
     );
+    if (!member) {
+      const granted = await apply(() =>
+        props.commands.command("board_grant_set", {
+          board: props.board().board,
+          principal: { kind: "bot", id },
+          role: "post",
+        }),
+      );
+      if (!granted) return;
+    }
+    setClaimants([...claimants(), id]);
   }
 
   // Runs one management write and re-reads the Board on success. The sheet
   // treats every refusal the same way: it stays open with the reason.
   async function apply(write: () => Promise<unknown>): Promise<boolean> {
-    if (busy() || !writable()) return false;
+    if (busy()) return false;
     setBusy(true);
     setError(null);
     try {
@@ -128,7 +147,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     void apply(() =>
       props.commands.command("board_grant_set", {
         board: props.board().board,
-        principal: kind === "user" ? { kind, id } : { kind, id },
+        principal: { kind, id },
         role: "post",
       }),
     ).then((saved) => {
@@ -156,9 +175,9 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       onClose={props.onClose}
       footer={{ cancel: { label: t("common.close"), onClick: props.onClose, disabled: busy() } }}
     >
-      <Show when={!writable()}>
+      <Show when={props.board().archived}>
         <p class="banner banner--error board-settings__note" role="status">
-          {t("boards.readOnly")}
+          {t("boards.archivedManage")}
         </p>
       </Show>
 
@@ -170,7 +189,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             name="settings_name"
             type="text"
             value={name()}
-            disabled={!writable() || busy()}
+            disabled={busy()}
             onInput={(event) => setName(event.currentTarget.value)}
           />
         </label>
@@ -183,8 +202,8 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                 <input
                   type="checkbox"
                   checked={claimants().includes(bot.id)}
-                  disabled={!writable() || busy()}
-                  onChange={() => toggleClaimant(bot.id)}
+                  disabled={busy()}
+                  onChange={() => void toggleClaimant(bot.id)}
                 />
                 <span>{bot.name}</span>
               </label>
@@ -198,17 +217,13 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             name="settings_tags"
             type="text"
             value={tags()}
-            disabled={!writable() || busy()}
+            disabled={busy()}
             placeholder={t("boards.tagsPlaceholder")}
             onInput={(event) => setTags(event.currentTarget.value)}
           />
         </label>
         <div class="board-settings__actions">
-          <button
-            class="btn btn--primary"
-            type="submit"
-            disabled={!writable() || busy() || name().trim() === ""}
-          >
+          <button class="btn btn--primary" type="submit" disabled={busy() || name().trim() === ""}>
             {busy() ? t("boards.saving") : t("boards.save")}
           </button>
         </div>
@@ -216,9 +231,6 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
       <section class="board-settings__grants" aria-label={t("boards.grants")}>
         <h3 class="board-settings__title">{t("boards.grants")}</h3>
-        <Show when={!writable()}>
-          <p class="field__hint">{t("boards.grants.readOnly")}</p>
-        </Show>
 
         <div class="board-settings__grant board-settings__grant--owner">
           <span class="board-settings__who">{userName(owner())}</span>
@@ -228,22 +240,17 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
         <div class="board-settings__grant">
           <span class="board-settings__who">{t("boards.grants.everyone")}</span>
-          <Show
-            when={writable()}
-            fallback={<span class="badge">{roleName(props.board().everyone)}</span>}
+          <select
+            class="input board-settings__role"
+            aria-label={t("boards.grants.roleFor", { name: t("boards.grants.everyone") })}
+            value={props.board().everyone ?? "none"}
+            disabled={busy()}
+            onChange={(event) => everyoneRole(event.currentTarget.value)}
           >
-            <select
-              class="input board-settings__role"
-              aria-label={t("boards.grants.roleFor", { name: t("boards.grants.everyone") })}
-              value={props.board().everyone ?? "none"}
-              disabled={busy()}
-              onChange={(event) => everyoneRole(event.currentTarget.value)}
-            >
-              <option value="none">{t("boards.grants.noneRole")}</option>
-              <option value="read">{t("group.role.read")}</option>
-              <option value="post">{t("group.role.post")}</option>
-            </select>
-          </Show>
+            <option value="none">{t("boards.grants.noneRole")}</option>
+            <option value="read">{t("group.role.read")}</option>
+            <option value="post">{t("group.role.post")}</option>
+          </select>
           <span class="field__hint board-settings__hint">{t("boards.grants.everyoneHint")}</span>
         </div>
 
@@ -251,33 +258,31 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           {(member) => (
             <div class="board-settings__grant">
               <span class="board-settings__who">{userName(member.member.id)}</span>
-              <Show when={writable()} fallback={<span class="badge">{roleName(member.role)}</span>}>
-                <select
-                  class="input board-settings__role"
-                  aria-label={t("boards.grants.roleFor", { name: userName(member.member.id) })}
-                  value={member.role ?? "read"}
-                  disabled={busy()}
-                  onChange={(event) => {
-                    const role = event.currentTarget.value;
-                    if (role === "read" || role === "post" || role === "manage") {
-                      grant({ kind: "user", id: member.member.id }, role);
-                    }
-                  }}
-                >
-                  <For each={ROLES}>
-                    {(role) => <option value={role}>{t(`group.role.${role}`)}</option>}
-                  </For>
-                </select>
-                <button
-                  class="btn btn--quiet board-settings__remove"
-                  type="button"
-                  aria-label={t("boards.grants.remove", { name: userName(member.member.id) })}
-                  disabled={busy()}
-                  onClick={() => revoke({ kind: "user", id: member.member.id })}
-                >
-                  {t("boards.grants.removeShort")}
-                </button>
-              </Show>
+              <select
+                class="input board-settings__role"
+                aria-label={t("boards.grants.roleFor", { name: userName(member.member.id) })}
+                value={member.role ?? "read"}
+                disabled={busy()}
+                onChange={(event) => {
+                  const role = event.currentTarget.value;
+                  if (role === "read" || role === "post" || role === "manage") {
+                    grant({ kind: "user", id: member.member.id }, role);
+                  }
+                }}
+              >
+                <For each={ROLES}>
+                  {(role) => <option value={role}>{t(`group.role.${role}`)}</option>}
+                </For>
+              </select>
+              <button
+                class="btn btn--quiet board-settings__remove"
+                type="button"
+                aria-label={t("boards.grants.remove", { name: userName(member.member.id) })}
+                disabled={busy()}
+                onClick={() => revoke({ kind: "user", id: member.member.id })}
+              >
+                {t("boards.grants.removeShort")}
+              </button>
             </div>
           )}
         </For>
@@ -287,17 +292,15 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             <div class="board-settings__grant">
               <span class="board-settings__who">{botName(member.member.id)}</span>
               <span class="badge">{t("group.role.post")}</span>
-              <Show when={writable()}>
-                <button
-                  class="btn btn--quiet board-settings__remove"
-                  type="button"
-                  aria-label={t("boards.grants.remove", { name: botName(member.member.id) })}
-                  disabled={busy()}
-                  onClick={() => revoke({ kind: "bot", id: member.member.id })}
-                >
-                  {t("boards.grants.removeShort")}
-                </button>
-              </Show>
+              <button
+                class="btn btn--quiet board-settings__remove"
+                type="button"
+                aria-label={t("boards.grants.remove", { name: botName(member.member.id) })}
+                disabled={busy()}
+                onClick={() => revoke({ kind: "bot", id: member.member.id })}
+              >
+                {t("boards.grants.removeShort")}
+              </button>
             </div>
           )}
         </For>
@@ -306,58 +309,56 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           <p class="field__hint">{t("boards.grants.none")}</p>
         </Show>
 
-        <Show when={writable()}>
-          <div class="board-settings__add">
-            <label class="field board-settings__pick">
-              <span class="field__label">{t("boards.grants.addUser")}</span>
-              <select
-                class="input"
-                value={addUser()}
-                disabled={busy()}
-                onChange={(event) => setAddUser(event.currentTarget.value)}
-              >
-                <option value="">{t("boards.grants.chooseUser")}</option>
-                <For each={grantableUsers()}>
-                  {(user) => <option value={user.id}>{user.display_name}</option>}
-                </For>
-              </select>
-            </label>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              aria-label={t("boards.grants.addUser")}
-              disabled={busy() || addUser() === ""}
-              onClick={() => addMember("user")}
+        <div class="board-settings__add">
+          <label class="field board-settings__pick">
+            <span class="field__label">{t("boards.grants.addUser")}</span>
+            <select
+              class="input"
+              value={addUser()}
+              disabled={busy()}
+              onChange={(event) => setAddUser(event.currentTarget.value)}
             >
-              {t("boards.grants.add")}
-            </button>
-          </div>
-          <div class="board-settings__add">
-            <label class="field board-settings__pick">
-              <span class="field__label">{t("boards.grants.addBot")}</span>
-              <select
-                class="input"
-                value={addBot()}
-                disabled={busy()}
-                onChange={(event) => setAddBot(event.currentTarget.value)}
-              >
-                <option value="">{t("boards.grants.chooseBot")}</option>
-                <For each={grantableBots()}>
-                  {(bot) => <option value={bot.id}>{bot.name}</option>}
-                </For>
-              </select>
-            </label>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              aria-label={t("boards.grants.addBot")}
-              disabled={busy() || addBot() === ""}
-              onClick={() => addMember("bot")}
+              <option value="">{t("boards.grants.chooseUser")}</option>
+              <For each={grantableUsers()}>
+                {(user) => <option value={user.id}>{user.display_name}</option>}
+              </For>
+            </select>
+          </label>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            aria-label={t("boards.grants.addUser")}
+            disabled={busy() || addUser() === ""}
+            onClick={() => addMember("user")}
+          >
+            {t("boards.grants.add")}
+          </button>
+        </div>
+        <div class="board-settings__add">
+          <label class="field board-settings__pick">
+            <span class="field__label">{t("boards.grants.addBot")}</span>
+            <select
+              class="input"
+              value={addBot()}
+              disabled={busy()}
+              onChange={(event) => setAddBot(event.currentTarget.value)}
             >
-              {t("boards.grants.add")}
-            </button>
-          </div>
-        </Show>
+              <option value="">{t("boards.grants.chooseBot")}</option>
+              <For each={grantableBots()}>
+                {(bot) => <option value={bot.id}>{bot.name}</option>}
+              </For>
+            </select>
+          </label>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            aria-label={t("boards.grants.addBot")}
+            disabled={busy() || addBot() === ""}
+            onClick={() => addMember("bot")}
+          >
+            {t("boards.grants.add")}
+          </button>
+        </div>
       </section>
 
       <Show when={error()}>

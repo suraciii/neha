@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type {
   Account,
   Approval,
+  ApprovalAudienceView,
   BoardView,
   Bot,
   Commands,
@@ -19,12 +20,19 @@ import type {
 } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { isAudienceApproval } from "@/shared/lib/approvals";
 import { computerCanControl } from "@/shared/lib/computerControl";
-import { canManageBoardTask, canPostBoard, taskTitle } from "@/shared/lib/domain";
+import { canManageBoardTask, canPostBoard } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import type { CredentialSubmission } from "@/shared/lib/vault";
-import { ApprovalCard, CredentialCard, QuestionCard, TakeoverCard } from "@/shared/ui/AnswerCards";
+import {
+  ApprovalCard,
+  CredentialCard,
+  GroupApprovalCard,
+  QuestionCard,
+  TakeoverCard,
+} from "@/shared/ui/AnswerCards";
 import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -46,6 +54,8 @@ interface BoardThreadProps {
   // Every credential request the page knows; the Board's own are read here.
   credentials: VaultRequest[];
   vaultEntries: VaultEntry[];
+  // Re-reads the User's Vault after a saved or granted entry.
+  onVaultChanged: () => void;
   // The Board's Tasks and Thread previews, for an owner's Task edit.
   tasks: TaskView[];
   titles: Record<string, string>;
@@ -69,7 +79,7 @@ export default function BoardThread(props: BoardThreadProps) {
   const [sending, setSending] = createSignal(false);
   const [sendError, setSendError] = createSignal<string | null>(null);
   // The Cards that wait on this Task's Thread.
-  const [approvals, setApprovals] = createSignal<Approval[]>([]);
+  const [approvals, setApprovals] = createSignal<Array<Approval | ApprovalAudienceView>>([]);
   const [questions, setQuestions] = createSignal<QuestionView[]>([]);
   const [wait, setWait] = createSignal<RunWait | null>(null);
   const [runBot, setRunBot] = createSignal<string | null>(null);
@@ -136,11 +146,7 @@ export default function BoardThread(props: BoardThreadProps) {
         ? Promise.resolve(null)
         : props.commands.command("run_show", { run: props.task.active_run }).catch(() => null),
     ]);
-    setApprovals(
-      (Array.isArray(approvalRows) ? approvalRows : []).filter(
-        (card): card is Approval => "action" in card,
-      ),
-    );
+    setApprovals(Array.isArray(approvalRows) ? approvalRows : []);
     setQuestions(Array.isArray(questionRows) ? questionRows : []);
     setWait(runRow?.waiting ?? null);
     setRunBot(runRow?.bot ?? null);
@@ -241,16 +247,21 @@ export default function BoardThread(props: BoardThreadProps) {
   // The waiting Cards. A Card is shown only to a reader whose answer the Space
   // accepts: Post or Manage for Approvals and Questions, and the Acting User
   // for Credential, Space-management, and Control requests.
+  // A Board's Approval list carries the Acting User's complete Card and a
+  // bounded audience projection for every other member. The projection never
+  // offers another member's answer: its `can_answer` and `waiting_on` decide,
+  // exactly as a Group Thread does.
   const waitingApprovals = () =>
-    approvals().filter(
-      (approval) =>
-        approval.decided !== true &&
-        approval.decided !== false &&
-        approval.expired !== true &&
-        (approval.thread == null || approval.thread === props.task.thread) &&
-        ((approval.acting ?? props.account.id) === props.account.id ||
-          approval.reason !== "space_management"),
-    );
+    approvals().filter((approval) => {
+      if (approval.decided === true || approval.decided === false) return false;
+      if (approval.expired === true) return false;
+      if (approval.thread != null && approval.thread !== props.task.thread) return false;
+      if (isAudienceApproval(approval)) return true;
+      return (
+        (approval.acting ?? props.account.id) === props.account.id ||
+        approval.reason !== "space_management"
+      );
+    });
   const waitingQuestions = () => {
     const ids = messageIds();
     return questions().filter(
@@ -298,7 +309,10 @@ export default function BoardThread(props: BoardThreadProps) {
       (takeover() === null ? 0 : 1) >
     0;
 
-  async function decideApproval(approval: Approval, allow: boolean): Promise<void> {
+  async function decideApproval(
+    approval: Approval | ApprovalAudienceView,
+    allow: boolean,
+  ): Promise<void> {
     if (busyApproval() !== null) return;
     setBusyApproval(approval.approval);
     setCardError(null);
@@ -375,6 +389,7 @@ export default function BoardThread(props: BoardThreadProps) {
     try {
       await answerCredential(request, submission);
       setAnsweredCredentials([...answeredCredentials(), request.request]);
+      props.onVaultChanged();
       props.onTaskChanged();
     } catch (reason) {
       setCardError(boardCommandError(reason));
@@ -398,6 +413,7 @@ export default function BoardThread(props: BoardThreadProps) {
         ephemeral: false,
       });
       setAnsweredCredentials([...answeredCredentials(), request.request]);
+      props.onVaultChanged();
       props.onTaskChanged();
     } catch (reason) {
       setCardError(boardCommandError(reason));
@@ -616,24 +632,35 @@ export default function BoardThread(props: BoardThreadProps) {
               <Show when={!canPost() && waitingApprovals().length > 0}>
                 <p class="board-thread__note">{t("boards.thread.waitingApproval")}</p>
               </Show>
-              <For each={canPost() ? waitingApprovals() : []}>
-                {(approval) => (
-                  <ApprovalCard
-                    approval={approval}
-                    botName={botName(approval.bot)}
-                    botPicture={props.bots.find((bot) => bot.id === approval.bot)?.picture}
-                    pending={busyApproval() === approval.approval}
-                    group
-                    allowAllOffered={false}
-                    canLasting={false}
-                    readOnly={!canPost()}
-                    computers={props.computers}
-                    homeComputer={
-                      props.bots.find((bot) => bot.id === approval.bot)?.computer ?? null
-                    }
-                    onDecide={(card, allow) => void decideApproval(card, allow)}
-                  />
-                )}
+              <For each={waitingApprovals()}>
+                {(approval) =>
+                  isAudienceApproval(approval) ? (
+                    <GroupApprovalCard
+                      approval={approval}
+                      botName={botName(approval.bot)}
+                      botPicture={props.bots.find((bot) => bot.id === approval.bot)?.picture}
+                      waitingName={userName(approval.waiting_on)}
+                      canAnswer={canPost() && approval.can_answer === true}
+                      pending={busyApproval() === approval.approval}
+                      onDecide={(card, allow) => void decideApproval(card, allow)}
+                    />
+                  ) : (
+                    <ApprovalCard
+                      approval={approval}
+                      botName={botName(approval.bot)}
+                      botPicture={props.bots.find((bot) => bot.id === approval.bot)?.picture}
+                      pending={busyApproval() === approval.approval}
+                      group
+                      allowAllOffered={false}
+                      canLasting={false}
+                      computers={props.computers}
+                      homeComputer={
+                        props.bots.find((bot) => bot.id === approval.bot)?.computer ?? null
+                      }
+                      onDecide={(card, allow) => void decideApproval(card, allow)}
+                    />
+                  )
+                }
               </For>
               <For each={waitingQuestions()}>
                 {(question) => (

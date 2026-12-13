@@ -184,6 +184,14 @@ async function openBoard(name = "Launch Board"): Promise<View> {
   return view;
 }
 
+function foot(view: View, label: string): HTMLButtonElement {
+  const found = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__work")].find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!found) throw new Error(`no ${label} roster foot`);
+  return found;
+}
+
 function tab(view: View, label: string): HTMLButtonElement {
   const found = [
     ...view.container.querySelectorAll<HTMLButtonElement>(".board-view__tabs button"),
@@ -489,6 +497,32 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(button(view, "New Task")).toBeTruthy());
   });
 
+  it("keeps an archived Board's Thread and actions read-only", async () => {
+    space.boards = [boardFixture({ archived: true })];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    const view = renderApp();
+    await waitFor(() => expect(button(view, "Archived")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Archived")));
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    expect(view.container.querySelector(".board-thread__input")).toBeNull();
+    expect(
+      [...view.container.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "Edit Task",
+      ),
+    ).toBe(false);
+    expect(
+      [...view.container.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "Cancel Task",
+      ),
+    ).toBe(false);
+  });
+
   it("opens a Board from Search instead of treating it as a Chat or Group", async () => {
     space.boards = [boardFixture()];
     space.searchAnswers.launch = {
@@ -644,7 +678,7 @@ describe("a standalone Board", () => {
     );
   });
 
-  it("cancels a Board Task as a manager and reopens a completed one as its owner", async () => {
+  it("cancels a Board Task as a manager who does not own it", async () => {
     // The caller manages the Board but does not own this Task.
     space.boards = [
       boardFixture({
@@ -660,20 +694,21 @@ describe("a standalone Board", () => {
     expect(space.taskCancels).toEqual([]);
     flush(() => fireEvent.click(element(view, ".inline-confirm .btn--danger")));
     await waitFor(() => expect(space.taskCancels).toEqual(["t1"]));
+    view.unmount();
+  });
 
-    // A completed Task offers only its owner the reopen.
-    const completed = renderApp();
+  it("offers a completed Board Task's owner the reopen", async () => {
     space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t2", "m1", "completed")];
-    await waitFor(() => expect(rosterRow(completed, "Launch Board")).toBeTruthy());
-    flush(() => fireEvent.click(rosterRow(completed, "Launch Board")));
-    await waitFor(() => expect(element(completed, ".task-list__row")).toBeTruthy());
-    flush(() => fireEvent.click(element(completed, ".task-list__row")));
-    await waitFor(() => expect(button(completed, "Reopen Task")).toBeTruthy());
-    flush(() => fireEvent.click(button(completed, "Reopen Task")));
+    const view = await openBoard();
+    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(button(view, "Reopen Task")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Reopen Task")));
     await waitFor(() => expect(space.taskReopens).toEqual(["t2"]));
     view.unmount();
-    completed.unmount();
   });
 
   it("lets a Post member edit the Canvas", async () => {
@@ -720,8 +755,383 @@ describe("a standalone Board", () => {
       ),
     );
     expect(view.container.querySelector(".board-view__tabs")).toBeNull();
-    expect(view.container.querySelector(".chat__name-group")).toBeNull();
-    // The Boards list stays one step away.
-    expect(element(view, ".boards-page__empty button").textContent).toBe("All Boards");
+    expect(view.container.querySelector(".chat")).toBeNull();
+    // A refused read offers a retry, and the Boards list stays one step away.
+    const recovery = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".boards-page__empty button"),
+    ];
+    expect(recovery.map((known) => known.textContent?.trim())).toContain("Try again");
+    expect(recovery.map((known) => known.textContent?.trim())).toContain("All Boards");
+  });
+  it("opens a Board Message from Search at its Thread", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    space.searchAnswers.launch = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            {
+              id: "m1",
+              place: "board1",
+              message: "m1",
+              snippet: "Prep launch",
+              at: "2026-01-01T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(entry!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "launch" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__body")?.textContent).toContain("Messages"),
+    );
+    const row = [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+      known.textContent?.includes("Prep launch"),
+    );
+    flush(() => fireEvent.click(row!));
+    await waitFor(() => expect(element(view, ".board-thread .page__titles h1")).toBeTruthy());
+    expect(element(view, ".board-view h1").textContent).toBe("Launch Board");
+    expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Prep launch");
+    expect(document.querySelector(".search")).toBeNull();
+  });
+
+  it("opens a Board File from Search in Outputs", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    space.boardOutputs = {
+      board1: { pages: [], files: [fileOf({ id: "lf1", chat: "board1", name: "plan.html" })] },
+    };
+    space.searchAnswers.plan = {
+      groups: [
+        {
+          kind: "file",
+          more: false,
+          results: [
+            {
+              id: "lf1",
+              place: "board1",
+              message: "m1",
+              title: "plan.html",
+              snippet: "plan",
+              at: "2026-01-01T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+    flush(() => fireEvent.click(entry!));
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        target: { value: "plan" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".search__body")?.textContent).toContain("Files"),
+    );
+    const row = [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+      known.textContent?.includes("plan.html"),
+    );
+    flush(() => fireEvent.click(row!));
+    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeTruthy());
+    flush();
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-outputs__file.is-focused")).toBeTruthy(),
+    );
+    expect(element(view, ".board-view__tabs [aria-pressed=true]").textContent).toBe("Outputs");
+    expect(document.querySelector(".search")).toBeNull();
+  });
+
+  it("shows a Board read failure with a Retry that recovers", async () => {
+    space.boards = [boardFixture()];
+    space.refuse.board_show = new ProtocolError("unavailable", "Board show unavailable");
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(view.container.querySelector(".board-view__recover")).toBeTruthy());
+    space.refuse.board_show = undefined;
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() =>
+      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+    );
+  });
+
+  it("manages an archived Board's name and Grants without restoring it", async () => {
+    space.boards = [boardFixture({ archived: true })];
+    space.extraBots = [space.otherBot];
+    const view = renderApp();
+    await waitFor(() => expect(button(view, "Archived")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Archived")));
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
+    expect(element(view, ".board-view__note").textContent).toContain("archived");
+    flush(() => fireEvent.click(button(view, "Share")));
+    const name = view.baseElement.querySelector<HTMLInputElement>('input[name="settings_name"]')!;
+    expect(name.disabled).toBe(false);
+    flush(() => fireEvent.input(name, { target: { value: "Renamed Board" } }));
+    flush(() =>
+      fireEvent.submit(view.baseElement.querySelector<HTMLFormElement>(".board-settings__form")!),
+    );
+    await waitFor(() => expect(space.boardUpdates.at(-1)?.name).toBe("Renamed Board"));
+    expect(space.boardArchives).toEqual([]);
+
+    await drain();
+    const botRow = [
+      ...view.baseElement.querySelectorAll<HTMLElement>(".board-settings__grant"),
+    ].find((row) => row.textContent?.includes("Quill"));
+    const remove = [...(botRow?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (known) => known.textContent?.trim() === "Remove",
+    );
+    expect(remove).toBeTruthy();
+    await waitFor(() => expect((remove as HTMLButtonElement).disabled).toBe(false));
+    flush(() => fireEvent.click(remove!));
+    await waitFor(() =>
+      expect(space.boardGrantRevokes.at(-1)).toEqual({
+        board: "board1",
+        principal: { kind: "bot", id: "b2" },
+      }),
+    );
+  });
+
+  it("shows a Canvas document creation failure in its form", async () => {
+    space.boards = [boardFixture()];
+    space.boardCanvases = {
+      board1: [
+        {
+          doc: "Overview",
+          revision: 1,
+          content: "# Draft",
+          updated_at: "2026-01-01T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+      ],
+    };
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
+    flush(() => fireEvent.click(button(view, "New document")));
+    const name = element<HTMLInputElement>(view, 'input[name="canvas_doc_name"]');
+    flush(() => fireEvent.input(name, { target: { value: "Overview" } }));
+    flush(() => fireEvent.click(button(view, "Create")));
+    await waitFor(() =>
+      expect(element(view, ".board-canvas__create [role=alert]").textContent).toContain(
+        "already exists",
+      ),
+    );
+    expect(view.container.querySelector(".board-canvas__create")).toBeTruthy();
+    flush(() => fireEvent.input(name, { target: { value: "Plan" } }));
+    flush(() => fireEvent.click(button(view, "Create")));
+    await waitFor(() =>
+      expect(space.boardCanvases.board1?.some((doc) => doc.doc === "Plan")).toBe(true),
+    );
+  });
+
+  it("opens an All Tasks Board Task at its Thread", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    const view = await openChat();
+    flush(() => fireEvent.click(button(view, "All Tasks")));
+    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() =>
+      expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Prep launch"),
+    );
+    expect(element(view, ".board-view h1").textContent).toBe("Launch Board");
+  });
+
+  it("does not answer another member's audience Approval in a Board Thread", async () => {
+    waitingBoard();
+    space.extraBots = [space.otherBot];
+    space.groupApprovals = [
+      {
+        approval: "a1",
+        conversation: "board1",
+        thread: "m1",
+        bot: "b2",
+        tool: "shell",
+        summary: "deploy production",
+        cautions: [],
+        reason: "space_management",
+        waiting_on: "u2",
+        decided: null,
+        can_answer: false,
+      },
+    ];
+    const view = await openBoardTask();
+    await waitFor(() => expect(element(view, ".board-thread .approval--group")).toBeTruthy());
+    const card = element(view, ".board-thread .approval--group");
+    expect(card.textContent).toContain("Quill");
+    expect(card.textContent).not.toContain("Allow once");
+    expect(
+      view.container.querySelector(".board-thread .approval--group .approval__actions"),
+    ).toBeNull();
+  });
+
+  it("grants Post when a claimant Bot is not yet a Board member", async () => {
+    space.extraBots = [space.thirdBot];
+    space.boards = [boardFixture()];
+    const view = await openBoard();
+    flush(() => fireEvent.click(button(view, "Share")));
+    const label = [...view.baseElement.querySelectorAll<HTMLLabelElement>("label")].find((known) =>
+      known.textContent?.includes("Sage"),
+    );
+    const checkbox = label?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(checkbox).toBeTruthy();
+    flush(() => fireEvent.click(checkbox!));
+    await waitFor(() =>
+      expect(space.boardGrants.at(-1)).toEqual({
+        board: "board1",
+        principal: { kind: "bot", id: "b3" },
+        role: "post",
+      }),
+    );
+  });
+
+  it("clears an armed delete when the reader opens another Board", async () => {
+    space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Second Board" })];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".board-view h1")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Delete Board")));
+    expect(element(view, ".inline-confirm")).toBeTruthy();
+    flush(() => fireEvent.click(rosterRow(view, "Second Board")));
+    await waitFor(() =>
+      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Second Board"),
+    );
+    expect(view.container.querySelector(".inline-confirm")).toBeNull();
+  });
+
+  it("creates, renames, and deletes a Board from the Boards surface", async () => {
+    space.extraBots = [space.otherBot];
+    const view = renderApp();
+    await waitFor(() => expect(foot(view, "Boards")).toBeTruthy());
+    flush(() => fireEvent.click(foot(view, "Boards")));
+    await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "New Board")));
+    const form = view.baseElement.querySelector<HTMLFormElement>(".board-form form")!;
+    expect(form).toBeTruthy();
+    const name = form.querySelector<HTMLInputElement>('input[name="board_name"]')!;
+    flush(() => fireEvent.input(name, { target: { value: "Delivery" } }));
+    const quill = [...form.querySelectorAll<HTMLLabelElement>("label")].find((known) =>
+      known.textContent?.includes("Quill"),
+    );
+    flush(() => fireEvent.click(quill!.querySelector("input")!));
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(space.boardCreates.at(-1)?.name).toBe("Delivery"));
+    await waitFor(() => expect(rosterRow(view, "Delivery")).toBeTruthy());
+
+    flush(() => fireEvent.click(rosterRow(view, "Delivery")));
+    await waitFor(() => expect(element(view, ".board-view h1").textContent).toBe("Delivery"));
+    flush(() => fireEvent.click(button(view, "Share")));
+    const settings = view.baseElement.querySelector<HTMLFormElement>(".board-settings__form")!;
+    const settingsName = settings.querySelector<HTMLInputElement>('input[name="settings_name"]')!;
+    flush(() => fireEvent.input(settingsName, { target: { value: "Launch Delivery" } }));
+    flush(() => fireEvent.submit(settings));
+    await waitFor(() => expect(space.boardUpdates.at(-1)?.name).toBe("Launch Delivery"));
+    flush(() => fireEvent.click(button(view, "Close")));
+    await drain();
+    flush(() => fireEvent.click(button(view, "Delete Board")));
+    flush(() => fireEvent.click(element(view, ".inline-confirm .btn--danger")));
+    await waitFor(() => expect(space.boardDeletes).toHaveLength(1));
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll(".roster__name")].map((known) => known.textContent),
+      ).not.toContain("Launch Delivery"),
+    );
+  });
+
+  it("keeps a failed Board list with a Retry that recovers", async () => {
+    space.boards = [boardFixture()];
+    space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
+    const view = renderApp();
+    await waitFor(() => expect(foot(view, "Boards")).toBeTruthy());
+    flush(() => fireEvent.click(foot(view, "Boards")));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(".boards-page__empty[role=alert]")?.textContent,
+      ).toBeTruthy(),
+    );
+    space.refuse.board_list = undefined;
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
+  });
+
+  it("removes a Bot's claim when the create form unchecks it", async () => {
+    space.extraBots = [space.otherBot];
+    const view = renderApp();
+    await waitFor(() => expect(foot(view, "Boards")).toBeTruthy());
+    flush(() => fireEvent.click(foot(view, "Boards")));
+    await waitFor(() => expect(button(view, "New Board")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "New Board")));
+    const form = view.baseElement.querySelector<HTMLFormElement>(".board-form form")!;
+    const quill = [...form.querySelectorAll<HTMLLabelElement>("label")].find((known) =>
+      known.textContent?.includes("Quill"),
+    );
+    const check = quill!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    flush(() => fireEvent.click(check));
+    flush(() => fireEvent.click(check));
+    flush(() =>
+      fireEvent.input(form.querySelector<HTMLInputElement>('input[name="board_name"]')!, {
+        target: { value: "No Quill" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(space.boardCreates.at(-1)?.name).toBe("No Quill"));
+    expect(space.boardCreates.at(-1)?.bots).toEqual([]);
+    expect(space.boardCreates.at(-1)?.claimants).toEqual([]);
+  });
+
+  it("marks a Board that waits on the reader in the roster", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    space.questions = [questionFixture()];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    await waitFor(() =>
+      expect(rosterRow(view, "Launch Board").textContent).toContain("Waiting on you"),
+    );
+    expect(rosterRow(view, "Launch Board").querySelector("[data-board-waiting=true]")).toBeTruthy();
+  });
+
+  it("makes a Board Task Thread its own phone history step", async () => {
+    mobile();
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    expect(history.state?.boardTask).toBe("t1");
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
+    await waitFor(() => expect(element(view, ".board-view__tabs")).toBeTruthy());
+    expect(history.state?.boardTask ?? null).toBeNull();
+    expect(history.state?.view).toBe("board");
   });
 });

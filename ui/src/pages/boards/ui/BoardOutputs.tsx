@@ -26,6 +26,8 @@ interface BoardOutputsProps {
   commands: Commands;
   events: () => number;
   pageEvents: number;
+  // The File a Search result named, highlighted once Outputs shows it.
+  focusFile?: string | null;
 }
 
 export default function BoardOutputs(props: BoardOutputsProps) {
@@ -54,6 +56,20 @@ export default function BoardOutputs(props: BoardOutputsProps) {
       if (current === generation) setLoading(false);
     }
   }
+
+  // A focus that arrives after Outputs rendered still scrolls its File into
+  // view; the ref only covers the first paint.
+  createEffect(
+    () => props.focusFile ?? null,
+    (file) => {
+      if (file === null) return;
+      queueMicrotask(() => {
+        document
+          .querySelector<HTMLElement>(`.board-outputs__file[data-file="${file}"]`)
+          ?.scrollIntoView?.({ block: "nearest" });
+      });
+    },
+  );
 
   createEffect(
     () => [props.board.board, props.events(), props.pageEvents] as const,
@@ -127,7 +143,14 @@ export default function BoardOutputs(props: BoardOutputsProps) {
               <h2 class="board-outputs__title">{t("boards.outputs.files")}</h2>
               <div class="board-outputs__files">
                 <For each={outputs().files}>
-                  {(file: FileSummary) => <FileCard id={file.id} file={files()[file.id] ?? null} />}
+                  {(file: FileSummary) => (
+                    <div
+                      class={`board-outputs__file${props.focusFile === file.id ? " is-focused" : ""}`}
+                      data-file={file.id}
+                    >
+                      <FileCard id={file.id} file={files()[file.id] ?? null} />
+                    </div>
+                  )}
                 </For>
               </div>
             </section>

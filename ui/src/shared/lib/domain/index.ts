@@ -1,5 +1,7 @@
 export {
   assignableBoardBots,
+  type BoardFocus,
+  type BoardFocusRequest,
   boardRole,
   boardTaskSettled,
   canManageBoard,

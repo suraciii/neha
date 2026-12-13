@@ -79,3 +79,16 @@
     font-size: var(--text-md);
   }
 }
+
+@layer pages {
+  /* The File a Search result opened: a quiet ring marks where the reader
+     landed without making the download a different control. */
+  .board-outputs__file {
+    border-radius: var(--r-md);
+  }
+
+  .board-outputs__file.is-focused {
+    outline: 2px solid var(--control-line);
+    outline-offset: 4px;
+  }
+}

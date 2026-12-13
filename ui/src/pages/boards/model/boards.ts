@@ -21,6 +21,10 @@ export interface BoardsStore {
   status: () => BoardsStatus;
   error: () => string | null;
   refresh: () => Promise<boolean>;
+  // Forgets every row when the signed-in workspace ends. The next account
+  // must never see the previous account's Boards while its own read is in
+  // flight or after that read fails.
+  reset: () => void;
 }
 
 // Reads both Board lists. A failed read keeps the rows the store already holds
@@ -60,6 +64,15 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
     }
   }
 
+  function reset(): void {
+    generation += 1;
+    loaded = false;
+    setActive([]);
+    setArchived([]);
+    setStatus("loading");
+    setError(null);
+  }
+
   createEffect(
     () => [deps.ready(), deps.events()] as const,
     ([ready]) => {
@@ -68,5 +81,5 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
     },
   );
 
-  return { active, archived, status, error, refresh };
+  return { active, archived, status, error, refresh, reset };
 }

@@ -1,5 +1,20 @@
 import type { Account, BoardView, Bot, GroupRole, TaskView } from "@/shared/api";
 
+// Where a Search result lands inside a standalone Board: the Task Thread a
+// Message lives in, the File Outputs shows, or the Canvas document it names.
+export interface BoardFocus {
+  message?: string | null;
+  file?: string | null;
+  task?: string | null;
+  tab?: "tasks" | "canvas" | "outputs";
+}
+
+// One focus request. The counter lets the same result be opened again after
+// the reader walked away and came back.
+export interface BoardFocusRequest extends BoardFocus {
+  request: number;
+}
+
 // A Board's Grants are its only permission authority. The owner holds Manage
 // implicitly; a User member or Everyone holds the role it was granted.
 export function boardRole(board: BoardView | null | undefined, account: Account): GroupRole | null {
