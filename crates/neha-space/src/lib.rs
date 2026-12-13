@@ -160,6 +160,26 @@ pub mod test_support {
         super::projection::HOT_STATE_MANIFEST_VERSION
     }
 
+    /// The composed-write seams a lost-finish test pauses between.
+    pub mod management {
+        use std::sync::Arc;
+
+        use neha::id::Id;
+        use tokio::sync::Notify;
+
+        /// Pauses a Bot's next composed write after its steps committed and
+        /// before its composite answer records.
+        pub fn pause_after_steps_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {
+            super::super::bot::management::management_pause::pause_after_steps_for_test(bot)
+        }
+
+        /// Pauses a Bot's next composed write after its composite answer
+        /// records.
+        pub fn pause_after_record_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {
+            super::super::bot::management::management_pause::pause_after_record_for_test(bot)
+        }
+    }
+
     /// Installs a pause before one Bot's next Subagent tool call runs.
     ///
     /// The Model reply is already recorded when the pause is reached, so a

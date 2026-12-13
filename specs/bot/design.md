@@ -64,4 +64,4 @@ Credential tools are Record operations ([Vault](../vault/design.md) owns schemas
 ## Gaps
 
 - The Model cannot request an Approval on its own; only built-in gates and Ask rules trigger Approvals.
-- Board management and cross-Board routing tools, Board context tools (`board_read`, `board_search`), and multi-document Canvas selectors are not yet implemented.
+- Board context tools (`board_read`, `board_search`) and multi-document Canvas selectors are not yet implemented.

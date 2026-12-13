@@ -51,12 +51,13 @@ pub const SPACE_DELETE_BOARD: &str = "space_delete_board";
 pub const SPACE_ROUTE_TO_BOARD: &str = "space_route_to_board";
 
 /// Every Space management tool, in offer order.
+///
+/// The Board tools follow the original family: a Run's declared tool list is
+/// append-only, so adding them never reorders a schema the Model already read.
 pub const SPACE_MANAGEMENT_NAMES: [&str; 19] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
-    SPACE_LIST_BOARDS,
-    SPACE_READ_BOARD,
     SPACE_LIST_CAPABILITIES,
     SPACE_CREATE_BOT,
     SPACE_UPDATE_BOT,
@@ -71,6 +72,8 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 19] = [
     SPACE_UPDATE_BOARD,
     SPACE_DELETE_BOARD,
     SPACE_ROUTE_TO_BOARD,
+    SPACE_LIST_BOARDS,
+    SPACE_READ_BOARD,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -103,6 +106,110 @@ pub enum SpaceManagementRisk {
     Ask,
 }
 
+impl SpaceManagementCall {
+    /// Returns the tool name this call runs.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::ListBots => SPACE_LIST_BOTS,
+            Self::ListComputers => SPACE_LIST_COMPUTERS,
+            Self::ListGroups => SPACE_LIST_GROUPS,
+            Self::ListBoards => SPACE_LIST_BOARDS,
+            Self::ReadBoard(_) => SPACE_READ_BOARD,
+            Self::ListCapabilities => SPACE_LIST_CAPABILITIES,
+            Self::CreateBot(_) => SPACE_CREATE_BOT,
+            Self::UpdateBot(_) => SPACE_UPDATE_BOT,
+            Self::DeleteBot { .. } => SPACE_DELETE_BOT,
+            Self::CreateGroup(_) => SPACE_CREATE_GROUP,
+            Self::AddGroupMember(_) => SPACE_ADD_GROUP_MEMBER,
+            Self::RemoveGroupMember(_) => SPACE_REMOVE_GROUP_MEMBER,
+            Self::SetGroupGrant(_) => SPACE_SET_GROUP_GRANT,
+            Self::RevokeGroupGrant(_) => SPACE_REVOKE_GROUP_GRANT,
+            Self::SubscribeGroupBot(_) => SPACE_SUBSCRIBE_GROUP_BOT,
+            Self::CreateBoard(_) => SPACE_CREATE_BOARD,
+            Self::UpdateBoard(_) => SPACE_UPDATE_BOARD,
+            Self::DeleteBoard { .. } => SPACE_DELETE_BOARD,
+            Self::RouteToBoard(_) => SPACE_ROUTE_TO_BOARD,
+        }
+    }
+
+    /// Returns whether this call only reads metadata.
+    #[must_use]
+    pub fn is_read(&self) -> bool {
+        matches!(
+            self,
+            Self::ListBots
+                | Self::ListComputers
+                | Self::ListGroups
+                | Self::ListBoards
+                | Self::ReadBoard(_)
+                | Self::ListCapabilities
+        )
+    }
+
+    /// Returns every Bot this call names.
+    ///
+    /// Auto review and a routine Group member write may only judge Bots the
+    /// Acting User owns: a shared Bot is usable, yet its owner answers for it.
+    /// Board claimants and Task assignees are Bots this call points at, so
+    /// they belong here too.
+    #[must_use]
+    pub fn named_bots(&self) -> Vec<Id> {
+        match self {
+            Self::UpdateBot(arguments) => vec![arguments.bot],
+            Self::DeleteBot { bot } => vec![*bot],
+            Self::CreateGroup(arguments) => arguments.bots.clone(),
+            Self::AddGroupMember(arguments) | Self::RemoveGroupMember(arguments) => {
+                match arguments.member {
+                    GroupMemberRef::Bot { id } => vec![id],
+                    GroupMemberRef::User { .. } => Vec::new(),
+                }
+            }
+            Self::SubscribeGroupBot(arguments) => vec![arguments.bot],
+            Self::CreateBoard(arguments) => {
+                let mut bots = arguments.bots.clone();
+                bots.extend(arguments.claimants.iter().copied());
+                bots.extend(arguments.tasks.iter().filter_map(|task| task.assignee));
+                bots
+            }
+            Self::UpdateBoard(arguments) => {
+                let mut bots = arguments
+                    .claimants
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<_>>();
+                for grant in &arguments.grants {
+                    if let GroupPrincipal::Bot { id } = grant.principal {
+                        bots.push(id);
+                    }
+                }
+                for principal in &arguments.revoke_grants {
+                    if let GroupPrincipal::Bot { id } = principal {
+                        bots.push(*id);
+                    }
+                }
+                bots
+            }
+            Self::RouteToBoard(arguments) => arguments
+                .task
+                .iter()
+                .filter_map(|task| task.assignee)
+                .collect(),
+            Self::ListBots
+            | Self::ListComputers
+            | Self::ListGroups
+            | Self::ListBoards
+            | Self::ReadBoard(_)
+            | Self::ListCapabilities
+            | Self::CreateBot(_)
+            | Self::SetGroupGrant(_)
+            | Self::RevokeGroupGrant(_)
+            | Self::DeleteBoard { .. } => Vec::new(),
+        }
+    }
+}
+
 /// Returns whether a Space management call runs or asks.
 ///
 /// A read runs. A write an attending User asked for runs when it is reversible
@@ -112,28 +219,32 @@ pub enum SpaceManagementRisk {
 /// to a Board. An unattended Run asks before every write, and the boundaries a
 /// lasting answer must never cover — deletion, instructions, a Group or Board
 /// Grant, a human member — ask whatever the Run and the rules say.
+///
+/// The call is the decoded one the write will run, so a representation the
+/// parser refuses can never be classified as a different action here.
 #[must_use]
 pub fn space_management_risk(
-    tool: &str,
-    arguments: &Value,
+    call: &SpaceManagementCall,
     attended: bool,
     all_named_bots_owned: bool,
 ) -> SpaceManagementRisk {
-    if is_space_management_read(tool) {
+    if call.is_read() {
         return SpaceManagementRisk::Allow;
     }
-    if !attended || space_management_always_asks(tool, arguments) {
+    if !attended || space_management_always_asks(call) {
         return SpaceManagementRisk::Ask;
     }
-    match tool {
-        SPACE_CREATE_BOT
-        | SPACE_CREATE_GROUP
-        | SPACE_CREATE_BOARD
-        | SPACE_UPDATE_BOARD
-        | SPACE_ROUTE_TO_BOARD
-        | SPACE_SUBSCRIBE_GROUP_BOT => SpaceManagementRisk::Allow,
-        SPACE_UPDATE_BOT => SpaceManagementRisk::Allow,
-        SPACE_ADD_GROUP_MEMBER | SPACE_REMOVE_GROUP_MEMBER if all_named_bots_owned => {
+    match call {
+        SpaceManagementCall::CreateBot(_)
+        | SpaceManagementCall::UpdateBot(_)
+        | SpaceManagementCall::CreateGroup(_)
+        | SpaceManagementCall::CreateBoard(_)
+        | SpaceManagementCall::UpdateBoard(_)
+        | SpaceManagementCall::RouteToBoard(_)
+        | SpaceManagementCall::SubscribeGroupBot(_) => SpaceManagementRisk::Allow,
+        SpaceManagementCall::AddGroupMember(_) | SpaceManagementCall::RemoveGroupMember(_)
+            if all_named_bots_owned =>
+        {
             SpaceManagementRisk::Allow
         }
         _ => SpaceManagementRisk::Ask,
@@ -148,16 +259,29 @@ pub fn space_management_risk(
 /// covers them. A Board create or update whose arguments add a Grant or a
 /// person is one of these.
 #[must_use]
-pub fn space_management_always_asks(tool: &str, arguments: &Value) -> bool {
-    match tool {
-        SPACE_DELETE_BOT
-        | SPACE_DELETE_BOARD
-        | SPACE_SET_GROUP_GRANT
-        | SPACE_REVOKE_GROUP_GRANT => true,
-        SPACE_UPDATE_BOT => updates_instructions(arguments),
-        SPACE_ADD_GROUP_MEMBER | SPACE_REMOVE_GROUP_MEMBER => member_is_user(arguments),
-        SPACE_CREATE_BOARD => board_create_shares(arguments),
-        SPACE_UPDATE_BOARD => board_update_changes_grants(arguments),
+pub fn space_management_always_asks(call: &SpaceManagementCall) -> bool {
+    match call {
+        SpaceManagementCall::DeleteBot { .. }
+        | SpaceManagementCall::DeleteBoard { .. }
+        | SpaceManagementCall::SetGroupGrant(_)
+        | SpaceManagementCall::RevokeGroupGrant(_) => true,
+        SpaceManagementCall::UpdateBot(arguments) => {
+            arguments.instructions.is_some() || arguments.clear_instructions
+        }
+        SpaceManagementCall::AddGroupMember(arguments)
+        | SpaceManagementCall::RemoveGroupMember(arguments) => {
+            matches!(arguments.member, GroupMemberRef::User { .. })
+        }
+        SpaceManagementCall::CreateBoard(arguments) => {
+            !arguments.users.is_empty()
+                || !arguments.bots.is_empty()
+                || !arguments.claimants.is_empty()
+                || arguments.tasks.iter().any(|task| task.assignee.is_some())
+                || arguments.public
+        }
+        SpaceManagementCall::UpdateBoard(arguments) => {
+            !arguments.grants.is_empty() || !arguments.revoke_grants.is_empty()
+        }
         _ => false,
     }
 }
@@ -171,63 +295,16 @@ pub fn space_management_always_asks(tool: &str, arguments: &Value) -> bool {
 /// routine invocations: a create or update that changes a Grant always asks.
 /// An Ask rule still applies to every write, because it only tightens.
 #[must_use]
-pub fn space_management_rule_may_cover(tool: &str, arguments: &Value) -> bool {
-    if space_management_always_asks(tool, arguments) {
+pub fn space_management_rule_may_cover(call: &SpaceManagementCall) -> bool {
+    if space_management_always_asks(call) {
         return false;
     }
-    if tool == SPACE_UPDATE_BOT
-        && ["model", "thinking"]
-            .into_iter()
-            .any(|field| arguments.get(field).is_some_and(|value| !value.is_null()))
+    if let SpaceManagementCall::UpdateBot(arguments) = call
+        && (arguments.model.is_some() || arguments.thinking.is_some())
     {
         return false;
     }
     true
-}
-
-/// Returns whether a Bot update sets or clears its lasting instructions.
-fn updates_instructions(arguments: &Value) -> bool {
-    arguments
-        .get("instructions")
-        .is_some_and(|value| !value.is_null())
-        || arguments.get("clear_instructions").and_then(Value::as_bool) == Some(true)
-}
-
-/// Returns whether a Group member write names a human.
-fn member_is_user(arguments: &Value) -> bool {
-    arguments
-        .get("member")
-        .and_then(|member| member.get("kind"))
-        .and_then(Value::as_str)
-        == Some("user")
-}
-
-/// Returns whether an argument names a non-empty list.
-fn names_any(arguments: &Value, field: &str) -> bool {
-    arguments
-        .get(field)
-        .and_then(Value::as_array)
-        .is_some_and(|values| !values.is_empty())
-}
-
-/// Returns whether a Board create widens who can reach it.
-///
-/// A solo Board is the creator's alone. Naming Users, Bots, or claimants, or
-/// making it public, writes a Grant — the same boundary a Group member write
-/// is — so it asks once whatever a rule says.
-fn board_create_shares(arguments: &Value) -> bool {
-    names_any(arguments, "users")
-        || names_any(arguments, "bots")
-        || names_any(arguments, "claimants")
-        || arguments.get("public").and_then(Value::as_bool) == Some(true)
-}
-
-/// Returns whether a Board update sets or revokes a Grant.
-///
-/// A Board's Grants are its whole permission authority, so a write that adds,
-/// changes, or removes one asks once and never lasts.
-fn board_update_changes_grants(arguments: &Value) -> bool {
-    names_any(arguments, "grants") || names_any(arguments, "revoke_grants")
 }
 
 /// Returns the lasting scope a management Approval may offer.
@@ -236,23 +313,20 @@ fn board_update_changes_grants(arguments: &Value) -> bool {
 /// and adding or removing a human always ask once. Every other write may become
 /// a tool-wide Allow rule. Read calls never ask and have no scope.
 #[must_use]
-pub fn space_management_lasting_scope(tool: &str, arguments: &Value) -> Option<ApprovalScope> {
-    if !is_space_management(tool)
-        || is_space_management_read(tool)
-        || space_management_always_asks(tool, arguments)
+pub fn space_management_lasting_scope(call: &SpaceManagementCall) -> Option<ApprovalScope> {
+    if call.is_read() || space_management_always_asks(call) {
+        return None;
+    }
+    if let SpaceManagementCall::UpdateBot(arguments) = call
+        && (arguments.model.is_some()
+            || arguments.thinking.is_some()
+            || arguments.instructions.is_some()
+            || arguments.clear_instructions)
     {
         return None;
     }
-    let sensitive = tool == SPACE_UPDATE_BOT
-        && (["model", "thinking", "instructions"]
-            .into_iter()
-            .any(|field| arguments.get(field).is_some_and(|value| !value.is_null()))
-            || arguments.get("clear_instructions").and_then(Value::as_bool) == Some(true));
-    if sensitive {
-        return None;
-    }
     Some(ApprovalScope::Tool {
-        tool: tool.to_owned(),
+        tool: call.name().to_owned(),
     })
 }
 
@@ -594,23 +668,8 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
-        ToolSpec {
-            name: SPACE_LIST_BOARDS.to_owned(),
-            description: "List the active and archived Boards you can read: id, name, archive state, Task counts by state with blocked, claimants, and Canvas document count. This never reads private Chats or Memory."
-                .to_owned(),
-            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
-        },
-        ToolSpec {
-            name: SPACE_READ_BOARD.to_owned(),
-            description: "Read one Board you can read: its Canvas document names and revisions, its Tasks, and its recent Outputs. This never reads private Chats or Memory."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {"board": board()},
-                "required": ["board"],
-                "additionalProperties": false
-            }),
-        },
+
+
         ToolSpec {
             name: SPACE_LIST_CAPABILITIES.to_owned(),
             description: "List the Models, Skills, and MCP servers available to this Run."
@@ -817,31 +876,63 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 "required": ["board"],
                 "additionalProperties": false
             }),
+        },        ToolSpec {
+            name: SPACE_LIST_BOARDS.to_owned(),
+            description: "List the active and archived Boards you can read: id, name, archive state, Task counts by state with blocked, claimants, and Canvas document count. This never reads private Chats or Memory."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },        ToolSpec {
+            name: SPACE_READ_BOARD.to_owned(),
+            description: "Read one Board you can read: its Canvas document names and revisions, its Tasks, and its recent Outputs. This never reads private Chats or Memory."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"board": board()},
+                "required": ["board"],
+                "additionalProperties": false
+            }),
         },
     ]
 }
 
 /// Parses one Space management call under its tool's strict schema.
+///
+/// The arguments MUST be a JSON object whose nested tool arguments are objects
+/// too. Serde's struct decoder would also accept a positional array for these
+/// structs; allowing one would let the approval gate read one action and the
+/// command run another, so the public entry refuses every other shape.
 pub fn parse(name: &str, arguments: &str) -> Result<SpaceManagementCall, String> {
+    let value: Value = serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    space_management_call(name, &value)
+}
+
+/// Parses one already-decoded Space management call, strictly.
+///
+/// The approval, rule, summary, and command paths all read this same typed
+/// call, so classification and execution can never disagree about a value.
+pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManagementCall, String> {
+    if !arguments.is_object() {
+        return Err("Space management arguments must be a JSON object".to_owned());
+    }
+    check_argument_shapes(name, arguments)?;
     let call = match name {
         SPACE_LIST_BOTS
         | SPACE_LIST_COMPUTERS
         | SPACE_LIST_GROUPS
         | SPACE_LIST_BOARDS
         | SPACE_LIST_CAPABILITIES => {
-            serde_json::from_str::<super::EmptyArguments>(arguments)
-                .map_err(|error| error.to_string())?;
-            return match name {
-                SPACE_LIST_BOTS => Ok(SpaceManagementCall::ListBots),
-                SPACE_LIST_COMPUTERS => Ok(SpaceManagementCall::ListComputers),
-                SPACE_LIST_GROUPS => Ok(SpaceManagementCall::ListGroups),
-                SPACE_LIST_BOARDS => Ok(SpaceManagementCall::ListBoards),
-                _ => Ok(SpaceManagementCall::ListCapabilities),
-            };
+            parse_value::<super::EmptyArguments>(arguments)?;
+            return Ok(match name {
+                SPACE_LIST_BOTS => SpaceManagementCall::ListBots,
+                SPACE_LIST_COMPUTERS => SpaceManagementCall::ListComputers,
+                SPACE_LIST_GROUPS => SpaceManagementCall::ListGroups,
+                SPACE_LIST_BOARDS => SpaceManagementCall::ListBoards,
+                _ => SpaceManagementCall::ListCapabilities,
+            });
         }
-        SPACE_READ_BOARD => SpaceManagementCall::ReadBoard(parse_arguments(arguments)?),
-        SPACE_CREATE_BOT => SpaceManagementCall::CreateBot(parse_arguments(arguments)?),
-        SPACE_UPDATE_BOT => SpaceManagementCall::UpdateBot(parse_arguments(arguments)?),
+        SPACE_READ_BOARD => SpaceManagementCall::ReadBoard(parse_value(arguments)?),
+        SPACE_CREATE_BOT => SpaceManagementCall::CreateBot(parse_value(arguments)?),
+        SPACE_UPDATE_BOT => SpaceManagementCall::UpdateBot(parse_value(arguments)?),
         SPACE_DELETE_BOT => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -849,23 +940,21 @@ pub fn parse(name: &str, arguments: &str) -> Result<SpaceManagementCall, String>
                 bot: Id,
             }
             SpaceManagementCall::DeleteBot {
-                bot: parse_arguments::<Arguments>(arguments)?.bot,
+                bot: parse_value::<Arguments>(arguments)?.bot,
             }
         }
-        SPACE_CREATE_GROUP => SpaceManagementCall::CreateGroup(parse_arguments(arguments)?),
-        SPACE_ADD_GROUP_MEMBER => SpaceManagementCall::AddGroupMember(parse_arguments(arguments)?),
+        SPACE_CREATE_GROUP => SpaceManagementCall::CreateGroup(parse_value(arguments)?),
+        SPACE_ADD_GROUP_MEMBER => SpaceManagementCall::AddGroupMember(parse_value(arguments)?),
         SPACE_REMOVE_GROUP_MEMBER => {
-            SpaceManagementCall::RemoveGroupMember(parse_arguments(arguments)?)
+            SpaceManagementCall::RemoveGroupMember(parse_value(arguments)?)
         }
-        SPACE_SET_GROUP_GRANT => SpaceManagementCall::SetGroupGrant(parse_arguments(arguments)?),
-        SPACE_REVOKE_GROUP_GRANT => {
-            SpaceManagementCall::RevokeGroupGrant(parse_arguments(arguments)?)
-        }
+        SPACE_SET_GROUP_GRANT => SpaceManagementCall::SetGroupGrant(parse_value(arguments)?),
+        SPACE_REVOKE_GROUP_GRANT => SpaceManagementCall::RevokeGroupGrant(parse_value(arguments)?),
         SPACE_SUBSCRIBE_GROUP_BOT => {
-            SpaceManagementCall::SubscribeGroupBot(parse_arguments(arguments)?)
+            SpaceManagementCall::SubscribeGroupBot(parse_value(arguments)?)
         }
-        SPACE_CREATE_BOARD => SpaceManagementCall::CreateBoard(parse_arguments(arguments)?),
-        SPACE_UPDATE_BOARD => SpaceManagementCall::UpdateBoard(parse_arguments(arguments)?),
+        SPACE_CREATE_BOARD => SpaceManagementCall::CreateBoard(parse_value(arguments)?),
+        SPACE_UPDATE_BOARD => SpaceManagementCall::UpdateBoard(parse_value(arguments)?),
         SPACE_DELETE_BOARD => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -873,13 +962,75 @@ pub fn parse(name: &str, arguments: &str) -> Result<SpaceManagementCall, String>
                 board: Id,
             }
             SpaceManagementCall::DeleteBoard {
-                board: parse_arguments::<Arguments>(arguments)?.board,
+                board: parse_value::<Arguments>(arguments)?.board,
             }
         }
-        SPACE_ROUTE_TO_BOARD => SpaceManagementCall::RouteToBoard(parse_arguments(arguments)?),
+        SPACE_ROUTE_TO_BOARD => SpaceManagementCall::RouteToBoard(parse_value(arguments)?),
         _ => return Err(format!("unknown Space management tool {name}")),
     };
-    match &call {
+    validate_management_call(&call)?;
+    Ok(call)
+}
+
+/// Refuses a nested argument Serde would otherwise accept in another shape.
+fn check_argument_shapes(name: &str, arguments: &Value) -> Result<(), String> {
+    match name {
+        SPACE_ADD_GROUP_MEMBER | SPACE_REMOVE_GROUP_MEMBER => {
+            require_object_field(arguments, "member")
+        }
+        SPACE_SET_GROUP_GRANT | SPACE_REVOKE_GROUP_GRANT => {
+            require_object_field(arguments, "principal")
+        }
+        SPACE_CREATE_BOARD => {
+            require_object_items(arguments, "canvas", None)?;
+            require_object_items(arguments, "tasks", None)
+        }
+        SPACE_UPDATE_BOARD => {
+            require_object_items(arguments, "grants", Some("principal"))?;
+            require_object_items(arguments, "revoke_grants", None)
+        }
+        SPACE_ROUTE_TO_BOARD => {
+            require_object_field(arguments, "canvas")?;
+            require_object_field(arguments, "task")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuses one named field that is present but is not a JSON object.
+fn require_object_field(arguments: &Value, field: &str) -> Result<(), String> {
+    match arguments.get(field) {
+        None | Some(Value::Null) | Some(Value::Object(_)) => Ok(()),
+        Some(_) => Err(format!("{field} must be a JSON object")),
+    }
+}
+
+/// Refuses one named array whose entries are not JSON objects.
+fn require_object_items(
+    arguments: &Value,
+    field: &str,
+    nested: Option<&str>,
+) -> Result<(), String> {
+    let Some(value) = arguments.get(field) else {
+        return Ok(());
+    };
+    let Value::Array(items) = value else {
+        return Err(format!("{field} must be a JSON array"));
+    };
+    for item in items {
+        if !item.is_object() {
+            return Err(format!("each {field} entry must be a JSON object"));
+        }
+        if let Some(nested) = nested {
+            require_object_field(item, nested)?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks the values that do not depend on a command's state.
+fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
+    match call {
         SpaceManagementCall::CreateBot(arguments) if arguments.name.trim().is_empty() => {
             return Err("a Bot needs a name".to_owned());
         }
@@ -983,7 +1134,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<SpaceManagementCall, String>
         }
         _ => {}
     }
-    Ok(call)
+    Ok(())
 }
 
 /// Returns whether one create names the same Canvas document twice.
@@ -994,8 +1145,8 @@ fn duplicates_board_document(documents: &[BoardDocumentArguments]) -> bool {
         .any(|document| !names.insert(document.doc.trim().to_lowercase()))
 }
 
-fn parse_arguments<T: for<'de> Deserialize<'de>>(arguments: &str) -> Result<T, String> {
-    serde_json::from_str(arguments).map_err(|error| error.to_string())
+fn parse_value<T: for<'de> Deserialize<'de>>(arguments: &Value) -> Result<T, String> {
+    serde_json::from_value(arguments.clone()).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -1045,191 +1196,193 @@ mod tests {
 
     #[test]
     fn only_destructive_or_sensitive_writes_ask_once() {
-        let args = json!({"bot": Id::new(), "name": "Scout"});
-        assert!(space_management_lasting_scope(SPACE_UPDATE_BOT, &args).is_some());
-        assert!(space_management_lasting_scope(SPACE_DELETE_BOT, &args).is_none());
-        assert!(space_management_lasting_scope(SPACE_LIST_BOTS, &json!({})).is_none());
+        let bot = Id::new();
+        let call = |name: &str, arguments: Value| space_management_call(name, &arguments).unwrap();
         assert!(
-            space_management_lasting_scope(
+            space_management_lasting_scope(&call(
                 SPACE_UPDATE_BOT,
-                &json!({"bot": Id::new(), "model": Id::new()})
-            )
+                json!({"bot": bot, "name": "Scout"})
+            ))
+            .is_some()
+        );
+        assert!(
+            space_management_lasting_scope(&call(SPACE_DELETE_BOT, json!({"bot": bot}))).is_none()
+        );
+        assert!(space_management_lasting_scope(&call(SPACE_LIST_BOTS, json!({}))).is_none());
+        assert!(
+            space_management_lasting_scope(&call(
+                SPACE_UPDATE_BOT,
+                json!({"bot": bot, "model": Id::new()})
+            ))
             .is_none()
         );
         assert!(
-            space_management_lasting_scope(
+            space_management_lasting_scope(&call(
                 SPACE_UPDATE_BOT,
-                &json!({"bot": Id::new(), "thinking":"high"})
-            )
+                json!({"bot": bot, "thinking": "high"})
+            ))
             .is_none()
         );
         assert!(
-            space_management_lasting_scope(
+            space_management_lasting_scope(&call(
                 SPACE_UPDATE_BOT,
-                &json!({"bot": Id::new(), "instructions": "Keep answers short."})
-            )
+                json!({"bot": bot, "instructions": "Keep answers short."})
+            ))
             .is_none(),
             "instructions always ask, even with a tool-wide Allow"
         );
         assert!(
-            space_management_lasting_scope(
+            space_management_lasting_scope(&call(
                 SPACE_UPDATE_BOT,
-                &json!({"bot": Id::new(), "clear_instructions": true})
-            )
+                json!({"bot": bot, "clear_instructions": true})
+            ))
             .is_none()
         );
+        // The lasting scope names the same tool the command runs.
+        let Some(ApprovalScope::Tool { tool }) = space_management_lasting_scope(&call(
+            SPACE_UPDATE_BOARD,
+            json!({"board": Id::new(), "name": "Launch"}),
+        )) else {
+            panic!("a routine Board update offers a tool-wide scope");
+        };
+        assert_eq!(tool, SPACE_UPDATE_BOARD);
     }
 
     #[test]
-    fn management_calls_parse_into_their_space_variant() {
-        let bot = Id::new();
-        assert!(matches!(
-            super::super::parse(SPACE_CREATE_BOT, r#"{"name":"Scout"}"#).unwrap(),
-            super::super::Call::Space(super::super::SpaceCall::SpaceManagement(
-                SpaceManagementCall::CreateBot(_)
-            ))
-        ));
-        assert!(matches!(
-            super::super::parse(
-                SPACE_UPDATE_BOT,
-                &json!({"bot": bot, "name": "Pathfinder"}).to_string()
-            )
-            .unwrap(),
-            super::super::Call::Space(super::super::SpaceCall::SpaceManagement(
-                SpaceManagementCall::UpdateBot(_)
-            ))
-        ));
-        assert!(matches!(
-            super::super::parse(SPACE_LIST_BOTS, "{}").unwrap(),
-            super::super::Call::Space(super::super::SpaceCall::SpaceManagement(
-                SpaceManagementCall::ListBots
-            ))
-        ));
-        assert!(is_space_management_read(SPACE_LIST_BOTS));
-        assert!(!is_space_management_read(SPACE_CREATE_BOT));
-    }
-
-    #[test]
-    fn board_calls_parse_into_their_space_variant() {
+    fn an_array_form_is_refused_before_it_can_be_classified() {
         let board = Id::new();
-        let bot = Id::new();
-        assert!(matches!(
-            super::super::parse(SPACE_LIST_BOARDS, "{}").unwrap(),
-            super::super::Call::Space(super::super::SpaceCall::SpaceManagement(
-                SpaceManagementCall::ListBoards
-            ))
-        ));
-        assert!(matches!(
-            super::super::parse(SPACE_READ_BOARD, &json!({"board": board}).to_string()).unwrap(),
-            super::super::Call::Space(super::super::SpaceCall::SpaceManagement(
-                SpaceManagementCall::ReadBoard(_)
-            ))
-        ));
-        let create = json!({
-            "name": "Launch",
-            "canvas": [{"doc": "Spec", "content": "# Spec"}],
-            "tasks": [{"text": "Ship it", "assignee": bot, "tags": ["build"]}],
-        });
-        assert!(matches!(
-            super::super::parse(SPACE_CREATE_BOARD, &create.to_string()).unwrap(),
-            super::super::Call::Space(super::super::SpaceCall::SpaceManagement(
-                SpaceManagementCall::CreateBoard(_)
-            ))
-        ));
-        // A create names at most 16 documents, and a document is named.
-        assert!(super::super::parse(SPACE_CREATE_BOARD, r#"{"name":"X","canvas":[]}"#).is_ok());
-        assert!(super::super::parse(SPACE_CREATE_BOARD, r#"{"name":" "}"#).is_err());
+        let user = Id::new();
+        // Serde's struct decoder accepts a positional array for a struct. The
+        // strict entry refuses every non-object shape, so the approval gate and
+        // the command can never read different values for one call.
+        for name in SPACE_MANAGEMENT_NAMES {
+            assert!(
+                space_management_call(name, &json!([])).is_err(),
+                "{name} accepted an empty array"
+            );
+            assert!(
+                space_management_call(name, &json!([board, user, "read"])).is_err(),
+                "{name} accepted a positional array"
+            );
+        }
         assert!(
-            super::super::parse(
+            space_management_call(
                 SPACE_CREATE_BOARD,
-                &json!({"name": "X", "canvas": [{"doc": " ", "content": ""}]}).to_string()
-            )
-            .is_err()
-        );
-        assert!(
-            super::super::parse(
-                SPACE_CREATE_BOARD,
-                &json!({"name": "X", "canvas": [{"doc": "Spec", "content": "a"}, {"doc": " spec ", "content": "b"}]})
-                    .to_string()
+                &json!(["Launch", [user], [], [], [], false, [], []])
             )
             .is_err(),
-            "a Canvas names each document once"
+            "a shared Board in array form is refused, never classified as solo"
         );
-        assert!(
-            super::super::parse(
+        // The object form still parses and stays a Grant write.
+        let shared = space_management_call(
+            SPACE_CREATE_BOARD,
+            &json!({"name": "Launch", "users": [user]}),
+        )
+        .unwrap();
+        assert!(space_management_always_asks(&shared));
+        assert_eq!(shared.name(), SPACE_CREATE_BOARD);
+        // A nested argument in another shape is refused too.
+        for (name, arguments) in [
+            (
+                SPACE_ADD_GROUP_MEMBER,
+                json!({"group": board, "member": [{"kind": "user", "id": user}]}),
+            ),
+            (
+                SPACE_SET_GROUP_GRANT,
+                json!({"group": board, "principal": ["user", user], "role": "read"}),
+            ),
+            (
                 SPACE_CREATE_BOARD,
-                &json!({"name": "X", "tasks": [{"text": "first"}]}).to_string()
-            )
-            .is_ok()
-        );
-        assert!(
-            super::super::parse(
+                json!({"name": "X", "canvas": [["Spec", "body"]]}),
+            ),
+            (
                 SPACE_CREATE_BOARD,
-                &json!({"name": "X", "tasks": [{"text": "first", "needs": [board]}]}).to_string()
-            )
-            .is_err(),
-            "an initial Task cannot need a Task that does not exist yet"
-        );
-        assert!(
-            super::super::parse(SPACE_UPDATE_BOARD, &json!({"board": board}).to_string()).is_err(),
-            "an update needs a change"
-        );
-        assert!(
-            super::super::parse(
+                json!({"name": "X", "tasks": [["Do it"]]}),
+            ),
+            (
                 SPACE_UPDATE_BOARD,
-                &json!({"board": board, "name": " "}).to_string()
-            )
-            .is_err(),
-            "a Board name is bounded"
+                json!({"board": board, "grants": [["user", user, "read"]]}),
+            ),
+            (
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "canvas": ["Notes", "body"]}),
+            ),
+        ] {
+            assert!(
+                space_management_call(name, &arguments).is_err(),
+                "{name} accepted a nested value that is not an object: {arguments}"
+            );
+        }
+        assert!(space_management_call(SPACE_CREATE_BOT, &json!(["Scout"])).is_err());
+        assert!(space_management_call(SPACE_CREATE_BOT, &json!("Scout")).is_err());
+    }
+
+    #[test]
+    fn a_call_lists_every_bot_it_names() {
+        let bot = Id::new();
+        let claimant = Id::new();
+        let other = Id::new();
+        let board = Id::new();
+        let call = |name: &str, arguments: Value| space_management_call(name, &arguments).unwrap();
+        let create = call(
+            SPACE_CREATE_BOARD,
+            json!({
+                "name": "Launch",
+                "bots": [bot],
+                "claimants": [claimant],
+                "tasks": [{"text": "Ship it", "assignee": claimant}],
+            }),
         );
-        assert!(
-            super::super::parse(
+        assert_eq!(create.named_bots(), vec![bot, claimant, claimant]);
+        let route = call(
+            SPACE_ROUTE_TO_BOARD,
+            json!({"board": board, "task": {"text": "Do it", "assignee": bot}}),
+        );
+        assert_eq!(route.named_bots(), vec![bot]);
+        let update = call(
+            SPACE_UPDATE_BOARD,
+            json!({
+                "board": board,
+                "claimants": [claimant],
+                "grants": [{"principal": {"kind": "bot", "id": other}, "role": "post"}],
+            }),
+        );
+        assert_eq!(update.named_bots(), vec![claimant, other]);
+        let group = call(
+            SPACE_ADD_GROUP_MEMBER,
+            json!({"group": board, "member": {"kind": "bot", "id": bot}}),
+        );
+        assert_eq!(group.named_bots(), vec![bot]);
+    }
+
+    #[test]
+    fn the_new_tools_keep_the_offered_prefix() {
+        // A Run's declared tool list is append-only: the six Board tools follow
+        // the original thirteen, so a schema a Model already read never moves.
+        assert_eq!(
+            SPACE_MANAGEMENT_NAMES,
+            [
+                SPACE_LIST_BOTS,
+                SPACE_LIST_COMPUTERS,
+                SPACE_LIST_GROUPS,
+                SPACE_LIST_CAPABILITIES,
+                SPACE_CREATE_BOT,
+                SPACE_UPDATE_BOT,
+                SPACE_DELETE_BOT,
+                SPACE_CREATE_GROUP,
+                SPACE_ADD_GROUP_MEMBER,
+                SPACE_REMOVE_GROUP_MEMBER,
+                SPACE_SET_GROUP_GRANT,
+                SPACE_REVOKE_GROUP_GRANT,
+                SPACE_SUBSCRIBE_GROUP_BOT,
                 SPACE_CREATE_BOARD,
-                &json!({"name": "X", "canvas": [{"doc": "Bad\u{0}Name", "content": ""}]})
-                    .to_string()
-            )
-            .is_err(),
-            "a Canvas document name has no control characters"
-        );
-        let route_task = json!({"board": board, "task": {"text": "Do it"}});
-        assert!(matches!(
-            super::super::parse(SPACE_ROUTE_TO_BOARD, &route_task.to_string()).unwrap(),
-            super::super::Call::Space(super::super::SpaceCall::SpaceManagement(
-                SpaceManagementCall::RouteToBoard(_)
-            ))
-        ));
-        assert!(
-            super::super::parse(
+                SPACE_UPDATE_BOARD,
+                SPACE_DELETE_BOARD,
                 SPACE_ROUTE_TO_BOARD,
-                &json!({"board": board, "task": {"text": "x"}, "canvas": {"doc": "d", "content": "c"}})
-                    .to_string()
-            )
-            .is_err(),
-            "a route names a document or a Task, not both"
+                SPACE_LIST_BOARDS,
+                SPACE_READ_BOARD,
+            ]
         );
-        assert!(
-            super::super::parse(
-                SPACE_ROUTE_TO_BOARD,
-                &json!({"board": board, "canvas": {"doc": " ", "content": "c"}}).to_string()
-            )
-            .is_err()
-        );
-        assert!(
-            super::super::parse(
-                SPACE_ROUTE_TO_BOARD,
-                &json!({"board": board, "canvas": {"doc": "Notes", "content": "bad\u{0}text"}})
-                    .to_string()
-            )
-            .is_err(),
-            "Canvas Markdown has no NUL"
-        );
-        assert!(
-            super::super::parse(SPACE_DELETE_BOARD, &json!({"board": board}).to_string()).is_ok()
-        );
-        assert!(super::super::parse(SPACE_DELETE_BOARD, "{}").is_err());
-        assert!(is_space_management_read(SPACE_LIST_BOARDS));
-        assert!(is_space_management_read(SPACE_READ_BOARD));
-        assert!(!is_space_management_read(SPACE_ROUTE_TO_BOARD));
     }
 
     #[test]
@@ -1238,87 +1391,108 @@ mod tests {
         let user = Id::new();
         let group = Id::new();
         let board = Id::new();
-        let user_member = json!({"group": group, "member": {"kind": "user", "id": user}});
-        let own_bot_member = json!({"group": group, "member": {"kind": "bot", "id": bot}});
-        let create = json!({"name": "Scout"});
-        let update_name = json!({"bot": bot, "name": "Pathfinder"});
-        let update_instructions = json!({"bot": bot, "instructions": "Keep it short."});
-        let update_clear = json!({"bot": bot, "clear_instructions": true});
-        let grant = json!({"group": group, "principal": {"kind": "everyone"}, "role": "read"});
-        let delete = json!({"bot": bot});
-        let create_board = json!({"name": "Launch"});
-        let create_shared_board = json!({"name": "Launch", "users": [user]});
-        let update_board = json!({"board": board, "name": "Launch"});
-        let archive_board = json!({"board": board, "archived": true});
-        let board_grant = json!({
-            "board": board,
-            "grants": [{"principal": {"kind": "user", "id": user}, "role": "post"}],
-        });
-        let revoke_board_grant = json!({
-            "board": board,
-            "revoke_grants": [{"kind": "everyone"}],
-        });
-        let route_note = json!({
-            "board": board,
-            "canvas": {"doc": "Notes", "content": "a thought", "mode": "append"},
-        });
-        let route_task = json!({"board": board, "task": {"text": "Do it"}});
-        let delete_board = json!({"board": board});
-
-        let risk = |tool: &str, arguments: &Value, attended: bool, owned: bool| {
-            space_management_risk(tool, arguments, attended, owned)
-        };
+        let call = |name: &str, arguments: Value| space_management_call(name, &arguments).unwrap();
 
         // Attended everyday organization runs; the boundaries still ask.
-        for (tool, arguments) in [
-            (SPACE_CREATE_BOT, &create),
-            (SPACE_CREATE_GROUP, &json!({"name": "Team"})),
+        for (name, arguments) in [
+            (SPACE_CREATE_BOT, json!({"name": "Scout"})),
+            (SPACE_CREATE_GROUP, json!({"name": "Team"})),
             (
                 SPACE_SUBSCRIBE_GROUP_BOT,
-                &json!({"group": group, "bot": bot, "subscription": "new_threads"}),
+                json!({"group": group, "bot": bot, "subscription": "new_threads"}),
             ),
-            (SPACE_UPDATE_BOT, &update_name),
-            (SPACE_UPDATE_BOT, &json!({"bot": bot, "model": Id::new()})),
-            (SPACE_UPDATE_BOT, &json!({"bot": bot, "thinking": "high"})),
-            (SPACE_ADD_GROUP_MEMBER, &own_bot_member),
-            (SPACE_REMOVE_GROUP_MEMBER, &own_bot_member),
-            (SPACE_CREATE_BOARD, &create_board),
-            (SPACE_UPDATE_BOARD, &update_board),
-            (SPACE_UPDATE_BOARD, &archive_board),
-            (SPACE_ROUTE_TO_BOARD, &route_note),
-            (SPACE_ROUTE_TO_BOARD, &route_task),
+            (SPACE_UPDATE_BOT, json!({"bot": bot, "name": "Pathfinder"})),
+            (SPACE_UPDATE_BOT, json!({"bot": bot, "model": Id::new()})),
+            (SPACE_UPDATE_BOT, json!({"bot": bot, "thinking": "high"})),
+            (
+                SPACE_ADD_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "bot", "id": bot}}),
+            ),
+            (
+                SPACE_REMOVE_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "bot", "id": bot}}),
+            ),
+            (SPACE_CREATE_BOARD, json!({"name": "Launch"})),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "name": "Launch"}),
+            ),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "archived": true}),
+            ),
+            (
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "canvas": {"doc": "Notes", "content": "a thought", "mode": "append"}}),
+            ),
+            (
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "task": {"text": "Do it"}}),
+            ),
         ] {
+            let decoded = call(name, arguments.clone());
             assert_eq!(
-                risk(tool, arguments, true, true),
+                space_management_risk(&decoded, true, true),
                 SpaceManagementRisk::Allow,
-                "{tool} {arguments}"
+                "{name} {arguments}"
             );
         }
-        for (tool, arguments) in [
-            (SPACE_UPDATE_BOT, &update_instructions),
-            (SPACE_UPDATE_BOT, &update_clear),
-            (SPACE_ADD_GROUP_MEMBER, &user_member),
-            (SPACE_REMOVE_GROUP_MEMBER, &user_member),
-            (SPACE_SET_GROUP_GRANT, &grant),
-            (SPACE_REVOKE_GROUP_GRANT, &grant),
-            (SPACE_DELETE_BOT, &delete),
-            (SPACE_CREATE_BOARD, &create_shared_board),
-            (SPACE_UPDATE_BOARD, &board_grant),
-            (SPACE_UPDATE_BOARD, &revoke_board_grant),
-            (SPACE_DELETE_BOARD, &delete_board),
+        for (name, arguments) in [
+            (
+                SPACE_UPDATE_BOT,
+                json!({"bot": bot, "instructions": "Keep it short."}),
+            ),
+            (
+                SPACE_UPDATE_BOT,
+                json!({"bot": bot, "clear_instructions": true}),
+            ),
+            (
+                SPACE_ADD_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "user", "id": user}}),
+            ),
+            (
+                SPACE_REMOVE_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "user", "id": user}}),
+            ),
+            (
+                SPACE_SET_GROUP_GRANT,
+                json!({"group": group, "principal": {"kind": "everyone"}, "role": "read"}),
+            ),
+            (
+                SPACE_REVOKE_GROUP_GRANT,
+                json!({"group": group, "principal": {"kind": "everyone"}}),
+            ),
+            (SPACE_DELETE_BOT, json!({"bot": bot})),
+            (
+                SPACE_CREATE_BOARD,
+                json!({"name": "Launch", "users": [user]}),
+            ),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({
+                    "board": board,
+                    "grants": [{"principal": {"kind": "user", "id": user}, "role": "post"}],
+                }),
+            ),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "revoke_grants": [{"kind": "everyone"}]}),
+            ),
+            (SPACE_DELETE_BOARD, json!({"board": board})),
         ] {
+            let decoded = call(name, arguments.clone());
             assert_eq!(
-                risk(tool, arguments, true, true),
+                space_management_risk(&decoded, true, true),
                 SpaceManagementRisk::Ask,
-                "{tool} {arguments}"
+                "{name} {arguments}"
             );
             assert!(
-                space_management_always_asks(tool, arguments),
-                "{tool} is a boundary a rule never covers"
+                space_management_always_asks(&decoded),
+                "{name} is a boundary a rule never covers"
             );
             assert!(
-                space_management_lasting_scope(tool, arguments).is_none(),
-                "{tool} offers no Always allow"
+                space_management_lasting_scope(&decoded).is_none(),
+                "{name} offers no Always allow"
             );
         }
         // A Board create that names any Bot, claimant, or public shares it.
@@ -1326,86 +1500,137 @@ mod tests {
             json!({"name": "Launch", "bots": [bot]}),
             json!({"name": "Launch", "claimants": [bot]}),
             json!({"name": "Launch", "public": true}),
+            json!({"name": "Launch", "tasks": [{"text": "Ship it", "assignee": bot}]}),
         ] {
-            assert!(space_management_always_asks(SPACE_CREATE_BOARD, &arguments));
+            assert!(space_management_always_asks(&call(
+                SPACE_CREATE_BOARD,
+                arguments
+            )));
         }
         // A member write naming somebody else's Bot asks but may last.
+        let own_bot_member = call(
+            SPACE_ADD_GROUP_MEMBER,
+            json!({"group": group, "member": {"kind": "bot", "id": bot}}),
+        );
         assert_eq!(
-            risk(SPACE_ADD_GROUP_MEMBER, &own_bot_member, true, false),
+            space_management_risk(&own_bot_member, true, false),
             SpaceManagementRisk::Ask
         );
-        assert!(!space_management_always_asks(
-            SPACE_ADD_GROUP_MEMBER,
-            &own_bot_member
-        ));
+        assert!(!space_management_always_asks(&own_bot_member));
         // An unattended Run asks before every write.
-        for (tool, arguments) in [
-            (SPACE_CREATE_BOT, &create),
-            (SPACE_CREATE_GROUP, &json!({"name": "Team"})),
+        for (name, arguments) in [
+            (SPACE_CREATE_BOT, json!({"name": "Scout"})),
+            (SPACE_CREATE_GROUP, json!({"name": "Team"})),
             (
                 SPACE_SUBSCRIBE_GROUP_BOT,
-                &json!({"group": group, "bot": bot, "subscription": "mentions"}),
+                json!({"group": group, "bot": bot, "subscription": "mentions"}),
             ),
-            (SPACE_UPDATE_BOT, &update_name),
-            (SPACE_CREATE_BOARD, &create_board),
-            (SPACE_UPDATE_BOARD, &update_board),
-            (SPACE_ROUTE_TO_BOARD, &route_note),
-            (SPACE_ADD_GROUP_MEMBER, &own_bot_member),
+            (SPACE_UPDATE_BOT, json!({"bot": bot, "name": "Pathfinder"})),
+            (SPACE_CREATE_BOARD, json!({"name": "Launch"})),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "name": "Launch"}),
+            ),
+            (
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "canvas": {"doc": "Notes", "content": "a thought", "mode": "append"}}),
+            ),
+            (
+                SPACE_ADD_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "bot", "id": bot}}),
+            ),
         ] {
             assert_eq!(
-                risk(tool, arguments, false, true),
+                space_management_risk(&call(name, arguments), false, true),
                 SpaceManagementRisk::Ask,
-                "{tool}"
+                "{name}"
             );
         }
         // Reads never ask.
-        for tool in [
-            SPACE_LIST_BOTS,
-            SPACE_LIST_COMPUTERS,
-            SPACE_LIST_GROUPS,
-            SPACE_LIST_BOARDS,
-            SPACE_READ_BOARD,
-            SPACE_LIST_CAPABILITIES,
+        for (name, arguments) in [
+            (SPACE_LIST_BOTS, json!({})),
+            (SPACE_LIST_COMPUTERS, json!({})),
+            (SPACE_LIST_GROUPS, json!({})),
+            (SPACE_LIST_CAPABILITIES, json!({})),
+            (SPACE_LIST_BOARDS, json!({})),
+            (SPACE_READ_BOARD, json!({"board": board})),
         ] {
+            let decoded = call(name, arguments);
             assert_eq!(
-                risk(tool, &json!({"board": board}), false, false),
+                space_management_risk(&decoded, false, false),
                 SpaceManagementRisk::Allow
             );
-            assert!(!space_management_always_asks(
-                tool,
-                &json!({"board": board})
-            ));
+            assert!(!space_management_always_asks(&decoded));
         }
 
         // A rule covers everyday organization, never a Model, thinking, or
         // instructions change, and never a boundary action.
-        for (tool, arguments) in [
-            (SPACE_UPDATE_BOT, &update_name),
-            (SPACE_CREATE_BOT, &create),
-            (SPACE_ADD_GROUP_MEMBER, &own_bot_member),
-            (SPACE_CREATE_BOARD, &create_board),
-            (SPACE_UPDATE_BOARD, &update_board),
-            (SPACE_UPDATE_BOARD, &archive_board),
-            (SPACE_ROUTE_TO_BOARD, &route_note),
-            (SPACE_ROUTE_TO_BOARD, &route_task),
-        ] {
-            assert!(space_management_rule_may_cover(tool, arguments), "{tool}");
-        }
-        for (tool, arguments) in [
-            (SPACE_UPDATE_BOT, &json!({"bot": bot, "model": Id::new()})),
-            (SPACE_UPDATE_BOT, &json!({"bot": bot, "thinking": "max"})),
-            (SPACE_UPDATE_BOT, &update_instructions),
-            (SPACE_DELETE_BOT, &delete),
-            (SPACE_SET_GROUP_GRANT, &grant),
-            (SPACE_ADD_GROUP_MEMBER, &user_member),
-            (SPACE_CREATE_BOARD, &create_shared_board),
-            (SPACE_UPDATE_BOARD, &board_grant),
-            (SPACE_UPDATE_BOARD, &revoke_board_grant),
-            (SPACE_DELETE_BOARD, &delete_board),
+        for (name, arguments) in [
+            (SPACE_UPDATE_BOT, json!({"bot": bot, "name": "Pathfinder"})),
+            (SPACE_CREATE_BOT, json!({"name": "Scout"})),
+            (
+                SPACE_ADD_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "bot", "id": bot}}),
+            ),
+            (SPACE_CREATE_BOARD, json!({"name": "Launch"})),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "name": "Launch"}),
+            ),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "archived": true}),
+            ),
+            (
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "canvas": {"doc": "Notes", "content": "a thought", "mode": "append"}}),
+            ),
+            (
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": board, "task": {"text": "Do it"}}),
+            ),
         ] {
             assert!(
-                !space_management_rule_may_cover(tool, arguments),
-                "{tool} {arguments}"
+                space_management_rule_may_cover(&call(name, arguments)),
+                "{name}"
+            );
+        }
+        for (name, arguments) in [
+            (SPACE_UPDATE_BOT, json!({"bot": bot, "model": Id::new()})),
+            (SPACE_UPDATE_BOT, json!({"bot": bot, "thinking": "max"})),
+            (
+                SPACE_UPDATE_BOT,
+                json!({"bot": bot, "instructions": "Keep it short."}),
+            ),
+            (SPACE_DELETE_BOT, json!({"bot": bot})),
+            (
+                SPACE_SET_GROUP_GRANT,
+                json!({"group": group, "principal": {"kind": "everyone"}, "role": "read"}),
+            ),
+            (
+                SPACE_ADD_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "user", "id": user}}),
+            ),
+            (
+                SPACE_CREATE_BOARD,
+                json!({"name": "Launch", "users": [user]}),
+            ),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({
+                    "board": board,
+                    "grants": [{"principal": {"kind": "user", "id": user}, "role": "post"}],
+                }),
+            ),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "revoke_grants": [{"kind": "everyone"}]}),
+            ),
+            (SPACE_DELETE_BOARD, json!({"board": board})),
+        ] {
+            assert!(
+                !space_management_rule_may_cover(&call(name, arguments.clone())),
+                "{name} {arguments}"
             );
         }
     }

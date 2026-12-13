@@ -3365,19 +3365,26 @@ impl RunRecorder<'_> {
                     "this Run cannot manage the acting User's Space".to_owned(),
                 ));
             }
-            if call.tool == neha_loop::tools::SPACE_DELETE_BOT
-                && call
-                    .arguments
-                    .get("bot")
-                    .and_then(Value::as_str)
-                    .and_then(|bot| bot.parse::<Id>().ok())
-                    == Some(run.bot)
+            // Approval, rules, and the summary read the same typed call the
+            // command dispatcher runs. A shape the parser refuses never reaches
+            // a classification that could disagree with what would execute.
+            let management =
+                match neha_loop::tools::space_management_call(&call.tool, &call.arguments) {
+                    Ok(management) => management,
+                    Err(error) => {
+                        return Ok(neha_loop::Authorization::Refuse(format!(
+                            "these Space management arguments are not valid: {error}"
+                        )));
+                    }
+                };
+            if let neha_loop::tools::SpaceManagementCall::DeleteBot { bot } = management
+                && bot == run.bot
             {
                 return Ok(neha_loop::Authorization::Refuse(
                     "a Bot cannot delete the Bot running this call".to_owned(),
                 ));
             }
-            if neha_loop::tools::is_space_management_read(&call.tool) {
+            if management.is_read() {
                 return Ok(neha_loop::Authorization::Allow(
                     neha_loop::Dispatched::default(),
                 ));
@@ -3395,15 +3402,12 @@ impl RunRecorder<'_> {
             // change Bots on the owner's behalf.
             let may_skip = approval::minimal_prompts_may_skip(&state, &run);
             let risk = neha_loop::tools::space_management_risk(
-                &call.tool,
-                &call.arguments,
+                &management,
                 attended,
-                named_bots_owned(&state, run.acting, &call.arguments),
+                named_bots_owned(&state, run.acting, &management),
             );
-            let always_asks =
-                neha_loop::tools::space_management_always_asks(&call.tool, &call.arguments);
-            let rules_may_cover =
-                neha_loop::tools::space_management_rule_may_cover(&call.tool, &call.arguments);
+            let always_asks = neha_loop::tools::space_management_always_asks(&management);
+            let rules_may_cover = neha_loop::tools::space_management_rule_may_cover(&management);
             // A one-shot card cannot be covered by a rule, and a boundary
             // action asks whatever rules exist. A Model or thinking change
             // keeps only the Ask rules, so a tool-wide Allow given for a
@@ -3470,7 +3474,7 @@ impl RunRecorder<'_> {
             let lasting_scope = if always_asks || !attended || tainted_card {
                 None
             } else {
-                neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments)
+                neha_loop::tools::space_management_lasting_scope(&management)
             };
             let ask_rule = matching
                 .iter()
@@ -3484,13 +3488,13 @@ impl RunRecorder<'_> {
             let reviewable = (!attended || tainted)
                 && !always_asks
                 && ask_rule.is_none()
-                && management_reviewable(&state, self.log.acting, call);
+                && management_reviewable(&state, self.log.acting, &management);
             (
                 run,
                 bot,
                 lasting_scope,
                 ask_rule,
-                space_management_summary(&state, self.log.acting, call),
+                space_management_summary(&state, self.log.acting, &management),
                 reviewable,
                 approval_mode,
             )
@@ -4665,278 +4669,277 @@ pub(super) fn approval_summary(
 
 /// Whether every Bot a management call names belongs to the acting User.
 ///
-/// A member write about one of the User's own Bots is reversible everyday
-/// organization; one about anybody else's Bot, or about a human, is not. An id
-/// this build cannot read names no Bot of the user's.
-fn named_bots_owned(state: &State, acting: Id, arguments: &Value) -> bool {
-    let owned = |value: &Value| {
-        value
-            .as_str()
-            .and_then(|id| id.parse::<Id>().ok())
-            .is_some_and(|id| state.owned_bot(id, acting).is_some())
-    };
-    if let Some(bot) = arguments.get("bot")
-        && !owned(bot)
-    {
-        return false;
-    }
-    if let Some(bots) = arguments.get("bots").and_then(Value::as_array)
-        && !bots.iter().all(owned)
-    {
-        return false;
-    }
-    if let Some(member) = arguments.get("member")
-        && member.get("kind").and_then(Value::as_str) == Some("bot")
-        && member.get("id").is_some_and(|id| !owned(id))
-    {
-        return false;
-    }
-    // A Task routed to a Board may name the Bot that works it.
-    if arguments
-        .get("assignee")
-        .is_some_and(|assignee| !owned(assignee))
-    {
-        return false;
-    }
-    true
+/// Returns whether every Bot one management call names belongs to the user.
+///
+/// A shared Bot is usable but not owned: its owner answers for it, so Auto
+/// review and a routine member write must not judge it. Board claimants and
+/// Task assignees are named Bots too.
+fn named_bots_owned(
+    state: &State,
+    acting: Id,
+    call: &neha_loop::tools::SpaceManagementCall,
+) -> bool {
+    call.named_bots()
+        .into_iter()
+        .all(|bot| state.owned_bot(bot, acting).is_some())
 }
 
 /// Returns whether Auto review may judge one management write.
 ///
 /// Creating a Group with people or as public, or widening a Bot's access,
 /// changes who can reach what; those stay with the User even unattended.
-fn management_reviewable(state: &State, acting: Id, call: &LoopCall) -> bool {
-    if call.tool == neha_loop::tools::SPACE_CREATE_GROUP {
-        let adds_people = call
-            .arguments
-            .get("users")
-            .and_then(Value::as_array)
-            .is_some_and(|users| !users.is_empty());
-        let public = call
-            .arguments
-            .get("public")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if adds_people || public {
-            return false;
-        }
-    }
-    if call.tool == neha_loop::tools::SPACE_UPDATE_BOT
-        && ["full_access", "grants", "manage_bots"]
-            .iter()
-            .any(|key| call.arguments.get(*key).is_some())
+fn management_reviewable(
+    state: &State,
+    acting: Id,
+    call: &neha_loop::tools::SpaceManagementCall,
+) -> bool {
+    if let neha_loop::tools::SpaceManagementCall::CreateGroup(arguments) = call
+        && (!arguments.users.is_empty() || arguments.public)
     {
         return false;
     }
     // A member change on a Bot someone else owns is theirs to answer.
-    named_bots_owned(state, acting, &call.arguments)
+    named_bots_owned(state, acting, call)
 }
 
 /// The user-facing summary of one Space management Approval.
-fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> String {
-    use neha_loop::tools::{
-        SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP,
-        SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
-        SPACE_ROUTE_TO_BOARD, SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOARD,
-        SPACE_UPDATE_BOT,
+///
+/// A Grant change names every principal and role the User is about to grant or
+/// revoke, so one Allow once can be checked against what it will do. Lists are
+/// clipped by [`clip_summary`] rather than shortened silently.
+fn space_management_summary(
+    state: &State,
+    acting: Id,
+    call: &neha_loop::tools::SpaceManagementCall,
+) -> String {
+    use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
+    use neha_loop::tools::SpaceManagementCall as Management;
+
+    let user = |id| crate::bot::management::user_name(state, id);
+    let bot = |id| crate::bot::management::visible_bot_name(state, acting, id);
+    let principal = |principal: GroupPrincipal| {
+        crate::bot::management::principal_label(state, acting, principal)
     };
-    let text_argument = |field: &str| {
-        call.arguments
-            .get(field)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
+    let role = |role: GroupRole| match role {
+        GroupRole::Read => "read",
+        GroupRole::Post => "post",
+        GroupRole::Manage => "manage",
     };
-    let count = |field: &str| {
-        call.arguments
-            .get(field)
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len)
+    let member = |member: GroupMemberRef| match member {
+        GroupMemberRef::User { id } => format!("User {:?}", user(id)),
+        GroupMemberRef::Bot { id } => format!("Bot {:?}", bot(id)),
     };
-    let (named, other) =
-        crate::bot::management::summary_names(state, acting, &call.tool, &call.arguments);
-    let named = named.unwrap_or_else(|| text_argument("bot"));
-    let other = other.unwrap_or_else(|| text_argument("member"));
-    let group = if named.is_empty() {
-        text_argument("group")
-    } else {
-        named
+    let subscription = |subscription: neha::record::GroupBotSubscription| match subscription {
+        neha::record::GroupBotSubscription::Mentions => "mentions",
+        neha::record::GroupBotSubscription::NewThreads => "new threads",
     };
-    let text = match call.tool.as_str() {
-        SPACE_CREATE_BOT => {
-            let computer = match call.arguments.get("computer").and_then(Value::as_str) {
-                Some("local") => " on the Local Computer",
-                Some("hosted") => " on a new Hosted Computer",
-                Some(other) if !other.is_empty() => {
+    let (named, _) = crate::bot::management::summary_names(state, acting, call);
+    let text = match call {
+        Management::CreateBot(arguments) => {
+            let computer = match arguments.computer {
+                Some(neha::surface::BotComputer::Local) => " on the Local Computer",
+                Some(neha::surface::BotComputer::Hosted) => " on a new Hosted Computer",
+                Some(neha::surface::BotComputer::Id(computer)) => {
                     return clip_summary(&sanitize_text(&format!(
-                        "Create Bot {:?} on Computer {other}",
-                        text_argument("name")
+                        "Create Bot {:?} on Computer {computer}",
+                        arguments.name
                     )));
                 }
-                _ => " on the Space Computer",
+                None => " on the Space Computer",
             };
-            format!("Create Bot {:?}{computer}", text_argument("name"))
+            format!("Create Bot {:?}{computer}", arguments.name)
         }
-        SPACE_UPDATE_BOT => {
+        Management::UpdateBot(arguments) => {
             let mut changes = Vec::new();
-            if let Some(name) = call.arguments.get("name").and_then(Value::as_str) {
+            if let Some(name) = &arguments.name {
                 changes.push(format!("name {name:?}"));
             }
-            if let Some(model) = call.arguments.get("model").and_then(Value::as_str) {
+            if let Some(model) = arguments.model {
                 changes.push(format!("model {model}"));
             }
-            if let Some(thinking) = call.arguments.get("thinking").and_then(Value::as_str) {
-                changes.push(format!("thinking {thinking}"));
+            if let Some(thinking) = arguments.thinking {
+                changes.push(format!("thinking {thinking:?}").to_lowercase());
             }
-            if let Some(instructions) = call.arguments.get("instructions").and_then(Value::as_str) {
+            if let Some(instructions) = &arguments.instructions {
                 changes.push(format!("instructions {:?}", sanitize_text(instructions)));
-            } else if call
-                .arguments
-                .get("clear_instructions")
-                .and_then(Value::as_bool)
-                == Some(true)
-            {
+            } else if arguments.clear_instructions {
                 changes.push("no instructions".to_owned());
             }
+            let label = named.unwrap_or_else(|| arguments.bot.to_string());
             if changes.is_empty() {
-                format!("Update Bot {group:?}")
+                format!("Update Bot {label:?}")
             } else {
-                format!("Update Bot {group:?}: {}", changes.join(", "))
+                format!("Update Bot {label:?}: {}", changes.join(", "))
             }
         }
-        SPACE_DELETE_BOT => format!("Delete Bot {group:?}"),
-        SPACE_CREATE_GROUP => {
-            let ids = |field: &str| {
-                call.arguments
-                    .get(field)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter_map(|id| id.parse::<Id>().ok())
-                    .collect::<Vec<_>>()
-            };
-            let mut members = Vec::new();
-            for user in ids("users") {
-                if let Some(user) = state.users.get(&user) {
-                    members.push(user.display_name.clone());
-                }
-            }
-            for bot in ids("bots") {
-                if let Some(bot) = state
+        Management::DeleteBot { .. } => format!(
+            "Delete Bot {:?}",
+            named.unwrap_or_else(|| "a Bot".to_owned())
+        ),
+        Management::CreateGroup(arguments) => {
+            let mut members = arguments
+                .users
+                .iter()
+                .map(|id| format!("User {:?}", user(*id)))
+                .collect::<Vec<_>>();
+            members.extend(
+                arguments
                     .bots
-                    .get(&bot)
-                    .filter(|bot| bot.access.allows(bot.owner, acting))
-                {
-                    members.push(bot.name.clone());
-                }
-            }
+                    .iter()
+                    .map(|id| format!("Bot {:?}", bot(*id))),
+            );
             let members = if members.is_empty() {
                 "no members".to_owned()
             } else {
                 members.join(", ")
             };
-            let visibility = if call.arguments.get("public").and_then(Value::as_bool) == Some(true)
-            {
+            let visibility = if arguments.public {
                 "public"
             } else {
                 "private"
             };
             format!(
                 "Create {visibility} Group {:?} for {members}",
-                text_argument("name")
+                arguments.name
             )
         }
-        SPACE_ADD_GROUP_MEMBER => format!("Add {other:?} to Group {group:?}"),
-        SPACE_REMOVE_GROUP_MEMBER => format!("Remove {other:?} from Group {group:?}"),
-        SPACE_SET_GROUP_GRANT => format!(
-            "Set {other:?} to {} in Group {group:?}",
-            text_argument("role")
+        Management::AddGroupMember(arguments) => format!(
+            "Add {} to Group {group:?}",
+            member(arguments.member),
+            group = named.unwrap_or_else(|| arguments.group.to_string())
         ),
-        SPACE_REVOKE_GROUP_GRANT => format!("Revoke {other:?} in Group {group:?}"),
-        SPACE_SUBSCRIBE_GROUP_BOT => format!(
-            "Set {other:?} to {} in Group {group:?}",
-            text_argument("subscription")
+        Management::RemoveGroupMember(arguments) => format!(
+            "Remove {} from Group {group:?}",
+            member(arguments.member),
+            group = named.unwrap_or_else(|| arguments.group.to_string())
         ),
-        SPACE_CREATE_BOARD => {
-            let users = count("users");
-            let bots = count("bots");
-            let claimants = count("claimants");
-            let public = call.arguments.get("public").and_then(Value::as_bool) == Some(true);
-            let sharing = users + bots + claimants + usize::from(public);
-            let mut text = if sharing == 0 {
-                format!("Create solo Board {:?}", text_argument("name"))
-            } else {
-                format!("Create shared Board {:?}", text_argument("name"))
-            };
+        Management::SetGroupGrant(arguments) => format!(
+            "Set {} to {} in Group {group:?}",
+            principal(arguments.principal),
+            role(arguments.role),
+            group = named.unwrap_or_else(|| arguments.group.to_string())
+        ),
+        Management::RevokeGroupGrant(arguments) => format!(
+            "Revoke {} in Group {group:?}",
+            principal(arguments.principal),
+            group = named.unwrap_or_else(|| arguments.group.to_string())
+        ),
+        Management::SubscribeGroupBot(arguments) => format!(
+            "Set Bot {:?} to {} in Group {group:?}",
+            bot(arguments.bot),
+            subscription(arguments.subscription),
+            group = named.unwrap_or_else(|| arguments.group.to_string())
+        ),
+        Management::CreateBoard(arguments) => {
             let mut parts = Vec::new();
-            if users > 0 {
-                parts.push(format!("{users} User(s)"));
+            for id in &arguments.users {
+                parts.push(format!("User {:?} post", user(*id)));
             }
-            if bots > 0 {
-                parts.push(format!("{bots} Bot(s)"));
+            for id in &arguments.bots {
+                parts.push(format!("Bot {:?} post", bot(*id)));
             }
-            if claimants > 0 {
-                parts.push(format!("{claimants} claimant(s)"));
+            if arguments.public {
+                parts.push("Everyone read".to_owned());
             }
-            if public {
-                parts.push("Everyone".to_owned());
+            if !arguments.claimants.is_empty() {
+                let claimants = arguments
+                    .claimants
+                    .iter()
+                    .map(|id| format!("Bot {:?}", bot(*id)))
+                    .collect::<Vec<_>>();
+                parts.push(format!("claimants {}", claimants.join(", ")));
             }
-            if count("canvas") > 0 {
-                parts.push(format!("{} Canvas document(s)", count("canvas")));
+            if !arguments.canvas.is_empty() {
+                parts.push(format!("{} Canvas document(s)", arguments.canvas.len()));
             }
-            if count("tasks") > 0 {
-                parts.push(format!("{} Task(s)", count("tasks")));
+            if !arguments.tasks.is_empty() {
+                parts.push(format!("{} Task(s)", arguments.tasks.len()));
             }
-            if !parts.is_empty() {
-                text.push_str(&format!(" with {}", parts.join(", ")));
-            }
-            text
+            let shared = !arguments.users.is_empty()
+                || !arguments.bots.is_empty()
+                || !arguments.claimants.is_empty()
+                || arguments.public
+                || arguments.tasks.iter().any(|task| task.assignee.is_some());
+            let suffix = if parts.is_empty() {
+                String::new()
+            } else {
+                format!(" with {}", parts.join(", "))
+            };
+            format!(
+                "Create {}Board {:?}{suffix}",
+                if shared { "shared " } else { "solo " },
+                arguments.name
+            )
         }
-        SPACE_UPDATE_BOARD => {
+        Management::UpdateBoard(arguments) => {
+            let board = named.unwrap_or_else(|| arguments.board.to_string());
             let mut changes = Vec::new();
-            if call.arguments.get("name").and_then(Value::as_str).is_some() {
-                changes.push("name".to_owned());
+            if let Some(name) = &arguments.name {
+                changes.push(format!("name {name:?}"));
             }
-            if call.arguments.get("claimants").is_some() {
-                changes.push("claimants".to_owned());
+            if let Some(claimants) = &arguments.claimants {
+                let claimants = claimants
+                    .iter()
+                    .map(|id| format!("Bot {:?}", bot(*id)))
+                    .collect::<Vec<_>>();
+                changes.push(if claimants.is_empty() {
+                    "no claimants".to_owned()
+                } else {
+                    format!("claimants {}", claimants.join(", "))
+                });
             }
-            if call.arguments.get("tags").is_some() {
-                changes.push("labels".to_owned());
+            if let Some(tags) = &arguments.tags {
+                changes.push(if tags.is_empty() {
+                    "no labels".to_owned()
+                } else {
+                    format!("labels {}", tags.join(", "))
+                });
             }
-            if count("grants") > 0 {
-                changes.push(format!("{} Grant(s)", count("grants")));
+            for grant in &arguments.grants {
+                changes.push(format!(
+                    "grant {} {}",
+                    principal(grant.principal),
+                    role(grant.role)
+                ));
             }
-            if count("revoke_grants") > 0 {
-                changes.push(format!("{} revoked Grant(s)", count("revoke_grants")));
+            for revoked in &arguments.revoke_grants {
+                changes.push(format!("revoke {}", principal(*revoked)));
             }
-            match call.arguments.get("archived").and_then(Value::as_bool) {
+            match arguments.archived {
                 Some(true) => changes.push("archive".to_owned()),
                 Some(false) => changes.push("restore".to_owned()),
                 None => {}
             }
             if changes.is_empty() {
-                format!("Update Board {group:?}")
+                format!("Update Board {board:?}")
             } else {
-                format!("Update Board {group:?}: {}", changes.join(", "))
+                format!("Update Board {board:?}: {}", changes.join(", "))
             }
         }
-        SPACE_DELETE_BOARD => format!("Delete Board {group:?}"),
-        SPACE_ROUTE_TO_BOARD => {
-            let Some(canvas) = call.arguments.get("canvas") else {
-                return clip_summary(&sanitize_text(&format!("Create Task in Board {group:?}")));
-            };
-            let doc = canvas
-                .get("doc")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let mode = match canvas.get("mode").and_then(Value::as_str) {
-                Some("append") => "Append to",
-                _ => "Replace",
-            };
-            format!("{mode} Canvas document {doc:?} on Board {group:?}")
+        Management::DeleteBoard { board } => {
+            format!(
+                "Delete Board {:?}",
+                named.unwrap_or_else(|| board.to_string())
+            )
         }
-        _ => format!("Manage Space with {}", call.tool),
+        Management::RouteToBoard(arguments) => {
+            let board = named.unwrap_or_else(|| arguments.board.to_string());
+            match (&arguments.canvas, &arguments.task) {
+                (Some(canvas), None) => {
+                    let mode = match canvas.mode {
+                        neha_loop::tools::BoardCanvasMode::Append => "Append to",
+                        neha_loop::tools::BoardCanvasMode::Replace => "Replace",
+                    };
+                    format!("{mode} Canvas document {:?} on Board {board:?}", canvas.doc)
+                }
+                (None, Some(task)) => format!(
+                    "Create Task {:?} on Board {board:?}",
+                    sanitize_text(&task.text)
+                ),
+                _ => format!("Route to Board {board:?}"),
+            }
+        }
+        _ => format!("Manage Space with {}", call.name()),
     };
     clip_summary(&sanitize_text(&text))
 }

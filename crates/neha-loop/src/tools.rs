@@ -39,8 +39,8 @@ pub use space_management::{
     SPACE_ROUTE_TO_BOARD, SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOARD,
     SPACE_UPDATE_BOT, SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments,
     is_space_management, is_space_management_read, space_management_always_asks,
-    space_management_lasting_scope, space_management_risk, space_management_rule_may_cover,
-    space_management_specs,
+    space_management_call, space_management_lasting_scope, space_management_risk,
+    space_management_rule_may_cover, space_management_specs,
 };
 
 /// The largest path a file tool accepts.
@@ -246,8 +246,6 @@ pub const NAMES: [&str; 66] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
-    SPACE_LIST_BOARDS,
-    SPACE_READ_BOARD,
     SPACE_LIST_CAPABILITIES,
     SPACE_CREATE_BOT,
     SPACE_UPDATE_BOT,
@@ -262,6 +260,8 @@ pub const NAMES: [&str; 66] = [
     SPACE_UPDATE_BOARD,
     SPACE_DELETE_BOARD,
     SPACE_ROUTE_TO_BOARD,
+    SPACE_LIST_BOARDS,
+    SPACE_READ_BOARD,
     SCREENSHOT,
     SCREEN_ACT,
     APP_NAMES[0],

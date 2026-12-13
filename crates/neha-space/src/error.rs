@@ -45,6 +45,15 @@ impl ApiError {
         self
     }
 
+    /// Prefixes the message with what already committed before this failure.
+    ///
+    /// A composed write reports the steps that landed so the Model can finish
+    /// the work instead of repeating a write that already happened.
+    pub(crate) fn with_prelude(mut self, prelude: impl AsRef<str>) -> Self {
+        self.message = format!("{}: {}", prelude.as_ref(), self.message);
+        self
+    }
+
     pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, message)
     }

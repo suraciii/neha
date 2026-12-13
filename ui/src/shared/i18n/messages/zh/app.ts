@@ -209,7 +209,7 @@ const app: Record<AppKey, string> = {
   "bot.manage.error": "无法更改 Bot 管理设置。",
   "bot.manage.label": "管理你的 Bot、群组与看板",
   "bot.manage.note":
-    "允许这个 Bot 管理你自己的其他 Bot 与你管理的群组和看板。关闭时没有这些工具。它不能删除自己，也不能管理共享 Bot。",
+    "允许这个 Bot 管理你自己的其他 Bot 与你管理的群组和看板；它可以读取你有权读取的看板，并向你有权发言的看板路由。关闭时没有这些工具。它不能删除自己，也不能管理共享 Bot。",
   "bot.memory.add": "添加记忆",
   "bot.memory.add.hint": "适用于你与该 Bot 的聊天。",
   "bot.memory.author.bot": "Bot",

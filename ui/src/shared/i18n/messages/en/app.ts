@@ -212,7 +212,7 @@ const app = {
   "bot.manage.error": "The Bot management setting could not be changed.",
   "bot.manage.label": "Manage your Bots, Groups & Boards",
   "bot.manage.note":
-    "Allow this Bot to manage the other Bots you own and the Groups and Boards you manage. When off, it has no management tools. It cannot delete itself or manage a shared Bot.",
+    "Allow this Bot to manage the other Bots you own and the Groups and Boards you manage; it reads Boards you can read and routes to Boards where you may post. When off, it has no management tools. It cannot delete itself or manage a shared Bot.",
   "bot.memory.add": "Add memory",
   "bot.memory.add.hint": "Applies in your Chat with the Bot.",
   "bot.memory.author.bot": "Bot",
