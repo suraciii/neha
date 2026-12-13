@@ -21,7 +21,7 @@ use neha_host::{HOST_SCHEMA_VERSION, HostStore};
 use neha_space::secrets::Secrets;
 use neha_space::test_support::manifest_version;
 use neha_space::test_support::postgres::{
-    RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+    RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V44_TABLES,
 };
 use neha_space::{Home, Store};
 use serde_json::json;
@@ -1060,7 +1060,7 @@ async fn a_pre_hosted_compute_v12_host_source_migrates_with_billing_defaults() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_forty_two_source_skips_retired_identity_tables_and_copies_v38_data() {
+async fn a_version_forty_three_source_skips_retired_identity_tables_and_copies_v38_data() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1105,8 +1105,8 @@ async fn a_version_forty_two_source_skips_retired_identity_tables_and_copies_v38
         "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)",
         "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
         "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')",
-        "PRAGMA user_version = 42",
-        "UPDATE meta SET value = '42' WHERE key = 'min_reader_version'",
+        "PRAGMA user_version = 43",
+        "UPDATE meta SET value = '43' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement).execute(&mut source).await.unwrap();
     }
@@ -1159,12 +1159,16 @@ async fn a_version_forty_two_source_skips_retired_identity_tables_and_copies_v38
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert!(count > 0, "trusted v42 source left {table} empty");
+        assert!(count > 0, "trusted v43 source left {table} empty");
         assert!(
             report.contains(&format!("{table}: {count} -> {count}")),
-            "trusted v42 source should copy {table} directly rather than rebuild: {report}"
+            "trusted v43 source should copy {table} directly rather than rebuild: {report}"
         );
     }
+    assert!(
+        report.contains("background_processes: 0 -> 0"),
+        "a v43 source has no background process rows yet: {report}"
+    );
     assert!(
         report.matches("checksum:").count()
             >= V37_TABLES.len() + V38_TABLES.len() + V38_PROJECTION_TABLES.len() + V40_TABLES.len(),
@@ -1208,7 +1212,7 @@ async fn a_pre_contract_target_with_retired_identity_rows_fails_closed() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+    sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1297,7 +1301,7 @@ async fn a_version_thirty_seven_source_is_refused_before_any_target_write() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v42_target_keeps_matching_minimum_reader_versions() {
+async fn an_expanded_v43_target_keeps_matching_minimum_reader_versions() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1305,7 +1309,7 @@ async fn an_expanded_v42_target_keeps_matching_minimum_reader_versions() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+    sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1324,7 +1328,7 @@ async fn an_expanded_v42_target_keeps_matching_minimum_reader_versions() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(minimum, "42");
+    assert_eq!(minimum, "43");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -1358,7 +1362,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
                 .unwrap();
         }
         "missing-v37" => {
-            sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+            sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1372,7 +1376,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
             }
         }
         "missing-v38" => {
-            sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+            sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1386,11 +1390,25 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
             }
         }
         "missing-v40" => {
-            sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+            sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
                 .execute(&target.admin)
                 .await
                 .unwrap();
             for table in V40_TABLES {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP TABLE IF EXISTS {table} CASCADE"
+                )))
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            }
+        }
+        "missing-v44" => {
+            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            for table in V44_TABLES {
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "DROP TABLE IF EXISTS {table} CASCADE"
                 )))
@@ -1463,6 +1481,10 @@ unsupported_target_matrix_test!(
 unsupported_target_matrix_test!(
     unsupported_target_matrix_missing_v40_is_refused_before_any_rows_migrate,
     "missing-v40"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_missing_v44_is_refused_before_any_rows_migrate,
+    "missing-v44"
 );
 unsupported_target_matrix_test!(
     unsupported_target_matrix_stale_minimum_is_refused_before_any_rows_migrate,

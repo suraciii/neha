@@ -2985,6 +2985,11 @@ async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
             HostFrame::ProcessList { id, .. } => {
                 let listed = neha_computer::ProcessListReply {
                     sessions: vec![neha_computer::local::ProcessInfo {
+                        label: None,
+                        background: false,
+                        owner_key: None,
+                        watch_armed: false,
+                        notify_on_exit: false,
                         session: "process-1".to_owned(),
                         command: "printf '%s' \"$SITE_API_KEY\"".to_owned(),
                         pty: false,

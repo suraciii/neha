@@ -832,7 +832,17 @@ pub mod test_support {
         socket: TestSocket,
         runtimes: TestRuntimes,
     ) -> anyhow::Result<()> {
-        daemon_fixtures::serve_channel(&config.0, hidden, denied, socket, runtimes).await
+        // The real daemon keeps one manager across reconnects, and a restarted
+        // daemon gets a new random boot id. This fixture serves one connection
+        // per daemon lifetime, so a per-call counter stands in for that boot
+        // id: two fixture daemons must never mint the same session id.
+        static FIXTURE_DAEMON: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let generation = FIXTURE_DAEMON.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let processes = std::sync::Arc::new(neha_computer::ProcessManager::with_scope(format!(
+            "{}-test-{generation}",
+            config.0.computer
+        )));
+        daemon_fixtures::serve_channel(&config.0, hidden, denied, socket, runtimes, processes).await
     }
 
     /// Returns the configuration directory for known environment values.

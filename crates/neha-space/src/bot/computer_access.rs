@@ -212,6 +212,12 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
     let Some(view) = state.runs.get(&run.id) else {
         return false;
     };
+    // A process wake's input was produced by a program on the Computer, not
+    // by a person. Nothing in it may reach a second Computer without the
+    // User's one-time answer.
+    if view.origin == RunOrigin::ProcessEvent {
+        return true;
+    }
     // A Home action records no target, so an action without one belongs to the
     // Run's Home Computer; a record written before Grants existed has no target
     // on any action and every one of them is the Home Computer's.

@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 33;
+pub const PROTOCOL_VERSION: u16 = 34;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -31,7 +31,10 @@ pub const PROTOCOL_VERSION: u16 = 33;
 /// sends. A release advances it when it removes a field, changes one's
 /// meaning, or adds a closed-enum value an earlier reader cannot decode;
 /// version 33 removes the retired coding-agent CLI login bridge fields from
-/// Bot updates and Computer views. This build serves `33..=33`.
+/// Bot updates and Computer views; version 34 adds the `process_event` Run
+/// origin, which a client that does not declare
+/// [`PROCESS_EVENTS_CAPABILITY`] reads as `subagent_delivery`. This build
+/// serves `33..=34`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
@@ -180,6 +183,15 @@ pub const PRESENCE_CAPABILITY: &str = "presence";
 
 /// The capability a caller names to read Standing Work events.
 pub const STANDING_WORK_CAPABILITY: &str = "standing_work";
+
+/// The capability a caller names to read a Run a background process woke.
+///
+/// Such a Run's origin is `process_event`. A caller that does not name the
+/// capability reads it as `subagent_delivery`: that value is an ordinary
+/// unattended Run in the older vocabulary, so an older client lists it and
+/// renders its steps without failing on a value it does not know. A client
+/// that names it reads the real origin.
+pub const PROCESS_EVENTS_CAPABILITY: &str = "process_events";
 
 /// The capability a caller names to receive preconfigured MCP OAuth clients.
 ///

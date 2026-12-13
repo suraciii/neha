@@ -2037,11 +2037,18 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
                 id,
                 bot,
                 run: listed_run,
+                owner_key: None,
+                include_all_background: false,
             } => {
                 assert_eq!(bot, local.bot.to_string());
                 assert_eq!(listed_run, run.to_string());
                 let listed = neha_computer::ProcessListReply {
                     sessions: vec![neha_computer::local::ProcessInfo {
+                        label: None,
+                        background: false,
+                        owner_key: None,
+                        watch_armed: false,
+                        notify_on_exit: false,
                         session: "process-1".to_owned(),
                         command: "npm run dev".to_owned(),
                         pty: false,
@@ -2139,6 +2146,8 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
                 id,
                 bot,
                 run: listed_run,
+                owner_key: None,
+                include_all_background: false,
             } => {
                 assert_eq!(bot, local.bot.to_string());
                 assert_eq!(listed_run, run.to_string());
@@ -2554,6 +2563,11 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
             // can still be read. The listing must not pass it for work.
             let listed = neha_computer::ProcessListReply {
                 sessions: vec![neha_computer::local::ProcessInfo {
+                    label: None,
+                    background: false,
+                    owner_key: None,
+                    watch_armed: false,
+                    notify_on_exit: false,
                     session: "phantom-session".to_owned(),
                     command: "npm run dev".to_owned(),
                     pty: false,
@@ -2882,11 +2896,15 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
     socket.close(None).await.unwrap();
 }
 
-/// A Computer speaking channel v16 (`PROCESS_CWD_WAIT_VERSION - 1`) connects
-/// during a rolling upgrade, refuses `process_start` with `cwd` before writing
-/// an Approval Card, and receives no `ProcessStart` frame.
+/// A Computer speaking channel v17 (`PROCESS_BACKGROUND_VERSION - 1`)
+/// connects during a rolling upgrade, refuses a background start before
+/// writing an Approval Card, and receives no `ProcessStart` frame.
+///
+/// Version 17 is the oldest channel this Space accepts, and it still serves
+/// plain Run-bound sessions: only the persistent background fields are
+/// refused, so a rolling upgrade keeps every earlier process tool working.
 #[tokio::test(flavor = "multi_thread")]
-async fn channel_v16_computer_refuses_process_cwd_before_approval() {
+async fn channel_v17_computer_refuses_background_before_approval() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (computer, machine) =
@@ -2894,7 +2912,7 @@ async fn channel_v16_computer_refuses_process_cwd_before_approval() {
     let mut device = raw_computer(&running, &machine).await;
     let hello = json!({
         "type": "hello",
-        "version": neha_computer::PROCESS_CWD_WAIT_VERSION - 1,
+        "version": neha_computer::channel::PROCESS_BACKGROUND_VERSION - 1,
         "computer": computer,
         "workspace": MACHINE_WORKSPACE,
         "sandbox": true,
@@ -2913,36 +2931,627 @@ async fn channel_v16_computer_refuses_process_cwd_before_approval() {
             "process_start",
             json!({
                 "command": "pwd",
-                "cwd": "worktrees/feat",
+                "background": true,
             }),
         ),
-        text("Cannot pass cwd on v16 daemon."),
+        text("Cannot keep a background process on a v17 daemon."),
     ])
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
 
-    let run = run_of(&submit(&mut socket, chat, "run pwd in worktree", None).await);
+    let run = run_of(&submit(&mut socket, chat, "keep a background process", None).await);
     let finished = wait_run(&mut socket, run).await;
     assert_eq!(finished["status"], "succeeded", "{finished}");
 
     assert!(
         requested_approvals(&running, run).await.is_empty(),
-        "v16 process cwd refusal stops before writing an Approval Card"
+        "a v17 background refusal stops before writing an Approval Card"
     );
     let context = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
     assert!(
-        context.contains("channel version 16"),
+        context.contains("channel version 17") && context.contains("background"),
         "Model reads the channel version refusal: {context}"
     );
     let stray =
         tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut device)).await;
     assert!(
         stray.is_err(),
-        "no process start frame was sent to the v16 daemon: {stray:?}"
+        "no process start frame was sent to the v17 daemon: {stray:?}"
     );
 
     device.close(None).await.unwrap();
     provider_task.abort();
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Answers one calibration listing with an empty set, as a daemon would when
+/// the only session it has is the one the test is about.
+async fn reply_empty_process_list(device: &mut Socket, id: u64) {
+    send_device(
+        device,
+        DeviceFrame::Result {
+            id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full(
+                serde_json::to_string(&neha_computer::ProcessListReply::default()).unwrap(),
+            ),
+            picture: None,
+        },
+    )
+    .await;
+}
+
+/// Answers one calibration listing with the background session the test is
+/// tracking, so the sweep never mistakes it for a lost process.
+async fn reply_live_background_list(device: &mut Socket, id: u64, bot: neha::id::Id, owner: &str) {
+    let listed = neha_computer::ProcessListReply {
+        sessions: vec![neha_computer::local::ProcessInfo {
+            session: "bg-1".to_owned(),
+            command: "cargo test".to_owned(),
+            label: Some("cargo test".to_owned()),
+            background: true,
+            owner_key: Some(owner.to_owned()),
+            pty: false,
+            watch_armed: false,
+            notify_on_exit: true,
+            exited: false,
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+        }],
+    };
+    let _ = bot;
+    send_device(
+        device,
+        DeviceFrame::Result {
+            id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
+            picture: None,
+        },
+    )
+    .await;
+}
+
+/// Returns the next frame a test cares about, reporting the tracked
+/// background session as alive to every calibration listing.
+async fn next_salient_frame_live_background(
+    device: &mut Socket,
+    bot: neha::id::Id,
+    owner: &str,
+) -> HostFrame {
+    loop {
+        match next_host_frame(device).await {
+            HostFrame::ProcessList { id, .. } => {
+                reply_live_background_list(device, id, bot, owner).await
+            }
+            frame => return frame,
+        }
+    }
+}
+
+/// Returns the next channel frame a test cares about, answering calibration
+/// listings so the sweep's request never waits out its deadline.
+async fn next_salient_frame(device: &mut Socket) -> HostFrame {
+    loop {
+        match next_host_frame(device).await {
+            HostFrame::ProcessList { id, .. } => reply_empty_process_list(device, id).await,
+            frame => return frame,
+        }
+    }
+}
+
+/// A background process outlives the Run that started it, carries no Run
+/// token, and wakes its Conversation when it ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_process_outlives_its_run_and_wakes_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "cargo test", "background": true}),
+            ),
+            text("started it in the background"),
+            text("the background process finished"),
+        ],
+    )
+    .await;
+    let run = run_of(
+        &submit(
+            &mut local.socket,
+            local.chat,
+            "run the tests in the background",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["tool"], "process_start");
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+
+    let (id, background, owner_key, notify_on_exit, env) =
+        match next_salient_frame(&mut local.device).await {
+            HostFrame::ProcessStart {
+                id,
+                background,
+                owner_key,
+                notify_on_exit,
+                env,
+                ..
+            } => (id, background, owner_key, notify_on_exit, env),
+            other => panic!("expected a background start, got {other:?}"),
+        };
+    assert!(background, "the Run's end must not take the session");
+    assert!(notify_on_exit, "a background start defaults to notifying");
+    let owner_key = owner_key.expect("a background start names its owner key");
+    assert_eq!(owner_key.len(), 64, "the key is Space-derived hex");
+    assert!(
+        owner_key
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    );
+    assert!(
+        env.iter().all(|(key, _)| key != "NEHA_BOT_TOKEN"),
+        "a background process receives no short-lived Run token: {env:?}"
+    );
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("bg-1", 0, 0, "", false),
+    )
+    .await;
+
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    // The Run ends but the process lives, and the Run's end sends no
+    // Run-bound stop notice: a background-only Run has nothing to stop.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
+    loop {
+        match tokio::time::timeout_at(
+            deadline,
+            next_salient_frame_live_background(&mut local.device, local.bot, &owner_key),
+        )
+        .await
+        {
+            Err(_) => break,
+            Ok(HostFrame::ProcessStopRun { run: stopped, .. }) => {
+                panic!("the Run's end stopped sessions it did not own: {stopped}")
+            }
+            Ok(_) => {}
+        }
+    }
+
+    // The process ends on the Computer; the Space records the end and wakes
+    // the Conversation with one ProcessEvent Run.
+    send_device(
+        &mut local.device,
+        DeviceFrame::ProcessEnded {
+            bot: local.bot.to_string(),
+            run: run.to_string(),
+            session: "bg-1".to_owned(),
+            owner_key: Some(owner_key.clone()),
+            exit_code: Some(0),
+            signal: None,
+            stop_reason: None,
+            snapshot: Some("all tests passed\n".to_owned()),
+        },
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while recorded.lock().unwrap().len() < 3 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let requests = recorded.lock().unwrap().clone();
+    assert!(
+        requests.len() >= 3,
+        "the exit woke one more Model call: {} request(s)",
+        requests.len()
+    );
+    let wake = serde_json::to_string(&requests[2]).unwrap();
+    assert!(
+        wake.contains("A background process you started has ended")
+            && wake.contains("all tests passed"),
+        "the wake carries the scrubbed terminal snapshot: {wake}"
+    );
+
+    // A duplicate exit notice appends nothing: the wake's command id is
+    // deterministic, so a reconnect replay cannot buy a second Model call.
+    let before_duplicate = recorded.lock().unwrap().len();
+    send_device(
+        &mut local.device,
+        DeviceFrame::ProcessEnded {
+            bot: local.bot.to_string(),
+            run: run.to_string(),
+            session: "bg-1".to_owned(),
+            owner_key: Some(owner_key),
+            exit_code: Some(0),
+            signal: None,
+            stop_reason: None,
+            snapshot: Some("all tests passed\n".to_owned()),
+        },
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        before_duplicate,
+        "a duplicate exit notice must not wake a second Run"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Deleting a Bot ends its background processes through one owner-wide stop
+/// scope, before anything else can run on the machine.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_bot_stops_its_background_processes() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "sleep 60", "background": true}),
+            ),
+            text("started it in the background"),
+        ],
+    )
+    .await;
+    let run = run_of(
+        &submit(
+            &mut local.socket,
+            local.chat,
+            "keep a process in the background",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut local.socket, run).await;
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let (id, owner_key) = match next_salient_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, owner_key, .. } => (
+            id,
+            owner_key.expect("a background start names its owner key"),
+        ),
+        other => panic!("expected a background start, got {other:?}"),
+    };
+    let owner_key_stored = owner_key.clone();
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("bg-1", 0, 0, "", false),
+    )
+    .await;
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    let deleted = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotDelete { bot: local.bot },
+    )
+    .await;
+    assert!(deleted.is_object(), "{deleted}");
+
+    let scope = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        next_salient_frame(&mut local.device),
+    )
+    .await
+    {
+        Ok(frame) => frame,
+        Err(_) => panic!("the deleted Bot's channel never heard a stop scope"),
+    };
+    match scope {
+        HostFrame::ProcessStopScope {
+            bot,
+            owner_key,
+            session,
+        } => {
+            assert_eq!(bot, local.bot.to_string());
+            assert_eq!(
+                owner_key,
+                Some(owner_key_stored),
+                "the scope names the owner whose process ends"
+            );
+            assert_eq!(
+                session, None,
+                "the owner scope covers every session it holds"
+            );
+        }
+        other => panic!("expected one owner-wide stop scope, got {other:?}"),
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A short watch can fire while the start answer is still in flight. The row
+/// is written with the Computer's generation and the buffered notice is
+/// delivered and cleared, so the silence wakes the Chat instead of leaving the
+/// row permanently armed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_that_fires_before_the_start_answer_is_not_lost() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({
+                    "command": "sleep 30",
+                    "background": true,
+                    "wait_ms": 3000,
+                    "watch_idle_secs": 5,
+                    "watch_max_secs": 10,
+                }),
+            ),
+            text("started the silent command"),
+            tool("process_list", json!({})),
+            text("the silence watch woke me"),
+        ],
+    )
+    .await;
+    let run = run_of(
+        &submit(
+            &mut local.socket,
+            local.chat,
+            "watch a silent command",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["tool"], "process_start");
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+
+    let (id, owner_key) = match next_salient_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, owner_key, .. } => {
+            (id, owner_key.expect("a background start names its owner"))
+        }
+        other => panic!("expected a background start, got {other:?}"),
+    };
+    // The watch fires and is spent before the start's own answer arrives.
+    send_device(
+        &mut local.device,
+        DeviceFrame::ProcessWatchFired {
+            bot: local.bot.to_string(),
+            owner_key: owner_key.clone(),
+            session: "bg-1".to_owned(),
+            watch_id: 7,
+            reason: neha_computer::WatchReason::Idle,
+            snapshot: "waiting for output".to_owned(),
+        },
+    )
+    .await;
+    let mut start_reply = process_reply("bg-1", 0, 0, "", false);
+    start_reply["watch_id"] = json!(7);
+    reply_process(&mut local.device, id, &start_reply).await;
+
+    // The wake Run calls process_list; answer with the live session and let
+    // the Space enrich it from the row.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while recorded.lock().unwrap().len() < 4 && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            next_host_frame(&mut local.device),
+        )
+        .await
+        {
+            Ok(HostFrame::ProcessList { id, .. }) => {
+                reply_live_background_list(&mut local.device, id, local.bot, &owner_key).await
+            }
+            Ok(HostFrame::ProcessStopRun { run: stopped, .. }) => {
+                panic!("a watch wake must not stop sessions: {stopped}")
+            }
+            Ok(_) => {}
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    }
+    let requests = recorded.lock().unwrap().clone();
+    assert!(
+        requests.len() >= 4,
+        "the fired watch woke a Model call: {} request(s)",
+        requests.len()
+    );
+    let wake = serde_json::to_string(&requests[2]).unwrap();
+    assert!(
+        wake.contains("waiting for output"),
+        "the wake carries the fired watch's snapshot: {wake}"
+    );
+    assert!(
+        wake.contains("fired after 5 seconds"),
+        "the wake names the armed window, not a cleared one: {wake}"
+    );
+    let listed = serde_json::to_string(&requests[3]).unwrap();
+    assert!(
+        listed.contains("\\\"watch_armed\\\":false"),
+        "the row was disarmed by the early notice: {listed}"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        json!("the silence watch woke me")
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A shared Bot keeps each User's background processes in their own
+/// Conversation: another User's Run can neither list nor read them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_bot_keeps_each_users_background_process_private() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "sleep 60", "background": true}),
+            ),
+            text("started it in the background"),
+            tool("process_list", json!({})),
+            tool(
+                "process_read",
+                json!({"session_id": "bg-1", "stdout_cursor": 0, "wait_ms": 0}),
+            ),
+            text("I could not read that terminal"),
+        ],
+    )
+    .await;
+    let admin_run = run_of(
+        &submit(
+            &mut local.socket,
+            local.chat,
+            "keep a process in the background",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut local.socket, admin_run).await;
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let (id, owner_key) = match next_salient_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, owner_key, .. } => (
+            id,
+            owner_key.expect("a background start names its owner key"),
+        ),
+        other => panic!("expected a background start, got {other:?}"),
+    };
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("bg-1", 0, 0, "", false),
+    )
+    .await;
+    let finished = wait_run(&mut local.socket, admin_run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    // The owner shares the Bot with a named Member. The Member gets a Chat of
+    // their own with the same Bot, on the same Home Computer.
+    let session = join(&running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: local.bot,
+            access: neha::record::BotAccess::Named { users: vec![eve] },
+        }),
+    )
+    .await;
+    let mut member = open_socket(&running, session["token"].as_str().unwrap()).await;
+    let opened = command(
+        &mut member,
+        Id::new(),
+        CommandCall::ChatOpen { bot: local.bot },
+    )
+    .await;
+    let chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+    let member_run = run_of(&submit(&mut member, chat, "read that terminal", None).await);
+
+    // While the Member's Run works, every listing the Space sends names the
+    // Member's own ownership key; the owner's calibration listing still sees
+    // the live process so the sweep does not record a false end.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut saw_member_list = false;
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline - tokio::time::Instant::now();
+        let frame = match tokio::time::timeout(remaining, next_host_frame(&mut local.device)).await
+        {
+            Ok(frame) => frame,
+            Err(_) => break,
+        };
+        match frame {
+            HostFrame::ProcessList {
+                id,
+                owner_key: Some(listed_owner),
+                ..
+            } => {
+                if listed_owner == owner_key {
+                    reply_live_background_list(&mut local.device, id, local.bot, &owner_key).await;
+                } else {
+                    assert_ne!(
+                        listed_owner, owner_key,
+                        "a Member's listing must not name the owner's key"
+                    );
+                    saw_member_list = true;
+                    reply_empty_process_list(&mut local.device, id).await;
+                }
+            }
+            HostFrame::ProcessRead { session, .. } => {
+                panic!("a Member's Run reached the owner's session: {session}")
+            }
+            HostFrame::ProcessStop { session, .. } => {
+                panic!("a Member's Run stopped the owner's session: {session}")
+            }
+            HostFrame::ProcessList {
+                id,
+                owner_key: None,
+                ..
+            } => reply_empty_process_list(&mut local.device, id).await,
+            HostFrame::ProcessStopRun { .. } => {}
+            _ => {}
+        }
+        let shown = command(
+            &mut member,
+            Id::new(),
+            CommandCall::ChatRead { chat, from: None },
+        )
+        .await;
+        if shown.as_array().is_some_and(|messages| {
+            messages
+                .iter()
+                .any(|message| message["text"] == json!("I could not read that terminal"))
+        }) {
+            break;
+        }
+    }
+    assert!(
+        saw_member_list,
+        "the Member's process_list reached the Space"
+    );
+    let requests = recorded.lock().unwrap().clone();
+    assert!(
+        requests.len() >= 5,
+        "the Member's Run reached the model: {} request(s)",
+        requests.len()
+    );
+    let member_requests = serde_json::to_string(&requests[2..]).unwrap();
+    assert!(
+        member_requests.contains("cannot reach it"),
+        "the Space refused the cross-user read: {member_requests}"
+    );
+    assert!(
+        !requests[2..].iter().any(|request| {
+            serde_json::to_string(request)
+                .unwrap()
+                .contains("\\\"session\\\":\\\"bg-1\\\"")
+                && !serde_json::to_string(request)
+                    .unwrap()
+                    .contains("cannot reach it")
+        }),
+        "the Member's listing must not include the owner's session"
+    );
+
+    let member_finished = wait_run(&mut member, member_run).await;
+    assert_eq!(member_finished["status"], "succeeded", "{member_finished}");
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    member.close(None).await.unwrap();
     running.shutdown().await;
 }

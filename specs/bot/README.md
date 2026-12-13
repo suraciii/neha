@@ -4,12 +4,12 @@
 
 On a Friday the User creates a writer, gives it one job and two Guidelines, and by the next launch it still knows the Guidelines, voice, and draft locations.
 
-A Bot is an intimate teammate close to the human. It remembers how the User works across Chats, Groups, and Boards, runs continuously in the background, and delegates to Subagents. Through Skills, it commands Computers, software, browsers, and specialist coding agents.
+A Bot is an intimate teammate close to the human. It remembers how the User works across Chats, Groups, and Boards, runs continuously in the background, and delegates to Subagents. Through its Computer, it runs software, drives browsers, and leaves a long-running program in a background terminal.
 
 ## Why this way
 
 - **Bot-scoped Memory**: Memory belongs to the Bot rather than a single Chat so preferences and context carry across conversations. Behavior evolves through conversation rather than heavy configuration forms.
-- **Fixed Kernel, extensible Skills**: Neha's built-in tool Kernel stays small and intentional (Run state, Computer primitives, Record operations). Flexible workflows and specialist tools such as `pi` or Codex live in Skills and MCP Plugins rather than bloating built-in tools.
+- **Fixed Kernel, extensible Skills**: Neha's built-in tool Kernel stays small and intentional (Run state, Computer primitives, Record operations). Flexible workflows and specialist tools live in Skills and MCP Plugins, and a coding agent is ordinary Computer software driven through the process tools.
 - **Primary Bot as router**: Every User has one Primary Bot spanning their Bots and Boards. It routes stray ideas to the right Board and coordinates work while specialist tools run.
 - **Shared authority for Subagents and Automations**: Subagents handle parallel delegation inside a Run, while Schedules and Watchers run on their own cadence. Both stay strictly bounded by their Acting User's authority and [Approvals](approvals.md).
 

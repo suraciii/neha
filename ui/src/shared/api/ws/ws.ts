@@ -753,6 +753,7 @@ export class Commands {
             "primary_bot",
             "presence",
             "standing_work",
+            "process_events",
             "mcp_oauth_client",
             "mcp_server_auth_required",
             "computer_changes",

@@ -23,6 +23,11 @@ describe("built-in tool names", () => {
       skill: "Load skill",
       request_takeover: "Request screen control",
       load_mcp_tools: "Load tools",
+      process_start: "Start process",
+      process_read: "Read process",
+      process_write: "Write process",
+      process_stop: "Stop process",
+      process_list: "List processes",
     };
     for (const [tool, name] of Object.entries(expected)) {
       expect(isBuiltInTool(tool)).toBe(true);
@@ -41,10 +46,16 @@ describe("built-in tool names", () => {
     expect(toolDisplayName("automation_create")).toBe("创建自动化");
     expect(toolDisplayName("remember")).toBe("记住");
     expect(toolDisplayName("load_mcp_tools")).toBe("加载工具");
+    expect(toolDisplayName("process_start")).toBe("启动进程");
+    expect(toolDisplayName("process_read")).toBe("读取进程");
+    expect(toolDisplayName("process_write")).toBe("写入进程");
+    expect(toolDisplayName("process_stop")).toBe("停止进程");
+    expect(toolDisplayName("process_list")).toBe("列出进程");
   });
 
   it("keeps an external MCP tool's own name even when it borrows a built-in one", () => {
     expect(toolDisplayName("automation_create", true)).toBe("automation_create");
+    expect(toolDisplayName("process_start", true)).toBe("process_start");
     expect(toolDisplayName("0099\u202eevil", true)).not.toBe("Create automation");
   });
 });

@@ -498,9 +498,35 @@ pub(crate) fn process_wait_for_exit_version_refusal(version: u32) -> Option<Stri
 pub(crate) fn process_call_version_refusal(
     version: u32,
     call: &neha_computer::ProcessCall,
+    owner_key: Option<&str>,
 ) -> Option<String> {
     if let Some(reason) = process_version_refusal(version) {
         return Some(reason);
+    }
+    // A background session, a rendered screen, and a silence watch arrived
+    // with `PROCESS_BACKGROUND_VERSION`. An older daemon ignores the fields
+    // and would run a very different request than the Model asked for.
+    let background = owner_key.is_some()
+        || match call {
+            neha_computer::ProcessCall::Start {
+                background,
+                label,
+                notify_on_exit,
+                watch_idle_secs,
+                ..
+            } => *background || label.is_some() || *notify_on_exit || watch_idle_secs.is_some(),
+            neha_computer::ProcessCall::Read {
+                view,
+                watch_idle_secs,
+                ..
+            } => !view.is_stream() || watch_idle_secs.is_some(),
+            neha_computer::ProcessCall::Write {
+                watch_idle_secs, ..
+            } => watch_idle_secs.is_some(),
+            neha_computer::ProcessCall::Stop { .. } | neha_computer::ProcessCall::List => false,
+        };
+    if background {
+        return process_background_version_refusal(version);
     }
     match call {
         neha_computer::ProcessCall::Start { cwd: Some(_), .. } => {
@@ -512,6 +538,19 @@ pub(crate) fn process_call_version_refusal(
         } => process_wait_for_exit_version_refusal(version),
         _ => None,
     }
+}
+
+/// Returns why a Computer of one channel version cannot serve a persistent
+/// background feature.
+#[must_use]
+pub(crate) fn process_background_version_refusal(version: u32) -> Option<String> {
+    if version >= neha_computer::channel::PROCESS_BACKGROUND_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which does not support persistent background process sessions, terminal screen reads, or silence watches; update the Computer to channel version {} and reconnect it, then try again",
+        neha_computer::channel::PROCESS_BACKGROUND_VERSION
+    ))
 }
 
 /// Returns why a Computer of one channel version cannot blindly type a Vault
@@ -576,6 +615,12 @@ pub struct RemoteRuntime {
     /// One slot: the loop takes the picture right after the action that made
     /// it, before it runs another action.
     picture: std::sync::Mutex<Option<Picture>>,
+    /// Whether this Computer is a Hosted one billed by wake time.
+    ///
+    /// A Hosted background process carries its lifetime limit in the start
+    /// frame, so the Worker enforces the same two-hour cap locally even while
+    /// the Space cannot see it.
+    hosted: bool,
 }
 
 impl RemoteRuntime {
@@ -598,7 +643,15 @@ impl RemoteRuntime {
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(None),
+            hosted: false,
         }
+    }
+
+    /// Marks this runtime as reaching a Hosted Computer.
+    #[must_use]
+    pub fn with_hosted(mut self, hosted: bool) -> Self {
+        self.hosted = hosted;
+        self
     }
 
     /// Builds a runtime that binds its Computer on the first Computer call.
@@ -626,6 +679,7 @@ impl RemoteRuntime {
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(None),
+            hosted: false,
         }
     }
 
@@ -946,6 +1000,23 @@ impl RemoteRuntime {
         cursors: neha_computer::local::ProcessCursors,
         authorize: impl FnOnce() -> Option<String> + Send,
     ) -> ActionResult {
+        self.process_as(run, call, cursors, None, authorize).await
+    }
+
+    /// Serves one managed process call under an explicit background owner.
+    ///
+    /// `owner_key` is the Space-derived ownership key of a background session;
+    /// `None` addresses the Run-bound session the Run itself started. The
+    /// model never chooses it: [`crate::bot::process_events::owner_key`] derives
+    /// it from the Conversation, its Thread, and the acting User.
+    pub(crate) async fn process_as(
+        &self,
+        run: Id,
+        call: neha_computer::ProcessCall,
+        cursors: neha_computer::local::ProcessCursors,
+        owner_key: Option<&str>,
+        authorize: impl FnOnce() -> Option<String> + Send,
+    ) -> ActionResult {
         // A lazy runtime binds its channel on the first call, which also holds
         // the Run's demand against the Worker: a process_start may be the first
         // thing a Run does on a sleeping Computer.
@@ -958,7 +1029,7 @@ impl RemoteRuntime {
         // negotiated version until this bind, and a frame an older daemon does
         // not know would drop the whole channel or silently ignore `cwd` /
         // `wait_for_exit`.
-        if let Some(reason) = process_call_version_refusal(version, &call) {
+        if let Some(reason) = process_call_version_refusal(version, &call, owner_key) {
             return ActionResult::failed(reason);
         }
         let id = self.next_id();
@@ -970,12 +1041,28 @@ impl RemoteRuntime {
                 cwd,
                 pty,
                 wait_ms,
+                background,
+                label,
+                notify_on_exit,
+                watch_idle_secs,
+                watch_max_secs,
             } => {
                 let wait_ms =
                     wait_ms.min(neha_computer::local::MAX_PROCESS_START_WAIT.as_millis() as u64);
                 let timeout = self
                     .timeout
                     .max(Duration::from_millis(wait_ms).saturating_add(TIMEOUT_GRACE));
+                // A Hosted Computer bills by the second, so its background
+                // processes carry both limits on the frame: the Worker enforces
+                // them locally even while the Space is unreachable.
+                let (max_ttl_secs, unwatched_idle_ttl_secs) = if background && self.hosted {
+                    (
+                        Some(neha_computer::local::HOSTED_BACKGROUND_MAX_TTL.as_secs()),
+                        Some(neha_computer::local::HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL.as_secs()),
+                    )
+                } else {
+                    (None, None)
+                };
                 (
                     HostFrame::ProcessStart {
                         id,
@@ -993,6 +1080,14 @@ impl RemoteRuntime {
                             .map(|files| files.clone())
                             .unwrap_or_default(),
                         wait_ms,
+                        background,
+                        owner_key: owner_key.map(ToOwned::to_owned),
+                        label,
+                        notify_on_exit,
+                        watch_idle_secs,
+                        watch_max_secs,
+                        max_ttl_secs,
+                        unwatched_idle_ttl_secs,
                     },
                     timeout,
                 )
@@ -1001,6 +1096,8 @@ impl RemoteRuntime {
                 session,
                 wait_ms,
                 wait_for_exit,
+                view,
+                watch_idle_secs,
                 ..
             } => {
                 let max_wait_ms = if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION {
@@ -1022,6 +1119,9 @@ impl RemoteRuntime {
                         stderr_cursor: cursors.stderr,
                         wait_ms,
                         wait_for_exit,
+                        owner_key: owner_key.map(ToOwned::to_owned),
+                        view,
+                        watch_idle_secs,
                     },
                     timeout,
                 )
@@ -1030,6 +1130,7 @@ impl RemoteRuntime {
                 session,
                 input,
                 signal,
+                watch_idle_secs,
             } => (
                 HostFrame::ProcessWrite {
                     id,
@@ -1038,6 +1139,8 @@ impl RemoteRuntime {
                     session,
                     input,
                     signal,
+                    owner_key: owner_key.map(ToOwned::to_owned),
+                    watch_idle_secs,
                 },
                 self.timeout,
             ),
@@ -1049,12 +1152,20 @@ impl RemoteRuntime {
                     session,
                     stdout_cursor: cursors.stdout,
                     stderr_cursor: cursors.stderr,
+                    owner_key: owner_key.map(ToOwned::to_owned),
                 },
                 self.timeout,
             ),
-            neha_computer::ProcessCall::List => {
-                (HostFrame::ProcessList { id, bot, run }, self.timeout)
-            }
+            neha_computer::ProcessCall::List => (
+                HostFrame::ProcessList {
+                    id,
+                    bot,
+                    run,
+                    owner_key: owner_key.map(ToOwned::to_owned),
+                    include_all_background: false,
+                },
+                self.timeout,
+            ),
         };
         let answer =
             tokio::time::timeout(timeout, link.request_authorized(id, frame, authorize)).await;

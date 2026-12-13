@@ -2424,3 +2424,18 @@ fn bot_deleted_preserves_readable_standalone_boards_and_strips_unreadable_ones()
         "readable standalone Board stays in BotDeleted.groups while unreadable Board is stripped"
     );
 }
+
+#[test]
+fn a_process_wake_reads_as_delivery_without_the_capability() {
+    // A closed `RunOrigin` in an older client has no `process_event` value, so
+    // the projection hands it the older vocabulary's unattended Run. A client
+    // that named the capability reads the real origin.
+    let data = json!({"run": Id::new(), "chat": Id::new(), "origin": "process_event"});
+    let recorded = event(EventKind::RunQueued, Author::Bot(Id::new()), data);
+    let older = HashSet::new();
+    let projected = project_event(recorded.clone(), &older);
+    assert_eq!(projected.data["origin"], json!("subagent_delivery"));
+    let capable = HashSet::from([neha::surface::PROCESS_EVENTS_CAPABILITY.to_owned()]);
+    let projected = project_event(recorded, &capable);
+    assert_eq!(projected.data["origin"], json!("process_event"));
+}

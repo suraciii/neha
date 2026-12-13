@@ -25,6 +25,7 @@ use crate::identity::{
 };
 use crate::projection::{ProjectionTrust, RunScope};
 use crate::secrets::{Secrets, SecretsError};
+use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use crate::store::preload::PreloadRequest;
 use crate::store::read::{
     BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistorySearchRequest, HistoryWindowRequest,
@@ -6282,6 +6283,333 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     );
 }
 
+fn background_row(computer: Id, bot: Id, chat: Id, owner_key: &str) -> BackgroundProcessRow {
+    BackgroundProcessRow {
+        computer_id: computer,
+        session_id: "ps-session".to_owned(),
+        bot_id: bot,
+        chat_id: chat,
+        thread_id: None,
+        origin_message_id: Id::new(),
+        acting_user_id: Id::new(),
+        owner_key: owner_key.to_owned(),
+        label: "dev server".to_owned(),
+        command_summary: "npm run dev".to_owned(),
+        cwd: "/work".to_owned(),
+        pty: true,
+        notify_on_exit: true,
+        watch_id: None,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+        consecutive_auto_wakes: 0,
+        status: BackgroundProcessStatus::Running,
+        exit_code: None,
+        created_at: 1_000,
+        updated_at: 1_000,
+        exited_at: None,
+        expires_at: None,
+    }
+}
+
+async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    assert_ne!(first.store.space_scope(), second.store.space_scope());
+    assert!(first.store.background_processes_ready().await.unwrap());
+    assert!(
+        first
+            .store
+            .background_processes_all()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let computer = Id::new();
+    let other_computer = Id::new();
+    let foreign_computer = Id::new();
+    let bot = Id::new();
+    let other_bot = Id::new();
+    let chat = Id::new();
+    let thread_chat = Id::new();
+    let thread = Id::new();
+    let owned = background_row(computer, bot, chat, "owner-a");
+    first
+        .store
+        .insert_background_process(owned.clone())
+        .await
+        .unwrap();
+    let mut threaded = background_row(other_computer, bot, thread_chat, "owner-b");
+    threaded.thread_id = Some(thread);
+    threaded.session_id = "ps-threaded".to_owned();
+    threaded.created_at = 2_000;
+    threaded.updated_at = 2_000;
+    first
+        .store
+        .insert_background_process(threaded.clone())
+        .await
+        .unwrap();
+    let mut foreign = background_row(foreign_computer, other_bot, chat, "owner-a");
+    foreign.session_id = "ps-foreign".to_owned();
+    first
+        .store
+        .insert_background_process(foreign.clone())
+        .await
+        .unwrap();
+    // Another Space must never see rows that belong to this one, even when
+    // every business key matches.
+    assert_eq!(
+        second
+            .store
+            .background_process(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        second
+            .store
+            .background_processes_all()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Every column survives the round trip through the portable shape.
+    assert_eq!(
+        first
+            .store
+            .background_process(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        Some(owned.clone())
+    );
+    let for_owner = first
+        .store
+        .background_processes_for_owner(bot, "owner-a".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(for_owner, vec![owned.clone()]);
+    assert_eq!(
+        first
+            .store
+            .background_processes_for_bot(bot)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        first
+            .store
+            .background_processes_for_computer(computer)
+            .await
+            .unwrap(),
+        vec![owned.clone()]
+    );
+    assert_eq!(
+        first.store.background_processes_all().await.unwrap().len(),
+        3
+    );
+
+    // Rehydration from the Computer's answer replaces the row instead of
+    // keeping a stale owner, label, or watch.
+    let mut replaced = owned.clone();
+    replaced.label = "reconnected".to_owned();
+    replaced.watch_id = Some(7);
+    replaced.watch_idle_secs = Some(30);
+    replaced.watch_max_secs = Some(600);
+    replaced.updated_at = 1_500;
+    first
+        .store
+        .insert_background_process(replaced.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .background_process(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        Some(replaced)
+    );
+
+    first
+        .store
+        .update_background_process_watch(
+            computer,
+            "ps-session".to_owned(),
+            Some(9),
+            Some(20),
+            Some(300),
+        )
+        .await
+        .unwrap();
+    let armed = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (armed.watch_id, armed.watch_idle_secs, armed.watch_max_secs),
+        (Some(9), Some(20), Some(300))
+    );
+    // A late fired frame for the old generation must not disarm a newer watch.
+    first
+        .store
+        .update_background_process_watch(
+            computer,
+            "ps-session".to_owned(),
+            Some(10),
+            Some(40),
+            Some(900),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .clear_background_process_watch(computer, "ps-session".to_owned(), 9)
+            .await
+            .unwrap(),
+        0,
+        "an older generation changes no row"
+    );
+    let rearmed = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            rearmed.watch_id,
+            rearmed.watch_idle_secs,
+            rearmed.watch_max_secs
+        ),
+        (Some(10), Some(40), Some(900)),
+        "the newer watch survives the late frame"
+    );
+    assert_eq!(
+        first
+            .store
+            .clear_background_process_watch(computer, "ps-session".to_owned(), 10)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        first
+            .store
+            .bump_background_process_auto_wakes(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        first
+            .store
+            .bump_background_process_auto_wakes(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        2
+    );
+    // The first exit observation fixes the instant; a later report without a
+    // code keeps the recorded one, while a code that arrives later still lands.
+    first
+        .store
+        .mark_background_process_exited(computer, "ps-session".to_owned(), Some(7), 5_000)
+        .await
+        .unwrap();
+    first
+        .store
+        .mark_background_process_exited(computer, "ps-session".to_owned(), None, 6_000)
+        .await
+        .unwrap();
+    let exited = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exited.status, BackgroundProcessStatus::Exited);
+    assert_eq!(exited.exit_code, Some(7));
+    assert_eq!(exited.exited_at, Some(5_000));
+
+    // Cascade deletes are scoped to their own key and never touch another row.
+    first
+        .store
+        .delete_background_processes_for_owner(bot, "owner-a".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .background_process(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        first.store.background_processes_all().await.unwrap().len(),
+        2
+    );
+    first
+        .store
+        .delete_background_processes_for_thread(thread_chat, thread)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.background_processes_all().await.unwrap(),
+        vec![foreign.clone()]
+    );
+    first
+        .store
+        .delete_background_processes_for_chat(chat)
+        .await
+        .unwrap();
+    assert!(
+        first
+            .store
+            .background_processes_all()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    first
+        .store
+        .insert_background_process(owned.clone())
+        .await
+        .unwrap();
+    first
+        .store
+        .insert_background_process(foreign.clone())
+        .await
+        .unwrap();
+    first
+        .store
+        .delete_background_processes_for_bot(bot)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.background_processes_all().await.unwrap(),
+        vec![foreign.clone()]
+    );
+    first
+        .store
+        .delete_background_process(foreign_computer, "ps-foreign".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .background_process(foreign_computer, "ps-foreign".to_owned())
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -6355,6 +6683,8 @@ macro_rules! contract_tests {
             contract_case!(channel_narrow_updates_respect_generation_and_track_inbound);
 
             contract_case!(delete_channel_connections_for_user_removes_rows);
+
+            contract_case!(background_processes_round_trip_and_cascade_deletes);
 
             contract_case!(pairing_publishes_only_a_final_token);
 

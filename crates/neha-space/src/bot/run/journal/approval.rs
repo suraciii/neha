@@ -338,6 +338,32 @@ fn plan_approval_bound_with_taint(
         {
             return Ok(ApprovalPlan::Refuse(reason));
         }
+        // A Computer older than the background frames would drop the whole
+        // channel on an unknown field or silently ignore the request. Refuse
+        // here so no card promises work the machine cannot accept.
+        let background_requested = call.tool == neha_loop::tools::PROCESS_START
+            && (call
+                .arguments
+                .get("background")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+                || call.arguments.get("label").is_some()
+                || call.arguments.get("notify_on_exit").is_some()
+                || call.arguments.get("watch_idle_secs").is_some())
+            || call.tool == neha_loop::tools::PROCESS_READ
+                && (call
+                    .arguments
+                    .get("view")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("screen")
+                    || call.arguments.get("watch_idle_secs").is_some())
+            || call.tool == neha_loop::tools::PROCESS_WRITE
+                && call.arguments.get("watch_idle_secs").is_some();
+        if background_requested
+            && let Some(reason) = crate::remote::process_background_version_refusal(version)
+        {
+            return Ok(ApprovalPlan::Refuse(reason));
+        }
     }
     let style = log.links().path_style(computer);
     // First-use answers belong to a Local Computer's file fence. An SSH host
@@ -414,6 +440,37 @@ fn plan_approval_bound_with_taint(
                 .get("input")
                 .and_then(Value::as_str)
                 .is_some_and(|input| !input.is_empty());
+        // A process wake reads a terminal snapshot or output a program wrote,
+        // and that text is exactly how a prompt injection reaches a Model. A
+        // write into the terminal runs on the machine the Bot already has
+        // access to, so it must never run unattended on the strength of text
+        // the machine itself printed: it asks once, with no lasting scope.
+        if call.tool == neha_loop::tools::PROCESS_WRITE
+            && run.origin == neha::record::RunOrigin::ProcessEvent
+        {
+            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
+                bot: bot.id,
+                computer,
+                path_style: style,
+                chat: run.chat,
+                reason: neha::record::ApprovalReason::Review,
+                ambiguous: false,
+                rule: None,
+                lasting_scope: None,
+                lasting_scope_display: None,
+                grant_folder: None,
+                read_grant_folder: None,
+                transfer_from: None,
+                cwd: None,
+                ssh_settings: None,
+                transfer_from_settings: None,
+                dispatched: Dispatched {
+                    script: None,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                },
+            })));
+        }
         let cross_boundary = writes
             && crate::bot::computer_access::requires_cross_boundary_card(
                 &call.tool,

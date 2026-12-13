@@ -32,8 +32,10 @@ use std::process::Stdio;
 /// An interactive CLI draws against a size it can read; zero columns makes
 /// several of them misbehave, and a wide, tall default suits the full-screen
 /// tools the session exists for.
-const COLUMNS: u16 = 120;
-const ROWS: u16 = 40;
+/// The values live in `process_sessions`, which also sizes the VT100 parser,
+/// so a session's terminal and the screen rendered from it cannot disagree.
+const COLUMNS: u16 = super::process_sessions::TERMINAL_COLUMNS;
+const ROWS: u16 = super::process_sessions::TERMINAL_ROWS;
 
 /// Makes the slave this session's controlling terminal.
 ///

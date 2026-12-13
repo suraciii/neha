@@ -765,6 +765,8 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         DeviceFrame::ScreenFailed { .. }
         | DeviceFrame::ScreenStopped { .. }
         | DeviceFrame::ProcessEnded { .. }
+        | DeviceFrame::ProcessWatchFired { .. }
+        | DeviceFrame::ProcessSync { .. }
         | DeviceFrame::Hello { .. }
         | DeviceFrame::Permissions { .. }
         | DeviceFrame::Pong => None,
@@ -1804,6 +1806,8 @@ mod tests {
                         id: 5,
                         bot: Id::new().to_string(),
                         run: Id::new().to_string(),
+                        owner_key: None,
+                        include_all_background: false,
                     },
                     move || (!allowed.load(Ordering::SeqCst)).then(|| "revoked".to_owned()),
                 )

@@ -1,6 +1,6 @@
 use super::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES, V42_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_FIVE_STATEMENTS,
+    V40_TABLES, V42_TABLES, V44_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_FIVE_STATEMENTS,
     VERSION_FOUR_STATEMENTS, VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS,
     VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS,
     VERSION_SIXTEEN_STATEMENTS, VERSION_THREE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
@@ -528,7 +528,7 @@ async fn upgrades_a_version_thirty_nine_database_with_the_compute_usage_ledger()
 }
 
 #[tokio::test]
-async fn upgrades_a_version_forty_one_database_with_the_channel_tables() {
+async fn upgrades_a_version_forty_two_database_with_the_channel_and_background_tables() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     sqlx::query(
@@ -543,8 +543,12 @@ async fn upgrades_a_version_forty_one_database_with_the_channel_tables() {
     .execute(&mut connection)
     .await
     .unwrap();
-    // Return the database to the schema 41 shape, before the channel tables.
+    // Return the database to the schema 42 shape, before the channel and
+    // background tables.
     for statement in [
+        "DROP INDEX background_processes_chat",
+        "DROP INDEX background_processes_owner",
+        "DROP TABLE background_processes",
         "DROP INDEX idx_channel_run_origins_connection",
         "DROP INDEX channel_approval_tags_tag",
         "DROP INDEX idx_channel_inbound_messages_created",
@@ -553,8 +557,8 @@ async fn upgrades_a_version_forty_one_database_with_the_channel_tables() {
         "DROP TABLE channel_inbound_messages",
         "DROP TABLE channel_approval_tags",
         "DROP TABLE channel_connections",
-        "PRAGMA user_version = 41",
-        "UPDATE meta SET value = '41' WHERE key = 'min_reader_version'",
+        "PRAGMA user_version = 42",
+        "UPDATE meta SET value = '42' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement)
             .execute(&mut connection)
@@ -564,7 +568,13 @@ async fn upgrades_a_version_forty_one_database_with_the_channel_tables() {
     for table in V42_TABLES {
         assert!(
             !table_exists(&mut connection, table).await,
-            "the schema 41 fixture still has {table}"
+            "the schema 42 fixture still has {table}"
+        );
+    }
+    for table in V44_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "the schema 42 fixture still has {table}"
         );
     }
 
@@ -574,9 +584,21 @@ async fn upgrades_a_version_forty_one_database_with_the_channel_tables() {
     assert_eq!(
         min_reader_version(&mut connection).await,
         SCHEMA_VERSION,
-        "crossing the v41 boundary advances the reader gate"
+        "crossing the N-2 boundary advances the reader gate"
     );
     for table in V42_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+        let unsupported: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) \
+             WHERE upper(type) NOT IN ('TEXT', 'BIGINT', 'INTEGER')",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    for table in V44_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
         let unsupported: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info(?) \
@@ -1591,6 +1613,163 @@ async fn upgrading_a_version_forty_two_database_adds_a_nullable_run_taint() {
 }
 
 #[tokio::test]
+async fn upgrades_a_version_forty_three_database_with_the_background_processes_table() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Return the database to the schema 43 shape, before the background table.
+    for statement in [
+        "DROP INDEX background_processes_chat",
+        "DROP INDEX background_processes_owner",
+        "DROP TABLE background_processes",
+        "PRAGMA user_version = 43",
+        "UPDATE meta SET value = '43' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    for table in V44_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "the schema 43 fixture still has {table}"
+        );
+    }
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        SCHEMA_VERSION,
+        "crossing the v43 boundary advances the reader gate"
+    );
+    for table in V44_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+        let unsupported: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) \
+             WHERE upper(type) NOT IN ('TEXT', 'BIGINT', 'INTEGER')",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    // The runtime hydrates and updates every column by name, so the portable
+    // shape is itself a contract the two dialects must keep in lockstep.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('background_processes') ORDER BY cid",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        columns,
+        [
+            "computer_id",
+            "session_id",
+            "bot_id",
+            "chat_id",
+            "thread_id",
+            "origin_message_id",
+            "acting_user_id",
+            "owner_key",
+            "label",
+            "command_summary",
+            "cwd",
+            "pty",
+            "notify_on_exit",
+            "watch_id",
+            "watch_idle_secs",
+            "watch_max_secs",
+            "consecutive_auto_wakes",
+            "status",
+            "exit_code",
+            "created_at",
+            "updated_at",
+            "exited_at",
+            "expires_at",
+        ]
+    );
+    // One session identifier is meaningful only on the Computer that issued
+    // it, so the pair is the key instead of the session alone.
+    let key: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('background_processes') \
+         WHERE pk > 0 ORDER BY pk",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(key, ["computer_id", "session_id"]);
+    for (index, expected) in [
+        ("background_processes_owner", &["bot_id", "owner_key"][..]),
+        ("background_processes_chat", &["chat_id", "thread_id"][..]),
+    ] {
+        let indexed: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+                .bind(index)
+                .fetch_all(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(indexed, expected, "{index} columns");
+    }
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master \
+         WHERE type = 'index' AND tbl_name = 'background_processes' \
+           AND sql IS NOT NULL ORDER BY name",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        indexes,
+        ["background_processes_chat", "background_processes_owner"]
+    );
+    let defaults: (String, i64, Option<String>) = sqlx::query_as(
+        "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('background_processes') \
+         WHERE name = 'consecutive_auto_wakes'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        defaults,
+        ("INTEGER".to_owned(), 1, Some("0".to_owned())),
+        "a fresh row starts with no automatic wakes"
+    );
+
+    sqlx::query(
+        "INSERT INTO background_processes \
+         (computer_id, session_id, bot_id, chat_id, origin_message_id, acting_user_id, \
+          owner_key, command_summary, cwd, pty, notify_on_exit, status, created_at, updated_at) \
+         VALUES ('computer', 'session', 'bot', 'chat', 'message', 'user', 'owner', \
+                 'cargo test', '/tmp', 1, 1, 'running', 1, 2)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let row: (String, i64, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT label, consecutive_auto_wakes, thread_id, watch_id \
+         FROM background_processes WHERE computer_id = 'computer' AND session_id = 'session'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(row, (String::new(), 0, None, None));
+
+    // Re-running the migration on the upgraded database changes nothing.
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM background_processes")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "a repeated migration keeps background rows");
+}
+
+#[tokio::test]
 async fn fresh_schema_has_reasoning_and_metadata_tables_with_their_keys() {
     let mut connection = connection().await;
 
@@ -1918,6 +2097,9 @@ async fn creates_every_table_from_an_empty_database() {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     for table in V42_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+    }
+    for table in V44_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     for table in RETIRED_V39_TABLES {

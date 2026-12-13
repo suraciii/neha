@@ -1,0 +1,2091 @@
+//! Turning background process events into durable state and wakes.
+//!
+//! A background process outlives the Run and the channel that started it. The
+//! Computer reports its exit and its one-shot silence watches on the channel or,
+//! for a Computer this Space runs in its own process, on the manager's event
+//! stream. Both arrive here, and every answer runs outside the WebSocket read
+//! loop: the loop only queues one bounded event per Computer, so a slow record
+//! or Vault write can never stall a heartbeat or an action result.
+//!
+//! The durable row is the authority. The in-memory [`ProcessSessions`] registry
+//! carries the read windows a fresh Space needs to resume a stream, and the
+//! sealed named secret carries the launch-time redaction rules. A restart
+//! rehydrates both and then reconciles them against the Computer's
+//! `DeviceFrame::ProcessSync`, which names the cursors the old Space stopped
+//! reading at.
+//!
+//! [`ProcessSessions`]: crate::bot::process_sessions::ProcessSessions
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
+
+use neha::id::Id;
+use neha::time::Timestamp;
+use neha_computer::channel::PROCESS_BACKGROUND_VERSION;
+use neha_computer::local::ProcessInfo;
+use neha_computer::{HostFrame, SessionEnded, SessionEvent, SyncedProcessSession};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::bot::process_sessions::{EventPlane, LaunchSecrets, ProcessSessions};
+use crate::computer_link::ComputerLinks;
+use crate::secrets::Secrets;
+use crate::store::Store;
+use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+/// The most writes one Computer's event worker may have queued.
+///
+/// The read loop must never await a database write: a full queue drops soft
+/// observations (a watch, a sync) and keeps the terminal exits that carry the
+/// final state. Sixty-four events is far more than a healthy channel produces
+/// between two reads of one Computer.
+pub(crate) const EVENT_QUEUE: usize = 64;
+
+/// The named-secret prefix one background process's launch rules use.
+const LAUNCH_SECRET_PREFIX: &str = "bg_proc:";
+
+/// The most characters one stored command summary keeps.
+pub(crate) const MAX_SUMMARY_CHARS: usize = 512;
+
+/// The longest label the Space stores, matching the tool's own bound.
+pub(crate) const MAX_LABEL_CHARS: usize = 64;
+
+/// One event the WebSocket read loop hands its per-Computer worker.
+pub(crate) enum PendingEvent {
+    /// A session's process ended.
+    Ended(SessionEnded),
+    /// A one-shot silence watch fired.
+    WatchFired(neha_computer::WatchFired),
+    /// A reconnecting Computer listed the background sessions it holds.
+    Sync(Vec<SyncedProcessSession>),
+}
+
+impl From<SessionEvent> for PendingEvent {
+    fn from(event: SessionEvent) -> Self {
+        match event {
+            SessionEvent::Ended(ended) => Self::Ended(ended),
+            SessionEvent::WatchFired(fired) => Self::WatchFired(fired),
+        }
+    }
+}
+
+/// Everything one event consumer needs to build the Run dependencies a wake
+/// requires, held weakly so a consumer can never pin a closed Space.
+///
+/// A `RunDeps` owns the plane, the home lock, and the Model client. Storing one
+/// in the session registry would make `sessions -> deps -> plane -> sessions`
+/// a reference cycle that keeps the home lock forever; the weak parts upgrade
+/// only while the Space is alive and fail closed after it closes.
+#[derive(Clone)]
+pub(crate) struct EventScope {
+    plane: Weak<EventPlane>,
+    home_lock: Weak<crate::home::HomeLock>,
+    model: Weak<crate::model::ModelClient>,
+    tool_timeout: std::time::Duration,
+}
+
+impl EventScope {
+    /// Captures the weak parts of one Run dependency bundle.
+    pub(crate) fn from_deps(deps: &crate::bot::run::RunDeps) -> Self {
+        Self {
+            plane: Arc::downgrade(&deps.plane),
+            home_lock: Arc::downgrade(&deps._home_lock),
+            model: Arc::downgrade(&deps.model),
+            tool_timeout: deps.tool_timeout,
+        }
+    }
+
+    /// Rebuilds the Run dependencies, when the Space they belong to still
+    /// exists.
+    pub(crate) fn upgrade(&self) -> Option<crate::bot::run::RunDeps> {
+        Some(crate::bot::run::RunDeps {
+            plane: self.plane.upgrade()?,
+            _home_lock: self.home_lock.upgrade()?,
+            model: self.model.upgrade()?,
+            tool_timeout: self.tool_timeout,
+        })
+    }
+}
+
+/// The name one background process's launch rules are sealed under.
+///
+/// The name is derived from the Space-minted Computer and session ids only, so
+/// a model cannot choose it, and it shares the Vault's master key, KEK
+/// rotation, PostgreSQL RLS, and SQLite-to-PostgreSQL migration instead of
+/// introducing a second encryption domain.
+pub(crate) fn launch_secret_name(computer: Id, session: &str) -> String {
+    format!("{LAUNCH_SECRET_PREFIX}{computer}:{session}")
+}
+
+/// Derives the deterministic ownership key of a background process.
+///
+/// The fields are the Conversation, the Group Thread it runs in (empty for a
+/// Chat or a standalone Board), and the acting User. The model cannot choose
+/// any of them, so it cannot address another User's background process even
+/// when the same Bot serves both.
+pub(crate) fn owner_key(chat: Id, thread: Option<Id>, acting: Id) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"neha-bg-proc\0");
+    hasher.update(chat.to_string().as_bytes());
+    hasher.update(b"\0");
+    if let Some(thread) = thread {
+        hasher.update(thread.to_string().as_bytes());
+    }
+    hasher.update(b"\0");
+    hasher.update(acting.to_string().as_bytes());
+    hex(&hasher.finalize())
+}
+
+/// Encodes bytes as lowercase hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+/// Strips control and bidirectional-formatting characters from one stored
+/// string.
+///
+/// A command line or label reaches other Users' clients in listings, so a
+/// terminal escape or a bidi override must never travel with it. The bound is
+/// measured in characters after cleaning, so a multi-byte label cannot exceed
+/// what the tool documented.
+pub(crate) fn clean_text(text: &str, max_chars: usize) -> String {
+    let mut cleaned = String::with_capacity(text.len().min(MAX_SUMMARY_CHARS));
+    let mut count = 0;
+    for character in text.chars() {
+        if character.is_control() || is_bidi_control(character) {
+            continue;
+        }
+        if count >= max_chars {
+            break;
+        }
+        cleaned.push(character);
+        count += 1;
+    }
+    cleaned
+}
+
+/// Whether one character is a Unicode bidirectional formatting control.
+fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Returns the current Unix time in milliseconds, the record's column unit.
+fn now_millis() -> i64 {
+    Timestamp::now().as_microseconds() / 1_000
+}
+
+/// The launch rules as they are sealed at rest.
+///
+/// The fields are exactly [`LaunchSecrets`]'s; a separate wire shape keeps the
+/// stored format from following an in-memory refactor.
+#[derive(Serialize, Deserialize)]
+struct StoredLaunchSecrets {
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    values: Vec<String>,
+}
+
+/// Seals one session's launch rules under its named secret.
+pub(crate) async fn store_launch_secrets(
+    secrets: &Secrets,
+    computer: Id,
+    session: &str,
+    launch: &LaunchSecrets,
+) -> Result<(), String> {
+    let stored = StoredLaunchSecrets {
+        token: launch.token.clone(),
+        values: launch.values.clone(),
+    };
+    let bytes = serde_json::to_vec(&stored).map_err(|error| error.to_string())?;
+    secrets
+        .put_named_secret(&launch_secret_name(computer, session), &bytes)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Loads one session's launch rules, when they can still be read.
+///
+/// `None` is a fail-closed answer: the Space cannot name every value the
+/// process holds, so its output must be withheld instead of answered.
+pub(crate) async fn load_launch_secrets(
+    secrets: &Secrets,
+    computer: Id,
+    session: &str,
+) -> Option<Arc<LaunchSecrets>> {
+    let text = secrets
+        .get_named_secret(&launch_secret_name(computer, session))
+        .await
+        .ok()
+        .flatten()?;
+    let stored: StoredLaunchSecrets = serde_json::from_str(&text).ok()?;
+    Some(Arc::new(LaunchSecrets {
+        token: stored.token,
+        values: stored.values,
+    }))
+}
+
+/// Removes one session's sealed launch rules.
+pub(crate) async fn delete_launch_secrets(secrets: &Secrets, computer: Id, session: &str) {
+    if let Err(error) = secrets
+        .delete_named_secret(&launch_secret_name(computer, session))
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.secret_delete_failed",
+            computer = %computer,
+            error = %error,
+            "a background process's sealed launch rules could not be removed"
+        );
+    }
+}
+
+/// Starts one in-process manager's event consumer.
+///
+/// The manager belongs to a Computer this Space runs itself, so its events
+/// have no channel to travel: this task is the channel. It ends when the
+/// manager's hub is dropped (the Space is closing) or when the plane is gone.
+pub(crate) fn spawn_in_process(
+    scope: EventScope,
+    computer: Id,
+    mut events: UnboundedReceiver<SessionEvent>,
+) {
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            handle(&scope, computer, event.into()).await;
+        }
+    });
+}
+
+/// Runs one Computer's serial event worker.
+///
+/// The WebSocket read loop owns this queue: it never awaits a database write,
+/// only a bounded `try_send`. A queued event that belongs to a replaced
+/// connection is dropped here, because its successor's `ProcessSync` has
+/// already refreshed the durable state it would overwrite.
+pub(crate) async fn run_computer_worker(
+    scope: EventScope,
+    computer: Id,
+    generation: String,
+    mut events: Receiver<PendingEvent>,
+) {
+    while let Some(event) = events.recv().await {
+        let Some(deps) = scope.upgrade() else {
+            return;
+        };
+        if !deps
+            .plane
+            .process_sessions()
+            .is_current_generation(computer, &generation)
+        {
+            continue;
+        }
+        handle(&scope, computer, event).await;
+    }
+}
+
+/// Applies one queued event.
+///
+/// Every branch is safe to repeat: the exit write keeps the first exit instant,
+/// the watch update is idempotent, and the wake's command id is deterministic,
+/// so a reconnect replay or a second worker cannot double-wake a Conversation.
+pub(crate) async fn handle(scope: &EventScope, computer: Id, event: PendingEvent) {
+    let Some(deps) = scope.upgrade() else {
+        return;
+    };
+    match event {
+        PendingEvent::Ended(ended) => on_ended(&deps, computer, ended).await,
+        PendingEvent::WatchFired(fired) => on_watch_fired(&deps, computer, fired).await,
+        PendingEvent::Sync(sessions) => on_sync(&deps, computer, sessions).await,
+    }
+}
+
+/// Applies one session's exit: durable state first, then the wake.
+async fn on_ended(deps: &crate::bot::run::RunDeps, computer: Id, ended: SessionEnded) {
+    let plane = &deps.plane;
+    // A Run-bound session's exit is answered by the Run's own read path; only
+    // a background session outlives the Run that started it.
+    let Some(owner_key) = ended.owner_key.as_deref() else {
+        return;
+    };
+    let session = ended.session;
+    let row = match plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+    {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.exit_read_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's durable row could not be read"
+            );
+            return;
+        }
+    };
+    let Some(row) = row else {
+        // The start answer has not registered the row yet. The registry keeps
+        // the early exit, and the answer writes the row as already exited.
+        plane
+            .process_sessions()
+            .background_ended(computer, &session);
+        return;
+    };
+    if row.owner_key != owner_key {
+        // A frame naming another owner cannot address this row.
+        return;
+    }
+    if row.status == BackgroundProcessStatus::Running
+        && let Err(error) = plane
+            .store
+            .mark_background_process_exited(
+                computer,
+                session.clone(),
+                ended.exit_code,
+                now_millis(),
+            )
+            .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.exit_write_failed",
+            computer = %computer,
+            error = %error,
+            "a background process's exit could not be recorded"
+        );
+    }
+    plane
+        .process_sessions()
+        .background_ended(computer, &session);
+    wake_ended(
+        deps,
+        computer,
+        &session,
+        ended.exit_code,
+        ended.signal.as_deref(),
+        ended.stop_reason.as_deref(),
+        ended.snapshot.as_deref(),
+    )
+    .await;
+}
+
+/// Applies one fired silence watch.
+async fn on_watch_fired(
+    deps: &crate::bot::run::RunDeps,
+    computer: Id,
+    fired: neha_computer::WatchFired,
+) {
+    let plane = &deps.plane;
+    let session = fired.session;
+    let row = match plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+    {
+        Ok(Some(row)) => row,
+        // A start's watch is armed before its answer writes the row, so a
+        // short watch can fire while the answer is still in flight. Keep it
+        // until the row exists; the start path flushes it.
+        Ok(None) => {
+            plane.process_sessions().note_early_watch(
+                computer,
+                &session,
+                fired.watch_id,
+                fired.reason,
+                Some(fired.snapshot.as_str()),
+            );
+            // The start may have written its row between this query and the
+            // buffering above: deliver now, or leave the notice for the
+            // start's own flush. `take_early_watch` consumes it once.
+            flush_early_watch_if_recorded(plane, computer, &session).await;
+            return;
+        }
+        // An unknown session after a cascade is a duplicate.
+        Err(_) => return,
+    };
+    if row.owner_key != fired.owner_key {
+        return;
+    }
+    if let Some(bot) = crate::bot::run::process_wake::enqueue(
+        plane,
+        computer,
+        &session,
+        crate::bot::run::process_wake::WakeKind::WatchFired {
+            watch_id: fired.watch_id,
+            reason: fired.reason,
+            snapshot: &fired.snapshot,
+        },
+    )
+    .await
+    {
+        wake_bot(deps, bot);
+    }
+    // The wake text was built from the row while its watch was still recorded,
+    // so it can name the window that fired. The Computer spent the watch
+    // before sending the frame, but a late frame can arrive after the Run
+    // re-armed the session: clear only this exact generation so the newer
+    // watch is never silently disarmed.
+    if let Err(error) = plane
+        .store
+        .clear_background_process_watch(computer, session.clone(), fired.watch_id)
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.watch_write_failed",
+            computer = %computer,
+            error = %error,
+            "a fired background watch could not be recorded"
+        );
+    }
+}
+
+/// Delivers a watch that fired before its start answer wrote the row.
+///
+/// Called once the background row exists. Clearing is conditional on the
+/// recorded generation, then the wake is enqueued exactly as a live frame's
+/// would be. A fired watch with no live Run dependencies stays spent: the
+/// Computer disarmed it, and leaving the row armed would be a lie.
+pub(crate) async fn flush_early_watch(plane: &EventPlane, computer: Id, session: &str) {
+    let Some((watch_id, reason, snapshot)) =
+        plane.process_sessions().take_early_watch(computer, session)
+    else {
+        return;
+    };
+    deliver_early_watch(plane, computer, session, watch_id, reason, snapshot).await;
+}
+
+/// Flushes a buffered watch only once its start answer has written the row.
+///
+/// The lookup and the buffering in `on_watch_fired` are not atomic, so a start
+/// can insert and flush in between. This second look closes that window: when
+/// the row exists the notice is delivered now; when it does not, the notice
+/// stays for the start's flush.
+pub(crate) async fn flush_early_watch_if_recorded(plane: &EventPlane, computer: Id, session: &str) {
+    if let Ok(Some(_)) = plane
+        .store
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        flush_early_watch(plane, computer, session).await;
+    }
+}
+
+/// Delivers one taken early watch and clears its spent generation.
+async fn deliver_early_watch(
+    plane: &EventPlane,
+    computer: Id,
+    session: &str,
+    watch_id: u64,
+    reason: neha_computer::WatchReason,
+    snapshot: Option<String>,
+) {
+    let deps = plane
+        .process_sessions()
+        .event_scope()
+        .and_then(|scope| scope.upgrade());
+    if let Some(deps) = &deps
+        && let Some(bot) = crate::bot::run::process_wake::enqueue(
+            plane,
+            computer,
+            session,
+            crate::bot::run::process_wake::WakeKind::WatchFired {
+                watch_id,
+                reason,
+                snapshot: snapshot.as_deref().unwrap_or_default(),
+            },
+        )
+        .await
+    {
+        wake_bot(deps, bot);
+    }
+    // The wake text was built while the row still named its window; now the
+    // spent generation is cleared, conditionally so a re-arm survives.
+    if let Err(error) = plane
+        .store
+        .clear_background_process_watch(computer, session.to_owned(), watch_id)
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.watch_write_failed",
+            computer = %computer,
+            error = %error,
+            "an early background watch could not be cleared"
+        );
+    }
+}
+
+/// Wakes one Bot's queue after a wake record was appended.
+fn wake_bot(deps: &crate::bot::run::RunDeps, bot: Id) {
+    deps.plane.runs.enqueue_deps(deps, bot);
+}
+
+/// Enqueues one terminal wake, when the process asked for one.
+#[allow(clippy::too_many_arguments)]
+async fn wake_ended(
+    deps: &crate::bot::run::RunDeps,
+    computer: Id,
+    session: &str,
+    exit_code: Option<i32>,
+    signal: Option<&str>,
+    stop_reason: Option<&str>,
+    snapshot: Option<&str>,
+) {
+    let plane = &deps.plane;
+    if let Some(bot) = crate::bot::run::process_wake::enqueue(
+        plane,
+        computer,
+        session,
+        crate::bot::run::process_wake::WakeKind::Ended {
+            exit_code,
+            signal,
+            stop_reason,
+            snapshot,
+        },
+    )
+    .await
+    {
+        wake_bot(deps, bot);
+    }
+}
+
+/// Reconciles the Space's background sessions with a reconnect sync.
+async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<SyncedProcessSession>) {
+    let plane = &deps.plane;
+    let sessions = plane.process_sessions();
+    // Windows first: the Computer's cursors are the boundary the next read
+    // continues from, and an unread tail the old process held is unrecoverable.
+    let missing = sessions.sync_background(computer, &synced);
+    for sync in &synced {
+        let row = match plane
+            .store
+            .background_process(computer, sync.session.clone())
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => continue,
+        };
+        let Some(row) = row else {
+            // The Computer holds a session this Space has no metadata for.
+            // It cannot be attributed to a Conversation, so it must not keep
+            // running (and billing) as an orphan.
+            stop_orphan(plane, computer, sync);
+            continue;
+        };
+        if row.owner_key != sync.owner_key || row.bot_id.to_string() != sync.bot {
+            stop_orphan(plane, computer, sync);
+            continue;
+        }
+        if sync.running {
+            // The window was reconciled by `sync_background`, which keeps a
+            // live window's withheld tail across a transient reconnect.
+            continue;
+        }
+        if row.status == BackgroundProcessStatus::Running {
+            let _ = plane
+                .store
+                .mark_background_process_exited(
+                    computer,
+                    sync.session.clone(),
+                    sync.exit_code,
+                    now_millis(),
+                )
+                .await;
+            sessions.background_ended(computer, &sync.session);
+            wake_ended(
+                deps,
+                computer,
+                &sync.session,
+                sync.exit_code,
+                None,
+                Some("the Computer reconnected after the process ended"),
+                None,
+            )
+            .await;
+        }
+    }
+    // A session the Space counted as running but the Computer no longer
+    // holds ended while no event could reach the old Space: record the end and
+    // wake once, exactly as a lost `ProcessEnded` would have.
+    for session in missing {
+        ended_elsewhere(
+            deps,
+            computer,
+            session,
+            "the Computer no longer holds this process",
+        )
+        .await;
+    }
+}
+
+/// Records that a session ended without its own exit event reaching this
+/// Space, and wakes its Conversation once.
+///
+/// The calibration sweep and a reconnect sync are the two places a lost
+/// `ProcessEnded` is noticed. The deterministic wake id makes a second notice
+/// harmless: the record already holds that wake's command.
+pub(crate) async fn ended_elsewhere(
+    deps: &crate::bot::run::RunDeps,
+    computer: Id,
+    session: String,
+    reason: &str,
+) {
+    let plane = &deps.plane;
+    let sessions = plane.process_sessions();
+    let row = plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        sessions.forget_background(computer, &session);
+        return;
+    };
+    if row.status == BackgroundProcessStatus::Running {
+        let _ = plane
+            .store
+            .mark_background_process_exited(computer, session.clone(), None, now_millis())
+            .await;
+    }
+    sessions.background_ended(computer, &session);
+    wake_ended(deps, computer, &session, None, None, Some(reason), None).await;
+}
+
+/// Forgets a background session a successful stop already ended.
+///
+/// The stop's answer carried its final output, so the row and the sealed
+/// launch rules have no further reader: keeping them would only leave a
+/// tombstone a later restart could mistake for a resumable session.
+pub(crate) async fn stop_background(
+    plane: &EventPlane,
+    computer: Id,
+    session: &str,
+    owner_key: Option<&str>,
+) {
+    let Some(owner_key) = owner_key else {
+        return;
+    };
+    match plane
+        .store
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        Ok(Some(row)) if row.owner_key == owner_key => {
+            let _ = plane
+                .store
+                .delete_background_process(computer, row.session_id.clone())
+                .await;
+            delete_launch_secrets(&plane.secrets, computer, &row.session_id).await;
+            plane
+                .process_sessions()
+                .forget_background(computer, &row.session_id);
+        }
+        Ok(Some(_)) | Ok(None) => {}
+        Err(error) => log_failure("stop", error),
+    }
+}
+
+/// Ends one synced session the Space cannot attribute to a recorded owner.
+fn stop_orphan(plane: &EventPlane, computer: Id, sync: &SyncedProcessSession) {
+    let Some(link) = plane.links.link(computer) else {
+        return;
+    };
+    if link.channel_version() < PROCESS_BACKGROUND_VERSION {
+        return;
+    }
+    link.notify_reliably(HostFrame::ProcessStopScope {
+        bot: sync.bot.clone(),
+        owner_key: Some(sync.owner_key.clone()),
+        session: Some(sync.session.clone()),
+    });
+}
+
+/// Rehydrates every running background process from the record at startup.
+///
+/// A row belongs to a process-local Hosted Computer only when this Space runs
+/// Hosted sandboxes itself: those processes died with the previous Space
+/// process, so their rows are tombstoned here instead of waiting for a
+/// `ProcessSync` that can never come. A row on a channel Computer stays for the
+/// reconnect's sync to reconcile.
+pub(crate) async fn startup_reconcile(
+    plane: &Arc<EventPlane>,
+) -> Result<(), crate::store::StoreError> {
+    let rows = plane.store.background_processes_all().await?;
+    let local_hosted = plane.local_hosted.is_some() && plane.worker_runtime.is_none();
+    let sessions = plane.process_sessions();
+    for row in rows {
+        if row.status != BackgroundProcessStatus::Running {
+            continue;
+        }
+        let stale_in_process = local_hosted
+            && plane
+                .state
+                .read()
+                .ok()
+                .and_then(|state| {
+                    state
+                        .computers
+                        .get(&row.computer_id)
+                        .map(|view| view.kind.clone())
+                })
+                .is_some_and(|kind| kind == "hosted");
+        if stale_in_process {
+            // The old Space process owned the sandbox and its children; both
+            // are gone, and no channel will ever report their exit.
+            let _ = plane
+                .store
+                .mark_background_process_exited(
+                    row.computer_id,
+                    row.session_id.clone(),
+                    None,
+                    now_millis(),
+                )
+                .await;
+            delete_launch_secrets(&plane.secrets, row.computer_id, &row.session_id).await;
+            sessions.forget_background(row.computer_id, &row.session_id);
+            continue;
+        }
+        let launch = load_launch_secrets(&plane.secrets, row.computer_id, &row.session_id).await;
+        sessions.hydrate_background(&row, launch);
+    }
+    Ok(())
+}
+
+/// The cleanup handles a command cascade needs.
+///
+/// Command handlers hold no `CommandPlane`, and a plane-backed wake is not
+/// wanted from a cascade: the process is ending, so its Conversation learns
+/// about it from the recorded end only when the process asked for a notice.
+pub(crate) struct Cleanup<'a> {
+    store: &'a Store,
+    secrets: &'a Secrets,
+    links: &'a ComputerLinks,
+    sessions: Arc<ProcessSessions>,
+}
+
+impl<'a> Cleanup<'a> {
+    /// Builds the cleanup handles from the parts a command context owns.
+    pub(crate) fn from_parts(
+        store: &'a Store,
+        secrets: &'a Secrets,
+        links: &'a ComputerLinks,
+        sessions: Arc<ProcessSessions>,
+    ) -> Self {
+        Self {
+            store,
+            secrets,
+            links,
+            sessions,
+        }
+    }
+
+    /// Ends every background process one Bot started.
+    pub(crate) async fn bot(&self, bot: Id) {
+        match self.store.background_processes_for_bot(bot).await {
+            Ok(rows) => self.cascade(rows).await,
+            Err(error) => log_failure("bot", error),
+        }
+    }
+
+    /// Ends one Bot's background processes on one Computer only.
+    pub(crate) async fn bot_on_computer(&self, bot: Id, computer: Id) {
+        match self.store.background_processes_for_bot(bot).await {
+            Ok(rows) => {
+                let rows = rows
+                    .into_iter()
+                    .filter(|row| row.computer_id == computer)
+                    .collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("bot", error),
+        }
+    }
+
+    /// Ends every background process on one Computer.
+    pub(crate) async fn computer(&self, computer: Id) {
+        match self.store.background_processes_for_computer(computer).await {
+            Ok(rows) => self.cascade(rows).await,
+            Err(error) => log_failure("computer", error),
+        }
+    }
+
+    /// Ends every background process of one Conversation.
+    pub(crate) async fn chat(&self, chat: Id) {
+        match self.store.background_processes_all().await {
+            Ok(rows) => {
+                let rows: Vec<BackgroundProcessRow> =
+                    rows.into_iter().filter(|row| row.chat_id == chat).collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("chat", error),
+        }
+    }
+
+    /// Ends every background process one User's access authorized.
+    ///
+    /// A departing Member's processes can live on Bots and Computers that
+    /// survive them; the acting User is the one field every such row shares.
+    pub(crate) async fn acting_user(&self, acting: Id) {
+        match self.store.background_processes_all().await {
+            Ok(rows) => {
+                let rows: Vec<BackgroundProcessRow> = rows
+                    .into_iter()
+                    .filter(|row| row.acting_user_id == acting)
+                    .collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("user", error),
+        }
+    }
+
+    /// Ends the listed background processes, then deletes their rows and
+    /// sealed launch rules.
+    ///
+    /// One `ProcessStopScope` per `(Computer, Bot, owner)` reaches the Computer
+    /// before any row disappears: a daemon that speaks channel version 18 ends
+    /// the sessions, and an older one silently drops the frame (the writer gate
+    /// never lets it reach the wire). The owner is part of the scope on
+    /// purpose: a cascade for one Conversation, one departing Member, or one
+    /// expired process must never stop another User's process on the same Bot
+    /// and Computer. The deletion is what keeps a later hydration from
+    /// resurrecting a process the Space no longer owns.
+    pub(crate) async fn cascade(&self, rows: Vec<BackgroundProcessRow>) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut scopes: BTreeMap<(Id, Id, String), ()> = BTreeMap::new();
+        for row in &rows {
+            scopes.insert((row.computer_id, row.bot_id, row.owner_key.clone()), ());
+        }
+        for ((computer, bot, owner_key), ()) in scopes {
+            self.stop_scope(computer, bot, Some(&owner_key), None);
+        }
+        for row in rows {
+            if let Err(error) = self
+                .store
+                .delete_background_process(row.computer_id, row.session_id.clone())
+                .await
+            {
+                log_failure("row", error);
+            }
+            delete_launch_secrets(self.secrets, row.computer_id, &row.session_id).await;
+            self.sessions
+                .forget_background(row.computer_id, &row.session_id);
+        }
+    }
+
+    /// Tells one Computer to end one owner's background sessions, or one
+    /// session when `session` names it.
+    ///
+    /// `owner_key: None` is the deliberate bot-wide scope of a Bot deletion or
+    /// move; every scoped cleanup passes the owner key of the rows it removes.
+    fn stop_scope(&self, computer: Id, bot: Id, owner_key: Option<&str>, session: Option<&str>) {
+        if let Some(manager) = self.sessions.manager_if_any(computer) {
+            manager.stop_scope(&bot.to_string(), owner_key, session);
+            return;
+        }
+        let Some(link) = self.links.link(computer) else {
+            return;
+        };
+        if link.channel_version() < PROCESS_BACKGROUND_VERSION {
+            return;
+        }
+        link.notify_reliably(HostFrame::ProcessStopScope {
+            bot: bot.to_string(),
+            owner_key: owner_key.map(ToOwned::to_owned),
+            session: session.map(ToOwned::to_owned),
+        });
+    }
+}
+
+/// Logs one cleanup failure without failing the command that already
+/// committed.
+fn log_failure(scope: &'static str, error: crate::store::StoreError) {
+    tracing::warn!(
+        target: "neha::process",
+        event = "process.cascade_failed",
+        scope,
+        error = %error,
+        "a background process cascade step failed"
+    );
+}
+
+/// Ends every running background process of one Computer after its Worker is
+/// gone, and reaps exited tombstones past their retention.
+///
+/// A Worker drain or a Hosted Compute refusal stops the machine the processes
+/// run on, so their rows cannot be resumed by any reconnect. Each process that
+/// asked for a notice gets exactly one terminal wake; the row then leaves
+/// before a retry could wake an already stopped Worker again.
+pub(crate) async fn reap_computer(deps: &crate::bot::run::RunDeps, computer: Id, reason: &str) {
+    let plane = &deps.plane;
+    let rows = match plane
+        .store
+        .background_processes_for_computer(computer)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            log_failure("computer", error);
+            return;
+        }
+    };
+    stop_and_forget(Some(deps), &deps.plane, rows, Some(reason)).await;
+}
+
+/// Sweeps expired Hosted lifetimes and retention-expired tombstones.
+///
+/// The Computer enforces the same two limits locally even while disconnected;
+/// this Space-side sweep is the belt to that brace. A row whose Space-side
+/// deadline passed is stopped and forgotten, and a wake is sent once when the
+/// process asked for one. An exited tombstone is removed after the same
+/// retention the Computer gives its own record.
+pub(crate) async fn sweep(plane: Arc<EventPlane>) {
+    // A Space that never installed Run dependencies (a unit test) still reaps
+    // expired rows; it just cannot append the terminal wake.
+    let deps = plane
+        .process_sessions()
+        .event_scope()
+        .and_then(|scope| scope.upgrade());
+    let rows = match plane.store.background_processes_all().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            log_failure("sweep", error);
+            return;
+        }
+    };
+    let now = now_millis();
+    let retention = i64::try_from(neha_computer::local::EXITED_BACKGROUND_RETENTION.as_millis())
+        .unwrap_or(i64::MAX);
+    let mut expired = Vec::new();
+    let mut reaped = Vec::new();
+    for row in rows {
+        match row.status {
+            BackgroundProcessStatus::Running => {
+                if row.expires_at.is_some_and(|deadline| deadline <= now) {
+                    expired.push(row);
+                }
+            }
+            BackgroundProcessStatus::Exited => {
+                if row
+                    .exited_at
+                    .or(Some(row.updated_at))
+                    .is_some_and(|exited| exited.saturating_add(retention) <= now)
+                {
+                    reaped.push(row);
+                }
+            }
+        }
+    }
+    if !expired.is_empty() {
+        stop_and_forget(
+            deps.as_ref(),
+            &plane,
+            expired,
+            Some("the Hosted Computer's background-process lifetime limit was reached"),
+        )
+        .await;
+    }
+    if !reaped.is_empty() {
+        stop_and_forget(deps.as_ref(), &plane, reaped, None).await;
+    }
+}
+
+/// Stops, optionally wakes, and forgets the listed running processes.
+///
+/// `reason` is the terminal stop reason a wake reports, or `None` for a
+/// retention reap that needs no wake. Exited rows that were already reported
+/// are deleted without another wake.
+async fn stop_and_forget(
+    deps: Option<&crate::bot::run::RunDeps>,
+    plane: &EventPlane,
+    rows: Vec<BackgroundProcessRow>,
+    reason: Option<&str>,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let cleanup = Cleanup {
+        store: &plane.store,
+        secrets: &plane.secrets,
+        links: &plane.links,
+        sessions: plane.process_sessions(),
+    };
+    // Stop the computers first; the rows are still readable for the wake text.
+    // Every scope names its own session: this list is a selected subset (one
+    // expired lifetime, or one drained Computer), so a bot-wide stop would end
+    // sessions this sweep never selected.
+    // Every row is named by its own session: a running one is stopped, and an
+    // exited tombstone past its retention is reclaimed so the Computer does not
+    // keep its output buffer until an unrelated start happens to arrive.
+    for row in rows.iter() {
+        cleanup.stop_scope(
+            row.computer_id,
+            row.bot_id,
+            Some(&row.owner_key),
+            Some(&row.session_id),
+        );
+    }
+    for row in &rows {
+        let running = row.status == BackgroundProcessStatus::Running;
+        if running {
+            let _ = plane
+                .store
+                .mark_background_process_exited(
+                    row.computer_id,
+                    row.session_id.clone(),
+                    None,
+                    now_millis(),
+                )
+                .await;
+        }
+        if running
+            && row.notify_on_exit
+            && let (Some(deps), Some(reason)) = (deps, reason)
+        {
+            wake_ended(
+                deps,
+                row.computer_id,
+                &row.session_id,
+                None,
+                None,
+                Some(reason),
+                None,
+            )
+            .await;
+        }
+        if let Err(error) = plane
+            .store
+            .delete_background_process(row.computer_id, row.session_id.clone())
+            .await
+        {
+            log_failure("row", error);
+        }
+        delete_launch_secrets(&plane.secrets, row.computer_id, &row.session_id).await;
+        plane
+            .process_sessions()
+            .forget_background(row.computer_id, &row.session_id);
+    }
+}
+
+/// Corrects the stored watch state after one read or write armed or spent it.
+///
+/// The Computer owns the watch generation and does not echo it on a read
+/// answer, so the Space stores the requested bounds with no generation and
+/// learns the generation only from the frame that fires.
+pub(crate) async fn record_watch_request(
+    plane: &EventPlane,
+    computer: Id,
+    session: &str,
+    watch_id: Option<u64>,
+    watch: Option<u32>,
+    max_secs: Option<u32>,
+) {
+    let idle = watch.filter(|secs| *secs > 0);
+    let max = idle.map(|_| max_secs.unwrap_or(neha_computer::local::DEFAULT_WATCH_MAX_SECS));
+    let watch_id = idle.and(watch_id);
+    if let Err(error) = plane
+        .store
+        .update_background_process_watch(computer, session.to_owned(), watch_id, idle, max)
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.watch_record_failed",
+            computer = %computer,
+            error = %error,
+            "a background watch request could not be recorded"
+        );
+    }
+}
+
+/// Resets the automatic-wake budget of one ownership domain.
+///
+/// A new User Message is the human's answer to a process loop: from then on
+/// the Bot may arm silence watches again. Only the domain's own rows are
+/// touched, so a chatty process in another Conversation keeps its spent
+/// budget. The counter is reset with one targeted UPDATE: a concurrent exit or
+/// cascade must not be overwritten by a stale full-row snapshot, and an UPDATE
+/// against a row that is already gone changes nothing instead of recreating a
+/// live process from a tombstone.
+pub(crate) async fn clear_auto_wakes(
+    plane: &EventPlane,
+    bot: Id,
+    chat: Id,
+    thread: Option<Id>,
+    acting: Id,
+) {
+    let owner = owner_key(chat, thread, acting);
+    if let Err(error) = plane
+        .store
+        .reset_background_process_auto_wakes(bot, owner)
+        .await
+    {
+        log_failure("wake-budget", error);
+    }
+}
+
+/// Returns the durable metadata one owner's background sessions carry.
+pub(crate) async fn owner_rows(
+    store: &Store,
+    bot: Id,
+    owner_key: &str,
+) -> Vec<BackgroundProcessRow> {
+    store
+        .background_processes_for_owner(bot, owner_key.to_owned())
+        .await
+        .unwrap_or_default()
+}
+
+/// Merges one Computer listing with the Space's durable background metadata.
+///
+/// The Computer names what it really runs and its own cursors; the row names
+/// the label, working directory, start time, watch state, and recorded exit.
+/// `sessions` is the Space's own listing, already filtered to the current Run
+/// and the acting owner's background sessions.
+pub(crate) fn listing_entry(
+    info: &ProcessInfo,
+    row: Option<&BackgroundProcessRow>,
+    model_cursors: Option<(u64, u64)>,
+    last_output_age_secs: Option<u64>,
+) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "session_id": info.session,
+        "command": info.command,
+        "label": info.label,
+        "background": info.background,
+        "owner_key": info.owner_key,
+        "pty": info.pty,
+        "watch_armed": info.watch_armed,
+        "notify_on_exit": info.notify_on_exit,
+        "running": !info.exited,
+        "exit_code": null,
+        "started_at": null,
+        "last_output_age_secs": last_output_age_secs,
+        "stdout_cursor": model_cursors.map_or(info.stdout_cursor, |cursors| cursors.0),
+        "stderr_cursor": model_cursors.map_or(info.stderr_cursor, |cursors| cursors.1),
+        "cwd": null,
+    });
+    if let Some(row) = row {
+        entry["label"] = serde_json::json!(if row.label.is_empty() {
+            None::<String>
+        } else {
+            Some(row.label.clone())
+        });
+        entry["cwd"] = serde_json::json!(row.cwd);
+        entry["pty"] = serde_json::json!(row.pty);
+        entry["notify_on_exit"] = serde_json::json!(row.notify_on_exit);
+        // A start-armed watch names no generation until it fires, so the
+        // requested idle window is the durable evidence that one is armed.
+        entry["watch_armed"] =
+            serde_json::json!(row.watch_id.is_some() || row.watch_idle_secs.is_some());
+        entry["running"] = serde_json::json!(row.status == BackgroundProcessStatus::Running);
+        entry["exit_code"] = serde_json::json!(row.exit_code);
+        entry["started_at"] = serde_json::json!(row.created_at);
+    }
+    entry
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use neha::id::Id;
+
+    use neha_computer::HostFrame;
+
+    use super::{
+        BackgroundProcessRow, BackgroundProcessStatus, Cleanup, clean_text, clear_auto_wakes,
+        delete_launch_secrets, flush_early_watch_if_recorded, load_launch_secrets, now_millis,
+        owner_key, reap_computer, record_watch_request, startup_reconcile, store_launch_secrets,
+        sweep,
+    };
+    use crate::bot::process_sessions::LaunchSecrets;
+
+    /// Opens one disposable Space and returns its plane.
+    async fn space() -> (
+        tempfile::TempDir,
+        crate::Running,
+        Arc<crate::bot::process_sessions::EventPlane>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let home =
+            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
+                .unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let plane = Arc::clone(&running.server.plane);
+        (dir, running, plane)
+    }
+
+    fn row(
+        computer: Id,
+        bot: Id,
+        chat: Id,
+        acting: Id,
+        owner: &str,
+        session: &str,
+        status: BackgroundProcessStatus,
+    ) -> BackgroundProcessRow {
+        BackgroundProcessRow {
+            computer_id: computer,
+            session_id: session.to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: acting,
+            owner_key: owner.to_owned(),
+            label: String::new(),
+            command_summary: "sleep 5".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: false,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status,
+            exit_code: None,
+            created_at: now_millis(),
+            updated_at: now_millis(),
+            exited_at: (status == BackgroundProcessStatus::Exited).then(now_millis),
+            expires_at: None,
+        }
+    }
+
+    /// Builds the cleanup handles for one test Space.
+    fn cleanup<'a>(plane: &'a Arc<crate::bot::process_sessions::EventPlane>) -> Cleanup<'a> {
+        Cleanup {
+            store: &plane.store,
+            secrets: &plane.secrets,
+            links: &plane.links,
+            sessions: plane.process_sessions(),
+        }
+    }
+
+    /// One Computer as the live State holds it, for startup reconciliation.
+    fn computer_view(id: Id, kind: &str) -> crate::state::ComputerView {
+        crate::state::ComputerView {
+            id,
+            paired: None,
+            owner: Id::new(),
+            kind: kind.to_owned(),
+            online: true,
+            workspace: "/deployment/specific".to_owned(),
+            name: kind.to_owned(),
+            sharing: neha::record::ComputerSharing::Exclusive,
+            space: false,
+            screen: true,
+            supports_local_viewing: true,
+            supports_local_control: true,
+            screen_viewers: Some(0),
+            app_control: true,
+            permissions: Vec::new(),
+            asleep: false,
+            starting: false,
+            start_failed: None,
+            awake_since: None,
+            draining_reason: None,
+            supports_grants: true,
+            supports_full_access: true,
+            supports_cwd: true,
+            path_style: neha::folder::PathStyle::Posix,
+            sandboxed: Some(true),
+            granted_bots: Vec::new(),
+            home_bots: Vec::new(),
+            ssh: None,
+            ssh_status: None,
+        }
+    }
+
+    /// A process-local Hosted Computer's rows died with the old Space process:
+    /// startup tombstones them and removes their secrets. A channel Computer's
+    /// rows stay for its reconnect's `ProcessSync`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn startup_tombstones_in_process_hosted_rows_and_keeps_channel_rows() {
+        let (_dir, running, plane) = space().await;
+        assert!(
+            plane.local_hosted.is_some() && plane.worker_runtime.is_none(),
+            "the test Space runs its Hosted sandboxes in process"
+        );
+        let hosted = Id::new();
+        let local = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        {
+            let mut state = plane.state.write().unwrap();
+            state
+                .computers
+                .insert(hosted, computer_view(hosted, "hosted"));
+            state.computers.insert(local, computer_view(local, "local"));
+        }
+        for (computer, session) in [(hosted, "h-1"), (local, "l-1")] {
+            plane
+                .store
+                .insert_background_process(row(
+                    computer,
+                    bot,
+                    chat,
+                    acting,
+                    &owner,
+                    session,
+                    BackgroundProcessStatus::Running,
+                ))
+                .await
+                .unwrap();
+            store_launch_secrets(&plane.secrets, computer, session, &LaunchSecrets::default())
+                .await
+                .unwrap();
+        }
+
+        startup_reconcile(&plane).await.unwrap();
+
+        let hosted_row = plane
+            .store
+            .background_process(hosted, "h-1".to_owned())
+            .await
+            .unwrap()
+            .expect("the tombstone stays readable");
+        assert_eq!(
+            hosted_row.status,
+            BackgroundProcessStatus::Exited,
+            "an in-process Hosted process did not survive the Space restart"
+        );
+        assert!(
+            load_launch_secrets(&plane.secrets, hosted, "h-1")
+                .await
+                .is_none(),
+            "its launch rules die with it"
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .launch_secrets(hosted, "h-1")
+                .is_none(),
+            "no window resumes"
+        );
+        let local_row = plane
+            .store
+            .background_process(local, "l-1".to_owned())
+            .await
+            .unwrap()
+            .expect("a channel Computer's row waits for its reconnect");
+        assert_eq!(local_row.status, BackgroundProcessStatus::Running);
+        assert!(
+            plane
+                .process_sessions()
+                .launch_secrets(local, "l-1")
+                .is_some(),
+            "the sealed launch rules are rehydrated for the reconnect"
+        );
+        running.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_scoped_cascade_never_stops_another_owners_process() {
+        let (_dir, running, plane) = space().await;
+        let computer = Id::new();
+        let bot = Id::new();
+        let (chat_a, acting_a) = (Id::new(), Id::new());
+        let (chat_b, acting_b) = (Id::new(), Id::new());
+        let owner_a = owner_key(chat_a, None, acting_a);
+        let owner_b = owner_key(chat_b, None, acting_b);
+        for (chat, acting, owner, session) in [
+            (chat_a, acting_a, &owner_a, "a-1"),
+            (chat_b, acting_b, &owner_b, "b-1"),
+        ] {
+            plane
+                .store
+                .insert_background_process(row(
+                    computer,
+                    bot,
+                    chat,
+                    acting,
+                    owner,
+                    session,
+                    BackgroundProcessStatus::Running,
+                ))
+                .await
+                .unwrap();
+        }
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+        plane.links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::PROCESS_BACKGROUND_VERSION,
+            None,
+        );
+        let selected = plane
+            .store
+            .background_process(computer, "a-1".to_owned())
+            .await
+            .unwrap()
+            .expect("the selected row");
+        cleanup(&plane).cascade(vec![selected]).await;
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outgoing.recv())
+            .await
+            .expect("the Computer hears the scope")
+            .expect("the link stays open");
+        match frame {
+            HostFrame::ProcessStopScope {
+                bot: stopped_bot,
+                owner_key,
+                session,
+            } => {
+                assert_eq!(stopped_bot, bot.to_string());
+                assert_eq!(
+                    owner_key,
+                    Some(owner_a.clone()),
+                    "the scope names the owner whose rows this cascade deletes"
+                );
+                assert_eq!(session, None);
+            }
+            other => panic!("expected a scoped stop, got {other:?}"),
+        }
+        assert!(
+            plane
+                .store
+                .background_process(computer, "a-1".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "the selected owner's row is gone"
+        );
+        assert!(
+            plane
+                .store
+                .background_process(computer, "b-1".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "another owner's process on the same Bot and Computer survives"
+        );
+        running.shutdown().await;
+    }
+
+    /// Clearing a spent wake budget is one targeted UPDATE: a concurrent exit
+    /// or cascade must never be overwritten by a stale full-row snapshot, and a
+    /// deleted process must not be recreated as running without its secrets.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clearing_a_spent_wake_budget_never_resurrects_a_process() {
+        let (_dir, running, plane) = space().await;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        plane
+            .store
+            .insert_background_process(row(
+                computer,
+                bot,
+                chat,
+                acting,
+                &owner,
+                "bg-1",
+                BackgroundProcessStatus::Running,
+            ))
+            .await
+            .unwrap();
+        plane
+            .store
+            .mark_background_process_exited(computer, "bg-1".to_owned(), Some(3), now_millis())
+            .await
+            .unwrap();
+        clear_auto_wakes(&plane, bot, chat, None, acting).await;
+        let after = plane
+            .store
+            .background_process(computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .expect("an exited tombstone stays readable");
+        assert_eq!(
+            after.status,
+            BackgroundProcessStatus::Exited,
+            "the counter reset must not return an exited process to running"
+        );
+        assert_eq!(after.exit_code, Some(3));
+
+        plane
+            .store
+            .delete_background_process(computer, "bg-1".to_owned())
+            .await
+            .unwrap();
+        clear_auto_wakes(&plane, bot, chat, None, acting).await;
+        assert!(
+            plane
+                .store
+                .background_process(computer, "bg-1".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "a deleted process is not recreated by the counter reset"
+        );
+        running.shutdown().await;
+    }
+
+    /// The durable row records the generation the Computer's reply names, so a
+    /// fired frame for an older watch cannot disarm the current one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_real_watch_generation_is_stored_and_cleared_by_id() {
+        let (_dir, running, plane) = space().await;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        plane
+            .store
+            .insert_background_process(row(
+                computer,
+                bot,
+                chat,
+                acting,
+                &owner,
+                "bg-1",
+                BackgroundProcessStatus::Running,
+            ))
+            .await
+            .unwrap();
+        record_watch_request(&plane, computer, "bg-1", Some(7), Some(20), Some(300)).await;
+        let armed = plane
+            .store
+            .background_process(computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (armed.watch_id, armed.watch_idle_secs, armed.watch_max_secs),
+            (Some(7), Some(20), Some(300))
+        );
+        record_watch_request(&plane, computer, "bg-1", Some(8), Some(40), Some(900)).await;
+        assert_eq!(
+            plane
+                .store
+                .clear_background_process_watch(computer, "bg-1".to_owned(), 7)
+                .await
+                .unwrap(),
+            0,
+            "a late frame for the old generation changes nothing"
+        );
+        assert_eq!(
+            plane
+                .store
+                .clear_background_process_watch(computer, "bg-1".to_owned(), 8)
+                .await
+                .unwrap(),
+            1
+        );
+        let cleared = plane
+            .store
+            .background_process(computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                cleared.watch_id,
+                cleared.watch_idle_secs,
+                cleared.watch_max_secs
+            ),
+            (None, None, None)
+        );
+        running.shutdown().await;
+    }
+
+    /// The fired-watch lookup and the buffering are not one atomic step: a
+    /// start can insert and flush in between. The buffered notice must survive
+    /// that window and be consumed exactly once when the row appears.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_early_watch_survives_the_start_flush_window() {
+        let (_dir, running, plane) = space().await;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        plane.process_sessions().note_early_watch(
+            computer,
+            "bg-1",
+            7,
+            neha_computer::WatchReason::Idle,
+            Some("waiting"),
+        );
+        // No row yet: the second look must leave the notice queued.
+        flush_early_watch_if_recorded(&plane, computer, "bg-1").await;
+        assert!(
+            plane
+                .process_sessions()
+                .take_early_watch(computer, "bg-1")
+                .is_some(),
+            "an early watch is not dropped while the row is missing"
+        );
+        plane.process_sessions().note_early_watch(
+            computer,
+            "bg-1",
+            7,
+            neha_computer::WatchReason::Idle,
+            Some("waiting"),
+        );
+        let mut row = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "bg-1",
+            BackgroundProcessStatus::Running,
+        );
+        row.watch_id = Some(7);
+        row.watch_idle_secs = Some(5);
+        row.watch_max_secs = Some(10);
+        plane.store.insert_background_process(row).await.unwrap();
+        flush_early_watch_if_recorded(&plane, computer, "bg-1").await;
+        assert!(
+            plane
+                .process_sessions()
+                .take_early_watch(computer, "bg-1")
+                .is_none(),
+            "the start's flush consumes the notice exactly once"
+        );
+        let cleared = plane
+            .store
+            .background_process(computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                cleared.watch_id,
+                cleared.watch_idle_secs,
+                cleared.watch_max_secs
+            ),
+            (None, None, None),
+            "the spent generation is cleared after the wake"
+        );
+        running.shutdown().await;
+    }
+    #[test]
+    fn the_owner_key_names_the_whole_ownership_domain() {
+        let chat = Id::new();
+        let thread = Id::new();
+        let acting = Id::new();
+        let key = owner_key(chat, None, acting);
+        assert_eq!(key, owner_key(chat, None, acting), "derivation is stable");
+        assert_eq!(key.len(), 64, "the key is sha256 rendered as hex");
+        assert!(
+            key.chars().all(|character| character.is_ascii_hexdigit()),
+            "the key is hex"
+        );
+        assert_ne!(
+            key,
+            owner_key(chat, Some(thread), acting),
+            "a Group Thread is a different domain"
+        );
+        assert_ne!(key, owner_key(chat, None, Id::new()), "the acting User");
+        assert_ne!(key, owner_key(Id::new(), None, acting), "the Conversation");
+    }
+
+    #[test]
+    fn a_stored_label_and_command_lose_control_and_bidi_characters() {
+        let text = format!("safe\u{1b}[31m\u{202e}text\u{2066}\nnl{}", "x".repeat(80));
+        let cleaned = clean_text(&text, 64);
+        assert!(!cleaned.contains('\u{1b}'), "{cleaned:?}");
+        assert!(!cleaned.chars().any(super::is_bidi_control));
+        assert!(!cleaned.contains('\n'));
+        assert_eq!(cleaned.chars().count(), 64, "the bound is in characters");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cascade_deletes_rows_and_sealed_launch_rules() {
+        let (_dir, running, plane) = space().await;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        let session = "bg-1";
+        plane
+            .store
+            .insert_background_process(row(
+                computer,
+                bot,
+                chat,
+                acting,
+                &owner,
+                session,
+                BackgroundProcessStatus::Running,
+            ))
+            .await
+            .unwrap();
+        let launch = Arc::new(LaunchSecrets {
+            token: Some("run-token".to_owned()),
+            values: vec!["vault-value".to_owned()],
+        });
+        store_launch_secrets(&plane.secrets, computer, session, &launch)
+            .await
+            .unwrap();
+        plane.process_sessions().opened_background(
+            computer,
+            bot,
+            &owner,
+            session,
+            Some(Arc::clone(&launch)),
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .launch_secrets(computer, session)
+                .is_some()
+        );
+
+        cleanup(&plane).bot(bot).await;
+
+        assert!(
+            plane
+                .store
+                .background_processes_for_bot(bot)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the durable row is gone"
+        );
+        assert!(
+            load_launch_secrets(&plane.secrets, computer, session)
+                .await
+                .is_none(),
+            "the sealed launch rules are gone"
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .launch_secrets(computer, session)
+                .is_none(),
+            "the read window is gone"
+        );
+        running.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_user_message_clears_only_its_own_wake_budget() {
+        let (_dir, running, plane) = space().await;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        let other_owner = owner_key(chat, None, Id::new());
+        let mut mine = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "bg-1",
+            BackgroundProcessStatus::Running,
+        );
+        mine.consecutive_auto_wakes = 8;
+        let mut theirs = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &other_owner,
+            "bg-2",
+            BackgroundProcessStatus::Running,
+        );
+        theirs.consecutive_auto_wakes = 5;
+        plane.store.insert_background_process(mine).await.unwrap();
+        plane.store.insert_background_process(theirs).await.unwrap();
+
+        clear_auto_wakes(&plane, bot, chat, None, acting).await;
+
+        let mine = plane
+            .store
+            .background_process(computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(mine.consecutive_auto_wakes, 0, "a human Message resets");
+        let theirs = plane
+            .store
+            .background_process(computer, "bg-2".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            theirs.consecutive_auto_wakes, 5,
+            "another owner's process keeps its spent budget"
+        );
+        running.shutdown().await;
+    }
+
+    /// Each cascade entry names its own rows: a Conversation's processes, one
+    /// Bot's processes on one Computer, one acting User's processes, or one
+    /// Computer's processes. A broader cleanup must never leave a sibling
+    /// behind, and a narrower one must not take it.
+    /// When a Worker drains or runs out of credit, the processes it ran can
+    /// never be resumed: their rows and sealed rules leave with the Worker.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drained_computer_reaps_its_background_rows_and_secrets() {
+        let (_dir, running, plane) = space().await;
+        let deps = super::EventScope::from_deps(&running.server.run_deps())
+            .upgrade()
+            .expect("the test Space's dependencies are alive");
+        let computer = Id::new();
+        let other = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        for (target, session) in [(computer, "bg-1"), (other, "bg-2")] {
+            plane
+                .store
+                .insert_background_process(row(
+                    target,
+                    bot,
+                    chat,
+                    acting,
+                    &owner,
+                    session,
+                    BackgroundProcessStatus::Running,
+                ))
+                .await
+                .unwrap();
+            store_launch_secrets(&plane.secrets, target, session, &LaunchSecrets::default())
+                .await
+                .unwrap();
+        }
+
+        reap_computer(&deps, computer, "the Hosted Computer was stopped").await;
+
+        assert!(
+            plane
+                .store
+                .background_process(computer, "bg-1".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "the drained Computer's process row is gone"
+        );
+        assert!(
+            load_launch_secrets(&plane.secrets, computer, "bg-1")
+                .await
+                .is_none(),
+            "its sealed launch rules are gone"
+        );
+        assert!(
+            plane
+                .store
+                .background_process(other, "bg-2".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "another Computer's process stays"
+        );
+        running.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_cascade_entry_scopes_exactly_its_own_rows() {
+        let (_dir, running, plane) = space().await;
+        let c1 = Id::new();
+        let c2 = Id::new();
+        let b1 = Id::new();
+        let b2 = Id::new();
+        let ch1 = Id::new();
+        let ch2 = Id::new();
+        let u1 = Id::new();
+        let u2 = Id::new();
+        let o1 = owner_key(ch1, None, u1);
+        let o2 = owner_key(ch2, None, u2);
+        let rows = || {
+            vec![
+                row(c1, b1, ch1, u1, &o1, "s1", BackgroundProcessStatus::Running),
+                row(c1, b1, ch2, u2, &o2, "s2", BackgroundProcessStatus::Running),
+                row(c2, b2, ch1, u1, &o1, "s3", BackgroundProcessStatus::Running),
+            ]
+        };
+        let remaining = |plane: Arc<crate::bot::process_sessions::EventPlane>| async move {
+            let all = plane.store.background_processes_all().await.unwrap();
+            all.into_iter()
+                .map(|row| row.session_id)
+                .collect::<Vec<_>>()
+        };
+        let insert = |plane: Arc<crate::bot::process_sessions::EventPlane>,
+                      rows: Vec<BackgroundProcessRow>| async move {
+            for row in rows {
+                plane.store.insert_background_process(row).await.unwrap();
+            }
+        };
+
+        insert(Arc::clone(&plane), rows()).await;
+        cleanup(&plane).chat(ch1).await;
+        assert_eq!(
+            remaining(Arc::clone(&plane)).await,
+            vec!["s2".to_owned()],
+            "a Board or Group cascade takes only its Conversation's processes"
+        );
+
+        insert(Arc::clone(&plane), rows()).await;
+        cleanup(&plane).bot_on_computer(b1, c1).await;
+        assert_eq!(
+            remaining(Arc::clone(&plane)).await,
+            vec!["s3".to_owned()],
+            "a Bot move or narrowed access takes only that Bot on that Computer"
+        );
+
+        insert(Arc::clone(&plane), rows()).await;
+        cleanup(&plane).acting_user(u1).await;
+        assert_eq!(
+            remaining(Arc::clone(&plane)).await,
+            vec!["s2".to_owned()],
+            "a Member's departure takes every process their access authorized"
+        );
+
+        insert(Arc::clone(&plane), rows()).await;
+        cleanup(&plane).computer(c2).await;
+        let left = remaining(Arc::clone(&plane)).await;
+        assert!(
+            !left.contains(&"s3".to_owned())
+                && left.contains(&"s1".to_owned())
+                && left.contains(&"s2".to_owned()),
+            "a Computer reset, stop, or delete takes only that Computer: {left:?}"
+        );
+        running.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_expired_hosted_process_and_its_secrets_are_reaped() {
+        let (_dir, running, plane) = space().await;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        let mut expired = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "expired",
+            BackgroundProcessStatus::Running,
+        );
+        expired.expires_at = Some(now_millis() - 1_000);
+        let mut live = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "live",
+            BackgroundProcessStatus::Running,
+        );
+        live.expires_at = Some(now_millis() + 3_600_000);
+        let mut old_exit = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "old-exit",
+            BackgroundProcessStatus::Exited,
+        );
+        old_exit.exited_at = Some(now_millis() - 3_600_000);
+        let mut new_exit = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "new-exit",
+            BackgroundProcessStatus::Exited,
+        );
+        new_exit.exited_at = Some(now_millis());
+        for row in [expired, live, old_exit, new_exit] {
+            plane.store.insert_background_process(row).await.unwrap();
+        }
+        store_launch_secrets(
+            &plane.secrets,
+            computer,
+            "expired",
+            &LaunchSecrets::default(),
+        )
+        .await
+        .unwrap();
+
+        sweep(Arc::clone(&plane)).await;
+
+        assert!(
+            plane
+                .store
+                .background_process(computer, "expired".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "a Hosted lifetime that ran out is reaped"
+        );
+        assert!(
+            load_launch_secrets(&plane.secrets, computer, "expired")
+                .await
+                .is_none(),
+            "its sealed launch rules leave with it"
+        );
+        assert!(
+            plane
+                .store
+                .background_process(computer, "live".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "a process still inside its lifetime stays"
+        );
+        assert!(
+            plane
+                .store
+                .background_process(computer, "old-exit".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "an exited tombstone past retention is reaped"
+        );
+        assert!(
+            plane
+                .store
+                .background_process(computer, "new-exit".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "a fresh tombstone keeps the final exit readable"
+        );
+        delete_launch_secrets(&plane.secrets, computer, "live").await;
+        running.shutdown().await;
+    }
+}

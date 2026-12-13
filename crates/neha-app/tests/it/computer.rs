@@ -1579,6 +1579,21 @@ async fn accept_space(listener: tokio::net::TcpListener) -> SpaceSocket {
     let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
     let greeting = socket.next().await.unwrap().unwrap();
     assert!(matches!(greeting, Message::Text(_)));
+    // The daemon announces its background sessions before anything else. A
+    // test that abandons this socket must not leave that frame unread: a
+    // close with unread data resets the connection and hides the daemon's
+    // own reason for ending it.
+    let sync = socket.next().await.unwrap().unwrap();
+    let Message::Text(sync) = sync else {
+        panic!("expected the session sync frame");
+    };
+    assert!(
+        matches!(
+            serde_json::from_str::<DeviceFrame>(&sync).unwrap(),
+            DeviceFrame::ProcessSync { .. }
+        ),
+        "the daemon announces its sessions first"
+    );
 
     socket
 }
@@ -1719,19 +1734,20 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
             send_space_frame(&mut socket, HostFrame::Cancel { id: 2 }).await;
             send_space_frame(&mut socket, HostFrame::Cancel { id: 1 }).await;
 
-            let Message::Text(reply) = tokio::time::timeout(Duration::from_secs(5), socket.next())
-                .await
-                .expect("action 3 must not wait for action 1's 20s sleep")
-                .unwrap()
-                .unwrap()
-            else {
-                panic!("expected a text result frame");
+            // A reconnect sync arrives before any answer; no session exists
+            // here, so it carries nothing the test must read.
+            let reply = loop {
+                let frame = next_space_answer(&mut socket).await;
+                if matches!(frame, DeviceFrame::ProcessSync { .. }) {
+                    continue;
+                }
+                break frame;
             };
             let DeviceFrame::Result {
                 id, status, output, ..
-            } = serde_json::from_str(&reply).unwrap()
+            } = reply
             else {
-                panic!("expected DeviceFrame::Result, got {reply}");
+                panic!("expected DeviceFrame::Result, got {reply:?}");
             };
             assert_eq!(
                 id, 3,
@@ -2429,7 +2445,17 @@ async fn next_space_answer(socket: &mut SpaceSocket) -> DeviceFrame {
         let Message::Text(text) = message else {
             continue;
         };
-        return serde_json::from_str(&text).expect("the daemon sends a device frame");
+        let frame: DeviceFrame =
+            serde_json::from_str(&text).expect("the daemon sends a device frame");
+        // The sync after a greeting and a watch firing are unsolicited
+        // metadata; a caller waits for an answer or an exit.
+        if matches!(
+            frame,
+            DeviceFrame::ProcessSync { .. } | DeviceFrame::ProcessWatchFired { .. }
+        ) {
+            continue;
+        }
+        return frame;
     }
 }
 
@@ -2493,6 +2519,9 @@ async fn read_until_exit(
         send_space_frame(
             socket,
             HostFrame::ProcessRead {
+                owner_key: None,
+                view: neha_computer::channel::ProcessReadView::Stream,
+                watch_idle_secs: None,
                 id,
                 bot: bot.to_owned(),
                 run: run.to_owned(),
@@ -2544,6 +2573,14 @@ async fn a_pipe_process_streams_incrementally_by_cursor() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    max_ttl_secs: None,
+                    unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2585,6 +2622,14 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    max_ttl_secs: None,
+                    unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2604,6 +2649,8 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessWrite {
+                    owner_key: None,
+                    watch_idle_secs: None,
                     id: 2,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2622,6 +2669,9 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
                 send_space_frame(
                     &mut socket,
                     HostFrame::ProcessRead {
+                        owner_key: None,
+                        view: neha_computer::channel::ProcessReadView::Stream,
+                        watch_idle_secs: None,
                         id: 3,
                         bot: bot.clone(),
                         run: "run-1".to_owned(),
@@ -2645,6 +2695,8 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessWrite {
+                    owner_key: None,
+                    watch_idle_secs: None,
                     id: 4,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2661,6 +2713,9 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
                 send_space_frame(
                     &mut socket,
                     HostFrame::ProcessRead {
+                        owner_key: None,
+                        view: neha_computer::channel::ProcessReadView::Stream,
+                        watch_idle_secs: None,
                         id: 5,
                         bot: bot.clone(),
                         run: "run-1".to_owned(),
@@ -2702,6 +2757,14 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    max_ttl_secs: None,
+                    unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2722,6 +2785,9 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessRead {
+                    owner_key: None,
+                    view: neha_computer::channel::ProcessReadView::Stream,
+                    watch_idle_secs: None,
                     id: 2,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2791,6 +2857,14 @@ async fn a_ninth_process_session_is_refused() {
                 send_space_frame(
                     &mut socket,
                     HostFrame::ProcessStart {
+                        background: false,
+                        owner_key: None,
+                        label: None,
+                        notify_on_exit: false,
+                        watch_idle_secs: None,
+                        watch_max_secs: None,
+                        max_ttl_secs: None,
+                        unwatched_idle_ttl_secs: None,
                         id,
                         bot: bot.clone(),
                         run: "run-1".to_owned(),
@@ -2810,6 +2884,14 @@ async fn a_ninth_process_session_is_refused() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    max_ttl_secs: None,
+                    unwatched_idle_ttl_secs: None,
                     id: 9,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2861,6 +2943,14 @@ async fn process_stop_run_ends_every_session_of_a_run() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    max_ttl_secs: None,
+                    unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2899,6 +2989,8 @@ async fn process_stop_run_ends_every_session_of_a_run() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessList {
+                    owner_key: None,
+                    include_all_background: false,
                     id: 2,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -2950,6 +3042,14 @@ async fn a_lost_channel_ends_a_process_tree() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    max_ttl_secs: None,
+                    unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot,
                     run: "run-1".to_owned(),
@@ -3001,6 +3101,14 @@ async fn a_natural_session_exit_is_reported_without_a_read() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    max_ttl_secs: None,
+                    unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
@@ -3029,6 +3137,7 @@ async fn a_natural_session_exit_is_reported_without_a_read() {
                         bot: ended_bot,
                         run,
                         session,
+                        ..
                     } => {
                         assert_eq!(ended_bot, bot);
                         assert_eq!(run, "run-1");
@@ -3051,9 +3160,10 @@ async fn a_natural_session_exit_is_reported_without_a_read() {
     daemon.await.unwrap();
 }
 
-/// Two connections from one daemon never reuse a session id: the Space keys
-/// its records by id, so a reconnect must not overwrite an earlier session's
-/// record and withheld window.
+/// Two daemon processes never reuse a session id: the Space keys its records
+/// by id, so a restarted daemon must not overwrite an earlier session's record
+/// and withheld window. (One daemon keeps its ids across reconnects on purpose,
+/// so a background session survives the channel that started it.)
 #[tokio::test(flavor = "multi_thread")]
 async fn two_daemon_connections_never_share_a_session_id() {
     let workspace = tempfile::tempdir().unwrap();
@@ -3069,6 +3179,14 @@ async fn two_daemon_connections_never_share_a_session_id() {
                 send_space_frame(
                     &mut socket,
                     HostFrame::ProcessStart {
+                        background: false,
+                        owner_key: None,
+                        label: None,
+                        notify_on_exit: false,
+                        watch_idle_secs: None,
+                        watch_max_secs: None,
+                        max_ttl_secs: None,
+                        unwatched_idle_ttl_secs: None,
                         id,
                         bot: bot.clone(),
                         run: "run-1".to_owned(),
@@ -3138,6 +3256,14 @@ async fn a_revoked_grant_is_not_writable_from_a_process_session() {
                 send_space_frame(
                     &mut socket,
                     HostFrame::ProcessStart {
+                        background: false,
+                        owner_key: None,
+                        label: None,
+                        notify_on_exit: false,
+                        watch_idle_secs: None,
+                        watch_max_secs: None,
+                        max_ttl_secs: None,
+                        unwatched_idle_ttl_secs: None,
                         id: 1,
                         bot: bot.clone(),
                         run: "run-1".to_owned(),

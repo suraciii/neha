@@ -1978,6 +1978,12 @@ pub(crate) async fn computer_reset(
     }
 
     reset.mark_claimed(command_id);
+    // A reset clears the Workspace every background process on it still
+    // writes to. End them before the clear, and delete their rows and sealed
+    // launch rules so no hydration can resume a process whose files are gone.
+    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+        cleanup.computer(computer).await;
+    }
 
     // The result this command records once the clear is confirmed. The Worker
     // path hands it to the manager's recovery before the clear runs, because a
@@ -2187,6 +2193,12 @@ pub(crate) async fn computer_revoke(
     // link. The same gate orders that handshake's final check with this
     // revocation, so no channel survives behind the answer.
     let _revoking = context.links.lock_revocations().await;
+    // Flush the stop scope before the channel is forgotten: a background
+    // process outliving the credential revocation is exactly the orphan the
+    // cascade exists to prevent.
+    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+        cleanup.computer(computer).await;
+    }
     context
         .identity
         .revoke_computer(computer)
@@ -2508,6 +2520,12 @@ pub(crate) async fn computer_stop(
             "a Desktop with work or a watcher cannot sleep",
         ));
     }
+    // A sleeping Desktop takes its background processes with it. Ending them
+    // through the cascade keeps the durable rows in step with what the
+    // Computer will no longer hold once its channel closes.
+    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+        cleanup.computer(computer).await;
+    }
     worker
         .stop(computer)
         .await
@@ -2662,6 +2680,9 @@ pub(crate) async fn computer_admin_stop(
         ));
     }
     let _lifecycle = worker.lock_lifecycle(computer).await;
+    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+        cleanup.computer(computer).await;
+    }
     worker
         .stop(computer)
         .await
@@ -2834,6 +2855,12 @@ async fn computer_delete_with_space(
             .delete_worker_token_write(computer)
             .map_err(|_| ApiError::internal("cannot remove the Worker token"))?
     };
+    // The Computer's Workspace is about to disappear, so its background
+    // processes end first. The cascade stops them while the channel still
+    // exists, then removes the rows and the sealed launch rules.
+    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+        cleanup.computer(computer).await;
+    }
     // The manager may have queued a reconcile for this Computer behind this
     // lock. Keep it until the deletion is committed: a task that acquires it
     // afterwards must read the record, find no Computer, and create nothing.

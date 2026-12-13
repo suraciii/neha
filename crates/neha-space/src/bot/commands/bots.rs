@@ -955,6 +955,13 @@ pub(crate) async fn bot_move(
     }
     let committed = events.last().map(|event| event.seq);
     drop(guards);
+    // Background processes keep running on the old Computer after the Bot's
+    // record moves. End them there before the move's new work starts: a
+    // process left behind would keep editing the machine the Bot no longer
+    // works on.
+    if let Some(cleanup) = background_cleanup(context) {
+        cleanup.bot_on_computer(bot, from_view.id).await;
+    }
 
     Ok(Outcome {
         committed,
@@ -1438,6 +1445,13 @@ async fn finish_deleted_bot(
             "a deleted Bot's channel connection could not be revoked"
         );
     }
+    // Every background process of the Bot ends with it. The channel frame
+    // reaches a connected Computer before its rows disappear; a disconnected
+    // one gets the frame on its next reconnect only if the row survived, so
+    // the rows are deleted here either way.
+    if let Some(cleanup) = background_cleanup(context) {
+        cleanup.bot(bot).await;
+    }
     queued
 }
 
@@ -1476,6 +1490,23 @@ async fn revoke_channel_target(
         }
     }
     Ok(())
+}
+
+/// Builds the background-process cleanup handles one command context owns.
+///
+/// A command handler is Tier 5, so it may name both the command context and
+/// the Tier 3 event layer; this helper keeps the upward reference in one
+/// place for every cascade entry.
+pub(crate) fn background_cleanup<'a>(
+    context: &'a CommandContext<'a>,
+) -> Option<crate::bot::process_events::Cleanup<'a>> {
+    let sessions = std::sync::Arc::clone(&context.runtime.lock().ok()?.process_sessions);
+    Some(crate::bot::process_events::Cleanup::from_parts(
+        context.store,
+        context.secrets,
+        context.links,
+        sessions,
+    ))
 }
 
 /// Changes who else may use a Bot.
@@ -1559,6 +1590,45 @@ pub(crate) async fn bot_sharing(
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
+    }
+    // A narrowed sharing answer can take away the access one owner's
+    // background process depends on. Processes whose owner can no longer act
+    // in their Conversation end now; a still-shared owner keeps theirs.
+    if let Some(cleanup) = background_cleanup(context) {
+        let rows = context
+            .store
+            .background_processes_for_bot(arguments.bot)
+            .await
+            .unwrap_or_default();
+        let allowed = context.state.read().ok().is_some_and(|state| {
+            rows.iter().all(|row| {
+                state.reads_conversation(row.chat_id, row.acting_user_id)
+                    && state.can_act_in_conversation(row.chat_id, row.bot_id, row.acting_user_id)
+            })
+        });
+        if !allowed {
+            let revoked: Vec<_> = {
+                let Ok(state) = context.state.read() else {
+                    return Ok(Outcome {
+                        committed: appended.events.last().map(|event| event.seq),
+                        result,
+                        queued: Vec::new(),
+                        events: appended.events,
+                    });
+                };
+                rows.into_iter()
+                    .filter(|row| {
+                        !state.reads_conversation(row.chat_id, row.acting_user_id)
+                            || !state.can_act_in_conversation(
+                                row.chat_id,
+                                row.bot_id,
+                                row.acting_user_id,
+                            )
+                    })
+                    .collect()
+            };
+            cleanup.cascade(revoked).await;
+        }
     }
 
     Ok(Outcome {
@@ -1646,6 +1716,10 @@ pub(crate) async fn bot_update(
             usage,
         )?
     };
+    // Decide whether this update takes access away before the record commits
+    // it: a background process started under the old access must not keep
+    // running with rights its owner just revoked.
+    let narrowed = access_narrowing_target(context, &update);
     let drafts = plan.drafts(update.bot, account.id);
     if drafts.is_empty() {
         // A repeated picture is already the Bot's picture. Record the answer so
@@ -1679,6 +1753,14 @@ pub(crate) async fn bot_update(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    // A narrowed access ends the Bot's background processes on the Computer
+    // whose rights changed. Other Computers keep theirs: their access is a
+    // different list in the same record.
+    if let Some(target) = narrowed
+        && let Some(cleanup) = background_cleanup(context)
+    {
+        cleanup.bot_on_computer(update.bot, target).await;
+    }
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1686,6 +1768,61 @@ pub(crate) async fn bot_update(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+/// Returns the Computer whose access one update narrows, when it narrows any.
+///
+/// Only a removal counts: closing full access, dropping a grant, or replacing
+/// a list with one that omits a current folder. Adding access leaves running
+/// processes alone because their environment only widens.
+fn access_narrowing_target(context: &CommandContext<'_>, update: &BotUpdate) -> Option<Id> {
+    if update.full_access != Some(false)
+        && update.grants.is_none()
+        && update.grant_remove.is_none()
+        && update.read_grants.is_none()
+        && update.read_grant_remove.is_none()
+    {
+        return None;
+    }
+    let state = context.state.read().ok()?;
+    let bot = state.bots.get(&update.bot)?;
+    let target = update.computer.unwrap_or(bot.computer);
+    let scoped = bot
+        .computer_access
+        .get(&target)
+        .cloned()
+        .unwrap_or_default();
+    let style = context
+        .links
+        .access_capabilities(target)
+        .map(|access| access.path_style)
+        .unwrap_or_default();
+    let normalized = |grants: &[String]| {
+        grants
+            .iter()
+            .filter_map(|grant| neha::folder::normalize_recorded_for(grant, style).ok())
+            .collect::<Vec<_>>()
+    };
+    let loses = |current: &[String], next: &[String]| {
+        let next = normalized(next);
+        current.iter().any(|old| {
+            !next
+                .iter()
+                .any(|new| neha::folder::paths_equal(old, new, style))
+        })
+    };
+    let closes_full = update.full_access == Some(false) && scoped.full_access;
+    let grants_narrowed = match (&update.grants, &update.grant_remove) {
+        (Some(next), _) => loses(&scoped.grants, next),
+        (None, Some(_)) => !scoped.grants.is_empty(),
+        _ => false,
+    };
+    let reads_narrowed = match (&update.read_grants, &update.read_grant_remove) {
+        (Some(next), _) => loses(&scoped.read_grants, next),
+        (None, Some(_)) => !scoped.read_grants.is_empty(),
+        _ => false,
+    };
+    (closes_full || grants_narrowed || reads_narrowed).then_some(target)
 }
 
 /// An update whose fields the Space accepts, with the name it trims and the

@@ -5658,6 +5658,13 @@ mod path_tests {
                     wait: std::time::Duration::ZERO,
                     env: &[],
                     secret_files: &[],
+                    background: false,
+                    owner_key: None,
+                    label: None,
+                    notify_on_exit: false,
+                    watch: None,
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
                 },
             )
             .await
@@ -5672,6 +5679,8 @@ mod path_tests {
                 },
                 std::time::Duration::from_secs(5),
                 true,
+                crate::channel::ProcessReadView::Stream,
+                None,
             )
             .await
             .expect("full-access PTY session finishes");

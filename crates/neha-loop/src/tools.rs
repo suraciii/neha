@@ -98,6 +98,18 @@ pub const MAX_PROCESS_WAIT_MS: u64 = 300_000;
 pub const MAX_PROCESS_INPUT_BYTES: usize = 16 * 1024;
 /// The longest session id a managed process tool accepts.
 pub const MAX_PROCESS_SESSION_BYTES: usize = 128;
+/// The longest label a background process may carry, in characters.
+pub const MAX_PROCESS_LABEL_CHARS: usize = 64;
+/// The shortest silence a one-shot watch may wait for, in seconds.
+pub const MIN_PROCESS_WATCH_IDLE_SECS: u32 = 5;
+/// The longest silence a one-shot watch may wait for, in seconds.
+pub const MAX_PROCESS_WATCH_IDLE_SECS: u32 = 300;
+/// The shortest upper bound one-shot watch may carry, in seconds.
+pub const MIN_PROCESS_WATCH_MAX_SECS: u32 = 10;
+/// The longest upper bound one-shot watch may carry, in seconds.
+pub const MAX_PROCESS_WATCH_MAX_SECS: u32 = 1_800;
+/// The default upper bound of a one-shot watch, in seconds.
+pub const DEFAULT_PROCESS_WATCH_MAX_SECS: u32 = 600;
 /// The read file tool.
 pub const READ_FILE: &str = "read_file";
 /// The write file tool.
@@ -1072,26 +1084,44 @@ fn process_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: PROCESS_START.to_owned(),
-            description: "Start a long-running process or terminal session; process_read, \
-                          process_write, and process_stop steer it. Ends with its Run."
+            description: "Start a process or terminal session; it ends with this Run unless \
+                          background."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "Command line to run."},
-                    "cwd": {
-                        "type": "string",
-                        "description": "Working directory, absolute or relative to Workspace."
-                    },
+                    "cwd": {"type": "string", "description": "Working directory."},
                     "pty": {
                         "type": "boolean",
-                        "description": "Run on a pseudo-terminal (one combined stream)."
+                        "description": "Use a pseudo-terminal (one combined stream)."
                     },
                     "wait_ms": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_PROCESS_START_WAIT_MS,
-                        "description": "Wait for first output in ms. Default 1000."
+                        "description": "Wait for first output, in ms. Default 1000."
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "description": "Keep it running after this Run ends."
+                    },
+                    "label": {"type": "string", "description": "Short name the user sees."},
+                    "notify_on_exit": {
+                        "type": "boolean",
+                        "description": "Wake this chat on exit. Default true."
+                    },
+                    "watch_idle_secs": {
+                        "type": "integer",
+                        "minimum": MIN_PROCESS_WATCH_IDLE_SECS,
+                        "maximum": MAX_PROCESS_WATCH_IDLE_SECS,
+                        "description": "Wake this chat after output silence."
+                    },
+                    "watch_max_secs": {
+                        "type": "integer",
+                        "minimum": MIN_PROCESS_WATCH_MAX_SECS,
+                        "maximum": MAX_PROCESS_WATCH_MAX_SECS,
+                        "description": "Longest silence wait. Default 600."
                     }
                 },
                 "required": ["command"],
@@ -1101,7 +1131,7 @@ fn process_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: PROCESS_READ.to_owned(),
             description: format!(
-                "Read new session output from stdout_cursor/stderr_cursor, waiting up to {} ms.",
+                "Read session output by cursor, waiting up to {} ms; `screen` renders the terminal.",
                 MAX_PROCESS_WAIT_MS
             ),
             parameters: json!({
@@ -1111,12 +1141,12 @@ fn process_specs() -> Vec<ToolSpec> {
                     "stdout_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "stdout cursor from last answer; omit to start at 0."
+                        "description": "Last stdout cursor; omit for 0."
                     },
                     "stderr_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "stderr cursor from last answer."
+                        "description": "Last stderr cursor."
                     },
                     "wait_ms": {
                         "type": "integer",
@@ -1126,7 +1156,18 @@ fn process_specs() -> Vec<ToolSpec> {
                     },
                     "wait_for_exit": {
                         "type": "boolean",
-                        "description": "Wait until exit or wait_ms instead of returning on first output."
+                        "description": "Wait for exit or wait_ms."
+                    },
+                    "view": {
+                        "type": "string",
+                        "enum": ["stream", "screen"],
+                        "description": "`screen` renders the terminal."
+                    },
+                    "watch_idle_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_PROCESS_WATCH_IDLE_SECS,
+                        "description": "Rearm silence wake; 0 cancels. Background only."
                     }
                 },
                 "required": ["session_id"],
@@ -1135,9 +1176,7 @@ fn process_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_WRITE.to_owned(),
-            description: "Write text into a session, or send one signal: interrupt stops the \
-                          foreground work as Ctrl-C, and eof closes the input. A text write on \
-                          another Computer asks the one-time pivot card."
+            description: "Write text or one signal: interrupt is Ctrl-C, eof closes input."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1146,12 +1185,18 @@ fn process_specs() -> Vec<ToolSpec> {
                     "input": {
                         "type": "string",
                         "maxLength": MAX_PROCESS_INPUT_BYTES,
-                        "description": "The text to deliver, ending with a newline for a program that reads lines."
+                        "description": "Text to deliver."
                     },
                     "signal": {
                         "type": "string",
                         "enum": ["interrupt", "eof"],
                         "description": "One signal instead of text."
+                    },
+                    "watch_idle_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_PROCESS_WATCH_IDLE_SECS,
+                        "description": "Rearm silence wake after writing; 0 cancels."
                     }
                 },
                 "required": ["session_id"],
@@ -1160,9 +1205,7 @@ fn process_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_STOP.to_owned(),
-            description: "Stop a session and its whole process tree; the answer carries its \
-                          last output and how it ended."
-                .to_owned(),
+            description: "Stop a session and its process tree.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1174,9 +1217,7 @@ fn process_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_LIST.to_owned(),
-            description: "List this Run's sessions with their command, terminal use, exit state, \
-                          and next read position."
-                .to_owned(),
+            description: "List this Run's sessions and your background processes.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {},
@@ -2359,6 +2400,16 @@ struct ProcessStartArguments {
     pty: bool,
     #[serde(default)]
     wait_ms: Option<u64>,
+    #[serde(default)]
+    background: bool,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    notify_on_exit: Option<bool>,
+    #[serde(default)]
+    watch_idle_secs: Option<u32>,
+    #[serde(default)]
+    watch_max_secs: Option<u32>,
 }
 
 /// Parses the arguments of a `process_read` call.
@@ -2374,6 +2425,10 @@ struct ProcessReadArguments {
     wait_ms: Option<u64>,
     #[serde(default)]
     wait_for_exit: bool,
+    #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    watch_idle_secs: Option<u32>,
 }
 
 /// Parses the arguments of a `process_write` call.
@@ -2385,6 +2440,8 @@ struct ProcessWriteArguments {
     input: Option<String>,
     #[serde(default)]
     signal: Option<neha_computer::ProcessSignal>,
+    #[serde(default)]
+    watch_idle_secs: Option<u32>,
 }
 
 /// Parses the arguments of a `process_stop` call.
@@ -2804,6 +2861,17 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                 }
                 None => None,
             };
+            let label = clean_process_label(arguments.label);
+            // Zero is the explicit disarm; any positive request is held to the
+            // same window a start can arm.
+            let watch = arguments.watch_idle_secs.map(process_watch_idle);
+            let watch_max = watch.map(|_| {
+                arguments
+                    .watch_max_secs
+                    .map_or(DEFAULT_PROCESS_WATCH_MAX_SECS, |secs| {
+                        secs.clamp(MIN_PROCESS_WATCH_MAX_SECS, MAX_PROCESS_WATCH_MAX_SECS)
+                    })
+            });
             Ok(neha_computer::ProcessCall::Start {
                 command: arguments.command,
                 cwd,
@@ -2812,24 +2880,50 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                     .wait_ms
                     .unwrap_or(1_000)
                     .min(MAX_PROCESS_START_WAIT_MS),
+                background: arguments.background,
+                label,
+                notify_on_exit: arguments.background && arguments.notify_on_exit.unwrap_or(true),
+                watch_idle_secs: watch,
+                watch_max_secs: watch_max,
             })
         }
         PROCESS_READ => {
             let arguments: ProcessReadArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             session(arguments.session_id.clone())?;
+            let view = parse_process_read_view(arguments.view.as_deref())?;
+            if view == neha_computer::channel::ProcessReadView::Screen
+                && (arguments.stdout_cursor.unwrap_or(0) != 0
+                    || arguments.stderr_cursor.unwrap_or(0) != 0
+                    || arguments.wait_for_exit)
+            {
+                return Err(
+                    "process_read with view `screen` names no cursors and does not wait for exit; \
+                     use the stream view to read output by cursor"
+                        .to_owned(),
+                );
+            }
+            let watch = arguments.watch_idle_secs.map(process_watch_idle);
             Ok(neha_computer::ProcessCall::Read {
                 session: arguments.session_id,
                 stdout_cursor: arguments.stdout_cursor.unwrap_or(0),
                 stderr_cursor: arguments.stderr_cursor.unwrap_or(0),
-                wait_ms: arguments.wait_ms.unwrap_or(1_000).min(MAX_PROCESS_WAIT_MS),
+                wait_ms: arguments
+                    .wait_ms
+                    .unwrap_or(if watch.is_some() { 0 } else { 1_000 })
+                    .min(MAX_PROCESS_WAIT_MS),
                 wait_for_exit: arguments.wait_for_exit,
+                view,
+                watch_idle_secs: watch,
             })
         }
         PROCESS_WRITE => {
             let arguments: ProcessWriteArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             session(arguments.session_id.clone())?;
+            // Zero disarms a watch; any positive request is held to the same
+            // window a start can arm, so a re-arm never quietly widens it.
+            let watch = arguments.watch_idle_secs.map(process_watch_idle);
             match (arguments.input, arguments.signal) {
                 (Some(input), None) => {
                     if input.len() > MAX_PROCESS_INPUT_BYTES {
@@ -2841,12 +2935,14 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                         session: arguments.session_id,
                         input: Some(input),
                         signal: None,
+                        watch_idle_secs: watch,
                     })
                 }
                 (None, Some(signal)) => Ok(neha_computer::ProcessCall::Write {
                     session: arguments.session_id,
                     input: None,
                     signal: Some(signal),
+                    watch_idle_secs: watch,
                 }),
                 _ => Err(
                     "process_write delivers either `input` or one `signal`, not both or neither"
@@ -2868,6 +2964,59 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
         }
         _ => Err(format!("{name} is not a managed process tool")),
     }
+}
+
+/// Holds one requested watch window to its allowed range.
+///
+/// Zero is the explicit disarm on a read or a write, so it passes through;
+/// every positive value is clamped into the one window a start can arm, which
+/// keeps a re-arm from quietly widening what the tool documents.
+fn process_watch_idle(secs: u32) -> u32 {
+    if secs == 0 {
+        0
+    } else {
+        secs.clamp(MIN_PROCESS_WATCH_IDLE_SECS, MAX_PROCESS_WATCH_IDLE_SECS)
+    }
+}
+
+fn parse_process_read_view(
+    view: Option<&str>,
+) -> Result<neha_computer::channel::ProcessReadView, String> {
+    match view.map(str::trim) {
+        None | Some("" | "stream") => Ok(neha_computer::channel::ProcessReadView::Stream),
+        Some("screen") => Ok(neha_computer::channel::ProcessReadView::Screen),
+        Some(other) => Err(format!(
+            "process_read view is `stream` or `screen`, not `{other}`"
+        )),
+    }
+}
+
+/// Cleans the label a background process shows the User.
+///
+/// A label is display text, so control and bidi formatting characters are
+/// removed instead of escaped: a String may not smuggle a direction change
+/// into the User's process list. An empty result means "no label", and the
+/// Space falls back to the command summary.
+fn clean_process_label(label: Option<String>) -> Option<String> {
+    let label = label?;
+    let cleaned: String = label
+        .chars()
+        .filter(|character| {
+            !character.is_control()
+                && !matches!(
+                    character,
+                    '\u{061c}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .take(MAX_PROCESS_LABEL_CHARS)
+        .collect();
+    Some(cleaned.trim().to_owned()).filter(|cleaned| !cleaned.is_empty())
 }
 
 /// Refuses a session id a Computer could not name.
@@ -3737,21 +3886,21 @@ mod tests {
         APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST,
         AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ,
         CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
-        DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
-        HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
-        LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
+        DEFAULT_PROCESS_WATCH_MAX_SECS, DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
+        GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS,
+        LIST_FILES, LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
         MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES,
-        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_WAIT_MS, MAX_WAIT_MS, MemoryCall, NAMES, PROCESS_LIST,
-        PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall,
-        PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
-        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
-        SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
-        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
-        action, granted_output, is_automation, is_builtin, is_computer, is_credential,
-        is_load_mcp_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
-        is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs, observes_screen,
-        parse, plan_output, request_output, screen_specs, space_management_specs, specs,
-        takeover_spec, vault,
+        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS, MAX_WAIT_MS,
+        MemoryCall, NAMES, PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP,
+        PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES,
+        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT,
+        SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall,
+        SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE,
+        TRANSFER_FILE, VaultCall, WRITE_FILE, action, granted_output, is_automation, is_builtin,
+        is_computer, is_credential, is_load_mcp_tools, is_memory, is_plan, is_question, is_screen,
+        is_space_management, is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs,
+        observes_screen, parse, plan_output, request_output, screen_specs, space_management_specs,
+        specs, takeover_spec, vault,
     };
 
     #[test]
@@ -5898,18 +6047,22 @@ mod tests {
         // Every Run pays for these five schemas in its prompt. Keep their
         // combined wire size small: the descriptions say what the Model needs
         // and leave the platform detail to the user docs.
-        let cost: usize = declared
+        let costs: Vec<(&str, usize)> = declared
             .iter()
             .filter(|spec| PROCESS_NAMES.contains(&spec.name.as_str()))
             .map(|spec| {
-                serde_json::to_string(spec)
-                    .expect("a schema serializes")
-                    .len()
+                (
+                    spec.name.as_str(),
+                    serde_json::to_string(spec)
+                        .expect("a schema serializes")
+                        .len(),
+                )
             })
-            .sum();
+            .collect();
+        let cost: usize = costs.iter().map(|(_, size)| size).sum();
         assert!(
-            cost <= 2_600,
-            "the five process schemas cost {cost} characters"
+            cost <= 3_100,
+            "the five process schemas cost {cost} characters: {costs:?}"
         );
         for name in PROCESS_NAMES {
             assert!(
@@ -5993,6 +6146,160 @@ mod tests {
             r#"{"computer":"cmp_1","command":"make","wait_ms":0}"#,
         );
         assert!(targeted.is_ok(), "{targeted:?}");
+    }
+
+    #[test]
+    fn a_background_start_carries_its_ownership_hints_and_watch() {
+        let start = parse(
+            PROCESS_START,
+            r#"{"command":"codex exec build","pty":true,"background":true,"label":"Codex build","watch_idle_secs":30,"watch_max_secs":900}"#,
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Start {
+            background,
+            label,
+            notify_on_exit,
+            watch_idle_secs,
+            watch_max_secs,
+            ..
+        }) = start
+        else {
+            panic!("a background start parses");
+        };
+        assert!(background);
+        assert_eq!(label.as_deref(), Some("Codex build"));
+        assert!(
+            notify_on_exit,
+            "a background process notifies its Conversation by default"
+        );
+        assert_eq!(watch_idle_secs, Some(30));
+        assert_eq!(watch_max_secs, Some(900));
+
+        // A Run-bound start never notifies on exit, even when the Model asks.
+        let run_bound = parse(
+            PROCESS_START,
+            r#"{"command":"make","notify_on_exit":true,"watch_idle_secs":10}"#,
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Start {
+            notify_on_exit,
+            watch_idle_secs,
+            watch_max_secs,
+            ..
+        }) = run_bound
+        else {
+            panic!("a start parses");
+        };
+        assert!(!notify_on_exit);
+        assert_eq!(
+            watch_idle_secs,
+            Some(10),
+            "the window is clamped, not dropped"
+        );
+        assert_eq!(
+            watch_max_secs,
+            Some(DEFAULT_PROCESS_WATCH_MAX_SECS),
+            "a watch with no upper bound takes the default"
+        );
+    }
+
+    #[test]
+    fn a_process_label_drops_control_and_bidi_text() {
+        let start = parse(
+            PROCESS_START,
+            &serde_json::json!({
+                "command": "sleep 1",
+                "background": true,
+                "label": "a\u{202e}b\u{0007}c",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Start { label, .. }) = start else {
+            panic!("a start parses");
+        };
+        assert_eq!(label.as_deref(), Some("abc"));
+        // A label of only invisible characters is no label at all.
+        let blank = parse(
+            PROCESS_START,
+            r#"{"command":"sleep 1","background":true,"label":"\u0007\u202e"}"#,
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Start { label, .. }) = blank else {
+            panic!("a start parses");
+        };
+        assert_eq!(label, None);
+        // The bound is characters, and it truncates instead of refusing.
+        let long = "é".repeat(MAX_PROCESS_LABEL_CHARS + 10);
+        let start = parse(
+            PROCESS_START,
+            &serde_json::json!({"command": "sleep 1", "background": true, "label": long})
+                .to_string(),
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Start { label, .. }) = start else {
+            panic!("a start parses");
+        };
+        assert_eq!(
+            label.as_deref().map(|label| label.chars().count()),
+            Some(MAX_PROCESS_LABEL_CHARS)
+        );
+    }
+
+    #[test]
+    fn a_screen_read_names_no_cursor_and_returns_at_once_when_rearming() {
+        let screen = parse(
+            PROCESS_READ,
+            r#"{"session_id":"process-1","view":"screen","watch_idle_secs":20}"#,
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Read {
+            view,
+            wait_ms,
+            watch_idle_secs,
+            stdout_cursor,
+            ..
+        }) = screen
+        else {
+            panic!("a screen read parses");
+        };
+        assert_eq!(view, neha_computer::channel::ProcessReadView::Screen);
+        assert_eq!(stdout_cursor, 0);
+        assert_eq!(watch_idle_secs, Some(20));
+        assert_eq!(wait_ms, 0, "arming a watch answers at once");
+        assert!(
+            parse(
+                PROCESS_READ,
+                r#"{"session_id":"process-1","view":"screen","stdout_cursor":10}"#
+            )
+            .is_err(),
+            "a screen read cannot name a cursor"
+        );
+        assert!(
+            parse(
+                PROCESS_READ,
+                r#"{"session_id":"process-1","view":"screen","wait_for_exit":true}"#
+            )
+            .is_err(),
+            "a screen read cannot wait for exit"
+        );
+        assert!(
+            parse(PROCESS_READ, r#"{"session_id":"process-1","view":"raw"}"#).is_err(),
+            "the view is stream or screen"
+        );
+        // Zero disarms; it is not clamped up to the floor.
+        let disarm = parse(
+            PROCESS_READ,
+            r#"{"session_id":"process-1","view":"screen","watch_idle_secs":0}"#,
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Read {
+            watch_idle_secs, ..
+        }) = disarm
+        else {
+            panic!("a disarm parses");
+        };
+        assert_eq!(watch_idle_secs, Some(0));
     }
 
     #[test]

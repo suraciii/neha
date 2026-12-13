@@ -31,15 +31,25 @@ On a Hosted Computer, the sandbox mounts the Computer's Workspace root at `/work
 
 ## Long-running processes
 
-Use the `process_*` tools for a dev server, a long build, a test suite, or a coding-agent CLI such as `codex`, `pi`, or `claude`. Use `shell` when the command finishes inside its 30-second limit.
+Use the `process_*` tools for a dev server, a long build, a test suite, or a long-running interactive program. Use `shell` when the command finishes inside its 30-second limit.
 
-`process_start` runs the command under the same Workspace and access rules as `shell`, accepts an optional `cwd` directory (such as a task's `git worktree`), and answers a session id with the first output. `process_read` answers only output after the cursors the last read returned, waits up to 5 minutes (`300000 ms`) via `wait_ms`, and accepts `wait_for_exit: true` to keep waiting until the process exits or the wait window elapses instead of returning on the first chunk of output. `process_write` sends text, or the `interrupt` and `eof` signals. `process_stop` ends a session and its process tree, and `process_list` names the Run's sessions.
+`process_start` runs the command under the same Workspace and access rules as `shell`, accepts an optional `cwd` directory (such as a task's `git worktree`), and answers a session id with the first output. Add `background: true` to keep the session running after the Run ends, so the Bot can talk about something else and be woken when the process finishes or goes quiet. `process_read` answers only output after the cursors the last read returned, waits up to 5 minutes (`300000 ms`) via `wait_ms`, and accepts `wait_for_exit: true` to keep waiting until the process exits or the wait window elapses instead of returning on the first chunk of output. `view: "screen"` answers the rendered terminal as clean lines instead of the raw byte stream. `process_write` sends text, or the `interrupt` and `eof` signals. `process_stop` ends a session and its process tree, and `process_list` names the Run's sessions and the Bot's background processes.
 
 A terminal session comes from `pty: true` and combines stdout and stderr on one stream; a session without it keeps them separate. A terminal session gives the command a real terminal, and its `TERM` defaults to `xterm-256color`. Windows runs a managed session over pipes, so `pty` there falls back and the answer says so.
 
 The output at the end of a stream can arrive one read later, because a credential split across two reads must never appear half-plain. A later read returns the rest. The read that sees the process end answers `exited: true` with its exit code or signal.
 
-A session ends with its Run, with `process_stop`, or when its Computer's channel closes. A Subagent may drive a session for work that must outlive the Chat turn; [Background work with Subagents](#background-work-with-subagents) covers it. [Approvals](approvals.md) covers the start's card.
+An ordinary session ends with its Run, with `process_stop`, or when its Computer's channel closes. A Subagent may drive a session for work that must outlive the Chat turn; [Background work with Subagents](#background-work-with-subagents) covers it. [Approvals](approvals.md) covers the start's card.
+
+## Background processes
+
+A background process outlives the Run and the connection that started it. It belongs to the Conversation, Thread, and User that started it for as long as it runs: the Bot reaches it from a later Run in that same place, and no other Member of a shared Bot, and no Space Admin, can read its output or stop it. Only its own User, the Computer's owner, and the Bot's owner (after the User's Bot access was withdrawn) may stop it.
+
+With `notify_on_exit` (the default for a background start), the Computer wakes the Bot when the process exits. `watch_idle_secs` arms a one-shot silence watch: the Computer wakes the Bot after the process has been silent for that many seconds following some output, or when `watch_max_secs` expires at the latest. The wake is an ordinary turn in the same Conversation with the process's latest output as its input. The Bot reads the rest with `process_read`, sends a line with `process_write`, or finishes with NO_REPLY when there is nothing to tell the User. A wake may also renew the silence watch in that same turn, so a long job needs no polling.
+
+Each background process may wake its Conversation up to eight times between your messages. After that the Bot must wait for you, although a final exit notice still arrives once. A Hosted Computer also ends a background process after two hours, or after thirty minutes with no watch and no output, so a forgotten server cannot keep billing. The token a Run uses is not given to a background process: when a later turn needs `neha file` or `neha page`, its own Run token does the work.
+
+The Bot uses the same tools for a coded agent's long session: a background terminal running `codex`, `claude`, `pi`, or `grok`, a test suite, or a development server. Nothing needs to be installed as a plugin; the CLI is ordinary software on the Computer. [Computers](computer.md#use-an-installed-coding-agent-cli) covers full access and installing a CLI.
 
 ## Ask for work
 

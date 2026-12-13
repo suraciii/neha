@@ -29,8 +29,8 @@ use neha::record::{
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
     BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MODEL_METADATA_CAPABILITY,
-    MODEL_METADATA_FIELDS_CAPABILITY, THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY,
-    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY, THINKING_CAPABILITY,
+    VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use neha::vault::VaultTemplate;
 use serde_json::Value;
@@ -1785,6 +1785,20 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
     let Some(data) = event.data.as_object_mut() else {
         return event;
     };
+    // A Run a background process woke is a value an older client's closed
+    // `RunOrigin` cannot decode. It reads the older vocabulary's ordinary
+    // unattended Run instead: the record and a capable client keep the real
+    // origin.
+    if !capabilities.contains(PROCESS_EVENTS_CAPABILITY)
+        && data
+            .get("origin")
+            .is_some_and(|origin| origin == "process_event")
+    {
+        data.insert(
+            "origin".to_owned(),
+            Value::String("subagent_delivery".to_owned()),
+        );
+    }
     // A client that declared only the original `vault` capability reads the
     // event shape it published: its `VaultSaved` decoder has no `sealed` field
     // and rejects unknown keys, so the generation reference is absent for that

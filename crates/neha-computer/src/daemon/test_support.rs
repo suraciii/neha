@@ -260,6 +260,7 @@ pub async fn serve_channel(
     denied: &[PathBuf],
     socket: TestSocket,
     runtimes: TestRuntimes,
+    processes: std::sync::Arc<crate::ProcessManager>,
 ) -> anyhow::Result<()> {
     let isolation = crate::local::ReadIsolation::none();
     channel::serve_channel(
@@ -269,8 +270,8 @@ pub async fn serve_channel(
         &isolation,
         false,
         socket,
-        format!("{:032x}", rand::random::<u128>()),
         runtimes.0,
+        processes,
         Arc::default(),
         false,
         tokio::sync::watch::channel(false).0,

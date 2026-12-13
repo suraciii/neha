@@ -27,6 +27,7 @@ use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
 use crate::postgres::{SPACE_TABLES, space_semaphore, verify_runtime_role, verify_schema_versions};
 use crate::projection::ProjectionMetadata;
+use crate::schema::SCHEMA_VERSION;
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{State, WakeupState};
@@ -43,10 +44,39 @@ use super::{
     PlannedAppend, Projection, QuotaPolicyWrite, RawEventPage, ReadBackend, ReasoningSummary,
     RecordBackend, Routing, RoutingIds, StoreError, StoredChannelConnection,
     StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
-    append, auxiliary, billing, channel, projection_metadata, reads,
+    append, auxiliary, background, billing, channel, projection_metadata, reads,
 };
 
 const PAGE_SIZE: usize = 256;
+
+/// The one-way mixed-version gate for background process persistence.
+///
+/// A Pod that opens a Space before `--contract` raised `min_reader_version`
+/// must not record background processes: an N-1 reader cannot project the
+/// `ProcessEvent` Run origin those processes wake. The gate is observed lazily
+/// and latches open on the first contract-version answer, so the steady state
+/// performs no extra query.
+#[derive(Debug, Default)]
+struct BackgroundProcessesReady(AtomicBool);
+
+impl BackgroundProcessesReady {
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn open(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// Latches `ready` open and returns the resulting gate value.
+    fn observe(&self, ready: bool) -> bool {
+        if ready {
+            self.open();
+        }
+        self.is_open()
+    }
+}
+
 #[cfg(test)]
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 #[cfg(test)]
@@ -68,6 +98,8 @@ pub(crate) struct PostgresStore {
     semaphore: Arc<Semaphore>,
     lease: SpaceLease,
     closed: AtomicBool,
+    /// Latches the mixed-version background-process gate open for this Pod.
+    background_processes_ready: BackgroundProcessesReady,
     /// Last `space_next_wakeups` value committed on this lease; `None` forces
     /// the next planned commit to write so a freshly acquired lease never drops
     /// its initial persistence.
@@ -211,6 +243,7 @@ impl PostgresStore {
                 semaphore: space_semaphore(space_id),
                 lease: lease.clone(),
                 closed: AtomicBool::new(false),
+                background_processes_ready: BackgroundProcessesReady::default(),
                 last_persisted_wakeup: std::sync::Mutex::new(None),
                 #[cfg(test)]
                 wakeup_write_count: std::sync::atomic::AtomicU64::new(0),
@@ -1186,6 +1219,276 @@ impl RecordBackend for PostgresStore {
                 channel::delete_channel_connections_for_user(&mut tx.exec(), user).await?;
             tx.commit().await?;
             Ok(removed)
+        })
+    }
+
+    fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if self.background_processes_ready.is_open() {
+                return Ok(true);
+            }
+            // `neha_schema` is rollout metadata, not tenant data: it carries
+            // no RLS scope and the runtime role may read it. Read it straight
+            // from the pool so a caller that already holds a Space-scoped
+            // transaction cannot deadlock on the fairness semaphore.
+            let minimum: Option<Option<i64>> =
+                sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                    .fetch_optional(&self.pool)
+                    .await?;
+            // A missing version row or minimum is pre-contract data: fail
+            // closed instead of admitting a wake an N-1 reader cannot project.
+            Ok(self.background_processes_ready.observe(
+                minimum
+                    .flatten()
+                    .is_some_and(|minimum| minimum >= SCHEMA_VERSION),
+            ))
+        })
+    }
+
+    fn insert_background_process(
+        &self,
+        row: background::BackgroundProcessRow,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            background::insert_background_process(&mut tx.exec(), &row).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn background_process(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<Option<background::BackgroundProcessRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let row = background::background_process(&mut tx.exec(), computer, &session).await?;
+            tx.commit().await?;
+            Ok(row)
+        })
+    }
+
+    fn background_processes_for_owner(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows =
+                background::background_processes_for_owner(&mut tx.exec(), bot, &owner_key).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
+    fn background_processes_for_bot(
+        &self,
+        bot: Id,
+    ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = background::background_processes_for_bot(&mut tx.exec(), bot).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
+    fn background_processes_for_computer(
+        &self,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows =
+                background::background_processes_for_computer(&mut tx.exec(), computer).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
+    fn background_processes_all(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+        Box::pin(async move {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = background::background_processes_all(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
+    fn mark_background_process_exited(
+        &self,
+        computer: Id,
+        session: String,
+        exit_code: Option<i32>,
+        exited_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            background::mark_background_process_exited(
+                &mut tx.exec(),
+                computer,
+                &session,
+                exit_code,
+                exited_at,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn update_background_process_watch(
+        &self,
+        computer: Id,
+        session: String,
+        watch_id: Option<u64>,
+        watch_idle_secs: Option<u32>,
+        watch_max_secs: Option<u32>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            background::update_background_process_watch(
+                &mut tx.exec(),
+                computer,
+                &session,
+                watch_id,
+                watch_idle_secs,
+                watch_max_secs,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn bump_background_process_auto_wakes(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<u32, StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let wakes =
+                background::bump_background_process_auto_wakes(&mut tx.exec(), computer, &session)
+                    .await?;
+            tx.commit().await?;
+            Ok(wakes)
+        })
+    }
+
+    fn clear_background_process_watch(
+        &self,
+        computer: Id,
+        session: String,
+        watch_id: u64,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let changed = background::clear_background_process_watch(
+                &mut tx.exec(),
+                computer,
+                &session,
+                watch_id,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(changed)
+        })
+    }
+
+    fn reset_background_process_auto_wakes(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let changed =
+                background::reset_background_process_auto_wakes(&mut tx.exec(), bot, &owner_key)
+                    .await?;
+            tx.commit().await?;
+            Ok(changed)
+        })
+    }
+
+    fn delete_background_process(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            background::delete_background_process(&mut tx.exec(), computer, &session).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_background_processes_for_owner(
+        &self,
+        bot: Id,
+        owner_key: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            background::delete_background_processes_for_owner(&mut tx.exec(), bot, &owner_key)
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_background_processes_for_bot(
+        &self,
+        bot: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            background::delete_background_processes_for_bot(&mut tx.exec(), bot).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_background_processes_for_chat(
+        &self,
+        chat: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            background::delete_background_processes_for_chat(&mut tx.exec(), chat).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_background_processes_for_thread(
+        &self,
+        chat: Id,
+        thread: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            background::delete_background_processes_for_thread(&mut tx.exec(), chat, thread)
+                .await?;
+            tx.commit().await?;
+            Ok(())
         })
     }
 
@@ -3982,6 +4285,61 @@ mod tests {
         }
         let reopened = PostgresStore::open((*pool).clone(), space).await.unwrap();
         reopened.close().await.unwrap();
+    }
+
+    #[test]
+    fn the_background_processes_gate_latches_open_and_never_closes() {
+        let gate = BackgroundProcessesReady::default();
+        assert!(!gate.is_open());
+        assert!(
+            !gate.observe(false),
+            "a pre-contract answer keeps the gate closed"
+        );
+        assert!(gate.observe(true), "the contract version opens the gate");
+        assert!(
+            gate.observe(false),
+            "an opened gate never closes again, so the steady state skips the query"
+        );
+        assert!(gate.is_open());
+    }
+
+    #[tokio::test]
+    async fn background_processes_readiness_latches_after_the_contract_version() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL background-readiness test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        // This case mutates `neha_schema`, so it needs a schema of its own:
+        // the shared Space schema documents that its schema-global rows are
+        // read-only for the tests that share it.
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let set_minimum_reader = |pool: &PgPool, minimum: i64| {
+            let pool = pool.clone();
+            async move {
+                let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+                sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
+                    .bind(minimum)
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+        };
+        // Before `--contract` the online Pod must not persist background
+        // processes, because an N-1 reader cannot project their wakes.
+        set_minimum_reader(&pool, SCHEMA_VERSION - 1).await;
+        assert!(!store.background_processes_ready().await.unwrap());
+        // Once the contract version is observed the gate opens, and lowering
+        // the stored value again must not close it.
+        set_minimum_reader(&pool, SCHEMA_VERSION).await;
+        assert!(store.background_processes_ready().await.unwrap());
+        set_minimum_reader(&pool, SCHEMA_VERSION - 1).await;
+        assert!(store.background_processes_ready().await.unwrap());
+        store.close().await.unwrap();
     }
 
     #[tokio::test]

@@ -1507,9 +1507,8 @@ pub(crate) fn exceeded_budget(
         ),
         neha::record::RunOrigin::User
         | neha::record::RunOrigin::BoardTask
-        | neha::record::RunOrigin::SubagentDelivery => {
-            (limits.run_max_actions, limits.run_wall_clock)
-        }
+        | neha::record::RunOrigin::SubagentDelivery
+        | neha::record::RunOrigin::ProcessEvent => (limits.run_max_actions, limits.run_wall_clock),
     };
     if actions >= action_limit as usize {
         return Some(BudgetExceeded::Actions {
@@ -2073,6 +2072,48 @@ impl Recorder for RunRecorder<'_> {
         // leaves the Run Running with no ApprovalRequested event.
         if self.log.pod_draining() {
             return Err(LoopError::Draining);
+        }
+        // A process wake writes on the strength of text a program printed, and
+        // that text is exactly how a prompt injection reaches a Model. Auto
+        // review may judge the write against the User's own Message; every
+        // other mode asks the User with one card.
+        if call.tool == neha_loop::tools::PROCESS_WRITE && self.run_is_process_event() {
+            let mode = self
+                .log
+                .state()
+                .read()
+                .ok()
+                .map(|state| state.approval_mode(self.log.acting));
+            if mode == Some(neha::record::ApprovalMode::Auto)
+                && let crate::bot::run::auto_review::ApprovalGate::Auto(target) =
+                    crate::bot::run::auto_review::effective_gate(
+                        Some(self.log.deps),
+                        self.log.acting,
+                    )
+                    .await
+            {
+                let decision = crate::bot::run::auto_review::review_call(
+                    self.log.deps,
+                    &self.log,
+                    self.reasoning_redactor,
+                    &target,
+                    self.meter.as_deref(),
+                    &call.tool,
+                    None,
+                    &call.arguments,
+                )
+                .await?;
+                if decision.allows() {
+                    return Ok(neha_loop::Authorization::Allow(
+                        neha_loop::Dispatched::default(),
+                    ));
+                }
+                self.write_review_card(step, call, action, skipped, handoff, decision.reason())
+                    .await?;
+                return Ok(neha_loop::Authorization::Wait(
+                    neha_loop::Dispatched::default(),
+                ));
+            }
         }
         let mut plan = approval::plan_approval_async(&self.log, call).await?;
         // The target may reconnect between the online check and approval: the
@@ -3110,6 +3151,19 @@ pub(crate) fn deliveries_in_thread(
 }
 
 impl RunRecorder<'_> {
+    /// Whether a background process woke this Run.
+    ///
+    /// Such a Run reads a terminal snapshot or process output as its trigger,
+    /// so its writes into the same terminal never run on that text's word.
+    fn run_is_process_event(&self) -> bool {
+        self.log
+            .state()
+            .read()
+            .ok()
+            .and_then(|state| state.runs.get(&self.log.run).map(|run| run.origin))
+            == Some(neha::record::RunOrigin::ProcessEvent)
+    }
+
     /// Reviews a tainted Standing Work write and waits when review asks.
     async fn tainted_standing_wait(
         &mut self,

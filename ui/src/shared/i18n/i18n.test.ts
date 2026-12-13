@@ -114,11 +114,6 @@ describe("i18n", () => {
       "Tailnet",
       "Tailscale",
       "Windows",
-      // Coding-agent CLIs the Bot can drive.
-      "Claude",
-      "Code",
-      "Codex",
-      "Pi",
       "iOS",
       // Keys, units, and label ranges.
       "Enter",

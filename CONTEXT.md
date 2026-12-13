@@ -247,6 +247,10 @@ _Avoid_: turn, job, execution
 A Run that no User's Message started, including a Run started by a Bot's Message or another non-User source.
 _Avoid_: background Run, headless Run
 
+**Background process**:
+A managed process or terminal session that outlives the Run that started it and the Computer channel that started it. It belongs to its Conversation, Thread, and Acting User; only they, the Computer's owner, and the Bot's owner after the User's Bot access was withdrawn may stop it. The Computer wakes the Bot when it exits or stays silent, and a Hosted Computer bounds how long it may run and bill.
+_Avoid_: background session (a Session signs a client in), daemon, job, task
+
 **Subagent**:
 An ephemeral child session a Bot spawns inside a Chat, Group Thread, or Board Task Thread to carry out delegated work concurrently in an isolated context and return its result to the parent Bot. A Subagent has no identity of its own, no separate Chat or Memory, and does not appear in the roster.
 _Avoid_: background task, helper bot, child bot, sub-run

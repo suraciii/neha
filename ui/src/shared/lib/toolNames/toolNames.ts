@@ -13,6 +13,11 @@ import { escapeControls } from "@/shared/lib/format";
 // the client folds away or an external tool that keeps its own name.
 const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   shell: "tool.shell",
+  process_start: "tool.processStart",
+  process_read: "tool.processRead",
+  process_write: "tool.processWrite",
+  process_stop: "tool.processStop",
+  process_list: "tool.processList",
   read_file: "tool.readFile",
   write_file: "tool.writeFile",
   list_files: "tool.listFiles",

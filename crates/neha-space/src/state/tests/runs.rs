@@ -4194,3 +4194,69 @@ fn a_silent_run_stops_being_silent_when_a_steer_addresses_it_or_it_acts() {
         "a side-effecting Action must stay audible"
     );
 }
+
+#[test]
+fn a_process_wake_names_its_thread_in_the_recorded_input() {
+    // Hot state keeps no Message history, so the wake's anchor Message cannot
+    // supply its Thread. The marker line in the recorded input does, and it
+    // must replay identically after a restart.
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let run = Id::new();
+    let thread = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot_id),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot_id,
+                "command": Id::new(),
+                "message": Id::new(),
+                "origin": "process_event",
+                "allow_silent": true,
+                "input": format!("[neha-wake] thread={thread}\nA process exited."),
+            }),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(state.runs[&run].thread_id, Some(thread));
+    assert_eq!(
+        state.runs[&run].origin,
+        neha::record::RunOrigin::ProcessEvent
+    );
+
+    // Only a process wake reads the marker; every other Run keeps the Thread
+    // of its anchor Message.
+    let other = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot_id),
+            owner,
+            serde_json::json!({
+                "run": other,
+                "chat": chat,
+                "bot": bot_id,
+                "command": Id::new(),
+                "message": Id::new(),
+                "input": format!("[neha-wake] thread={thread}\nnot a wake"),
+            }),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(state.runs[&other].thread_id, None);
+}

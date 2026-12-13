@@ -2776,7 +2776,7 @@ subagents_pending: boolean, };
 /**
  * Where a run came from.
  */
-export type RunOrigin = "user" | "standing_work" | "board_task" | "subagent" | "subagent_delivery";
+export type RunOrigin = "user" | "standing_work" | "board_task" | "subagent" | "subagent_delivery" | "process_event";
 
 /**
  * The data of `neha.run.planned`.

@@ -890,7 +890,10 @@ fn pending_meta<S: StateCollections>(
 #[must_use]
 pub(crate) fn run_is_attended(state: &State, run: &RunView) -> bool {
     match run.origin {
-        RunOrigin::StandingWork | RunOrigin::Subagent | RunOrigin::SubagentDelivery => false,
+        RunOrigin::StandingWork
+        | RunOrigin::Subagent
+        | RunOrigin::SubagentDelivery
+        | RunOrigin::ProcessEvent => false,
         RunOrigin::User | RunOrigin::BoardTask => {
             state.attended_runs.contains(&run.id)
                 || state
@@ -930,6 +933,7 @@ impl WaitExpiryPolicy {
         match run.origin {
             RunOrigin::BoardTask => Self::NoExpiry,
             RunOrigin::StandingWork => Self::Unattended,
+            RunOrigin::ProcessEvent => Self::Unattended,
             RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
                 if board_task_thread(state, run, chain) {
                     Self::NoExpiry

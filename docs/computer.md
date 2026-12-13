@@ -630,7 +630,9 @@ A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check
 
 On a worker-backed deployment, open a Hosted Computer in **Settings → Personal Computers** to rename, wake, or stop it. Choose a Bot there to open its Chat and Screen. You can delete a Hosted Computer only after its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The channel speaks version 17, and a Space accepts versions 16 and 17 during an upgrade. A version 16 daemon still serves managed process sessions without `cwd` or `wait_for_exit` (plain `process_read` waits cap at 30 seconds), while calls naming `cwd` or `wait_for_exit` answer that the Computer must be updated; everything else keeps working. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
+The channel speaks version 18, and a Space accepts versions 17 and 18 during an upgrade. A version 17 daemon still serves managed process sessions without persistent background mode, the rendered terminal screen, or a silence watch; calls that ask for those answer that the Computer must be updated, and a cascade cleanup addressed to an older Computer is dropped instead of breaking its channel. Everything else keeps working. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
+
+A background process survives the Run that started it and the channel it started on. While the daemon holds no channel, the process keeps running and its exit or silence wake waits in the daemon's bounded event buffer. On reconnect the Computer sends a synchronization frame first: metadata and read cursors for every background session it still holds, never their output. The Space then catches up the buffered notices, and a Session the Computer no longer lists is treated as ended. A Restart of the daemon itself ends its background sessions: a new daemon process gets a new identity, so stale session ids can never collide with the old ones.
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.
 
@@ -730,12 +732,12 @@ The directory is that run's file-tool write root and grants nothing to a later r
 
 ## Use an installed coding-agent CLI
 
-To let a Bot drive a coding agent you already use on a Local Computer (or a dedicated dev machine), enable **Full access** for that Bot and install the matching built-in plugin (`codex`, `pi`, or `claude-code`):
+An installed coding agent is ordinary software on the Computer, like `git` or a compiler. To let a Bot drive the coding CLI you already use on a Local Computer (or a dedicated dev machine), enable **Full access** for that Bot:
 
 ```sh
 neha bot full-access "$BOT_ID" on
 ```
 
-With full access enabled, the Bot's shell and managed processes run in the machine user's normal terminal environment (with Neha's own daemon variables stripped). That means your installed `codex`, `pi`, `claude`, `git`, toolchains, Keychain or file credentials, and proxy settings work just as they do when you open a terminal yourself.
+With full access enabled, the Bot's shell and managed processes run in the machine user's normal terminal environment (with Neha's own daemon variables stripped). That means an installed `codex`, `claude`, `pi`, or `grok` CLI, `git`, toolchains, Keychain or file credentials, and proxy settings work just as they do when you open a terminal yourself. The Bot runs the CLI in its shell or through the `process_*` tools, the same way you would. When the CLI is not installed, the Bot installs it as a person would, or asks you to install it and sign in.
 
 You can also toggle **Full access** from the Bot's settings under **Advanced settings → Computer & permissions**, and turn it off at any time with `neha bot full-access "$BOT_ID" off` to restore the sandbox fence.
