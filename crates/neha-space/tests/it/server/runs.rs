@@ -2643,21 +2643,33 @@ async fn a_subagent_lane_with_unstartable_work_parks_and_retires() {
     .expect("the queued Subagent Run is recorded");
     running.reset_child_iterations_for_test();
     running.enqueue_subagent_for_test(bot, subagent);
-    let first = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let iterations = running.child_iterations_for_test();
-            if iterations >= 1 {
-                return iterations;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    // A lane whose queued child cannot start may take more than one pass to
+    // settle, so the test waits until the count has held still for a quiet
+    // window and then proves it stays still: a lane that keeps waking itself
+    // never settles, while a slow startup still reaches a park.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut last = running.child_iterations_for_test();
+    let mut quiet = Duration::ZERO;
+    while quiet < Duration::from_millis(500) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the subagent lane never stops running: {last} passes"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let passes = running.child_iterations_for_test();
+        if passes == last {
+            quiet += Duration::from_millis(25);
+        } else {
+            quiet = Duration::ZERO;
+            last = passes;
         }
-    })
-    .await
-    .expect("the subagent lane runs its initial pass");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let second = running.child_iterations_for_test();
+    }
+    assert!(last >= 1, "the subagent lane runs its initial pass");
+    let settled = running.child_iterations_for_test();
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
-        first, second,
+        settled,
+        running.child_iterations_for_test(),
         "a lane whose queued child cannot start parks instead of waking itself"
     );
     assert_eq!(running.subagent_lanes_for_test(), 1);
