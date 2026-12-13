@@ -63,6 +63,17 @@ spec:
               value: /data
             - name: NEHA_DEPLOYMENT_MODE
               value: standalone
+            # Standalone and Cluster deployments require PostgreSQL; SQLite is
+            # only for Local (single-machine) mode. Provide a non-superuser,
+            # NOBYPASSRLS runtime URL in Secret `neha-database` (`runtime-url`),
+            # and initialize the schema via `init-url` / `migrate-schema`.
+            - name: NEHA_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neha-database
+                  key: runtime-url
+            - name: NEHA_PG_RUNTIME_ROLE
+              value: neha_runtime
             - name: NEHA_BIND
               value: 0.0.0.0
             # Deployment File store. A Cluster deployment requires S3; leave

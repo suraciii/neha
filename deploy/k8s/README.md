@@ -9,10 +9,12 @@ Space at the root origin.
 The operator guide is [Cluster operations](../../docs/cluster.md).
 
 The base, Kind, and production overlays run the unified single-Space runtime on
-one domain. Their SQLite home and Space directories live on one ReadWriteOnce
-PVC. The `cluster` overlay opts into multi-Space subdomains; `cluster-single`
-keeps the stateless Cluster roles on one root origin. Worker Pods run in a
-separate namespace and receive one PVC per Computer from the Supervisor.
+one domain backed by PostgreSQL (`neha-database` Secret; `overlays/kind` includes
+a disposable PostgreSQL Deployment). Local blobs and Space files live on one
+ReadWriteOnce PVC. The `cluster` overlay opts into multi-Space subdomains;
+`cluster-single` keeps the stateless Cluster roles on one root origin. Worker
+Pods run in a separate namespace and receive one PVC per Computer from the
+Supervisor.
 
 ## Layout
 
@@ -101,13 +103,20 @@ apply.
    Ingress Controller IPs and CIDRs, not hostnames.
 2. Install cert-manager and create `neha-route53-credentials` with
    `access-key-id` and `secret-access-key`, or configure the solver for IRSA.
-3. Create the shared Supervisor token after the namespaces exist:
+3. Create the shared Supervisor token and PostgreSQL credentials after the namespaces exist:
 
    ```bash
    kubectl apply -f base/namespaces.yaml
    kubectl -n neha-system create secret generic neha-supervisor-token \
      --from-literal=token="$(openssl rand -hex 32)"
+   kubectl -n neha-system create secret generic neha-database \
+     --from-literal=runtime-url="postgres://neha_runtime:<password>@<pg-host>:5432/neha" \
+     --from-literal=init-url="postgres://neha_owner:<password>@<pg-host>:5432/neha"
    ```
+
+   Update `allow-space-postgres` in `base/network-policies.yaml` to match your
+   PostgreSQL endpoint CIDR, and run initial schema setup before starting the
+   Space (or supply `NEHA_PG_INIT_DATABASE_URL` once on first start).
 
 4. Build and publish the Space, Worker, and Supervisor images from one checkout.
    Reset Jobs reuse the Worker image, which provides `/bin/sh` and GNU `find`.

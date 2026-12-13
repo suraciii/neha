@@ -2,7 +2,7 @@
 
 This overlay runs two stateless Gateway replicas, two root-domain Host replicas,
 three Space replicas, and the single Kubernetes Supervisor. It does not change
-the SQLite single-active `base`, `kind`, or `production` overlays.
+the single-active Standalone `base`, `kind`, or `production` overlays.
 
 The overlay is a deployment template, not a running Kubernetes validation. Apply
 it only after the following prerequisites are met:

@@ -12,6 +12,8 @@ mod deployment;
 #[cfg(feature = "postgres")]
 mod gateway;
 mod host;
+#[cfg(feature = "postgres")]
+mod pg_fixture;
 mod single_space;
 mod supervisor;
 

@@ -3,6 +3,7 @@ kind: Kustomization
 
 resources:
   - ../../base
+  - postgres.yaml
 
 secretGenerator:
   - name: neha-supervisor-token
@@ -10,6 +11,14 @@ secretGenerator:
     type: Opaque
     literals:
       - token=kind-only-not-a-secret
+    options:
+      disableNameSuffixHash: true
+  - name: neha-database
+    namespace: neha-system
+    type: Opaque
+    literals:
+      - runtime-url=postgres://neha_runtime:kind-only-not-a-secret@neha-postgres.neha-system.svc.cluster.local:5432/neha
+      - init-url=postgres://neha_owner:kind-only-not-a-secret@neha-postgres.neha-system.svc.cluster.local:5432/neha
     options:
       disableNameSuffixHash: true
 
@@ -36,6 +45,11 @@ patches:
             containers:
               - name: space
                 env:
+                  - name: NEHA_PG_INIT_DATABASE_URL
+                    valueFrom:
+                      secretKeyRef:
+                        name: neha-database
+                        key: init-url
                   - name: NEHA_DOMAIN
                     value: neha.local
                   - name: NEHA_PUBLIC_URL
@@ -116,3 +130,22 @@ patches:
             ports:
               - protocol: TCP
                 port: 443
+  - target:
+      kind: NetworkPolicy
+      name: allow-space-postgres
+      namespace: neha-system
+    patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-space-postgres
+        namespace: neha-system
+      spec:
+        egress:
+          - to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: neha-postgres
+            ports:
+              - protocol: TCP
+                port: 5432

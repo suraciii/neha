@@ -631,9 +631,9 @@ impl SpaceServer {
         #[cfg(not(feature = "postgres"))]
         if !sqlite_cluster_for_test && _database_override.is_none() {
             let needs_postgres = match &database_plan {
-                Some(plan) => deployment_mode.is_cluster() || plan.is_postgres(),
+                Some(plan) => plan.is_postgres(),
                 None => {
-                    deployment_mode.is_cluster()
+                    deployment_mode.requires_postgres()
                         || std::env::var("NEHA_DATABASE_URL")
                             .is_ok_and(|value| value.starts_with("postgres"))
                 }
@@ -3036,6 +3036,7 @@ mod space_options_tests {
         let kek_hex = "42".repeat(32);
         let values = [
             ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_DATABASE_URL", "postgres://neha@db.internal/neha"),
             ("NEHA_KEK", kek_hex.as_str()),
             ("NEHA_WORKERS_DISABLED", "true"),
             ("NEHA_CONTAINERIZED", "1"),
@@ -3048,10 +3049,18 @@ mod space_options_tests {
         .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
-        let options = SpaceOptions::from_plan(home, &plan);
+        let mut options = SpaceOptions::from_plan(home, &plan);
         assert!(options.kek.is_some());
         assert!(options.workers.is_disabled());
         assert!(options.containerized);
+        assert!(
+            options
+                .database_plan
+                .as_ref()
+                .is_some_and(crate::config::DatabasePlan::is_postgres)
+        );
+        // Exercise the in-process KEK and worker wiring without needing a live PostgreSQL server.
+        options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
 
         let server = SpaceServer::open_with(options).await.unwrap();
         assert!(server.store.record().master_key().await.unwrap().is_some());

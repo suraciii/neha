@@ -30,3 +30,4 @@ patches:
   - path: ingress-policy-patch.yaml
   - path: worker-policy-patch.yaml
   - path: delete-space-pvc.yaml
+  - path: delete-space-postgres-policy.yaml

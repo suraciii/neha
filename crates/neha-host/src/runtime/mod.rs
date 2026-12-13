@@ -1378,7 +1378,7 @@ impl DeploymentRuntime {
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
         #[cfg(not(feature = "postgres"))]
-        if deployment.is_cluster() || database_plan.is_postgres() {
+        if database_plan.is_postgres() {
             return Err(HostingError::Message(
                 "this build has no PostgreSQL backend; rebuild with the postgres feature"
                     .to_owned(),
@@ -1432,8 +1432,8 @@ impl DeploymentRuntime {
         store.set_subject_key(key);
         #[cfg(feature = "postgres")]
         let auth_state = match &cluster_pool {
-            Some(pool) if deployment.is_cluster() => auth_state::postgres(pool.clone()),
-            _ => auth_state::local(),
+            Some(pool) => auth_state::postgres(pool.clone()),
+            None => auth_state::local(),
         };
         #[cfg(not(feature = "postgres"))]
         let auth_state = auth_state::local();

@@ -11,6 +11,7 @@ The same `compose.yml` runs the stack on `linux/amd64` and `linux/arm64`, pullin
 | Service | What it does | Reachable from |
 | --- | --- | --- |
 | Init | Creates and owns the data, workspace, and Space directories once; exits | Nothing |
+| Postgres | PostgreSQL 17 database (`neha_owner` schema owner + `neha_runtime` RLS role) | Only the Space on the private `database` network; Workers cannot reach it |
 | Caddy | TLS and the public origin | The internet on ports 80 and 443 |
 | Space | The record, API, browser client, Bot loop, notifications, worker lifecycle | Caddy and workers on private Docker networks |
 | Supervisor | Manages Workspaces and creates, starts, stops, and removes worker containers through the Docker API | The Space on a private network; it publishes no port |
@@ -26,7 +27,7 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 - A DNS name whose A or AAAA record points at the host. A multi-Space deployment
   also needs a wildcard `*.<domain>` record and a wildcard certificate.
 - Ports 80 and 443 reachable from the internet for Caddy's certificate and traffic.
-- Enough disk for the data directory. On Linux, SQLite and the Workspaces stay on the host filesystem; do not put them on NFS, SMB, or another network filesystem. On macOS they live in Docker named volumes inside the Linux VM.
+- Enough disk for PostgreSQL and the data directory. On Linux, keep the Docker volume and the Workspaces on the host filesystem; do not put them on NFS, SMB, or another network filesystem. On macOS they live in Docker named volumes inside the Linux VM.
 
 ## Pull the released images
 
@@ -110,6 +111,9 @@ Edit `.env`:
 | `NEHA_DEPLOYMENT_MODE` | `standalone` by default in Compose; Standalone keeps the model catalog cache in memory |
 | `NEHA_HOST_DATA_DIR` | The absolute path to this `deploy/data` directory on the Docker host, for example `$(pwd)/data` while you are in `deploy/`; required for Linux bind mounts, not used by the macOS named-volume stack. A different tree silently makes Docker create an empty directory |
 | `NEHA_SUPERVISOR_TOKEN` | A long random secret shared by the Space and Supervisor |
+| `NEHA_POSTGRES_PASSWORD` | A long URL-safe random password for the bundled PostgreSQL 17 service (e.g. `openssl rand -hex 24`) |
+| `NEHA_DATABASE_URL` | Optional external PostgreSQL runtime URL (`NOSUPERUSER NOBYPASSRLS`); defaults to the bundled `postgres` service |
+| `NEHA_PG_INIT_DATABASE_URL` | Optional external PostgreSQL schema-owner URL; defaults to the bundled `postgres` service, or set empty (`=`) to skip owner-side initialization when schema setup runs out of band |
 | `NEHA_IMAGE_REGISTRY` | The image registry, `ghcr.io/suraciii` by default; change it only for a mirror |
 | `NEHA_IMAGE_TAG` | `latest` for Stable, `beta` for the preview channel, or one exact release version |
 | `NEHA_WORKER_IMAGE` | Optional worker image override; it defaults to the registry, tag, and `neha-worker`, or `neha-worker:dev` in the dev override |
@@ -144,11 +148,11 @@ The one-shot `init` service repeats the directory and ownership setup before the
 
 Both modes use the unified layout: each Workspace lives under `data/spaces/<space_id>/workspaces`, mounted at `/spaces` read-write for the Supervisor. The Supervisor is trusted deployment infrastructure and manages that tree; it resolves and verifies one Computer's Workspace, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It creates a missing Workspace root as UID/GID 10001 and clears or removes Workspaces for reset and deletion. It never passes another Space's home to a worker. It runs as root only because the Docker socket and Workspace management need that authority.
 
-On macOS, do not create `deploy/data`; `NEHA_HOST_DATA_DIR` is ignored by the override. The Docker engine runs in a Linux VM, and a bind mount from the Mac reaches it through VirtioFS, where SQLite's WAL locking is unreliable and file ownership does not map to UID 10001. The override file moves the mutable trees to named volumes on the VM's native filesystem:
+On macOS, do not create `deploy/data`; `NEHA_HOST_DATA_DIR` is ignored by the override. The Docker engine runs in a Linux VM, and a bind mount from the Mac reaches it through VirtioFS, where file ownership does not map to UID 10001 and file locking degrades on large trees. The override file moves the mutable Space and Workspace trees to named volumes on the VM's native filesystem (PostgreSQL already uses the `postgres_data` named volume):
 
 | Volume | Container path | Holds |
 | --- | --- | --- |
-| `neha-space-data` | `/data` | the SQLite record, Vault values, blobs, logs, and the Space HomeLock |
+| `neha-space-data` | `/data` | local blobs, logs, config, and file keys |
 | `neha-workspaces` | `/workspaces` | single-Space Computer Workspaces |
 | `neha-spaces` | `/spaces` | every hosted Space's Workspaces |
 
@@ -196,7 +200,7 @@ Open it, create the Space Owner account with email, display name, and password, 
 
 For multi-Space, set `NEHA_MULTI_SPACE=1` and `NEHA_CADDYFILE=./Caddyfile.multi` in `.env`, and provide the wildcard DNS record and certificate. The multi-Space root keeps the Operator-token setup flow.
 
-If the Space has a User already, the log prints the sign-in address instead. The first start can take a few seconds while SQLite and the browser client are prepared.
+If the Space has a User already, the log prints the sign-in address instead. The first start can take a few seconds while PostgreSQL initializes its schema and the browser client is prepared.
 
 Check the public origin:
 
@@ -477,29 +481,29 @@ Changing the mode does not move an existing worker. Remove the `neha-worker-*` c
 
 ## Data and backups
 
-Every durable part of a Linux deployment is under `deploy/data`:
+Every durable part of a Linux deployment is PostgreSQL (`postgres_data` volume) plus `deploy/data`:
 
 ```text
 data/
-  db/                 the SQLite record, encrypted Vault values, push subscriptions, and sealed Provider, MCP, VAPID, and Worker secrets
-  secrets/            the master key
+  secrets/            the master key (when no KEK is configured)
   blobs/              local File bytes, when the Space uses local storage
   workspaces/<computer-id>/<bot-id>/   each Bot's files
   spaces/<space-id>/workspaces/<computer-id>/   a multi-Space deployment's Bot files
 ```
 
-Workers are not Compose services, so `docker compose stop` does **not** stop them. Stop the Space and Supervisor first (so the lifecycle manager cannot wake or create a Worker), then stop every Worker, and only then copy the data; SQLite must not be copied while it is being written:
+Workers are not Compose services, so `docker compose stop` does **not** stop them. Stop the Space and Supervisor first (so the lifecycle manager cannot wake or create a Worker), then stop every Worker, and take a consistent PostgreSQL dump alongside the data directory copy:
 
 ```bash
 docker compose stop space supervisor
 docker ps -aq --filter label=neha.worker=1 | xargs -r docker stop
+docker compose exec -T postgres pg_dump -U "${NEHA_POSTGRES_OWNER_USER:-neha_owner}" -Fc "${NEHA_POSTGRES_DB:-neha}" > /safe/neha-db.dump
 sudo tar -C data -czf /safe/neha-data.tgz .
 docker compose start supervisor space
 ```
 
 The Worker filter covers every Worker on this Docker host. If one host serves more than one deployment, filter by the `neha.space_id` labels of the Spaces this deployment owns instead.
 
-Restore into an empty data directory, never over the existing one: unpacking over it would mix in files created after the snapshot and stale SQLite sidecars. Stop the stack and every Worker, move the current directory aside, unpack into a fresh directory, restore ownership to UID 10001, and start again:
+Restore into an empty data directory and fresh PostgreSQL database, never over the existing one. Stop the stack and every Worker, move the current directory aside, unpack into a fresh directory, restore ownership to UID 10001, restore the database dump, and start again:
 
 ```bash
 docker compose stop space supervisor
@@ -508,6 +512,12 @@ mv data data.before-restore
 mkdir -p data/workspaces data/spaces
 sudo tar -C data -xzf /safe/neha-data.tgz
 sudo chown -R 10001:10001 data
+docker compose up -d --wait postgres
+docker compose exec -T postgres psql -U "${NEHA_POSTGRES_OWNER_USER:-neha_owner}" -d postgres \
+  -c "DROP DATABASE IF EXISTS \"${NEHA_POSTGRES_DB:-neha}\";" \
+  -c "CREATE DATABASE \"${NEHA_POSTGRES_DB:-neha}\" OWNER \"${NEHA_POSTGRES_OWNER_USER:-neha_owner}\";"
+docker compose exec -T postgres pg_restore --no-owner -U "${NEHA_POSTGRES_OWNER_USER:-neha_owner}" \
+  -d "${NEHA_POSTGRES_DB:-neha}" < /safe/neha-db.dump
 docker compose up -d
 ```
 
@@ -515,11 +525,13 @@ Keep `data.before-restore` until the restored Space answers `healthz`, then remo
 
 Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps the sealed Worker tokens, so an existing Worker container keeps its token. The deployment restore clears those tokens, so delete the old Worker containers and let the Supervisor recreate them.
 
-On macOS the same data lives in the named volumes. Stop the stack and every Worker, then archive each volume from a throwaway container:
+On macOS the non-database data lives in the named volumes while the database lives in the `postgres_data` volume. Stop the Space and Supervisor and every Worker, dump PostgreSQL, and archive each volume from a throwaway container:
 
 ```bash
 docker compose -f compose.yml -f compose.macos.yml stop space supervisor
 docker ps -aq --filter label=neha.worker=1 | xargs -r docker stop
+docker compose -f compose.yml -f compose.macos.yml exec -T postgres \
+  pg_dump -U "${NEHA_POSTGRES_OWNER_USER:-neha_owner}" -Fc "${NEHA_POSTGRES_DB:-neha}" > "$PWD/neha-db.dump"
 for volume in neha-space-data neha-workspaces neha-spaces; do
   docker run --rm -v "$volume":/src -v "$PWD":/backup alpine \
     tar -C /src -czf "/backup/$volume.tgz" .
@@ -527,7 +539,7 @@ done
 docker compose -f compose.yml -f compose.macos.yml start supervisor space
 ```
 
-Restore into **empty new volumes**, not over the old ones. Stop and remove the stack and every Worker, remove the three old volumes after confirming the archives, recreate them empty, unpack each archive, and start the stack again. `init` repairs the root ownership before the Space starts:
+Restore into **empty new volumes** and a fresh PostgreSQL database, not over the old ones. Stop and remove the stack and every Worker, remove the three old volumes after confirming both the dump and the archives, recreate them empty, unpack each archive, restore the database dump, and start the stack again. `init` repairs the root ownership before the Space starts:
 
 ```bash
 docker compose -f compose.yml -f compose.macos.yml stop space supervisor
@@ -543,10 +555,16 @@ docker run --rm -v neha-workspaces:/dst -v "$PWD":/backup alpine \
   tar -C /dst -xzf /backup/neha-workspaces.tgz
 docker run --rm -v neha-spaces:/dst -v "$PWD":/backup alpine \
   tar -C /dst -xzf /backup/neha-spaces.tgz
+docker compose -f compose.yml -f compose.macos.yml up -d --wait postgres
+docker compose -f compose.yml -f compose.macos.yml exec -T postgres psql -U "${NEHA_POSTGRES_OWNER_USER:-neha_owner}" -d postgres \
+  -c "DROP DATABASE IF EXISTS \"${NEHA_POSTGRES_DB:-neha}\";" \
+  -c "CREATE DATABASE \"${NEHA_POSTGRES_DB:-neha}\" OWNER \"${NEHA_POSTGRES_OWNER_USER:-neha_owner}\";"
+docker compose -f compose.yml -f compose.macos.yml exec -T postgres pg_restore --no-owner \
+  -U "${NEHA_POSTGRES_OWNER_USER:-neha_owner}" -d "${NEHA_POSTGRES_DB:-neha}" < "$PWD/neha-db.dump"
 docker compose -f compose.yml -f compose.macos.yml up -d
 ```
 
-Do not `docker volume rm` before the archives exist elsewhere; that deletes the only copy of the Space record, Vault values, and Workspaces.
+Do not `docker volume rm` or drop the database before both the PostgreSQL dump and the volume archives exist elsewhere; together they hold the only copy of the Space record, Vault values, local blobs, and Workspaces.
 
 Back up the Caddy volumes too if you want to keep certificates across a rebuild:
 
@@ -641,7 +659,7 @@ Back up the data directory before an upgrade. The schema migration runs when the
 | A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, an old Docker API, or a Workspace path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
 | A worker starts and immediately exits | `docker compose logs <worker container>`. The log names a failed `auto` egress guard (`nft`, Space DNS, or privilege drop) or the Space URL and public `Host` value the Supervisor injected. |
 | The Supervisor answers `502` and names a missing egress-guard label | The `NEHA_WORKER_IMAGE` is older than the Supervisor. Rebuild or pull the Worker image from the same version as the Space and Supervisor; `auto` refuses an image without `org.neha.egress-guard=1`. |
-| macOS SQLite lock or `attempt to write a readonly database` errors | The bind-mounted `deploy/data` was used instead of the named volumes. Start with both `-f compose.yml -f compose.macos.yml` and confirm the merged `config` shows a volume for `/data`. |
+| macOS permission or volume-mount errors on `/data` | The bind-mounted `deploy/data` was used instead of the named volumes. Start with both `-f compose.yml -f compose.macos.yml` and confirm the merged `config` shows a volume for `/data`. |
 | An MCP server URL is refused or TLS fails | The URL must be `https://` and the Space must trust the CA in `SSL_CERT_FILE`; check the bundle contains the public roots and Caddy's root, and that Caddy's internal network alias resolves. |
 | `neha computer pair` answers 403 on a local name | Use `--pairing-code`: the containerized Space cannot accept the Local ticket flow through Caddy. |
 | A Bot cannot install a system package | The worker root filesystem is read-only. The Workspace is writable; the operating system is not. |

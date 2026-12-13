@@ -167,6 +167,25 @@ impl DeploymentMode {
     pub fn is_cluster(self) -> bool {
         self == Self::Cluster
     }
+
+    /// Returns whether this deployment requires PostgreSQL.
+    ///
+    /// SQLite is reserved for Local (single-machine) mode; every service
+    /// deployment (`Standalone` and `Cluster`) uses PostgreSQL.
+    #[must_use]
+    pub fn requires_postgres(self) -> bool {
+        matches!(self, Self::Standalone | Self::Cluster)
+    }
+
+    /// Returns the human-readable label used in startup diagnostics.
+    #[must_use]
+    fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local",
+            Self::Standalone => "Standalone",
+            Self::Cluster => "Cluster",
+        }
+    }
 }
 
 /// The sign-in methods one deployment offers, from `[auth]`.
@@ -767,19 +786,20 @@ impl DatabasePlan {
         let database = utf8_env(&mut lookup, "NEHA_DATABASE_URL")?;
         let url = match database.as_deref().map(str::trim) {
             None => {
-                if deployment.is_cluster() {
-                    return Err(ConfigError::Invalid(
-                        "a Cluster deployment requires NEHA_DATABASE_URL to name PostgreSQL"
-                            .to_owned(),
-                    ));
+                if deployment.requires_postgres() {
+                    return Err(ConfigError::Invalid(format!(
+                        "a {} deployment requires NEHA_DATABASE_URL to name PostgreSQL; SQLite is only for Local mode",
+                        deployment.label()
+                    )));
                 }
                 return Ok(Self::Sqlite);
             }
             Some(value) if value.is_empty() || value.starts_with("sqlite:") => {
-                if deployment.is_cluster() {
-                    return Err(ConfigError::Invalid(
-                        "a Cluster deployment requires PostgreSQL, not SQLite".to_owned(),
-                    ));
+                if deployment.requires_postgres() {
+                    return Err(ConfigError::Invalid(format!(
+                        "a {} deployment requires PostgreSQL, not SQLite; SQLite is only for Local mode",
+                        deployment.label()
+                    )));
                 }
                 return Ok(Self::Sqlite);
             }
@@ -819,13 +839,17 @@ impl DatabasePlan {
         let init_url = match utf8_env(&mut lookup, "NEHA_PG_INIT_DATABASE_URL")? {
             Some(value) => {
                 let value = value.trim();
-                if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
+                if value.is_empty() {
+                    None
+                } else if !(value.starts_with("postgres://") || value.starts_with("postgresql://"))
+                {
                     return Err(ConfigError::Invalid(
                         "NEHA_PG_INIT_DATABASE_URL must be a postgres:// or postgresql:// URL"
                             .to_owned(),
                     ));
+                } else {
+                    Some(value.to_owned())
                 }
-                Some(value.to_owned())
             }
             None => None,
         };

@@ -208,7 +208,7 @@ Build the server with the optional `postgres` feature:
 cargo build --locked -p neha-app --features postgres
 ```
 
-Set `NEHA_DATABASE_URL` to a `postgres://` or `postgresql://` URL. An unset value keeps SQLite. A Local deployment refuses PostgreSQL. A Cluster deployment refuses SQLite and a local File store.
+Set `NEHA_DATABASE_URL` to a `postgres://` or `postgresql://` URL. SQLite is reserved for Local (single-machine) mode: a Local deployment refuses PostgreSQL, while both Standalone and Cluster deployments require PostgreSQL and refuse SQLite. A Cluster deployment also refuses a local File store.
 
 Startup validates the deployment matrix before it binds a listener or opens a database. Schema initialization and grants run only after that validation succeeds.
 
@@ -331,7 +331,7 @@ Migration tightens an existing `secrets/master.key` to mode 0600. A dry run leav
 
 After migration, rerun the same command with `--dry-run`. It compares the existing PostgreSQL target with the stopped SQLite source and exits nonzero on a missing row, sequence mismatch, or projection difference. A dry run writes no database rows or key files. It holds the same source Home locks as a migration, so `space.lock` is created when absent.
 
-To roll back, stop the PostgreSQL Space, unset `NEHA_DATABASE_URL` or set it to SQLite, and start from the unchanged SQLite Home. If the source used a KEK envelope, restore the source KEK variables for that start. Keep the PostgreSQL backup until the rollback is no longer needed.
+To roll back an earlier SQLite home, stop the PostgreSQL Space and restore the pre-migration backup on a build or Local deployment that reads SQLite. Keep the PostgreSQL backup until the rollback is no longer needed.
 
 ## Backup
 

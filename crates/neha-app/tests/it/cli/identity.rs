@@ -1,9 +1,11 @@
 //! Unified Control Plane sign-in, invitations, Sessions, and Space selection.
 
 use std::io::Write as _;
+#[cfg(feature = "postgres")]
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(feature = "postgres")]
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
@@ -187,8 +189,34 @@ fn seed_external_account(
     identity
 }
 
+/// Links one identity to an Account through a PostgreSQL Host store.
+#[cfg(feature = "postgres")]
+fn seed_identity_postgres(
+    database_url: &str,
+    account: Id,
+    provider: &str,
+    subject: &str,
+    email: Option<&str>,
+) -> Id {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime")
+        .block_on(async {
+            let store = neha_host::HostStore::open_postgres_url(database_url)
+                .await
+                .expect("the stopped deployment's PostgreSQL Host store");
+            store
+                .link_identity(account, provider, subject, email)
+                .await
+                .expect("the linked identity")
+                .id
+        })
+}
+
 /// The `[auth]` section of a deployment that signs in only through one
 /// external provider.
+#[cfg(feature = "postgres")]
 const EXTERNAL_ONLY_AUTH: &str = "\
 [auth]
 password_login = false
@@ -204,12 +232,14 @@ issuer = \"http://127.0.0.1:9\"
 
 /// Keeps one loopback port bound across `neha serve --port 0` starts and
 /// restarts, forwarding TCP connections to whichever backend is active.
+#[cfg(feature = "postgres")]
 struct LoopbackForwarder {
     port: u16,
     target: Arc<RwLock<Option<SocketAddr>>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
+#[cfg(feature = "postgres")]
 impl LoopbackForwarder {
     async fn bind() -> Self {
         let (port, listeners) = bind_loopback_listeners().await;
@@ -259,6 +289,7 @@ impl LoopbackForwarder {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl Drop for LoopbackForwarder {
     fn drop(&mut self) {
         for task in &self.tasks {
@@ -268,11 +299,13 @@ impl Drop for LoopbackForwarder {
 }
 
 /// Sync wrapper around [`LoopbackForwarder`] for synchronous `#[test]` cases.
+#[cfg(feature = "postgres")]
 struct SyncLoopbackForwarder {
     forwarder: LoopbackForwarder,
     _runtime: tokio::runtime::Runtime,
 }
 
+#[cfg(feature = "postgres")]
 impl SyncLoopbackForwarder {
     fn bind() -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -296,6 +329,7 @@ impl SyncLoopbackForwarder {
     }
 }
 
+#[cfg(feature = "postgres")]
 async fn bind_loopback_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
     for _ in 0..128 {
         match tokio::net::TcpListener::bind("[::1]:0").await {
@@ -320,9 +354,11 @@ async fn bind_loopback_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
 /// Starts a Hosted deployment that admits no password on an ephemeral loopback
 /// port behind `forwarder`, and returns its one-time setup link on a fresh
 /// home.
+#[cfg(feature = "postgres")]
 fn serve_external_only(
     home: &Path,
     forwarder: &SyncLoopbackForwarder,
+    pg: &crate::pg_fixture::StandalonePg,
 ) -> (SpaceProcess, Option<String>) {
     std::fs::create_dir_all(home.join("host")).expect("the Host configuration directory");
     std::fs::write(home.join("host").join("config.toml"), EXTERNAL_ONLY_AUTH)
@@ -332,6 +368,9 @@ fn serve_external_only(
         home,
         &[
             ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_DATABASE_URL", &pg.runtime_url),
+            ("NEHA_PG_INIT_DATABASE_URL", &pg.owner_url),
+            ("NEHA_PG_RUNTIME_ROLE", &pg.role),
             ("NEHA_PUBLIC_URL", &public_url),
             ("NEHA_TEST_OIDC_SECRET", "test-client-secret"),
         ],
@@ -642,8 +681,13 @@ fn a_retired_local_credential_asks_the_user_to_sign_in_again() {
     assert!(stderr.contains("neha login --url"), "{stderr}");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session() {
+    let Some(pg) = crate::pg_fixture::StandalonePg::new().await else {
+        eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential = directory.path().join("credential.json");
@@ -661,6 +705,9 @@ async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session(
         ])
         .env("NEHA_HOME", &home)
         .env("NEHA_DEPLOYMENT_MODE", "standalone")
+        .env("NEHA_DATABASE_URL", &pg.runtime_url)
+        .env("NEHA_PG_INIT_DATABASE_URL", &pg.owner_url)
+        .env("NEHA_PG_RUNTIME_ROLE", &pg.role)
         .env("NEHA_PUBLIC_URL", &root)
         .env("NEHA_BIND", "127.0.0.1")
         .stdout(Stdio::piped())
@@ -834,6 +881,7 @@ async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session(
     assert!(String::from_utf8_lossy(&who.stdout).contains("Membership: member"));
     let _ = child.kill();
     let _ = child.wait();
+    pg.cleanup().await;
 }
 
 #[test]
@@ -1005,14 +1053,19 @@ fn unlinking_the_last_sign_in_method_is_refused_with_a_way_forward() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_passwordless_deployment_login_guides_the_device_code() {
+    let Some(pg) = crate::pg_fixture::StandalonePg::new_sync() else {
+        eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
     let directory = tempfile::tempdir().expect("directory");
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
     let forwarder = SyncLoopbackForwarder::bind();
     let root = forwarder.origin();
-    let (_server, _) = serve_external_only(&home, &forwarder);
+    let (server, _) = serve_external_only(&home, &forwarder, &pg);
 
     let refused = cli(&home, &credential, &["login", "--url", &root]);
     assert!(!refused.status.success(), "a password signed in nowhere");
@@ -1054,15 +1107,22 @@ fn a_passwordless_deployment_login_guides_the_device_code() {
     assert!(open.contains("/device?code="), "{open}");
     let _ = child.kill();
     let _ = child.wait();
+    drop(server);
+    pg.cleanup_sync();
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
+    let Some(pg) = crate::pg_fixture::StandalonePg::new_sync() else {
+        eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
     let directory = tempfile::tempdir().expect("directory");
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
     let forwarder = SyncLoopbackForwarder::bind();
-    let (server, setup) = serve_external_only(&home, &forwarder);
+    let (server, setup) = serve_external_only(&home, &forwarder, &pg);
     let setup = setup.expect("a fresh deployment prints its setup link");
     let joined = cli_command(&home, &credential)
         .args(["join", &setup, "--name", "Owner"])
@@ -1083,14 +1143,14 @@ fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
         .expect("the Account id")
         .parse()
         .expect("an Account identifier");
-    let identity = seed_identity(
-        &home,
+    let identity = seed_identity_postgres(
+        &pg.runtime_url,
         account,
         "corp",
         "owner-subject",
         Some("owner@example.com"),
     );
-    let _server = serve_external_only(&home, &forwarder);
+    let server = serve_external_only(&home, &forwarder, &pg);
     let identity_text = identity.to_string();
 
     let refused = cli(
@@ -1119,6 +1179,8 @@ fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
         listed.contains(&identity_text),
         "the refused unlink removed the Account's only way in"
     );
+    drop(server);
+    pg.cleanup_sync();
 }
 
 #[test]

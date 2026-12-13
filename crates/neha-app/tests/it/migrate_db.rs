@@ -2252,21 +2252,28 @@ async fn master_keys_are_copied_rotated_or_written_without_regeneration() {
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     let source_kek = "11".repeat(32);
     let target_kek = "22".repeat(32);
-    let mut source_server = Server::start(
-        &seed.root,
-        false,
-        &[
-            ("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()),
-            ("NEHA_KEK".to_owned(), source_kek.clone()),
-        ],
-    );
-    source_server.stop();
+    // Simulate a legacy SQLite Space whose master key was already sealed under
+    // `source_kek` in `space_master_keys` (and without the plaintext key file).
+    let source_kek_bytes = [0x11_u8; 32];
+    let source_master_key: [u8; 32] = seed.master_key.as_slice().try_into().unwrap();
+    let source_ciphertext = neha_space::kek::seal_master_key(
+        &source_kek_bytes,
+        &seed.space.to_string(),
+        &source_master_key,
+    )
+    .unwrap();
     let mut source = open_sqlite(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
-    let source_ciphertext: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM space_master_keys")
-        .fetch_one(&mut source)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO space_master_keys (space_id, ciphertext, created_at, kek_version) \
+         VALUES (?, ?, 1, 1)",
+    )
+    .bind(seed.space.to_string())
+    .bind(&source_ciphertext)
+    .execute(&mut source)
+    .await
+    .unwrap();
     source.close().await.unwrap();
+    let _ = fs::remove_file(seed.root.join("secrets").join("master.key"));
 
     assert_success(&migrate(
         &same,
