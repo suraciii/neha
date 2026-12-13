@@ -67,6 +67,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   let docsGeneration = 0;
   let docGeneration = 0;
   let saveGeneration = 0;
+  let createGeneration = 0;
   // A Board switch or a tab unmount can leave a read or create in flight. Its
   // answer belongs to the Canvas that asked, never to the one on screen now.
   let disposed = false;
@@ -75,6 +76,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     docsGeneration += 1;
     docGeneration += 1;
     saveGeneration += 1;
+    createGeneration += 1;
   });
 
   const writable = () => canPostBoard(props.board, props.account) && !props.board.archived;
@@ -201,6 +203,8 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         // was on its way. Without moving the generation, that read would land
         // over the root and draw a document the result did not choose.
         docGeneration += 1;
+        saveGeneration += 1;
+        createGeneration += 1;
         setDoc(null);
         setDocLoading(false);
         setDocError(null);
@@ -208,6 +212,8 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         setDraft("");
         setConflict(null);
         setSaveError(null);
+        setSaving(false);
+        setCreating(false);
         return;
       }
       const changed = previous === undefined || previous[1] !== name;
@@ -256,6 +262,12 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         content: draft(),
       });
       if (disposed || saveId !== saveGeneration || props.board.board !== targetBoard) return;
+      if (selected() !== targetDoc) {
+        // The reader moved to the Canvas root or another document while the
+        // write was on its way; the answer must not reopen the old document.
+        void readDocs();
+        return;
+      }
       setDoc(saved);
       setEditing(false);
       setDraft("");
@@ -294,6 +306,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     const name = newName().trim();
     if (name === "" || saving() || !writable()) return;
     const boardAtStart = props.board.board;
+    const createId = ++createGeneration;
     setSaving(true);
     setCreateError(null);
     try {
@@ -303,7 +316,10 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         expected_revision: 0,
         content: "",
       });
-      if (disposed || props.board.board !== boardAtStart) return;
+      if (disposed || createId !== createGeneration || props.board.board !== boardAtStart) {
+        if (!disposed && props.board.board === boardAtStart) void readDocs();
+        return;
+      }
       setCreating(false);
       setNewName("");
       markFocusMissed(false);
@@ -311,7 +327,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       setDoc(saved);
       await readDocs();
     } catch (reason) {
-      if (disposed || props.board.board !== boardAtStart) return;
+      if (disposed || createId !== createGeneration || props.board.board !== boardAtStart) return;
       // A duplicate name is refused as a lost revision race (the current
       // document is ahead of the zero this create names), so say what the
       // reader has to change instead of repeating the conflict wording.
@@ -319,7 +335,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         isCanvasConflict(reason) ? t("boards.canvasExists", { name }) : boardCommandError(reason),
       );
     } finally {
-      setSaving(false);
+      if (createId === createGeneration) setSaving(false);
     }
   }
 
