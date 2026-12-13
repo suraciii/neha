@@ -1,4 +1,4 @@
-// The Bot details panel's Standing work tab: readable schedules, direct
+// Automations in the Bot overview and settings: readable schedules, direct
 // controls, recent Firings, and the live record updates that keep it current.
 
 import { fireEvent, waitFor } from "@solidjs/testing-library";
@@ -10,6 +10,7 @@ import { setLocale } from "@/shared/i18n";
 import { space, standingFireOf, standingWorkOf } from "@/test/fakeSpace";
 import {
   button,
+  desktop,
   drain,
   element,
   maybeButton,
@@ -81,6 +82,70 @@ async function openStanding(view: View): Promise<void> {
 
 describe("Standing work", () => {
   useView();
+
+  it("previews only the active Bot's schedules without reading every run history", async () => {
+    desktop();
+    space.chats = [space.chat, space.otherChat];
+    space.standingWork = [
+      standingWorkOf({ name: "Morning digest" }),
+      standingWorkOf({
+        work: "sw2",
+        bot: space.otherBot.id,
+        conversation: space.otherChat.id,
+        name: "Evening digest",
+      }),
+    ];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, ".computer").textContent).toContain("Morning digest"));
+    expect(element(view, ".computer").textContent).not.toContain("Evening digest");
+    expect(space.asked).not.toContain("standing_work_history");
+    record("neha.standing_work.fired", {
+      work: "sw1",
+      scheduled_at: "2026-01-09T09:00:00.000Z",
+      outcome: { kind: "started", run: "preview-run" },
+    });
+    record("neha.run.finished", { run: "preview-run", status: "succeeded" });
+    await drain();
+    expect(space.asked).not.toContain("standing_work_history");
+    flush(() => fireEvent.click(rosterRow(view, space.otherBot.name)));
+    await waitFor(() => expect(element(view, ".computer").textContent).toContain("Evening digest"));
+    expect(element(view, ".computer").textContent).not.toContain("Morning digest");
+    expect(space.asked).not.toContain("standing_work_history");
+  });
+
+  it("rechecks the preview if a removal arrives before the list and Space settings settle", async () => {
+    space.standingWork = [standingWorkOf()];
+    const view = await openChat();
+    const release = space.holdCommand("space_settings");
+    try {
+      flush(() => fireEvent.click(element(view, ".chat__name")));
+      await waitFor(() => expect(space.asked).toContain("standing_work_list"));
+      await drain();
+      space.standingWork = [];
+      record("neha.standing_work.removed", { work: "sw1" });
+    } finally {
+      release();
+    }
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "standing_work_list")).toHaveLength(2),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".computer__schedule-empty")).toBeTruthy(),
+    );
+    expect(view.container.querySelector('[data-standing-work="sw1"]')).toBeNull();
+  });
+
+  it("starts a new scheduled task in the composer without replacing or sending a draft", async () => {
+    desktop();
+    const view = await openChat();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "Keep my notes" } }));
+    const create = await view.findByRole("button", { name: "New scheduled task" });
+    flush(() => fireEvent.click(create));
+    await waitFor(() => expect(input.value).toContain("Keep my notes\nSet up a schedule"));
+    expect(document.activeElement).toBe(input);
+    expect(space.asked).not.toContain("chat_send");
+  });
 
   it("shows each schedule, state, creator, and Watcher semantics", async () => {
     space.standingWork = [
@@ -381,7 +446,6 @@ describe("Standing work", () => {
     );
 
     flush(() => setLocale("zh-CN"));
-    expect(element(view, "[data-bot-tab='standing']").textContent).toBe("自动化");
     expect(element(view, ".standing-work").textContent).toContain("每周五下午生成报告");
     expect(element(view, ".standing-work").textContent).toContain("盯着这条命令，变了告诉我");
   });
@@ -404,13 +468,14 @@ describe("Standing work", () => {
     );
   });
 
-  it("hides the tab and sends no Standing Work command for an older Space", async () => {
+  it("offers no automation settings or preview for an older Space", async () => {
+    desktop();
     space.standingWorkSupported = false;
     const view = await openChat();
+    expect(view.queryByRole("button", { name: "New scheduled task" })).toBeNull();
     await openBotPanel(view);
-
+    flush(() => fireEvent.click(element(view, "[data-bot-advanced]")));
     expect(view.container.querySelector("[data-bot-tab='standing']")).toBeNull();
-    expect(view.container.querySelector("#bot-tabpanel-standing")).toBeNull();
     expect(space.asked).not.toContain("standing_work_list");
   });
 

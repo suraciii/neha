@@ -5,6 +5,7 @@
 - `setup-owner`: First-run Owner registration through the one-time `#token` setup URL printed by `neha serve`.
 - `provider-connect`: Connecting a catalog or custom OpenAI-compatible Provider, diagnosing a missing `/v1` suffix, and selecting Models.
 - `first-bot-chat`: Creating the first Bot, sending a Chat Message, executing a tool call (`write_file`), and rendering the folded Run activity summary.
+- `bot-overview`: The Chat title toggles Activity and Library. The gear opens Bot settings separately.
 - `chat-persistence`: Restarting `neha serve` and confirming Chat history and workspace files survive.
 
 ## How to get to it (user POV)
@@ -12,6 +13,7 @@
 - First launch prints `Setup: http://127.0.0.1:<port>/setup#<token>` and `Open in a browser: http://127.0.0.1:<port>` (or `Local browser:` in dual-origin mode).
 - Submitting `input[name="identifier"]` and `input[name="password"]` lands in the Provider connection flow (**Custom endpoint** opens `input[name="base_url"]`, `input[name="api_key"]`, **Test connection**, and **Fetch available models**).
 - Once a Provider and default Model exist, the roster's **New** -> **New Bot** (`input[name="bot_name"]` -> **Create Bot**) opens the Bot's Chat with `textarea[name="message"]` and `button[aria-label="Send Message"]`.
+- At 1440px, leave a draft in Chat, select **Library**, open **Bot settings**, edit **Working instructions**, blur, then **Undo**. Back must restore the selected Library and the draft. Resize the two vertical separators; reload to check their widths, then double-click each to reset. At 390px, open the overview from the Bot's name; Back from settings must return through the overview to the Chat.
 - CLI entry points: `neha bot create <name>`, `neha chat list`, `neha chat send --bot <name> "<text>" --follow`.
 
 ## Driving it with control-neha

@@ -312,7 +312,7 @@ The Card's second mode answers a request with an entry you already hold, for one
 
 A persistent grant adds the Bot to the entry's Bots. A Run-only grant changes no sharing and ends with the Run. Both keep the entry's name, values, and last use.
 
-To grant an entry later, change its Bots in Settings → Personal → Vault or grant it from the Bot's Vault tab; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
+To grant an entry later, change its Bots in Settings → Personal → Vault or grant it from the **Vault** section under **Advanced settings → Tools & credentials** in the Bot's settings; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
 
 ## One-off credentials
 
@@ -326,15 +326,15 @@ After the Run, the Space no longer holds the value to scrub it from a later Run'
 
 An entry's Bots decide which Bots may use it. Change them in the add form or in the entry page's **Edit** form: choose every Bot, the Bots you pick, or no Bot. An entry with no Bot is paused, not removed.
 
-To grant a Bot an entry you already hold, open the Bot's details panel from its Chat header and choose its **Vault** tab. Under **Granted access**, choose the entry in **Choose an existing entry**, then choose **Add**. The Bot joins the entry's Bots, and the entry's other Bots stay.
+To grant a Bot an entry you already hold, open the Bot's settings, expand **Advanced settings**, and choose **Tools & credentials**. In its **Vault** section, choose the entry in **Choose an entry to grant**, then choose **Grant**. The Bot joins the entry's Bots, and the entry's other Bots stay.
 
-The tab lists the entries that Bot may use. **Revoke** appears on any entry whose Bots are a chosen list, asks you to confirm, and then removes this Bot while keeping the entry and its other Bots.
+The section lists the entries that Bot may use under **Granted access**. **Revoke** appears on any entry whose Bots are a chosen list, asks you to confirm, and then removes this Bot while keeping the entry and its other Bots.
 
-If another change got there first, the tab refuses the write, reads the list again, and you can try again.
+If another change got there first, the section refuses the write, reads the list again, and you can try again.
 
 An entry that every Bot may use shows the marker **All Bots** and no Revoke action. Its hint says: *Every Bot can use this entry. To revoke it for this Bot, change access in Settings → Vault.*
 
-A grant for one Run stays in the Chat's Credential request Card and ends with that Run, so the Bot's Vault tab never lists it. Deleting a Bot removes it from every entry that named it; an entry left with no Bot is paused.
+A grant for one Run stays in the Chat's Credential request Card and ends with that Run, so the Bot's Vault section never lists it. Deleting a Bot removes it from every entry that named it; an entry left with no Bot is paused.
 
 ## List entries from the CLI
 

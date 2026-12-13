@@ -22,11 +22,19 @@
     flex-direction: column;
   }
 
-  .chat-pane--retiring {
+  .chat-pane--retiring,
+  .chat-pane--covered {
     position: absolute;
     inset: 0;
     visibility: hidden;
     pointer-events: none;
+  }
+
+  .chat-pane--covered ~ .computer {
+    flex: 1;
+    width: 100%;
+    border-left: none;
+    padding-inline: max(var(--sp-4), (100% - var(--measure-read)) / 2);
   }
 
   .select-chat {
@@ -918,7 +926,7 @@
     transform: translateY(1px);
   }
 
-  .chat__panel-toggle,
+  .chat__bot-settings,
   .chat__screen {
     display: grid;
     width: var(--h-ctl-md);
@@ -940,13 +948,13 @@
 
   .chat__screen:hover:not(:disabled),
   .chat__screen--open,
-  .chat__panel-toggle:hover:not(:disabled) {
+  .chat__bot-settings:hover:not(:disabled) {
     color: var(--ink);
     background: var(--ink-hover-soft);
   }
 
   .chat__screen:active:not(:disabled),
-  .chat__panel-toggle:active:not(:disabled) {
+  .chat__bot-settings:active:not(:disabled) {
     transform: translateY(1px);
   }
 
@@ -981,10 +989,6 @@
       padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
       border: 1px solid var(--line);
       border-radius: var(--r-pill);
-    }
-
-    .chat__head--quiet .chat__name-chev {
-      display: none;
     }
 
     .chat__head--quiet .chat__avatar .bav {
@@ -2267,7 +2271,7 @@
       display: none;
     }
 
-    .chat__panel-toggle {
+    .chat__head--stoppable .chat__bot-settings {
       display: none;
     }
 

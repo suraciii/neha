@@ -174,6 +174,13 @@ export interface ChatPageProps {
   clearTakeoverIntent: () => void;
   closeChat: () => void;
   openBotPanel: (bot: Bot, tab?: BotPanelEntry) => void;
+  overview: boolean;
+  onOpenOverview: () => void;
+  onCloseOverview: (focus?: "title" | "composer") => void;
+  renderPanelResizer: () => JSX.Element;
+  previewStandingWork: (bot: string | null) => void;
+  onStandingLoad: (bot: string) => void;
+  onStandingPause: (work: string, paused: boolean) => void;
   finishChatRetire: (id: string) => void;
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -227,25 +234,89 @@ export default function ChatPage(props: ChatPageProps) {
   // row as active.
   const [groupRecent, setGroupRecent] = createSignal<SubagentListItem[]>([]);
   const [groupRevision, setGroupRevision] = createSignal(0);
-  // Inspecting one Bot never takes reading space from another Chat.
-  const [inspectedBot, setInspectedBot] = createSignal<string | null>(null);
+  // Wide Chats share the reader's choice to use a third column. A compact
+  // overview is a navigation step instead, so Back can unwind it on phones.
+  const [collapsed, setCollapsed] = createSignal(false);
+  const [libraryBot, setLibraryBot] = createSignal<string | null>(null);
   const sidebarBot = () => {
-    const bot = props.chat.activeBot;
-    return props.isWide() &&
-      props.chat.activeChat?.bot_usable !== false &&
-      bot?.id === inspectedBot()
-      ? bot
-      : null;
+    const { activeChat, activeBot, activeGroup } = props.chat;
+    if (
+      activeGroup ||
+      !activeChat ||
+      activeChat.bot_usable === false ||
+      activeChat.bot !== activeBot?.id
+    )
+      return null;
+    return props.overview || (props.isWide() && !collapsed()) ? activeBot : null;
   };
+  const compactOverview = () => props.overview && !props.isWide() && !!sidebarBot();
+  const sidebarTab = () => (libraryBot() === sidebarBot()?.id ? "library" : "activity");
+  createEffect(
+    () =>
+      props.chatSurface() &&
+      props.workspace === "ready" &&
+      props.chat.standing.supported &&
+      sidebarTab() === "activity"
+        ? (sidebarBot()?.id ?? null)
+        : null,
+    (bot) => props.previewStandingWork(bot),
+  );
+
+  function focusChat(selector: string) {
+    document
+      .querySelector<HTMLElement>(`.chat-pane:not(.chat-pane--retiring) ${selector}`)
+      ?.focus({ preventScroll: true });
+  }
+
   function closeSidebar() {
-    setInspectedBot(null);
-    queueMicrotask(() => {
-      document
-        .querySelector<HTMLButtonElement>(
-          ".chat-pane:not(.chat-pane--retiring) .chat__panel-toggle",
-        )
-        ?.focus();
-    });
+    if (props.isWide()) setCollapsed(true);
+    if (props.overview) props.onCloseOverview();
+    else queueMicrotask(() => focusChat(".chat__name"));
+  }
+
+  function toggleSidebar() {
+    if (sidebarBot()) return closeSidebar();
+    if (props.isWide()) setCollapsed(false);
+    else props.onOpenOverview();
+    queueMicrotask(() => document.querySelector<HTMLElement>(".computer__close")?.focus());
+  }
+
+  // On phones the overview must finish popping before the screen opens its
+  // own history step. Otherwise the same pop would immediately close it.
+  let watchAfterBack: string | null = null;
+  function watchScreen() {
+    if (props.overview) {
+      watchAfterBack = props.chat.activeChat?.id ?? null;
+      props.onCloseOverview();
+      return;
+    }
+    props.setScreenOpen(true);
+    props.setTakeoverClaim(false);
+  }
+  createEffect(
+    () => props.overview,
+    (overview) => {
+      if (overview || !watchAfterBack) return;
+      const requested = watchAfterBack;
+      watchAfterBack = null;
+      queueMicrotask(() => {
+        if (!props.overview && props.chatSurface() && props.chat.activeChat?.id === requested)
+          watchScreen();
+      });
+    },
+  );
+
+  // Automations are created in conversation. Never send on the reader's behalf
+  // or replace an unfinished message when they use the shortcut.
+  function createSchedule() {
+    const id = props.chat.activeChat?.id;
+    if (!id) return;
+    const draft = props.chat.drafts[id] ?? "";
+    const prefix = t("chat.sidebar.scheduleDraft");
+    if (!draft.endsWith(prefix))
+      setDraft(props.setChat, id, draft ? `${draft}\n${prefix}` : prefix, true);
+    if (props.overview) props.onCloseOverview("composer");
+    else queueMicrotask(() => focusChat(".composer__input"));
   }
   let groupGeneration = 0;
   let groupIdentity: string | undefined;
@@ -515,8 +586,9 @@ export default function ChatPage(props: ChatPageProps) {
           );
           return (
             <div
-              class={retiring() ? "chat-pane chat-pane--retiring" : "chat-pane"}
-              aria-hidden={retiring() ? "true" : undefined}
+              class={`chat-pane${retiring() ? " chat-pane--retiring" : compactOverview() ? " chat-pane--covered" : ""}`}
+              aria-hidden={retiring() || compactOverview() ? "true" : undefined}
+              inert={compactOverview()}
             >
               <ChatView
                 conversationId={pane.id}
@@ -670,18 +742,12 @@ export default function ChatPage(props: ChatPageProps) {
                   setScreenOpen(!screenOpen());
                   setTakeoverClaim(false);
                 }}
-                onOpenSidebar={
-                  isWide() &&
-                  !sidebarBot() &&
-                  bot() !== null &&
-                  openChat()?.bot_usable !== false &&
-                  group() === null
+                sidebarOpen={!!sidebarBot()}
+                onBotSettings={
+                  bot() && !group() && openChat()?.bot_usable !== false
                     ? () => {
-                        if (retiring()) return;
-                        setInspectedBot(bot()?.id ?? null);
-                        queueMicrotask(() => {
-                          document.querySelector<HTMLButtonElement>(".computer__close")?.focus();
-                        });
+                        const shown = bot();
+                        if (!retiring() && shown) openBotPanel(shown, "info");
                       }
                     : undefined
                 }
@@ -689,8 +755,7 @@ export default function ChatPage(props: ChatPageProps) {
                   if (!retiring()) closeChat();
                 }}
                 onBot={() => {
-                  const shown = bot();
-                  if (!retiring() && shown !== null) openBotPanel(shown);
+                  if (!retiring() && bot()) toggleSidebar();
                 }}
                 retiring={retiring()}
                 onRetired={() => finishChatRetire(pane.id)}
@@ -700,6 +765,7 @@ export default function ChatPage(props: ChatPageProps) {
           );
         }}
       </For>
+      <Show when={isWide() && chatSurface() && sidebarBot()}>{props.renderPanelResizer()}</Show>
       <Show when={chatSurface() && sidebarBot()}>
         {(bot) => (
           <ChatSidebar
@@ -710,12 +776,22 @@ export default function ChatPage(props: ChatPageProps) {
             commands={props.commands}
             pageEvents={props.pageEvents}
             fileEvents={props.fileEvents}
-            automations={chat.standing.supported}
+            tab={sidebarTab()}
+            onTab={(tab) => setLibraryBot(tab === "library" ? bot().id : null)}
             onBot={(tab) => openBotPanel(bot(), tab)}
             onClose={closeSidebar}
           >
             <ComputerPanel
               bot={bot()}
+              schedule={{
+                get standing() {
+                  return chat.standing;
+                },
+                onPause: props.onStandingPause,
+                onLoad: () => props.onStandingLoad(bot().id),
+                onCreate: createSchedule,
+                onBot: (tab) => openBotPanel(bot(), tab),
+              }}
               computer={chat.activeComputer}
               computers={chat.computers}
               accountId={account().id}
@@ -726,10 +802,7 @@ export default function ChatPage(props: ChatPageProps) {
               status={chatStatus()}
               activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
               screenOpen={!leavingChat() && screenOpen()}
-              onWatch={() => {
-                setScreenOpen(true);
-                setTakeoverClaim(false);
-              }}
+              onWatch={watchScreen}
             />
           </ChatSidebar>
         )}

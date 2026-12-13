@@ -1,5 +1,4 @@
-// The Bot's details panel: the seven tabs, what each one says, and the focus the
-// Chat header gives it and takes back.
+// The Bot overview and its separate settings surface.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -70,9 +69,13 @@ function memoryOf(text: string): MemoryEntry {
   };
 }
 
-// What one tab shows, read by the heading of its section.
-function tabText(view: View, heading: string): string {
-  return panelText(view, heading);
+function more(view: View) {
+  flush(() => fireEvent.click(element(view, "button[data-bot-more], [data-bot-more] button")));
+}
+
+function advanced(view: View) {
+  const trigger = element(view, "[data-bot-advanced]");
+  if (trigger.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(trigger));
 }
 
 function usageGroups(view: View) {
@@ -92,7 +95,7 @@ function usageGroups(view: View) {
 describe("the Bot details panel", () => {
   useView();
 
-  it("opens from the Chat header and gives the name its focus back", async () => {
+  it("opens an overview from the title, then settings only from the gear", async () => {
     const view = await openChat();
     // The Chat header's picture, name, and quiet chevron are one control into
     // the same panel, so the header offers one focus target.
@@ -100,15 +103,20 @@ describe("the Bot details panel", () => {
     expect(control.querySelector(".chat__avatar")).toBeTruthy();
     expect(control.querySelector(".chat__name-chev")).toBeTruthy();
     expect(element(view, ".chat__identity").querySelectorAll("button")).toHaveLength(1);
+    const reads = space.asked.filter((name) => name === "bot_show").length;
     flush(() => fireEvent.click(control));
-    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
+    expect(view.container.querySelector(".bot-panel")).toBeNull();
+    expect(space.asked.filter((name) => name === "bot_show")).toHaveLength(reads);
+    await openBotPanel(view);
     // The panel takes the keyboard when it opens.
     expect(document.activeElement).toBe(element(view, ".bot-panel"));
 
-    // Back returns to the Chat, and the name that opened the panel takes the
-    // keyboard again.
+    // Back restores the gear; closing the overview returns to the Chat title.
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
+    expect(document.activeElement).toBe(element(view, ".computer__settings"));
+    flush(() => fireEvent.click(element(view, ".computer__close")));
     expect(document.activeElement).toBe(element(view, ".chat__name"));
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     await drain();
@@ -118,19 +126,19 @@ describe("the Bot details panel", () => {
     const view = await openChat();
     space.holdBotShow();
     try {
-      flush(() => fireEvent.click(element(view, ".chat__name")));
+      flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
       await waitFor(() =>
         expect(element(view, ".bot-panel .page__empty").textContent).toBe("Loading the Bot…"),
       );
-      // The surface is there to leave, even before its tabs and rows are: Back
+      // The surface is there to leave, even before its rows are: Back
       // returns to the Chat, and no empty main area stands in for it.
       expect(element(view, ".bot-panel .page__back")).toBeTruthy();
-      expect(view.baseElement.querySelector(".bot-panel [role='tablist']")).toBeNull();
+      expect(view.baseElement.querySelector("[data-bot-home]")).toBeNull();
     } finally {
       space.releaseBotShow();
     }
     await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
+      expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout"),
     );
   });
 
@@ -141,50 +149,65 @@ describe("the Bot details panel", () => {
     // same panel the name does.
     expect(picture.closest("button")).toBe(element(view, ".chat__name"));
     flush(() => fireEvent.click(picture));
-    await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
-    );
+    await waitFor(() => expect(element(view, ".computer__bot-name").textContent).toBe("Scout"));
     await drain();
   });
 
-  it("shows one tab at a time, and the arrow keys move along the tabs", async () => {
+  it("keeps advanced settings and run diagnostics out of the everyday controls", async () => {
     const view = await openChat();
     await openBotPanel(view);
-    const tabs = () =>
-      Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>('.bot-panel [role="tab"]'));
-    expect(tabs().map((tab) => tab.textContent?.trim())).toEqual([
-      "Activity",
-      "Computer",
-      "Vault",
-      "Info",
-      "Rules & memory",
-      "Library",
-      "Automations",
-    ]);
-    expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true");
-    // The chosen pane shows and the others are hidden, not merely off to one
-    // side: a hidden pane takes no space and no focus.
-    expect(element(view, "#bot-tabpanel-activity").hasAttribute("hidden")).toBe(false);
-    expect(element(view, "#bot-tabpanel-computer").hasAttribute("hidden")).toBe(true);
-
-    flush(() => fireEvent.keyDown(tabs()[0]!, { key: "ArrowRight" }));
-    await waitFor(() => expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true"));
-    expect(document.activeElement).toBe(tabs()[1]);
-    expect(element(view, "#bot-tabpanel-computer").hasAttribute("hidden")).toBe(false);
-    expect(element(view, "#bot-tabpanel-activity").hasAttribute("hidden")).toBe(true);
-
-    // Home and End go to either end of the strip.
-    flush(() => fireEvent.keyDown(tabs()[1]!, { key: "End" }));
-    await waitFor(() => expect(tabs()[6]?.getAttribute("aria-selected")).toBe("true"));
-    flush(() => fireEvent.keyDown(tabs()[6]!, { key: "Home" }));
-    await waitFor(() => expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true"));
-
-    // A tab also opens on a press.
-    flush(() => fireEvent.click(tabs()[3]!));
-    await waitFor(() => expect(tabs()[3]?.getAttribute("aria-selected")).toBe("true"));
+    expect(element(view, "[data-bot-advanced]").getAttribute("aria-expanded")).toBe("false");
+    expect(element(view, '[data-bot-tab="memory"]')).toBeTruthy();
+    expect(element(view, '[data-bot-tab="share"]')).toBeTruthy();
+    expect(view.queryByText("Usage & runs")).toBeNull();
+    expect(view.container.querySelector(".bot-usage")).toBeNull();
+    await openBotTab(view, "activity");
+    expect(element(view, ".bot-usage")).toBeTruthy();
     await openBotTab(view, "info");
-    expect(element(view, "#bot-tabpanel-info").hasAttribute("hidden")).toBe(false);
-    expect(element(view, "#bot-tabpanel-library").hasAttribute("hidden")).toBe(true);
+    expect(element(view, "[data-bot-home]")).toBeTruthy();
+    expect(view.container.querySelector(".bot-usage")).toBeNull();
+  });
+
+  it("keeps the draft visible if leaving settings would lose a refused write", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    const release = space.holdCommand("bot_update");
+    const field = element<HTMLTextAreaElement>(view, '[name="bot_instructions"]');
+    try {
+      flush(() => fireEvent.input(field, { target: { value: "Ask before sharing the report." } }));
+      flush(() => fireEvent.blur(field));
+      await waitFor(() =>
+        expect(element<HTMLInputElement>(view, '[name="bot_name"]').disabled).toBe(true),
+      );
+      flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
+      space.refuse.bot_update = new Error("denied");
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(element(view, "[data-bot-instructions-error]")).toBeTruthy());
+    expect(field.isConnected).toBe(true);
+    expect(field.value).toBe("Ask before sharing the report.");
+  });
+
+  it("keeps both fields locked until the entire save finishes, including the roster refresh", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    const release = space.holdCommand("bot_list");
+    const field = element<HTMLTextAreaElement>(view, '[name="bot_instructions"]');
+    const name = element<HTMLInputElement>(view, '[name="bot_name"]');
+    try {
+      flush(() => fireEvent.input(field, { target: { value: "Use the approved draft." } }));
+      flush(() => fireEvent.blur(field));
+      await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
+      await drain();
+      expect(name.disabled).toBe(true);
+      expect(field.disabled).toBe(true);
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(field.disabled).toBe(false));
+    expect(name.disabled).toBe(false);
+    expect(element(view, "[data-bot-instructions-saved]").textContent).toBe("Saved");
   });
 
   it("says what the Bot is doing, and how far its plan has come", async () => {
@@ -200,12 +223,10 @@ describe("the Bot details panel", () => {
     await waitFor(() => expect(element(view, ".roster__state").textContent).toContain("Working"));
     await openBotPanel(view);
 
-    await waitFor(() => expect(tabText(view, "Run")).toContain("Working"));
-    expect(tabText(view, "Run")).toContain("2 of 5 done");
-    expect(tabText(view, "Run")).toContain("Workstation");
-    // The plan is the Run's own list, entry by entry.
-    await waitFor(() => expect(tabText(view, "Plan")).toBeTruthy());
     await openBotTab(view, "activity");
+    await waitFor(() => expect(panelText(view, "Run")).toContain("Working"));
+    expect(panelText(view, "Run")).toContain("2 of 5 done");
+    expect(panelText(view, "Run")).toContain("Workstation");
     expect(panelText(view, "Plan")).toContain("Line 3");
     expect(panelText(view, "Plan")).toContain("In progress");
     expect(panelText(view, "Plan")).toContain("Done");
@@ -233,7 +254,7 @@ describe("the Bot details panel", () => {
     });
     const view = await openChat();
     await openBotPanel(view);
-
+    await openBotTab(view, "activity");
     expect(panelText(view, "Usage")).toContain("Coverage since Jan 1, 2026, 09:30");
     expect(usageGroups(view)).toEqual([
       {
@@ -269,7 +290,7 @@ describe("the Bot details panel", () => {
   it("shows an empty Usage state when the Bot has no retained Run", async () => {
     const view = await openChat();
     await openBotPanel(view);
-
+    await openBotTab(view, "activity");
     expect(panelText(view, "Usage")).toContain("No usage has been recorded yet.");
     expect(view.baseElement.querySelector(".bot-usage__groups")).toBeNull();
     expect(view.baseElement.querySelector(".bot-usage .usage-counts")).toBeNull();
@@ -279,7 +300,7 @@ describe("the Bot details panel", () => {
     space.bot.usage = botUsageOf({ since: new Date(2026, 0, 1, 9, 30).toISOString() });
     const view = await openChat();
     await openBotPanel(view);
-
+    await openBotTab(view, "activity");
     expect(panelText(view, "Usage")).toContain("Coverage since Jan 1, 2026, 09:30");
     const groups = view.baseElement.querySelectorAll<HTMLElement>(".bot-usage__group");
     expect(groups).toHaveLength(3);
@@ -303,28 +324,19 @@ describe("the Bot details panel", () => {
     expect(firstGroup.querySelector(".usage-counts")).toBeNull();
   });
 
-  it("names the owner, the Model, and what the Bot may use", async () => {
+  it("names the Bot and puts the enabled tools on their own page", async () => {
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
-
-    // The name is the row's control, so the field holds it; the owner row says
-    // that this User owns the Bot.
     expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout");
-    expect(tabText(view, "Identity")).toContain("You");
-    expect(tabText(view, "Identity")).toContain("Owner");
+    expect(element(view, "[data-bot-home]").textContent).toContain("Space default");
+    await openBotTab(view, "tools");
     // The skills and MCP servers the Bot has enabled are named by the Space's
     // own lists, not by their identifiers.
-    await waitFor(() => expect(tabText(view, "Access")).toContain("Weekly report"));
-    expect(tabText(view, "Access")).toContain("Search");
-    expect(tabText(view, "Access")).toContain("Only the owner");
-    // A Bot that follows the Space's default Model says so.
-    expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain(
-      "Space default",
-    );
+    expect(element(view, "[data-bot-page]").textContent).toContain("Weekly report");
+    expect(element(view, "[data-bot-page]").textContent).toContain("Search");
   });
 
-  it("links the Bot's Info tab to Channels when it is the WeChat target", async () => {
+  it("links to Channels only while the Bot is the WeChat target", async () => {
     const view = await openChat();
     const read = vi.spyOn(api, "channels").mockResolvedValue({
       enabled: true,
@@ -343,10 +355,9 @@ describe("the Bot details panel", () => {
       ],
     });
     await openBotPanel(view);
-    await openBotTab(view, "info");
-
-    await waitFor(() => expect(tabText(view, "Identity")).toContain("Connected to WeChat"));
-    flush(() => fireEvent.click(button(view, "Open channel settings")));
+    more(view);
+    const channel = await waitFor(() => button(view, "Channel settings · Connected to WeChat"));
+    flush(() => fireEvent.click(channel));
     await waitFor(() => expect(panelText(view, "Channels")).toBeTruthy());
     const section = settingsSection(view, "Channels", "channels");
     expect(section.getAttribute("aria-current")).toBe("page");
@@ -368,13 +379,15 @@ describe("the Bot details panel", () => {
     // claiming a connection the User just removed.
     read.mockResolvedValue({ enabled: true, channels: [] });
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(tabText(view, "Identity")).not.toContain("Connected to WeChat"));
+    await drain();
+    more(view);
+    expect(element(view, '[role="menu"]').textContent).not.toContain("Channel settings");
   });
 
   it("opens Added from the owner's quiet Manage plugins link", async () => {
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
+    await openBotTab(view, "tools");
 
     flush(() => fireEvent.click(button(view, "Manage plugins")));
     await waitFor(() =>
@@ -390,7 +403,7 @@ describe("the Bot details panel", () => {
     try {
       const view = await openChat();
       await openBotPanel(view);
-      await openBotTab(view, "info");
+      await openBotTab(view, "tools");
       expect(view.baseElement.textContent).not.toContain("Manage plugins");
     } finally {
       space.bot.owner = "u1";
@@ -398,29 +411,35 @@ describe("the Bot details panel", () => {
     }
   });
 
-  it("refreshes Info after Skill, MCP, and Bot binding events", async () => {
+  it("refreshes tools after Skill, MCP, and Bot binding events", async () => {
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
+    await openBotTab(view, "tools");
 
     space.skills = space.skills.map((skill) =>
       skill.id === "k1" ? { ...skill, name: "Renamed report" } : skill,
     );
     record("neha.skill.updated", { skill: "k1" });
-    await waitFor(() => expect(tabText(view, "Access")).toContain("Renamed report"));
+    await waitFor(() =>
+      expect(element(view, "[data-bot-page]").textContent).toContain("Renamed report"),
+    );
 
     space.servers = space.servers.map((server) =>
       server.server === "s1" ? { ...server, name: "Renamed search" } : server,
     );
     record("neha.mcp.server.updated", { server: "s1" });
-    await waitFor(() => expect(tabText(view, "Access")).toContain("Renamed search"));
+    await waitFor(() =>
+      expect(element(view, "[data-bot-page]").textContent).toContain("Renamed search"),
+    );
 
     space.bot.skills = [];
     record("neha.bot.skill.disabled", { bot: "b1", skill: "k1" });
-    await waitFor(() => expect(tabText(view, "Access")).toContain("No skill is enabled."));
+    await waitFor(() =>
+      expect(element(view, "[data-bot-page]").textContent).toContain("No skill is enabled."),
+    );
   });
 
-  it("sets the Primary Bot from Info and then offers no clear control", async () => {
+  it("sets the Primary Bot from its menu and then offers no clear control", async () => {
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
     space.primaryBot = space.otherBot.id;
@@ -429,7 +448,7 @@ describe("the Bot details panel", () => {
       expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
     );
     await openBotPanel(view);
-    await openBotTab(view, "info");
+    more(view);
     expect(view.baseElement.querySelector('input[name="bot_primary"]')).toBeNull();
     const set = button(view, "Set as Primary Bot");
 
@@ -445,8 +464,9 @@ describe("the Bot details panel", () => {
       ),
     );
     await waitFor(() => expect(() => button(view, "Set as Primary Bot")).toThrow());
-    expect(panelText(view, "Identity")).toContain("Primary Bot");
-    expect(panelText(view, "Identity")).not.toContain("Clear");
+    more(view);
+    expect(view.queryByRole("menuitem", { name: "Set as Primary Bot" })).toBeNull();
+    expect(view.queryByRole("menuitem", { name: /Clear/ })).toBeNull();
     expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set")).toHaveLength(1);
     await drain();
   });
@@ -458,9 +478,9 @@ describe("the Bot details panel", () => {
     flush(() => fireEvent.click(rosterRow(view, "Quill")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     await openBotPanel(view);
-    await openBotTab(view, "info");
     const name = element<HTMLInputElement>(view, 'input[name="bot_name"]');
     flush(() => fireEvent.input(name, { target: { value: "Quill draft" } }));
+    more(view);
     expect(button(view, "Set as Primary Bot")).toBeTruthy();
 
     // Another client deletes Scout. Quill stays open, becomes Primary, and
@@ -469,7 +489,7 @@ describe("the Bot details panel", () => {
     space.primaryBot = null;
     record("neha.bot.deleted", { bot: space.bot.id, deleted_by: "u2" });
     await waitFor(() => expect(() => button(view, "Set as Primary Bot")).toThrow());
-    expect(panelText(view, "Identity")).toContain("Primary Bot");
+    expect(view.baseElement.textContent).toContain("Primary Bot");
     expect(name.value).toBe("Quill draft");
     await drain();
   });
@@ -483,7 +503,7 @@ describe("the Bot details panel", () => {
     const reads = space.asked.filter((name) => name === "bot_show").length;
     space.holdBotShow(true);
     try {
-      flush(() => fireEvent.click(element(view, ".chat__name")));
+      flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
       await waitFor(() =>
         expect(space.asked.filter((name) => name === "bot_show")).toHaveLength(reads + 1),
       );
@@ -502,19 +522,19 @@ describe("the Bot details panel", () => {
     }
 
     await waitFor(() =>
-      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill"),
+      expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Quill"),
     );
-    await openBotTab(view, "info");
+    more(view);
     await waitFor(() => expect(() => button(view, "Set as Primary Bot")).toThrow());
-    expect(panelText(view, "Identity")).toContain("Primary Bot");
+    expect(view.baseElement.textContent).toContain("Primary Bot");
     await drain();
   });
 
-  it("changes Manage Bots & Groups from Info and shows the saved state", async () => {
+  it("changes Manage Bots & Groups in advanced settings and shows the saved state", async () => {
     space.bot.manage_bots = false;
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
+    advanced(view);
     const manage = element<HTMLInputElement>(view, 'input[name="bot_manage_bots"]');
     expect(manage.checked).toBe(false);
 
@@ -538,7 +558,8 @@ describe("the Bot details panel", () => {
       expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
     );
     await openBotPanel(view);
-    await openBotTab(view, "info");
+    advanced(view);
+    more(view);
     const primary = button(view, "Set as Primary Bot");
     const manage = element<HTMLInputElement>(view, 'input[name="bot_manage_bots"]');
     expect(manage.checked).toBe(false);
@@ -546,22 +567,26 @@ describe("the Bot details panel", () => {
     space.refuse.user_primary_bot_set = new Error("the Space said no");
     flush(() => fireEvent.click(primary));
     await waitFor(() =>
-      expect(panelText(view, "Identity")).toContain("The Primary Bot could not be changed."),
+      expect(element(view, ".bot-panel").textContent).toContain(
+        "The Primary Bot could not be changed.",
+      ),
     );
+    more(view);
     expect(button(view, "Set as Primary Bot").disabled).toBe(false);
+    fireEvent.keyDown(document, { key: "Escape" });
 
     space.refuse.bot_update = new Error("the Space said no");
     flush(() => fireEvent.click(manage));
     await waitFor(() => expect(manage.checked).toBe(false));
     await waitFor(() =>
-      expect(panelText(view, "Identity")).toContain(
+      expect(element(view, ".bot-panel").textContent).toContain(
         "The Bot management setting could not be changed.",
       ),
     );
     await drain();
   });
 
-  it("lists the rules and the memory the Bot keeps under Rules & memory", async () => {
+  it("keeps approval rules separate from the Bot's memory", async () => {
     space.rules = [askRule()];
     const memory = memoryOf("Remember the release train.");
     space.memories = { b1: [memory] };
@@ -571,6 +596,8 @@ describe("the Bot details panel", () => {
 
     expect(panelText(view, "Approval rules")).toContain("Ask");
     expect(panelText(view, "Approval rules")).toContain("git");
+    expect(view.container.querySelector(".memory__scope")).toBeNull();
+    await openBotTab(view, "memory");
     await waitFor(() => expect(panelText(view, "Memory")).toContain("Remember the release train."));
     expect(panelText(view, "Memory")).toContain("Guidelines");
     expect(panelText(view, "Memory")).toContain("Owner");
@@ -589,14 +616,12 @@ describe("the Bot details panel on a phone", () => {
     await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".roster__row")));
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
+    await openBotPanel(view);
     expect(element(view, ".app").className).toContain("app--detail");
-    // Back returns to the Chat this panel was opened from, and the Chat's name
-    // takes the keyboard again.
+    // Back restores the actual control which opened settings.
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
-    await waitFor(() => expect(document.activeElement).toBe(element(view, ".chat__name")));
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".chat__bot-settings")));
   });
 });

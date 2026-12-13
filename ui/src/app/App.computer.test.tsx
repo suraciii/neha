@@ -67,11 +67,6 @@ function stateText(view: View): string {
   return element(view, ".computer__state").textContent ?? "";
 }
 
-// The panel's current-work line, when it has one.
-function nowText(view: View): string {
-  return view.baseElement.querySelector(".computer__now")?.textContent ?? "";
-}
-
 async function inspectComputer() {
   const view = await openChat();
   openComputerPanel(view);
@@ -115,18 +110,17 @@ describe("the Chat's Computer panel", () => {
     expect(screen.querySelectorAll("iframe, video, canvas, img, [role='img']").length).toBe(0);
   });
 
-  it("starts with the conversation alone and returns focus when the sidebar closes", async () => {
+  it("shows the overview on wide screens and keeps the reader's choice when switching Chats", async () => {
     desktop();
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
-    expect(view.baseElement.querySelector(".computer")).toBeNull();
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Show activity and library" })));
-    await waitFor(() => expect(document.activeElement).toBe(element(view, ".computer__close")));
-    expect(view.baseElement.querySelector(".chat__panel-toggle")).toBeNull();
+    expect(element(view, ".computer__settings")).toBeTruthy();
+    expect(view.container.querySelector(".chat__bot-settings")).toBeNull();
 
     flush(() => fireEvent.click(element(view, ".computer__close")));
     expect(view.baseElement.querySelector(".computer")).toBeNull();
-    const reopen = element<HTMLButtonElement>(view, ".chat__panel-toggle");
+    const reopen = element<HTMLButtonElement>(view, ".chat__name");
+    expect(element(view, ".chat__bot-settings").getAttribute("aria-label")).toBe("Bot settings");
     expect(reopen.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(document.activeElement).toBe(reopen));
 
@@ -137,7 +131,7 @@ describe("the Chat's Computer panel", () => {
     await waitFor(() =>
       expect(element(view, ".chat__name-text").textContent).toBe(space.otherBot.name),
     );
-    expect(view.container.querySelector(".computer")).toBeNull();
+    expect(element(view, ".computer__bot-name").textContent).toBe(space.otherBot.name);
   });
 
   it("keeps plan progress visible in the Computer panel while waiting on an approval", async () => {
@@ -392,7 +386,7 @@ describe("the Chat's Computer panel", () => {
     await drain();
   });
 
-  it("names the Run's step and the tool it uses while it has no plan", async () => {
+  it("keeps raw steps and tool logs out of the overview when there is no plan", async () => {
     workingChat();
     desktop();
     const view = await inspectComputer();
@@ -401,7 +395,6 @@ describe("the Chat's Computer panel", () => {
     expect(view.baseElement.querySelector(".computer__now")).toBeNull();
 
     record("neha.run.step", { run: "r1", step: 1, usage: null, tool_calls: [] });
-    await waitFor(() => expect(nowText(view)).toContain("Step 1"));
     record("neha.action.started", {
       run: "r1",
       step: 1,
@@ -409,8 +402,9 @@ describe("the Chat's Computer panel", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(nowText(view)).toContain("Shell command"));
-    await waitFor(() => expect(element(view, ".computer__tool").textContent).toBe("Shell command"));
+    await drain();
+    expect(element(view, ".computer").textContent).not.toContain("Shell command");
+    expect(element(view, ".computer").textContent).not.toContain("printf hi");
 
     // An action that ended is no longer the current work.
     record("neha.action.finished", {
@@ -421,7 +415,7 @@ describe("the Chat's Computer panel", () => {
       error: null,
     });
     await waitFor(() => expect(view.baseElement.querySelector(".computer__tool")).toBeNull());
-    expect(nowText(view)).toContain("Step 1");
+    expect(stateText(view)).toBe("Working");
   });
 
   it("names a wait for the User and a failure", async () => {
@@ -477,29 +471,20 @@ describe("the Chat's Computer panel", () => {
     expect(input.value).toBe(draft);
   });
 
-  it.each([
-    ["Details for Scout", "info"],
-    ["Automations", "standing"],
-    ["Rules & memory", "rules"],
-  ])("opens %s for this Bot and keeps the sidebar out of its settings", async (name, tab) => {
+  it("returns from the settings gear to the same Library with the Chat draft intact", async () => {
     desktop();
     const view = await inspectComputer();
-    const sidebar = view.getByRole("complementary", { name: "Details for Scout" });
-    const action = view.getAllByRole("button", { name }).find((item) => sidebar.contains(item));
-    if (!action) throw new Error(`No shortcut for ${name}`);
-    flush(() => fireEvent.click(action));
-    await waitFor(() =>
-      expect(element(view, '.bot-panel [aria-selected="true"]').getAttribute("data-bot-tab")).toBe(
-        tab,
-      ),
+    flush(() =>
+      fireEvent.input(element(view, ".composer__input"), { target: { value: "Keep this draft" } }),
     );
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Library" })));
+    await openBotPanel(view);
+    expect(element(view, ".bot-panel").getAttribute("data-bot-section")).toBe("info");
     expect(view.baseElement.querySelector(".computer")).toBeNull();
     flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
     await waitFor(() => expect(view.container.querySelector(".chat__name")).toBeTruthy());
-    await openBotPanel(view);
-    expect(element(view, '.bot-panel [aria-selected="true"]').getAttribute("data-bot-tab")).toBe(
-      "activity",
-    );
+    expect(view.getByRole("tab", { name: "Library" }).getAttribute("aria-selected")).toBe("true");
+    expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe("Keep this draft");
   });
 
   it("says the placeholder in the reader's language", async () => {

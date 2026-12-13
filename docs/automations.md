@@ -27,7 +27,9 @@ The default Watcher interval is 15 minutes.
 
 The roster's **Automations** entry lists every Automation you can read across the Bots you can use, grouped by Bot. A row names the Automation, when it runs, its next run, and its state. Its creator and the Bot's owner also get Pause or Resume and Run now; another reader sees a read-only row. Open Bot is on every row. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
 
-Open the Bot's details panel and choose **Automations** for the full controls and history. Each row shows:
+On the **Activity** tab, the Chat overview shows the Bot's Automations when the Bot has any, with an add action beside the heading. Each row shows its name, when it runs, and its next run. Only its creator and the Bot's owner can pause or resume it with the switch; another reader sees the switch disabled. The add action writes an opening into the Chat's message box and keeps the text already there; you finish it and send it, and Neha sends nothing for you. With no Automations, the tab offers a new Automation and a shortcut to Memory.
+
+Open the Bot's settings and choose **Advanced settings → Automations** for the full controls and history. Each row shows:
 
 - the Automation's name;
 - **When to run**, written in words;
@@ -35,7 +37,7 @@ Open the Bot's details panel and choose **Automations** for the full controls an
 - its state;
 - its recent 20 Firings.
 
-The creator and the Bot's owner can pause or resume it, run it now, or delete it. **Edit** opens your Chat with the Bot; ask for the change there. The panel has no create or edit form.
+The creator and the Bot's owner can pause or resume it, run it now, or delete it. **Edit** opens your Chat with the Bot; ask for the change there. The page has no create or edit form.
 
 **Run now** performs one Firing immediately. A Schedule starts its work; a Watcher runs one check and starts work only if its fingerprint changes. The Firing uses the request time and follows the same limits.
 

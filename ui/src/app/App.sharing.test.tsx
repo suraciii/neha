@@ -225,14 +225,14 @@ describe("who may use a Bot", () => {
     try {
       const view = await openChat();
       await openBotPanel(view);
-      await openBotTab(view, "info");
+      await openBotTab(view, "share");
       const accessRadio = (value: string) =>
         element<HTMLInputElement>(view, `input[name="bot_access"][value="${value}"]`);
       flush(() => fireEvent.click(accessRadio("everyone")));
       await waitFor(() =>
-        expect(panelText(view, "Access")).toContain("This Bot runs on Ada's computer."),
+        expect(panelText(view, "Who can use it")).toContain("This Bot runs on Ada's computer."),
       );
-      expect(panelText(view, "Access")).toContain("approved by them");
+      expect(panelText(view, "Who can use it")).toContain("approved by them");
     } finally {
       space.computer.kind = previous.kind;
       space.computer.ssh = previous.ssh;
@@ -243,7 +243,7 @@ describe("who may use a Bot", () => {
   it("lets the owner name Users, and states the machine risk of a Local Computer", async () => {
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
+    await openBotTab(view, "share");
 
     // The owner starts with the Bot alone, and the editor offers the three
     // access modes.
@@ -252,15 +252,15 @@ describe("who may use a Bot", () => {
     expect(accessRadio("owner_only").checked).toBe(true);
     expect(view.container.querySelector("input[name='access_user_u2']")).toBeNull();
     // No risk is stated while nobody else may use the Bot.
-    expect(panelText(view, "Access")).not.toContain("computer");
+    expect(panelText(view, "Who can use it")).not.toContain("computer");
 
     // Everyone in the Space: a Local Computer carries the machine risk, and
     // the owner saves it.
     flush(() => fireEvent.click(accessRadio("everyone")));
     await waitFor(() =>
-      expect(panelText(view, "Access")).toContain("This Bot runs on Ada's computer."),
+      expect(panelText(view, "Who can use it")).toContain("This Bot runs on Ada's computer."),
     );
-    expect(panelText(view, "Access")).toContain("approved by them");
+    expect(panelText(view, "Who can use it")).toContain("approved by them");
 
     await waitFor(() => expect(button(view, "Save access").disabled).toBe(false));
     press(view, "Save access");
@@ -300,26 +300,30 @@ describe("who may use a Bot", () => {
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openBotPanel(view);
-    await openBotTab(view, "info");
 
     // The name is text, not a form, and the access is the owner's answer.
     expect(view.container.querySelector('input[name="bot_name"]')).toBeNull();
-    expect(panelText(view, "Identity")).toContain("Aria");
+    expect(element(view, ".bot-settings__name-text").textContent).toBe("Aria");
     expect(view.container.querySelector("[data-primary-action]")).toBeNull();
     expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
-    expect(panelText(view, "Identity")).not.toContain("Primary Bot");
-    expect(panelText(view, "Identity")).not.toContain("Manage Bots & Groups");
-    expect(panelText(view, "Access")).toContain("Named Users: Ada");
-    expect(panelText(view, "Instructions")).toContain("Answer in short paragraphs.");
+    expect(element(view, ".bot-settings").textContent).not.toContain("Primary Bot");
+    expect(element(view, ".bot-settings").textContent).not.toContain("Manage Bots & Groups");
+    expect(element(view, ".bot-settings").textContent).toContain("Answer in short paragraphs.");
     expect(view.container.querySelector('textarea[name="bot_instructions"]')).toBeNull();
     expect(() => button(view, "Save instructions")).toThrow();
     // The Model and thinking level are read-only: the rows state what the Bot
     // uses and no chooser opens from them.
     expect(view.container.querySelector(".bot-model__trigger")).toBeNull();
-    expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain(
-      "Space default",
-    );
-    expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain("Thinking");
+    const model = element(view, '[data-bot-row="model"]');
+    expect(model.textContent).toContain("Atlas");
+    expect(model.textContent).toContain("Follow default · runs at");
+    expect(view.container.querySelector('input[name="bot_access"]')).toBeNull();
+    expect(() => button(view, "Save access")).toThrow();
+
+    // The access the owner chose is on the page that explains who may use the
+    // Bot, read-only here.
+    await openBotTab(view, "share");
+    expect(panelText(view, "Who can use it")).toContain("Named Users: Ada");
     expect(view.container.querySelector('input[name="bot_access"]')).toBeNull();
     expect(() => button(view, "Save access")).toThrow();
 
@@ -332,9 +336,8 @@ describe("who may use a Bot", () => {
     expect(panelText(view, "Computer")).not.toContain("Folders");
     expect(panelText(view, "Computer")).not.toContain("Read & write folders");
 
-    // Rules & memory keeps the reader's own memory and drops the rules and the
-    // owner's library reads.
-    await openBotTab(view, "rules");
+    // Memory keeps the reader's own entries and offers no approval rules.
+    await openBotTab(view, "memory");
     expect(() => anyPanelText(view, "Approval rules")).toThrow();
     await waitFor(() => expect(panelText(view, "Memory")).toBeTruthy());
 
@@ -360,11 +363,10 @@ describe("who may use a Bot", () => {
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openBotPanel(view);
-    await openBotTab(view, "info");
-    expect(panelText(view, "Instructions")).toContain("No instructions.");
+    expect(element(view, ".bot-settings").textContent).toContain("No instructions.");
     expect(view.container.querySelector('textarea[name="bot_instructions"]')).toBeNull();
-    expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain("Atlas");
-    expect(element(view, '.bot-section[aria-label="Model"]').textContent).not.toContain(
+    expect(element(view, '[data-bot-row="model"]').textContent).toContain("Atlas");
+    expect(element(view, '[data-bot-row="model"]').textContent).not.toContain(
       "No longer available",
     );
   });

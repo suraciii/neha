@@ -14,7 +14,7 @@ Every Provider belongs to one of three scopes:
 
 Open **Settings → Personal → Usage** to inspect your own spend, cache savings, token totals, Run count, daily trend, and breakdowns by Model, Bot, call kind, and Computer. The total splits Models and Computers, and a Hosted Compute metric shows runtime and sessions when the Space runs Workers. You can also run `neha usage me` in the CLI.
 
-Expanding a Run's Activity row, opening Run details, or opening **Bot Details → Activity** shows your own cost and token counters for those Runs.
+Expanding a Run's Activity row, opening Run details, or opening **Advanced settings → Usage & runs** in the Bot's settings shows cost and token counters.
 
 Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model charges are authoritative debits against the Space's credit balance.
 
@@ -55,11 +55,11 @@ A worker-backed Hosted Computer runs on the deployment's infrastructure and is b
 
 On a Hosted deployment, the Operator sets one hourly rate for every Space, and a rate of `$0` means Free. A single-Space deployment sets it with `neha operator compute price`; a multi-Space deployment sets it in `/admin → Credits` or with the same command. `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the default when the Control Plane names no rate.
 
-The effective rate appears in **Settings → Space → Computers**, in **Settings → Personal → Computers**, and under **Show activity and library → Activity → Computer** in a wide Chat. A Local Deployment shows runtime without a rate.
+The effective rate appears in **Settings → Space → Computers**, in **Settings → Personal → Computers**, and under **Activity → Computer** in the Chat overview. A Local Deployment shows runtime without a rate.
 
 Billing starts when the Computer wakes and stops when it sleeps. Awake time includes Runs, Automations, Watch, Take control, and the idle countdown; image downloads and cold-start failures are not billed. Usage settles every minute at the rate in force.
 
-Open **Settings → Personal → Computers** or the Chat's Computer panel and choose **Stop** to stop paying for a Computer you are not using. A Space Owner or Admin can also stop any Hosted Computer in **Settings → Space → Computers**.
+Open **Settings → Personal → Computers**, or the Chat overview's **Activity** tab, and choose **Stop** to stop paying for a Computer you are not using. A Space Owner or Admin can also stop any Hosted Computer in **Settings → Space → Computers**.
 
 On a multi-Space deployment, one Deployment credit balance per Space and one monthly limit per Member cover Models and Hosted Computers together. A single-Space Hosted deployment keeps no credit balance, so the Member limit alone bounds it. When either runs out, the Computer refuses new work and stops within 60 seconds, and its Workspace and files stay. Add credit or raise the limit, then send a Message to wake it again.
 

@@ -1,0 +1,360 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Bot, Commands, MemoryList, Model } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { FakeCommands, space } from "@/test/fakeSpace";
+import { emptyStandingWork } from "../../model/standing";
+import BotPanel from "../BotPanel";
+
+const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
+
+interface Options {
+  bot?: Bot;
+  memories?: MemoryList;
+  models?: Model[];
+  onRename?: (name: string) => Promise<boolean>;
+  onInstructions?: (text: string) => Promise<boolean>;
+  onManageBots?: (on: boolean) => Promise<boolean>;
+  onRequestDelete?: () => void;
+  onPrimaryBot?: (bot: string) => Promise<boolean>;
+  standingSupported?: boolean;
+}
+
+function renderPanel(options: Options = {}) {
+  const commands = new FakeCommands() as unknown as Commands;
+  const answer = vi.fn(async () => true);
+  const standing = emptyStandingWork();
+  standing.supported = options.standingSupported ?? true;
+  return render(() => (
+    <BotPanel
+      account={space.account}
+      boards={[]}
+      commands={commands}
+      bot={options.bot ?? space.bot}
+      computer={null}
+      computers={[]}
+      models={options.models ?? []}
+      providers={[]}
+      rules={[]}
+      memories={options.memories ?? memories()}
+      users={[]}
+      skills={[]}
+      mcps={[]}
+      status="idle"
+      activity={null}
+      busy={false}
+      error={null}
+      onClose={() => {}}
+      onRename={options.onRename ?? answer}
+      onInstructions={options.onInstructions ?? answer}
+      onPicture={answer}
+      onPrimaryBot={options.onPrimaryBot ?? answer}
+      onManageBots={options.onManageBots ?? answer}
+      onAccess={() => {}}
+      onResponseMode={answer}
+      onManagePlugins={() => {}}
+      onRequestDelete={options.onRequestDelete ?? (() => {})}
+      onModel={answer}
+      onGrantAdd={() => {}}
+      onGrantRemove={() => {}}
+      onReadGrantAdd={() => {}}
+      onReadGrantRemove={() => {}}
+      onFullAccess={() => {}}
+      onMove={() => {}}
+      onReset={() => {}}
+      onRuleAdd={() => {}}
+      onRuleRemove={() => {}}
+      onMemoryRemove={() => {}}
+      onMemorySave={answer}
+      standing={standing}
+      onStandingLoad={() => {}}
+      onStandingHistory={() => {}}
+      onStandingPause={() => {}}
+      onStandingRun={() => {}}
+      onStandingRemove={async () => {}}
+      onStandingEdit={() => {}}
+      notificationBusy={() => false}
+      notificationMuted={() => false}
+      onNotificationMute={answer}
+      groupIds={[]}
+    />
+  ));
+}
+
+function panel(view: { container: HTMLElement }): HTMLElement {
+  const element = view.container.querySelector<HTMLElement>(".bot-panel");
+  if (!element) throw new Error("no Bot settings panel");
+  return element;
+}
+
+function field(
+  view: { container: HTMLElement },
+  name: string,
+): HTMLInputElement | HTMLTextAreaElement {
+  const element = view.container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    `[name="${name}"]`,
+  );
+  if (!element) throw new Error(`no field ${name}`);
+  return element;
+}
+
+function type(view: { container: HTMLElement }, name: string, value: string): void {
+  flush(() => fireEvent.input(field(view, name), { target: { value } }));
+}
+
+function leave(view: { container: HTMLElement }, name: string): void {
+  flush(() => fireEvent.blur(field(view, name)));
+}
+
+beforeAll(() => {
+  setLocale("en-US");
+});
+
+beforeEach(() => {
+  setLocale("en-US");
+  space.reset();
+  space.holds = {};
+  space.refuse = {};
+});
+
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+});
+
+describe("the Bot settings home", () => {
+  it("opens on the identity, instructions, and preference rows", async () => {
+    space.bot.instructions = "Keep answers brief.";
+    const view = renderPanel();
+
+    expect(panel(view).getAttribute("data-bot-section")).toBe("info");
+    expect(view.container.querySelector(".page__titles h1")?.textContent).toBe("Bot settings");
+    expect(field(view, "bot_name").value).toBe("Scout");
+    expect((field(view, "bot_instructions") as HTMLTextAreaElement).value).toBe(
+      "Keep answers brief.",
+    );
+    expect(view.container.textContent).toContain("Memory");
+    expect(view.container.textContent).toContain("Model");
+    expect(view.container.textContent).toContain("Notifications");
+    expect(view.container.textContent).toContain("Who can use it");
+    // Advanced settings stay folded until asked for.
+    expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeNull();
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-tab="computer"]')).toBeTruthy(),
+    );
+    expect(view.container.textContent).toContain("Computer & permissions");
+    expect(view.container.textContent).toContain("Tools & credentials");
+    expect(view.container.textContent).toContain("Usage & runs");
+    expect(view.container.textContent).toContain("Approval rules");
+    expect(view.container.textContent).toContain("Automations");
+  });
+
+  it("saves the instructions when the editor loses focus and swaps Undo and Redo", async () => {
+    space.bot.instructions = "Keep answers brief.";
+    const onInstructions = vi.fn(async () => true);
+    const view = renderPanel({ onInstructions });
+
+    const instructions = field(view, "bot_instructions") as HTMLTextAreaElement;
+    type(view, "bot_instructions", "Keep answers brief.\nUse one example.");
+    leave(view, "bot_instructions");
+    expect(instructions.value).toBe("Keep answers brief.\nUse one example.");
+
+    await waitFor(() =>
+      expect(onInstructions).toHaveBeenLastCalledWith("Keep answers brief.\nUse one example."),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-instructions-saved]")?.textContent).toContain(
+        "Saved",
+      ),
+    );
+    const undo = view.container.querySelector<HTMLButtonElement>("[data-bot-instructions-undo]");
+    expect(undo?.textContent).toBe("Undo");
+
+    flush(() => fireEvent.click(undo as HTMLButtonElement));
+    await waitFor(() => expect(onInstructions).toHaveBeenLastCalledWith("Keep answers brief."));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-instructions-undo]")?.textContent).toBe(
+        "Redo",
+      ),
+    );
+
+    flush(() =>
+      fireEvent.click(
+        view.container.querySelector("[data-bot-instructions-undo]") as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() =>
+      expect(onInstructions).toHaveBeenLastCalledWith("Keep answers brief.\nUse one example."),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-instructions-undo]")?.textContent).toBe(
+        "Undo",
+      ),
+    );
+  });
+
+  it("keeps the typed instructions when the Space refuses the save", async () => {
+    space.bot.instructions = "Keep answers brief.";
+    const onInstructions = vi.fn(async () => false);
+    const view = renderPanel({ onInstructions });
+
+    const instructions = field(view, "bot_instructions") as HTMLTextAreaElement;
+    type(view, "bot_instructions", "Say less.");
+    leave(view, "bot_instructions");
+
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-instructions-error]")).toBeTruthy(),
+    );
+    expect(instructions.value).toBe("Say less.");
+  });
+
+  it("renames the Bot on blur and never sends an empty name", async () => {
+    const onRename = vi.fn(async () => true);
+    const view = renderPanel({ onRename });
+
+    type(view, "bot_name", "Nova");
+    leave(view, "bot_name");
+    expect(onRename).toHaveBeenCalledWith("Nova");
+
+    await waitFor(() => expect(field(view, "bot_name").disabled).toBe(false));
+    type(view, "bot_name", "");
+    leave(view, "bot_name");
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).toContain("Give the Bot a name.");
+  });
+
+  it("puts the name back when the Space refuses the rename", async () => {
+    const view = renderPanel({ onRename: vi.fn(async () => false) });
+
+    type(view, "bot_name", "Nova");
+    leave(view, "bot_name");
+
+    await waitFor(() => expect(field(view, "bot_name").value).toBe("Scout"));
+  });
+
+  it("folds the owner-only actions into the more menu", async () => {
+    const onRequestDelete = vi.fn();
+    const view = renderPanel({ onRequestDelete });
+    const trigger = view.container.querySelector<HTMLButtonElement>("[data-bot-more] button");
+    expect(trigger).toBeTruthy();
+    flush(() => fireEvent.click(trigger as HTMLButtonElement));
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0),
+    );
+    const labels = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map(
+      (item) => item.textContent,
+    );
+    expect(labels).toContain("Set as Primary Bot");
+    expect(labels).toContain("Manage plugins");
+    expect(labels).toContain("Delete Bot");
+    const remove = [
+      ...view.baseElement.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ].find((item) => item.textContent === "Delete Bot");
+    flush(() => fireEvent.click(remove as HTMLButtonElement));
+    expect(onRequestDelete).toHaveBeenCalled();
+  });
+
+  it("shows a Bot shared with another User read-only", () => {
+    const view = renderPanel({ bot: { ...space.bot, owner: "u2" } });
+
+    expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
+    expect(view.container.querySelector("[data-bot-picture]")).toBeNull();
+    expect(view.container.querySelector("[data-bot-more]")).toBeNull();
+    expect(view.container.textContent).toContain("No instructions.");
+  });
+
+  it("opens a detail page and steps back to the home", async () => {
+    const view = renderPanel();
+
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-bot-tab="memory"]') as HTMLButtonElement),
+    );
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("memory"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-page="memory"] h2')?.textContent).toBe(
+        "Memory",
+      ),
+    );
+
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-back]") as HTMLButtonElement),
+    );
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("info"));
+    expect(view.container.querySelector(".page__titles h1")?.textContent).toBe("Bot settings");
+  });
+
+  it("steps a detail page back with Escape", async () => {
+    const view = renderPanel();
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-bot-tab="memory"]') as HTMLButtonElement),
+    );
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("memory"));
+
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("info"));
+  });
+
+  it("reports how many memories the Bot keeps", () => {
+    const view = renderPanel({
+      memories: {
+        used: { rule: 0, note: 0 },
+        limits: { rule: 4096, note: 4096 },
+        entries: [
+          {
+            memory: "m1",
+            kind: "note",
+            scope: "owner",
+            scope_id: null,
+            author: "u1",
+            author_bot: false,
+            text: "One",
+            size: 3,
+            removable: true,
+            readable: true,
+            source_kind: "message",
+            source: "h1",
+          },
+          {
+            memory: "m2",
+            kind: "note",
+            scope: "owner",
+            scope_id: null,
+            author: "u1",
+            author_bot: false,
+            text: "Two",
+            size: 3,
+            removable: true,
+            readable: true,
+            source_kind: "message",
+            source: "h1",
+          },
+        ],
+      },
+    });
+    expect(view.container.querySelector('[data-bot-tab="memory"]')?.textContent).toContain(
+      "2 entries",
+    );
+  });
+
+  it("saves the manage permission from Advanced settings", async () => {
+    const onManageBots = vi.fn(async () => true);
+    const view = renderPanel({ onManageBots });
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeTruthy(),
+    );
+    const manage = view.container.querySelector<HTMLInputElement>(
+      '[name="bot_manage_bots"]',
+    ) as HTMLInputElement;
+    expect(manage).toBeTruthy();
+    flush(() => fireEvent.click(manage));
+    await waitFor(() => expect(onManageBots).toHaveBeenCalledWith(true));
+  });
+});

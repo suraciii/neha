@@ -1,5 +1,5 @@
 // The Standing Work runtime: the reads, writes, and live events behind one
-// Bot's Standing Work tab. The Space owns the record; this module owns the open
+// Bot's overview and Automations settings. The Space owns the record; this module owns the open
 // panel's rows, history, and the generations that keep a stale answer out.
 
 import { type StoreSetter, untrack } from "solid-js";
@@ -37,6 +37,19 @@ export function createStandingWorkRuntime({
   let stale = false;
   const historyReads: Record<string, number> = {};
 
+  // Chat previews share the same projection and mutations as settings, but
+  // never open a Bot settings page or fetch every automation's run history.
+  let overview: string | null = null;
+  const currentBot = () => overview ?? pageBotId();
+
+  function preview(bot: string | null) {
+    if (bot === overview) return;
+    overview = bot;
+    if (bot === null && untrack(pageBotId) !== null) return;
+    resetRows();
+    if (bot !== null) void load(bot);
+  }
+
   function patch(patch: Partial<StandingWorkState>) {
     setChatState((draft) => {
       Object.assign(draft.standing, patch);
@@ -62,17 +75,19 @@ export function createStandingWorkRuntime({
         commands.command("standing_work_list", { bot }),
         commands.command("space_settings"),
       ]);
-      if (read !== reads || pageBotId() !== bot) return;
+      if (read !== reads || currentBot() !== bot) return;
       patch({
         rows,
         spacePaused: space.standing_work_paused,
         loaded: true,
         loading: false,
       });
-      for (const row of rows) void loadHistory(row.work);
+      if (overview === null) {
+        for (const row of rows) void loadHistory(row.work);
+      }
       if (stale) void load(bot, true);
     } catch (reason) {
-      if (read !== reads || pageBotId() !== bot) return;
+      if (read !== reads || currentBot() !== bot) return;
       patch({ loading: false, loaded: false, error: standingFailure(reason) });
     }
   }
@@ -202,6 +217,11 @@ export function createStandingWorkRuntime({
   // The Standing Work tab is a separate read generation, so each opening starts
   // it empty and rejects answers from the Bot page the User left.
   function reset(): void {
+    overview = null;
+    resetRows();
+  }
+
+  function resetRows(): void {
     invalidate();
     setChatState((draft) => {
       draft.standing = {
@@ -220,18 +240,24 @@ export function createStandingWorkRuntime({
   // (including one for another Bot, which must not fall through to the Chat).
   function applyEvent(event: RecordEvent): boolean {
     if (!isStandingWorkEvent(event.kind)) return false;
-    const opened = pageBotId();
+    const opened = currentBot();
     if (opened === null) return true;
     if (!("work" in event.data)) return true;
     const work = event.data.work;
     const before =
       work === null ? undefined : chatState.standing.rows.find((row) => row.work === work);
     const bot = "bot" in event.data ? event.data.bot : (before?.bot ?? null);
+    // An update, removal or firing can arrive before the first list settles.
+    // Such events carry only a work id: revalidate instead of guessing its Bot.
+    if (bot === null && chatState.standing.loading) stale = true;
     // The panel is one Bot's surface. An added event for another Bot must not
     // append a row the reader cannot manage under the Bot currently open.
     if (bot !== opened) return true;
     const rows = applyStandingWorkEvent(chatState.standing.rows, event);
-    const fired = "outcome" in event.data ? firingFromEvent(event, event.data.outcome) : null;
+    const fired =
+      overview === null && "outcome" in event.data
+        ? firingFromEvent(event, event.data.outcome)
+        : null;
     const history =
       fired && work !== null
         ? {
@@ -250,13 +276,14 @@ export function createStandingWorkRuntime({
     });
     stale = true;
     void load(bot, true);
-    if (work !== null && chatState.standing.history[work] !== undefined) {
+    if (overview === null && work !== null && chatState.standing.history[work] !== undefined) {
       void loadHistory(work, true);
     }
     return true;
   }
 
   return {
+    preview,
     load,
     loadHistory,
     setPaused,

@@ -51,7 +51,7 @@ export function createChatShell({
   const libraryView = () => view() === "plugins";
   // Plugins covers the conversation. Keep its draft, reading position and
   // Computer panel mounted even when the directory expands into the main area.
-  const chatView = () => view() === "chats" || libraryView();
+  const chatView = () => view() === "chats" || view() === "bot-overview" || libraryView();
   // The Bot details panel is a surface of its own; the Chat behind it is the
   // screen it was opened from. The panel is the surface while the view is the
   // Bot's, its own read or not: a phone shows it alone, loading state included.

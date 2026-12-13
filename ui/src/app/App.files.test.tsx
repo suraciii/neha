@@ -5,7 +5,16 @@ import type { FileSummary, Message, RecordEvent } from "@/shared/api";
 import { ApiError, api, MAX_FILE_BYTES } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
-import { drain, element, openBotPanel, openChat, record, renderApp, useView } from "@/test/view";
+import {
+  drain,
+  element,
+  openBotPanel,
+  openBotTab,
+  openChat,
+  record,
+  renderApp,
+  useView,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -830,9 +839,10 @@ describe("App with Computers", () => {
     // in the Bot's details panel and the Computer panel.
     expect(view.baseElement.querySelector(".chat__sub")).toBeNull();
     await openBotPanel(view);
-    expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
+    await openBotTab(view, "computer");
+    expect(element(view, ".bot-panel .page__body").textContent).toContain("Local Computer");
     flush(() => setLocale("zh-CN"));
-    expect(element(view, ".bot-panel .page__sub").textContent).toContain("本地计算机");
+    expect(element(view, ".bot-panel .page__body").textContent).toContain("本地计算机");
   });
 
   it("names a Hosted Computer in the Bot's details panel", async () => {
@@ -840,7 +850,8 @@ describe("App with Computers", () => {
     const view = await openChat();
 
     await openBotPanel(view);
-    const sub = element(view, ".bot-panel .page__sub").textContent ?? "";
+    await openBotTab(view, "computer");
+    const sub = element(view, ".bot-panel .page__body .bot-section").textContent ?? "";
     expect(sub).toContain("Hosted Computer");
     expect(sub).not.toContain("Local Computer");
   });

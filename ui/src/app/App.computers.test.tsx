@@ -9,6 +9,8 @@ import {
   drain,
   element,
   field,
+  openBotPanel,
+  openBotTab,
   openSettings,
   press,
   record,
@@ -95,10 +97,8 @@ describe("App computer management", () => {
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     flush(() => fireEvent.click(element(view, ".roster__row")));
-    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() => expect(element(view, '[data-bot-tab="computer"]')).toBeTruthy());
-    flush(() => fireEvent.click(element(view, '[data-bot-tab="computer"]')));
+    await openBotPanel(view);
+    await openBotTab(view, "computer");
     await waitFor(() =>
       expect(anyPanelText(view, "What it may do")).toContain(
         "What this Computer allows is decided by its machine.",

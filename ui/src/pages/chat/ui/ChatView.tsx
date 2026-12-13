@@ -697,7 +697,7 @@ export default function ChatView(props: ChatViewProps) {
       trigger.click();
       return;
     }
-    props.onBot();
+    (props.onBotSettings ?? props.onBot)();
   }
 
   const composer = createComposer(

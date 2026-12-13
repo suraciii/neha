@@ -89,6 +89,25 @@ afterEach(() => {
 });
 
 describe("Local Computer screen viewing", () => {
+  it("opens a screen from the phone overview above the original Chat, not the closing overview", async () => {
+    history.replaceState(null, "");
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
+    desktopBridge(null);
+    mobile();
+    const view = renderApp();
+    fireEvent.click(await waitFor(() => rosterRow(view, "Scout")));
+    fireEvent.click(await waitFor(() => element(view, ".chat__name")));
+    fireEvent.click(await waitFor(() => element(view, ".computer__watch")));
+    await waitFor(() => expect(opened.screens).toHaveLength(1));
+    expect(history.state.view).toBe("chats");
+    expect(history.state.nehaScreen).toBeTruthy();
+    expect(view.container.querySelector(".chat-pane--covered")).toBeNull();
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".screen")).toBeNull());
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
+  });
+
   it("keeps this machine's card status-only and never opens a viewer", async () => {
     space.computer.screen = true;
     space.computer.supports_local_viewing = true;

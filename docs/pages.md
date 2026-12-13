@@ -44,7 +44,7 @@ Deleting a Page removes it from every reader, revokes its shares, and makes its 
 
 ## In the Bot's Library
 
-The **Library** tab of the Bot's page lists the Pages you can read and the Files the Bot delivered in your Chats. Filter it to All, Pages, Files, or Shared.
+The **Library** in the Bot's Chat overview lists the Pages you can read and the Files the Bot delivered in your Chats. A wide screen shows the overview beside the Chat; on a narrow screen, select the Bot's name in the header to open it. Filter it to All, Pages, Files, or Shared.
 
 Pin an item to keep it at the top; a pin belongs to your view in this browser, not to the Page or the Space. The remaining rows fall into Today, This week, and Older. Opening a Page from the Library uses the same viewer and its current version.
 

@@ -1,0 +1,94 @@
+@layer shell {
+  /* A transparent, full-height hit strip centred on a column's border. The
+     border itself stays the resting mark; the line only appears while the
+     divider is hovered, focused, or dragged, so there is no short grab bar. */
+
+  .pane-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: var(--z-sticky);
+    width: 12px;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* The Roster sits after the shell's safe-area padding, so the divider does
+     too. The Bot sidebar lives in the main cell and needs no inset. */
+  .pane-resizer--roster {
+    top: var(--safe-top);
+    bottom: var(--safe-bottom);
+    left: calc(var(--safe-left) + var(--roster-width, 316px) - 6px);
+  }
+
+  .pane-resizer--panel {
+    right: calc(var(--panel-width, 320px) - 6px);
+  }
+
+  .pane-resizer::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(50% - 1px);
+    width: 2px;
+    background: transparent;
+    transition: background-color 140ms var(--ease-soft);
+  }
+
+  .pane-resizer:hover::before {
+    background: var(--line-strong);
+  }
+
+  .pane-resizer.is-dragging::before,
+  .pane-resizer:focus-visible::before {
+    background: var(--control-line);
+  }
+
+  .pane-resizer:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  /* While a pointer drags the divider, the whole window keeps the resize cursor
+     and stops selecting text, even when the pointer leaves the hit strip. */
+  body.pane-resizer-sizing,
+  body.pane-resizer-sizing * {
+    cursor: col-resize !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+  }
+
+  @media (pointer: coarse) {
+    .pane-resizer {
+      width: 20px;
+    }
+
+    .pane-resizer--roster {
+      left: calc(var(--safe-left) + var(--roster-width, 316px) - 10px);
+    }
+
+    .pane-resizer--panel {
+      right: calc(var(--panel-width, 320px) - 10px);
+    }
+  }
+
+  /* One column at a time on a phone: there is no divider to drag. */
+  @media (max-width: 900px) {
+    .pane-resizer {
+      display: none;
+    }
+  }
+}
+
+@layer pages {
+  /* Only the wide three-column Chat has a third column to size. Narrower
+     viewports show the compact overview full width instead. */
+  @media (min-width: 1280px) {
+    .main > .computer {
+      width: var(--panel-width, 320px);
+    }
+  }
+}

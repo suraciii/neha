@@ -173,6 +173,11 @@
     --measure-wide: 960px;
     --gutter-page: 24px;
 
+    /* The signed-in shell's two resizable columns. The client writes the
+     reader's remembered width here; these are the wide defaults. */
+    --roster-width: 316px;
+    --panel-width: 320px;
+
     /* The screen's desktop frame is the same dark surface in both palettes: a
      monitor's picture does not follow the client's theme. */
     --screen-ground: #000000;
@@ -287,6 +292,13 @@
       --h-ctl-md: 40px;
       --h-ctl-lg: 44px;
       --h-composer: 48px;
+    }
+  }
+
+  @media (max-width: 1080px) {
+    /* The compact shell gives the conversation more of a smaller window. */
+    :root {
+      --roster-width: 288px;
     }
   }
 }

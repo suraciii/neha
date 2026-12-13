@@ -21,11 +21,14 @@ import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
+import PaneResizer from "@/app/shell/PaneResizer";
+import { createPaneWidths } from "@/app/shell/paneWidths";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
 import { BoardFormSheet, type BoardSection, BoardsPage, createBoardsStore } from "@/pages/boards";
 import {
   AutomationsPage,
+  attentionId,
   BotPanel,
   type BotPanelEntry,
   ChatPage,
@@ -414,8 +417,6 @@ export default function App() {
     hostedSpaceName: () =>
       hostedSpace()?.name ??
       (!isLocalDeployment(deployment()) ? (deployment()?.space_name ?? null) : null),
-    updateChat,
-    updateSettings,
     ready: () => session?.ready() ?? false,
   });
   const {
@@ -497,6 +498,7 @@ export default function App() {
   // The reader covers the mounted Chat or Bot panel without taking either out
   // of the tree, so both keep their tab, draft, and scroll while it is open.
   const runDetails = createRunDetailsOverlay({ isMobile });
+  const paneWidths = createPaneWidths();
   createEffect(
     () => !runDetailsEnabled() && runDetails.run() !== null,
     (shouldClose) => {
@@ -1414,18 +1416,18 @@ export default function App() {
     }
   }
 
-  const [botEntry, setBotEntry] = createSignal<BotPanelEntry>("activity");
-  function openBotPanel(bot: Bot, tab: BotPanelEntry = "activity") {
+  const [botEntry, setBotEntry] = createSignal<BotPanelEntry>("info");
+  function openBotPanel(bot: Bot, tab: BotPanelEntry = "info") {
+    route.rememberBotOrigin();
     setBotEntry(tab);
     chatRuntime.openBotPanel(bot);
   }
 
-  // The row's Details item uses the same two steps as the Chat header: open
-  // the Bot's Chat first, then put its details over that Chat.
-  async function openBotDetails(bot: Bot): Promise<void> {
+  // Explicit management entry points open the Bot's Chat before its settings.
+  async function openBotDetails(bot: Bot, tab: BotPanelEntry = "info"): Promise<void> {
     setView("chats");
     await openBotChat(bot);
-    if (chatState.activeChat?.bot === bot.id) openBotPanel(chatState.activeBot ?? bot);
+    if (chatState.activeChat?.bot === bot.id) openBotPanel(chatState.activeBot ?? bot, tab);
   }
 
   function requestDelete(bot: Bot): void {
@@ -1617,7 +1619,7 @@ export default function App() {
                 >
                   {(account) => (
                     <>
-                      <div class={shellClass()}>
+                      <div class={shellClass()} style={paneWidths.style()}>
                         <Roster
                           account={account()}
                           homeBanner={homeConnectBanner()}
@@ -1658,7 +1660,7 @@ export default function App() {
                           onPrimaryBot={(bot) => setPrimaryBot(bot)}
                           onDetails={(bot) => void openBotDetails(bot)}
                           onDelete={requestDelete}
-                          onChat={(chat) => {
+                          onChat={(chat, waiting) => {
                             setView("chats");
                             // Choosing a Chat is a step of its own: the phone's history gets
                             // an entry, so its system Back closes the Chat the way the
@@ -1671,9 +1673,13 @@ export default function App() {
                               section: null,
                               bot: null,
                             });
-                            void selectChat(chat);
+                            // Land on the same pending card the roster row names.
+                            void selectChat(
+                              chat,
+                              waiting && waiting.kind !== "takeover" ? attentionId(waiting) : null,
+                            );
                           }}
-                          onGroup={(group) => {
+                          onGroup={(group, waiting) => {
                             setView("chats");
                             remember({
                               chat: group.id,
@@ -1683,7 +1689,10 @@ export default function App() {
                               section: null,
                               bot: null,
                             });
-                            void selectGroup(group);
+                            void selectGroup(
+                              group,
+                              waiting && waiting.kind !== "takeover" ? attentionId(waiting) : null,
+                            );
                           }}
                           onCreateGroup={(name, users, bots, isPublic) =>
                             createGroup(name, users, bots, isPublic)
@@ -1710,6 +1719,15 @@ export default function App() {
                           notificationBusy={notificationBusy}
                           onNotificationMute={setNotificationMuted}
                         />
+                        <Show when={!isMobile() && !libraryView()}>
+                          <PaneResizer
+                            side="roster"
+                            layout={paneWidths}
+                            controls="bot-roster"
+                            label={t("pane.roster")}
+                            hint={t("pane.hint")}
+                          />
+                        </Show>
                         <FaultBoundary onClose={closeMainSurface}>
                           <main class="main" inert={libraryView()}>
                             <BoardsPage
@@ -1752,18 +1770,17 @@ export default function App() {
                               open={view() === "automations"}
                               commands={commands}
                               bots={chatState.bots}
-                              onOpenBot={(bot) => void openBotDetails(bot)}
+                              onOpenBot={(bot) => void openBotDetails(bot, "standing")}
                               onBack={() => selectView("chats")}
                             />
                             <Show when={showManage()}>
                               <BotPanel
                                 initialTab={botEntry()}
+                                mobile={isMobile()}
                                 account={account()}
                                 boards={[...boards.active(), ...boards.archived()]}
                                 commands={commands}
-                                pageEvents={pageEvents()}
                                 vaultEvents={vaultEvents()}
-                                fileEvents={fileEvents()}
                                 bot={chatState.pageBot}
                                 computer={chatState.pageComputer}
                                 computers={chatState.computers}
@@ -1948,6 +1965,23 @@ export default function App() {
                               clearTakeoverIntent={clearTakeoverIntent}
                               closeChat={closeChat}
                               openBotPanel={openBotPanel}
+                              overview={view() === "bot-overview"}
+                              onOpenOverview={route.openBotOverview}
+                              onCloseOverview={route.closeBotOverview}
+                              renderPanelResizer={() => (
+                                <PaneResizer
+                                  side="panel"
+                                  layout={paneWidths}
+                                  controls="bot-overview"
+                                  label={t("pane.overview")}
+                                  hint={t("pane.hint")}
+                                />
+                              )}
+                              previewStandingWork={chatRuntime.previewStandingWork}
+                              onStandingLoad={(bot) => void chatRuntime.loadStandingWork(bot, true)}
+                              onStandingPause={(work, paused) =>
+                                void chatRuntime.setStandingPaused(work, paused)
+                              }
                               finishChatRetire={finishChatRetire}
                               notificationMuted={notificationMuted}
                               notificationBusy={notificationBusy}

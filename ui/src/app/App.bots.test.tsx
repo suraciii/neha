@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { drain, element, mobile, openBotPanel, renderApp, useView } from "@/test/view";
+import { drain, element, mobile, openBotPanel, openBotTab, renderApp, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -278,7 +278,8 @@ describe("App bots", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
     expect(view.container.querySelector(".chat__sub")).toBeNull();
     await openBotPanel(view);
-    expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
+    await openBotTab(view, "computer");
+    expect(element(view, ".bot-panel .page__body").textContent).toContain("Local Computer");
   });
 
   it("offers no Computer where the User owns no Local one", async () => {

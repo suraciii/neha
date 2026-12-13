@@ -6,7 +6,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { space } from "@/test/fakeSpace";
-import { element, openBotPanel, openBotTab, openChat, useView } from "@/test/view";
+import { element, openBotPanel, openChat, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -50,19 +50,15 @@ describe("Bot pictures", () => {
     space.bot.picture = { engine: "dice", colour: "violet", value: 13 };
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
 
-    expect(pictureOf(element(view, "#bot-tabpanel-info .bav"))).toEqual({
+    expect(pictureOf(element(view, ".bot-settings__photo .bav"))).toEqual({
       engine: "dice",
       colour: "bav-c--violet",
       value: "13",
     });
-    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Violet");
+    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Violet");
 
-    const changeButton = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
-    ).find((known) => known.textContent?.trim() === "Change");
-    if (!changeButton) throw new Error("the owner's picture row has no Change button");
+    const changeButton = element<HTMLButtonElement>(view, "[data-bot-picture]");
     flush(() => fireEvent.click(changeButton));
 
     const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
@@ -109,7 +105,7 @@ describe("Bot pictures", () => {
     );
     await waitFor(() => expect(dialog()).toBeNull());
     await waitFor(() =>
-      expect(pictureOf(element(view, "#bot-tabpanel-info .bav"))).toEqual({
+      expect(pictureOf(element(view, ".bot-settings__photo .bav"))).toEqual({
         engine: "dice",
         colour: "bav-c--green",
         value: "10",
@@ -122,8 +118,7 @@ describe("Bot pictures", () => {
         value: "10",
       }),
     );
-    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Green");
-
+    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Green");
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() =>
       expect(pictureOf(element(view, ".chat__head .bav"))).toEqual({
@@ -139,11 +134,10 @@ describe("Bot pictures", () => {
     try {
       const reader = await openChat();
       await openBotPanel(reader);
-      await openBotTab(reader, "info");
-      const info = element(reader, "#bot-tabpanel-info");
-      expect(info.textContent).not.toContain("Change");
-      expect(info.querySelector(".bav")).toBeTruthy();
-      expect(info.querySelector("[role='status']")?.textContent).toBe("Green");
+      const settings = element(reader, ".bot-panel .bot-settings");
+      expect(settings.querySelector("[data-bot-picture]")).toBeNull();
+      expect(settings.querySelector(".bav")).toBeTruthy();
+      expect(element(reader, "[data-bot-picture-status]").textContent).toBe("Green");
     } finally {
       space.bot.owner = "u1";
       space.bot.access = { kind: "owner_only" };
@@ -188,12 +182,8 @@ describe("Bot pictures", () => {
     space.bot.picture = { engine: "dice", colour: "cyan", value: 9 };
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
 
-    const changeButton = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
-    ).find((known) => known.textContent?.trim() === "Change");
-    if (!changeButton) throw new Error("missing Change button");
+    const changeButton = element<HTMLButtonElement>(view, "[data-bot-picture]");
     flush(() => fireEvent.click(changeButton));
 
     const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
@@ -241,21 +231,18 @@ describe("Bot pictures", () => {
         "grokbot",
       ),
     );
-    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe(
-      "Cyan · Look left",
-    );
+    const changed = element(view, ".bot-settings__photo .bav");
+    expect(changed.getAttribute("data-avatar-engine")).toBe("grokbot");
+    expect(changed.classList.contains("bav-c--cyan")).toBe(true);
+    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Cyan · Look left");
   });
 
   it("lets the owner switch an existing Bot to an illustrated Neha Cat without a coat swatch", async () => {
     space.bot.picture = { engine: "dice", colour: "violet", value: 4 };
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
 
-    const changeButton = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
-    ).find((known) => known.textContent?.trim() === "Change");
-    if (!changeButton) throw new Error("missing Change button");
+    const changeButton = element<HTMLButtonElement>(view, "[data-bot-picture]");
     flush(() => fireEvent.click(changeButton));
 
     const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
@@ -292,19 +279,18 @@ describe("Bot pictures", () => {
         "cat_coats",
       ),
     );
-    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Calico");
+    expect(element(view, ".bot-settings__photo .bav").getAttribute("data-avatar-engine")).toBe(
+      "cat_coats",
+    );
+    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Calico");
   });
 
   it("lets the owner switch an existing Bot to a Pixel Guild companion", async () => {
     space.bot.picture = { engine: "dice", colour: "violet", value: 4 };
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "info");
 
-    const changeButton = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
-    ).find((known) => known.textContent?.trim() === "Change");
-    if (!changeButton) throw new Error("missing Change button");
+    const changeButton = element<HTMLButtonElement>(view, "[data-bot-picture]");
     flush(() => fireEvent.click(changeButton));
 
     const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
@@ -342,6 +328,9 @@ describe("Bot pictures", () => {
         "pixel_guild",
       ),
     );
-    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Snowy Owl");
+    expect(element(view, ".bot-settings__photo .bav").getAttribute("data-avatar-engine")).toBe(
+      "pixel_guild",
+    );
+    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Snowy Owl");
   });
 });

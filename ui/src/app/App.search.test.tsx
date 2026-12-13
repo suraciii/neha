@@ -837,7 +837,7 @@ describe("the keyboard layer", () => {
     // The Settings dialog covers the Bot panel, so it leaves first.
     press("Escape");
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
-    expect(element(view, ".bot-panel [role='tablist']")).toBeTruthy();
+    expect(element(view, ".bot-panel")).toBeTruthy();
 
     press("Escape");
     await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());

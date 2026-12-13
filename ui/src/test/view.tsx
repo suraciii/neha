@@ -39,15 +39,11 @@ export function button(view: View, text: string): HTMLButtonElement {
 }
 
 // What one section says, found by its own heading: a Settings section, a Bot
-// details section, or one of the raised panels the library views still use. A
-// Bot's section counts only in the tab that is on screen, so an assertion is
-// about the tab the test chose rather than about a pane the panel keeps hidden.
+// settings section, or one of the raised panels the library views still use.
 export function panelText(view: View, heading: string): string {
   const match = (root: ParentNode) =>
     Array.from(
-      root.querySelectorAll<HTMLElement>(
-        ".panel, .settings-section, .bot-tabpanel:not([hidden]) .bot-section",
-      ),
+      root.querySelectorAll<HTMLElement>(".panel, .settings-section, .bot-panel .bot-section"),
     ).find((known) => known.querySelector("h2")?.textContent === heading);
   const panel = match(view.container) ?? match(view.baseElement);
   if (!panel) throw new Error(`no ${heading} panel in the view`);
@@ -338,30 +334,36 @@ export async function openSettingsSection(view: View, section: string, id?: stri
 }
 
 export function openComputerPanel(view: View) {
-  flush(() => fireEvent.click(element(view, ".chat__panel-toggle")));
+  if (!view.container.querySelector(".computer")) {
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+  }
   return element<HTMLElement>(view, ".computer");
 }
 
-// Opens the Bot details panel from the Chat header's name.
+// The gear belongs to the open overview or, when collapsed, the Chat header.
 export async function openBotPanel(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".chat__name")));
-  // The panel is on screen while its read is in flight; a test that is not
-  // about that loading state waits for the tabs the answer brings.
-  await waitFor(() => expect(element(view, ".bot-panel [role='tablist']")).toBeTruthy());
+  const gear = await waitFor(() => element(view, ".computer__settings, .chat__bot-settings"));
+  flush(() => fireEvent.click(gear));
+  await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
 }
 
-// Opens one tab of the Bot details panel on screen and waits for its content.
+// Open a section from the settings home, disclosing advanced controls only
+// when the target is not among the everyday choices.
 export async function openBotTab(view: View, tab: string): Promise<void> {
-  const found = element<HTMLButtonElement>(view, `[data-bot-tab="${tab}"]`);
-  flush(() => fireEvent.click(found));
-  // The chosen tab is the one that says so, whatever language its label uses.
-  await waitFor(() => expect(found.getAttribute("aria-selected")).toBe("true"));
-  const shown = Array.from(
-    view.container.querySelectorAll<HTMLElement>(".bot-panel [role='tabpanel']"),
-  ).filter((pane) => !pane.hasAttribute("hidden"));
-  expect(shown).toHaveLength(1);
-  expect(shown[0]?.getAttribute("aria-labelledby")).toBe(`bot-tab-${tab}`);
+  const current = () => element<HTMLElement>(view, ".bot-panel").dataset.botSection;
+  if (current() === tab) return;
+  if (current() !== "info") {
+    flush(() => fireEvent.click(element(view, "[data-bot-back]")));
+    await waitFor(() => expect(current()).toBe("info"));
+  }
+  if (tab === "info") return;
+  const selector = `[data-bot-tab="${tab}"]`;
+  const target = view.container.querySelector(selector);
+  if (!target || target.closest("[hidden]")) {
+    flush(() => fireEvent.click(element(view, "[data-bot-advanced]")));
+  }
+  flush(() => fireEvent.click(element(view, selector)));
+  await waitFor(() => expect(current()).toBe(tab));
 }
 
 // Opens the unified Plugins page on Discover.

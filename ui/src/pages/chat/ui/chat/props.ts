@@ -141,8 +141,9 @@ export interface ChatViewProps {
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: boolean;
   onScreenToggle: () => void;
-  // Only an eligible wide Chat offers the Bot sidebar.
-  onOpenSidebar?: () => void;
+  // The title opens the overview. A collapsed overview keeps a direct gear.
+  onBotSettings?: () => void;
+  sidebarOpen?: boolean;
   // Why the followed Run waits for the User's screen: its screen is held, or
   // its Bot asked the User to take control.
   waiting: RunWait | null;
