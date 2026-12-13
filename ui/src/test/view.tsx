@@ -11,12 +11,12 @@ import type {
   DeploymentConfig,
   EventKind,
   RecordEvent,
-  User,
 } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
 import { FakeCommands, space } from "./fakeSpace";
+import { chooseWorkspace } from "./workspace";
 
 export type View = ReturnType<typeof render>;
 
@@ -368,8 +368,8 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
 
 // Opens the unified Plugins page on Discover.
 export async function openPlugins(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".roster__plugins")));
+  await waitFor(() => expect(element(view, ".roster__apps")).toBeTruthy());
+  await chooseWorkspace(view, "Plugins");
   await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
 }
 

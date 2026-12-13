@@ -1,0 +1,40 @@
+@layer pages {
+  .created-bot {
+    width: min(100%, 420px);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .created-bot__open {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4) var(--sp-3) var(--sp-3);
+    border-radius: inherit;
+    text-align: start;
+  }
+
+  .created-bot__open:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .created-bot__open strong {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  .created-bot__setup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+}

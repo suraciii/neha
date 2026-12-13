@@ -479,7 +479,7 @@ describe("Plugins Discover", () => {
 
   it("replays package and directory reads after an event during the first load", async () => {
     const view = renderApp();
-    await waitFor(() => expect(view.container.querySelector(".roster__plugins")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".roster__apps")).toBeTruthy());
     space.holdLists();
     space.holdBrowse();
     try {

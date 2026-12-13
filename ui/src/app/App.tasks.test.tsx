@@ -15,6 +15,7 @@ import {
   useView,
   type View,
 } from "@/test/view";
+import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -128,14 +129,6 @@ async function openGroup(
   await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
   await drain();
   return view;
-}
-
-function footButton(view: View, label: string): HTMLButtonElement {
-  const found = [
-    ...view.container.querySelectorAll<HTMLButtonElement>(".roster__foot button"),
-  ].find((known) => known.textContent?.trim() === label);
-  if (!found) throw new Error(`no ${label} roster foot button`);
-  return found;
 }
 
 function taskRows(view: View): HTMLElement[] {
@@ -363,7 +356,7 @@ describe("App Tasks and Boards", () => {
       taskFixture("t2", "m2", "blocked", { group: "g2", thread: "m2" }),
     ];
     const view = await openChat();
-    flush(() => fireEvent.click(footButton(view, "All Tasks")));
+    await chooseWorkspace(view, "All Tasks");
     await waitFor(() => expect(taskRows(view)).toHaveLength(2));
     expect(element(view, ".boards-page").textContent).toContain("First task");
     expect(element(view, ".boards-page").textContent).toContain("Second task");
@@ -402,7 +395,7 @@ describe("App Tasks and Boards", () => {
       taskFixture("t2", "m2", "ready", { group: "g2", owner: "u2" }),
     ];
     const view = await openChat();
-    flush(() => fireEvent.click(footButton(view, "All Tasks")));
+    await chooseWorkspace(view, "All Tasks");
     await waitFor(() => expect(taskRows(view)).toHaveLength(2));
 
     space.groups = [

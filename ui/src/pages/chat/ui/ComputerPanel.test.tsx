@@ -256,7 +256,17 @@ describe("ComputerPanel screen capability", () => {
     const screen = view({ kind: "local", screen: true, supports_local_viewing: true });
     const frame = screen.container.querySelector(".computer__screen");
     expect(frame?.className).toContain("computer__screen--compact");
-    expect(frame?.textContent).toContain("reports a local screen");
+    // Nothing on this machine can be watched or worked on now, so the machine
+    // is one quiet line instead of a card.
+    expect(frame?.className).toContain("computer__screen--quiet");
+    expect(frame?.querySelector(".computer__screen-title")?.textContent).toBe("Studio Laptop");
+    expect(frame?.querySelector(".computer__screen-state")?.textContent).toContain("Online");
+    expect(frame?.querySelector(".computer__screen-text")).toBeNull();
+    expect(frame?.querySelector(".computer__thumb")).toBeNull();
+    // Details keep the record and why the screen stays out of this Chat.
+    expect(screen.container.querySelector(".computer__facts")?.textContent).toContain(
+      "This Computer reports a local screen.",
+    );
     expect(screen.container.querySelector(".computer__note")?.textContent).toContain(
       "Screen viewing is read-only",
     );
@@ -269,7 +279,12 @@ describe("ComputerPanel screen capability", () => {
       { kind: "local", screen: true, supports_local_viewing: true, screen_viewers: 2 },
       "p1",
     );
-    expect(screen.container.querySelector(".computer__screen")?.textContent).toContain(
+    const machine = screen.container.querySelector(".computer__screen");
+    expect(machine?.className).toContain("computer__screen--quiet");
+    expect(machine?.querySelector(".computer__screen-title")?.textContent).toBe("Studio Laptop");
+    expect(machine?.querySelector(".computer__screen-state")?.textContent).toContain("Online");
+    // The reason lives in the details the quiet line leads to.
+    expect(screen.container.querySelector(".computer__facts")?.textContent).toContain(
       "This computer's screen stays on this device.",
     );
     expect(screen.container.querySelector(".computer__note")?.textContent).toContain(
@@ -286,6 +301,14 @@ describe("ComputerPanel screen capability", () => {
     const screen = view(
       { kind: "local", screen: true, supports_local_viewing: true, screen_viewers: 1 },
       null,
+    );
+    // A screen this browser can open keeps the card's explanation: it is an
+    // action, not idle chrome.
+    expect(screen.container.querySelector(".computer__screen")?.className).not.toContain(
+      "computer__screen--quiet",
+    );
+    expect(screen.container.querySelector(".computer__screen-text")?.textContent).toBe(
+      "This Computer reports a local screen.",
     );
     const watch = screen.container.querySelector<HTMLButtonElement>(".computer__watch");
     expect(watch?.textContent).toContain("Watch");
@@ -318,9 +341,13 @@ describe("ComputerPanel screen capability", () => {
     expect(offline.container.querySelector(".computer__watch")).toBeNull();
   });
 
-  it("says the Local screen is unavailable when the capability is false", () => {
+  it("keeps an unavailable Local screen to one quiet line and explains it in Details", () => {
     const screen = view({ kind: "local", screen: false });
-    expect(screen.container.querySelector(".computer__screen")?.textContent).toContain(
+    const machine = screen.container.querySelector(".computer__screen");
+    expect(machine?.className).toContain("computer__screen--quiet");
+    expect(machine?.querySelector(".computer__screen-title")?.textContent).toBe("Studio Laptop");
+    expect(machine?.querySelector(".computer__screen-state")?.textContent).toContain("Online");
+    expect(screen.container.querySelector(".computer__facts")?.textContent).toContain(
       "The local screen is unavailable",
     );
     expect(screen.container.querySelector(".computer__note")).toBeNull();
@@ -426,6 +453,26 @@ describe("ComputerPanel activity and details", () => {
     const machine = element(working.container, ".computer__machine");
     expect(work.textContent).toContain("Working");
     expect(work.compareDocumentPosition(machine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("collapses an idle Computer to one line and unfolds it for a live Run", () => {
+    const idle = view();
+    const row = element<HTMLElement>(idle.container, ".computer__screen--quiet");
+    expect(row.textContent).toContain("Studio Laptop");
+    expect(row.textContent).toContain("Online");
+    expect(row.querySelector(".computer__screen-text")).toBeNull();
+    expect(row.querySelector(".computer__thumb")).toBeNull();
+    // The details the quiet line leads to keep the record.
+    expect(element(idle.container, ".computer__facts").textContent).toContain("Workspace");
+
+    // A live Run is not idle chrome: the card keeps its reason and thumbnail.
+    const working = view({}, null, bot, { status: "working", activity: activityAt("p1") });
+    const card = element<HTMLElement>(working.container, ".computer__screen--compact");
+    expect(card.className).not.toContain("computer__screen--quiet");
+    expect(card.querySelector(".computer__screen-text")?.textContent).toBe(
+      "The local screen is unavailable.",
+    );
+    expect(card.querySelector(".computer__thumb")).toBeTruthy();
   });
 
   it("keeps only unfinished plan steps in the work section, without tool logs", () => {
@@ -1058,11 +1105,15 @@ describe("ComputerPanel SSH Computers", () => {
   it("names an SSH Computer's own state and never reads as loading", () => {
     const panel = view(sshComputer);
     expect(panel.container.textContent).not.toContain(t("chat.loading"));
-    // The compact card names the SSH Computer, says its real state, and gives
-    // the reason it has no Screen; the note explains what that means.
+    // The quiet line names the SSH Computer and its real state; the details
+    // give the reason it has no Screen, and the note explains that.
     const machine = panel.container.querySelector(".computer__screen--compact");
     expect(machine?.querySelector(".computer__screen-title")?.textContent).toBe("Build Box");
-    expect(machine?.querySelector(".computer__screen-text")?.textContent).toBe(
+    expect(machine?.querySelector(".computer__screen-state")?.textContent).toContain(
+      t("computer.state.sshReady"),
+    );
+    expect(machine?.querySelector(".computer__screen-text")).toBeNull();
+    expect(panel.container.querySelector(".computer__facts")?.textContent).toContain(
       t("computer.panel.sshNoScreen"),
     );
     expect(panel.container.querySelector(".computer__note")?.textContent).toBe(
@@ -1092,9 +1143,8 @@ describe("ComputerPanel SSH Computers", () => {
     expect(machine?.textContent).toContain(
       t("computer.state.sshUnreachableWithReason", { reason: "connection refused" }),
     );
-    // The granted target says an SSH Computer has no Screen instead of reading
-    // as a Local Computer's unavailable local screen.
-    expect(machine?.querySelector(".computer__screen-text")?.textContent).toBe(
+    // An unreachable machine still shows its explanation without opening Details.
+    expect(machine?.querySelector(".computer__screen-text")?.textContent).toContain(
       t("computer.panel.sshNoScreen"),
     );
   });
@@ -1131,6 +1181,7 @@ describe("ComputerPanel Hosted start failure", () => {
     ));
     const card = panel.container.querySelector<HTMLButtonElement>(".computer__screen--button");
     expect(card).not.toBeNull();
+    expect(card?.className).not.toContain("computer__screen--quiet");
     expect(card?.textContent).toContain(t("computer.state.startFailed"));
     expect(card?.textContent).toContain(t("computer.panel.retryWakeAction"));
     expect(card?.querySelector(".computer__status-dot--danger")).not.toBeNull();

@@ -5,9 +5,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::surface::{
-    ActionDetail, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList, RunListItem,
-    RunListResult, RunSummary, RunTrace, RunTraceResult, StepReasoningDetail, TraceAction,
-    TraceDirection, TraceReasoning, TraceStep, TraceText,
+    ActionDetail, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
+    RunListItem, RunListResult, RunSummary, RunTrace, RunTraceResult, StepReasoningDetail,
+    TraceAction, TraceDirection, TraceReasoning, TraceStep, TraceText,
 };
 use neha_loop::tools;
 use serde_json::Value;
@@ -363,11 +363,49 @@ pub(crate) async fn fill_run_summaries(
             has_details: action_count > 0 || has_reasoning,
             actions,
             action_counts,
+            created_bots: created_bots(state, run, message.id)?,
             duration_ms,
             failed_count,
         });
     }
     Ok(())
+}
+
+// Only terminal Runs come from the projection. Attach results to the actual
+// reply, never to a File on an earlier page of the same Run. Unlike the tool
+// trace this is a navigation target, so recheck access at read time.
+fn created_bots(
+    state: crate::state::StateRef<'_>,
+    run: &ResolvedRun,
+    message: Id,
+) -> Result<Vec<RunCreatedBot>, ApiError> {
+    let ResolvedRun::Projected(snapshot) = run else {
+        return Ok(Vec::new());
+    };
+    if snapshot.run.reply != Some(message) {
+        return Ok(Vec::new());
+    }
+    let mut created = Vec::<RunCreatedBot>::new();
+    for action in &snapshot.action_tools {
+        if let Some(bot) = action.created_bot {
+            created.push(RunCreatedBot {
+                bot,
+                instructions_failed: false,
+            });
+        }
+        if let Some(target) = action.instructions_bot
+            && let Some(entry) = created.iter_mut().find(|entry| entry.bot == target)
+        {
+            entry.instructions_failed = action.status != neha::record::ActionStatus::Succeeded;
+        }
+    }
+    if !created.is_empty() {
+        read_state(state, |state| {
+            created.retain(|entry| state.can_use_bot(entry.bot, snapshot.run.acting).is_some());
+            Ok(())
+        })?;
+    }
+    Ok(created)
 }
 
 /// A completed Bot reply's calls: a bounded sample, their full counts, and how

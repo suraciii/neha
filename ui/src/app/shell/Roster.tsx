@@ -34,6 +34,7 @@ import { botStateOf } from "@/shared/lib/botState";
 import { compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
   type AvatarChangeMeta,
@@ -65,6 +66,11 @@ export type ShellView =
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
+// Hovering the Primary Bot while another Chat is open reveals its preview after
+// a settle, and leaving it keeps the preview reachable for a moment so the
+// pointer can cross the gap into it.
+const PEEK_DELAY_MS = 260;
+const PEEK_HIDE_MS = 110;
 
 interface RosterProps {
   account: Account;
@@ -409,6 +415,20 @@ export default function Roster(props: RosterProps) {
   // User makes from the roster, and one entry keeps the list's top to Search.
   const [newMenuOpen, setNewMenuOpen] = createSignal(false);
   let newMenu: HTMLDivElement | undefined;
+  // The account row's one Workspace entry opens a 2×2 launcher for the views
+  // beside the Chat. It is the only way into those surfaces from the roster.
+  const [appsOpen, setAppsOpen] = createSignal(false);
+  let appsButton: HTMLButtonElement | undefined;
+  let appsMenu: HTMLDivElement | undefined;
+  // The Primary Bot's preview, shown while its Chat is not the one on screen.
+  // It is a read-only look at the Chat's latest Message: opening it neither
+  // switches the Chat nor clears its unread mark.
+  const [peek, setPeek] = createSignal<HTMLButtonElement | null>(null);
+  const [peekAt, setPeekAt] = createSignal<{ left: number; top: number } | null>(null);
+  let peekCard: HTMLDivElement | undefined;
+  let peekTimer: ReturnType<typeof setTimeout> | undefined;
+  let peekHideTimer: ReturnType<typeof setTimeout> | undefined;
+  let suppressPeekFocus = false;
   let list: HTMLDivElement | undefined;
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [botMenu, setBotMenu] = createSignal<string | null>(null);
@@ -653,6 +673,203 @@ export default function Roster(props: RosterProps) {
     !props.allTasksOpen &&
     !props.automationsOpen;
 
+  // The account row's Workspace entry owns the selected mark while a Boards,
+  // All Tasks, Automations, or Plugins surface is on screen.
+  const workspaceOpen = () =>
+    props.libraryOpen ||
+    props.boardsOpen === true ||
+    props.allTasksOpen === true ||
+    props.automationsOpen === true;
+
+  function closeApps(returnFocus: boolean) {
+    setAppsOpen(false);
+    if (returnFocus) queueMicrotask(() => appsButton?.focus());
+  }
+
+  function chooseApp(action: () => void) {
+    // The launcher item is about to unmount with its surface: hand the keyboard
+    // back to the Workspace trigger first, so a view that closes later has a
+    // stable place to return to instead of the body.
+    appsButton?.focus({ preventScroll: true });
+    setAppsOpen(false);
+    action();
+  }
+
+  // The launcher is one 2×2 grid: the arrows move by one cell left and right
+  // and by one row up and down, wrapping at the edges.
+  function onLauncherKeydown(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
+    const items = [
+      ...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'),
+    ];
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (at < 0) return;
+    const step = (delta: number) => items[(at + delta + items.length) % items.length]?.focus();
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      step(1);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      step(-1);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      step(2);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      step(-2);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (event.key === "Tab") {
+      // Tab leaves the launcher instead of trapping the keyboard in a menu that
+      // is not modal. Closing a tick later lets the browser move focus first.
+      queueMicrotask(() => setAppsOpen(false));
+    }
+  }
+
+  createEffect(
+    () => appsOpen(),
+    (open) => {
+      if (!open) return;
+      queueMicrotask(() =>
+        appsMenu?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus(),
+      );
+    },
+  );
+
+  // Closing a Workspace surface returns the keyboard to the launcher's trigger
+  // when the close left focus on the body, as removing the surface's own Back
+  // control does. A close that landed on another control keeps that control.
+  createEffect(
+    () => workspaceOpen(),
+    (open, previous) => {
+      if (previous !== true || open) return;
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (active === null || active === document.body) {
+          appsButton?.focus({ preventScroll: true });
+        }
+      });
+    },
+  );
+
+  function clearPeekTimers() {
+    clearTimeout(peekTimer);
+    clearTimeout(peekHideTimer);
+    peekTimer = undefined;
+    peekHideTimer = undefined;
+  }
+
+  function closePeek() {
+    clearPeekTimers();
+    setPeekAt(null);
+    setPeek(null);
+  }
+
+  // The preview is fixed to the viewport beside its card, so the scrolling
+  // list never clips it. It is measured once rendered, then clamped inside the
+  // window on both axes.
+  function placePeek() {
+    const row = peek();
+    const card = peekCard;
+    if (!row || !card) return;
+    const box = row.getBoundingClientRect();
+    const width = card.offsetWidth || 272;
+    const height = card.offsetHeight || 96;
+    setPeekAt({
+      left: Math.min(Math.max(12, box.right + 10), Math.max(12, window.innerWidth - width - 12)),
+      top: Math.max(
+        12,
+        Math.min(window.innerHeight - height - 12, box.top + (box.height - height) / 2),
+      ),
+    });
+  }
+
+  function openPeek(row: HTMLButtonElement) {
+    if (props.mobile || peek() === row || !row.isConnected) return;
+    // Another surface owns the keyboard or the screen; the preview waits.
+    if (botMenu() !== null || menuOpen() || newMenuOpen() || appsOpen()) return;
+    const box = row.getBoundingClientRect();
+    if (box.top < 0 || box.bottom > window.innerHeight) return;
+    clearPeekTimers();
+    setPeekAt(null);
+    setPeek(row);
+  }
+
+  function hidePeekSoon() {
+    clearTimeout(peekTimer);
+    peekTimer = undefined;
+    clearTimeout(peekHideTimer);
+    peekHideTimer = setTimeout(() => {
+      peekHideTimer = undefined;
+      if (peek() === null) return;
+      if (!peek()?.parentElement?.contains(document.activeElement)) closePeek();
+    }, PEEK_HIDE_MS);
+  }
+
+  // A programmatic focus (returning from a menu, or opening a Chat) is not a
+  // request to preview: only a reader's own click or Tab is.
+  function focusQuiet(element: HTMLElement | null | undefined) {
+    if (!element) return;
+    suppressPeekFocus = true;
+    element.focus();
+    queueMicrotask(() => {
+      suppressPeekFocus = false;
+    });
+  }
+
+  // Escape, a scroll, a resize, or a window that loses focus all put the
+  // preview away; none of them touches the Chat underneath.
+  createEffect(
+    () => peek(),
+    (row) => {
+      if (!row) return;
+      queueMicrotask(placePeek);
+      const release = openShortcutLayer({
+        id: "roster-peek",
+        close: () => {
+          if (peekCard?.contains(document.activeElement)) focusQuiet(row);
+          closePeek();
+        },
+      });
+      const onPointerDown = (event: PointerEvent) => {
+        const target = event.target;
+        if (!(target instanceof Node)) return;
+        if (peekCard?.contains(target) || row.contains(target)) return;
+        closePeek();
+      };
+      const onScroll = () => closePeek();
+      document.addEventListener("pointerdown", onPointerDown, true);
+      window.addEventListener("scroll", onScroll, true);
+      window.addEventListener("resize", closePeek);
+      window.addEventListener("blur", closePeek);
+      return () => {
+        release();
+        document.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("scroll", onScroll, true);
+        window.removeEventListener("resize", closePeek);
+        window.removeEventListener("blur", closePeek);
+      };
+    },
+  );
+
+  // Moving to another Chat, or leaving the Chat for a workspace surface, drops
+  // the preview at once.
+  createEffect(
+    () =>
+      [
+        props.activeChat?.id,
+        props.activeGroup?.id,
+        workspaceOpen(),
+        props.mobile,
+        props.bots.find((bot) => bot.primary)?.id,
+      ] as const,
+    () => closePeek(),
+  );
+
   function chatBotName(chat: Chat): string {
     return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");
   }
@@ -667,6 +884,7 @@ export default function Roster(props: RosterProps) {
   }
 
   function openBotMenu(bot: Bot, row: HTMLElement) {
+    closePeek();
     botMenuTrigger = row;
     setBotMenuAnchor(row);
     setBotMuteError(false);
@@ -681,7 +899,7 @@ export default function Roster(props: RosterProps) {
     if (id !== null && returnFocus) {
       const trigger = botMenuTrigger;
       botMenuTrigger = undefined;
-      (trigger ?? list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`))?.focus();
+      focusQuiet(trigger ?? list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`));
     } else if (id !== null) {
       botMenuTrigger = undefined;
     }
@@ -946,12 +1164,16 @@ export default function Roster(props: RosterProps) {
       <header class="roster__head">
         <Show when={spaces}>
           <button
-            class="spacechip"
+            class="spacechip spacechip--compact"
             type="button"
             ref={spaceChip}
             aria-haspopup="menu"
             aria-expanded={spacesOpen() ? "true" : "false"}
             aria-label={t("spaces.chip.aria", {
+              label: spaceName(),
+              count: otherWaiting(),
+            })}
+            title={t("spaces.chip.aria", {
               label: spaceName(),
               count: otherWaiting(),
             })}
@@ -1070,7 +1292,7 @@ export default function Roster(props: RosterProps) {
       {props.homeBanner}
 
       <nav class="roster__nav" aria-label={t("roster.nav")}>
-        <div class="roster__list" ref={list}>
+        <div class="roster__list" ref={list} onScroll={closePeek}>
           <Show
             when={
               props.readFailed &&
@@ -1205,14 +1427,48 @@ export default function Roster(props: RosterProps) {
                   }
                   onCleanup(cancelLongPress);
                   const isPrimary = () => bot.primary === true && bot.owner === props.account.id;
+                  let primaryRow: HTMLButtonElement | undefined;
+                  const peeked = () => isPrimary() && peek() === primaryRow;
+                  const previewPrimary = () => {
+                    if (primaryRow && isPrimary() && !active()) openPeek(primaryRow);
+                  };
+                  onCleanup(() => {
+                    if (primaryRow && peek() === primaryRow) closePeek();
+                  });
                   return (
                     <div
-                      class={`roster__item${isPrimary() ? " roster__item--primary" : ""}`}
+                      class={`roster__item${isPrimary() ? " roster__item--primary" : ""}${peeked() ? " is-peeking" : ""}`}
                       data-bot-item={bot.id}
+                      onPointerEnter={(event) => {
+                        if (!isPrimary() || props.mobile) return;
+                        if (event.pointerType === "touch" || event.pointerType === "pen") return;
+                        clearPeekTimers();
+                        if (!peeked()) peekTimer = setTimeout(previewPrimary, PEEK_DELAY_MS);
+                      }}
+                      onPointerLeave={() => {
+                        if (isPrimary()) hidePeekSoon();
+                      }}
+                      onFocusIn={(event) => {
+                        // A reverse Tab can land on More first. Do not replace
+                        // that button with the preview while it owns focus.
+                        if (
+                          event.target === primaryRow &&
+                          !suppressPeekFocus &&
+                          primaryRow?.matches(":focus-visible")
+                        )
+                          previewPrimary();
+                      }}
+                      onFocusOut={(event) => {
+                        if (!isPrimary()) return;
+                        const next = event.relatedTarget;
+                        if (next instanceof Node && event.currentTarget.contains(next)) return;
+                        closePeek();
+                      }}
                     >
                       <button
                         class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}`}
                         type="button"
+                        ref={primaryRow}
                         aria-current={active() ? "page" : undefined}
                         aria-keyshortcuts="ContextMenu Shift+F10"
                         data-bot-row={bot.id}
@@ -1317,23 +1573,78 @@ export default function Roster(props: RosterProps) {
                           </Show>
                         </span>
                       </button>
-                      <button
-                        class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
-                        type="button"
-                        data-bot-menu={bot.id}
-                        aria-label={t("notify.rowMenu", { name: bot.name })}
-                        aria-haspopup="menu"
-                        aria-expanded={botMenu() === bot.id ? "true" : "false"}
-                        onClick={(event) => {
-                          if (botMenu() === bot.id) {
-                            closeBotMenu();
-                            return;
-                          }
-                          openBotMenu(bot, event.currentTarget);
-                        }}
-                      >
-                        <Icon name="more" />
-                      </button>
+                      <Show when={peeked()}>
+                        <div
+                          class="roster__peek"
+                          ref={peekCard}
+                          style={{
+                            left: `${peekAt()?.left ?? 0}px`,
+                            top: `${peekAt()?.top ?? 0}px`,
+                            opacity: peekAt() ? "1" : "0",
+                          }}
+                        >
+                          <button
+                            class="roster__peek-body"
+                            type="button"
+                            aria-label={t("chat.createdBot.open", { name: bot.name })}
+                            onClick={() => {
+                              closePeek();
+                              // The preview shows the private Chat, even when
+                              // the row itself leads to a waiting Group card.
+                              open(bot, chat());
+                            }}
+                          >
+                            <span class="roster__peek-head">
+                              <span class="roster__peek-avatar">
+                                <BotAvatar
+                                  name={bot.name}
+                                  size="sm"
+                                  state={state().mark}
+                                  picture={bot.picture}
+                                />
+                              </span>
+                              <span class="roster__peek-name">{bot.name}</span>
+                              <Show when={time()}>
+                                {(at) => <span class="roster__peek-time">{at()}</span>}
+                              </Show>
+                            </span>
+                            <span class="roster__peek-text">{preview()}</span>
+                          </button>
+                          <button
+                            class="roster__row-more roster__peek-more"
+                            type="button"
+                            data-bot-menu={bot.id}
+                            aria-label={t("notify.rowMenu", { name: bot.name })}
+                            aria-haspopup="menu"
+                            aria-expanded={botMenu() === bot.id ? "true" : "false"}
+                            onClick={() => {
+                              const row = primaryRow;
+                              if (row) openBotMenu(bot, row);
+                            }}
+                          >
+                            <Icon name="more" />
+                          </button>
+                        </div>
+                      </Show>
+                      <Show when={!peeked()}>
+                        <button
+                          class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
+                          type="button"
+                          data-bot-menu={bot.id}
+                          aria-label={t("notify.rowMenu", { name: bot.name })}
+                          aria-haspopup="menu"
+                          aria-expanded={botMenu() === bot.id ? "true" : "false"}
+                          onClick={(event) => {
+                            if (botMenu() === bot.id) {
+                              closeBotMenu();
+                              return;
+                            }
+                            openBotMenu(bot, event.currentTarget);
+                          }}
+                        >
+                          <Icon name="more" />
+                        </button>
+                      </Show>
                       <Popover
                         anchor={botMenuAnchor()}
                         open={botMenu() === bot.id}
@@ -1571,49 +1882,95 @@ export default function Roster(props: RosterProps) {
       </nav>
 
       <footer class="roster__foot">
-        <nav class="roster__foot-nav" aria-label={t("roster.workspaceNav")}>
+        {accountMenu()}
+        <div class="roster__apps-wrap">
           <button
-            class={`roster__work${props.boardsOpen ? " is-active" : ""}`}
+            class={`roster__apps${workspaceOpen() ? " is-active" : ""}`}
             type="button"
-            aria-current={props.boardsOpen ? "page" : undefined}
-            disabled={!props.onBoards}
-            onClick={props.onBoards}
+            ref={appsButton}
+            aria-haspopup="menu"
+            aria-expanded={appsOpen() ? "true" : "false"}
+            aria-current={workspaceOpen() ? "page" : undefined}
+            aria-label={t("roster.workspaceNav")}
+            title={t("roster.workspaceNav")}
+            onClick={() => setAppsOpen(!appsOpen())}
           >
-            <Icon name="columns" size="sm" />
-            {t("boards.title")}
+            <Icon name="grid" />
           </button>
-          <button
-            class={`roster__work${props.allTasksOpen ? " is-active" : ""}`}
-            type="button"
-            aria-current={props.allTasksOpen ? "page" : undefined}
-            disabled={!props.onAllTasks}
-            onClick={props.onAllTasks}
+          <Popover
+            anchor={appsButton}
+            open={appsOpen()}
+            onClose={(reason) => closeApps(reason === "escape")}
+            align="end"
+            minWidth={196}
+            maxWidth={232}
+            role="menu"
+            label={t("roster.workspaceNav")}
+            class="action-menu roster__launcher"
+            panelRef={(element) => {
+              appsMenu = element;
+            }}
+            onKeyDown={onLauncherKeydown}
           >
-            <Icon name="check" size="sm" />
-            {t("all.title")}
-          </button>
-          <button
-            class={`roster__work${props.automationsOpen ? " is-active" : ""}`}
-            type="button"
-            aria-current={props.automationsOpen ? "page" : undefined}
-            disabled={!props.onAutomations}
-            onClick={props.onAutomations}
-          >
-            <Icon name="repeat" size="sm" />
-            {t("automations.title")}
-          </button>
-          <button
-            class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
-            type="button"
-            aria-current={props.libraryOpen ? "page" : undefined}
-            onClick={props.onPlugins}
-          >
-            <Icon name="grid" size="sm" />
-            {t("roster.plugins")}
-          </button>
-        </nav>
+            <button
+              class={`roster__work${props.boardsOpen ? " is-active" : ""}`}
+              type="button"
+              role="menuitem"
+              data-workspace-item="boards"
+              aria-current={props.boardsOpen ? "page" : undefined}
+              disabled={!props.onBoards}
+              onClick={() => {
+                const action = props.onBoards;
+                if (action) chooseApp(action);
+              }}
+            >
+              <Icon name="columns" size="lg" />
+              {t("boards.title")}
+            </button>
+            <button
+              class={`roster__work${props.allTasksOpen ? " is-active" : ""}`}
+              type="button"
+              role="menuitem"
+              data-workspace-item="all-tasks"
+              aria-current={props.allTasksOpen ? "page" : undefined}
+              disabled={!props.onAllTasks}
+              onClick={() => {
+                const action = props.onAllTasks;
+                if (action) chooseApp(action);
+              }}
+            >
+              <Icon name="check" size="lg" />
+              {t("all.title")}
+            </button>
+            <button
+              class={`roster__work${props.automationsOpen ? " is-active" : ""}`}
+              type="button"
+              role="menuitem"
+              data-workspace-item="automations"
+              aria-current={props.automationsOpen ? "page" : undefined}
+              disabled={!props.onAutomations}
+              onClick={() => {
+                const action = props.onAutomations;
+                if (action) chooseApp(action);
+              }}
+            >
+              <Icon name="repeat" size="lg" />
+              {t("automations.title")}
+            </button>
+            <button
+              class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
+              type="button"
+              role="menuitem"
+              data-workspace-item="plugins"
+              aria-current={props.libraryOpen ? "page" : undefined}
+              onClick={() => chooseApp(props.onPlugins)}
+            >
+              <Icon name="grid" size="lg" />
+              {t("roster.plugins")}
+            </button>
+          </Popover>
+        </div>
       </footer>
-      {accountMenu()}
       <Show when={newGroupOpen()}>
         <NewGroupSheet
           account={props.account}

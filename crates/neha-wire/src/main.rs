@@ -280,6 +280,7 @@ fn main() {
         neha::surface::RunList,
         neha::surface::RunListItem,
         neha::surface::RunListResult,
+        neha::surface::RunCreatedBot,
         neha::surface::RunSummary,
         neha::surface::RunSummaryAction,
         neha::surface::RunSummaryActionCount,

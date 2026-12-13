@@ -216,8 +216,7 @@ describe("an unavailable Chat with no Messages", () => {
     expect(view.container.querySelector("form.composer")).toBeNull();
     const empty = element(view, ".chat__empty");
     expect(empty.querySelector(".chat__empty-avatar .bav")).toBeTruthy();
-    expect(empty.textContent).not.toContain("Say hello");
-    expect(empty.querySelector(".chips")).toBeNull();
+    expect(empty.querySelector("button")).toBeNull();
     expect(empty.querySelector("h2")).toBeNull();
   });
 });

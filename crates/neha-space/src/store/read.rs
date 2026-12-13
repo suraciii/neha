@@ -1735,6 +1735,10 @@ pub(crate) struct RunActionTool {
     pub(crate) exit_code: Option<i32>,
     /// The script name a `run_skill_script` call invoked, when it did.
     pub(crate) script: Option<String>,
+    /// Only built-in management calls contribute these identities. Neither
+    /// the tool output nor the instructions travel in a summary.
+    pub(crate) created_bot: Option<Id>,
+    pub(crate) instructions_bot: Option<Id>,
     /// A bounded prefix of the failure message, when the call recorded one.
     pub(crate) error: Option<String>,
 }

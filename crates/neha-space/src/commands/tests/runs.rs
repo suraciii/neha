@@ -7379,6 +7379,59 @@ mod read_details {
                 .acting(details.owner.id),
             );
         }
+        // Creation results belong to the reply even when they fall outside the
+        // trace sample. Neither a namesake MCP tool nor malformed output can
+        // manufacture a second link. The later instruction write is separate.
+        let created = Id::new();
+        details.space.plane.state.write().unwrap().bots.insert(
+            created,
+            BotView {
+                id: created,
+                owner: details.owner.id,
+                ..bot_view()
+            },
+        );
+        let output = json!({"bot": {"id": created}}).to_string();
+        for (tool, server, arguments, status, result) in [
+            (
+                "space_create_bot",
+                Some(Id::new()),
+                json!({}),
+                "succeeded",
+                output.as_str(),
+            ),
+            ("space_create_bot", None, json!({}), "succeeded", "not json"),
+            (
+                "space_create_bot",
+                None,
+                json!({}),
+                "succeeded",
+                output.as_str(),
+            ),
+            (
+                "space_update_bot",
+                None,
+                json!({"bot": created, "instructions": "Cite sources"}),
+                "failed",
+                "",
+            ),
+        ] {
+            let action_id = Id::new();
+            for (kind, data) in [
+                (
+                    EventKind::ActionStarted,
+                    json!({"run": run.id, "step": 2, "action": action_id, "tool": tool, "server": server, "arguments": arguments}),
+                ),
+                (
+                    EventKind::ActionFinished,
+                    json!({"run": run.id, "step": 2, "action": action_id, "tool": tool, "server": server, "status": status, "output": result}),
+                ),
+            ] {
+                drafts.push(
+                    EventDraft::new(kind, Author::Bot(details.bot), data).acting(details.owner.id),
+                );
+            }
+        }
         drafts.push(
             EventDraft::new(
                 EventKind::RunFinished,
@@ -7417,7 +7470,11 @@ mod read_details {
             .await
             .unwrap();
         let summary = &read[0]["run_summary"];
-        assert_eq!(summary["action_count"], json!(30));
+        assert_eq!(summary["action_count"], json!(31));
+        assert_eq!(
+            summary["created_bots"],
+            json!([{"bot": created, "instructions_failed": true}])
+        );
         assert_eq!(
             summary["actions"].as_array().unwrap().len(),
             24,

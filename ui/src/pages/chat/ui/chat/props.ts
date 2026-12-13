@@ -204,6 +204,8 @@ export interface ChatViewProps {
   onCreateBoard?: () => void;
   // Navigates to a Task promoted from a Group root onto a standalone Board.
   onOpenBoardTask?: (board: string, task: string) => void;
+  // The reader chooses whether to open a new Bot or finish setting it up.
+  onCreatedBot?: (bot: Bot, destination: "chat" | "settings") => void;
   // Opens the app-level Run details reader over this mounted Chat.
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
   // Opens the Plugins page where an app Card's server signs in. An app that

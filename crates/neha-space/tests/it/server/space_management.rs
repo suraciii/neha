@@ -96,6 +96,21 @@ impl Fixture {
             .len()
     }
 
+    async fn reply_summary(&mut self, run: Id) -> Value {
+        let history = command(
+            &mut self.socket,
+            Id::new(),
+            CommandCall::ChatRead {
+                chat: self.chat,
+                from: None,
+            },
+        )
+        .await;
+        let reply = history.as_array().unwrap().last().unwrap();
+        assert_eq!(reply["run_summary"]["run"], json!(run));
+        reply["run_summary"].clone()
+    }
+
     async fn set_manage(&mut self, manage_bots: bool) {
         command(
             &mut self.socket,
@@ -505,6 +520,14 @@ async fn allowing_create_writes_the_bot_and_chat_once_with_management_off() {
         .find(|bot| bot["name"] == "Researcher")
         .unwrap();
     assert_eq!(created["manage_bots"], false);
+    let summary = fixture.reply_summary(run).await;
+    assert_eq!(
+        summary["created_bots"],
+        json!([{
+            "bot": created["id"], "instructions_failed": false,
+        }])
+    );
+    assert_eq!(summary["action_count"], 0);
     let events = fixture.events().await;
     assert_eq!(
         events
@@ -519,6 +542,22 @@ async fn allowing_create_writes_the_bot_and_chat_once_with_management_off() {
             .filter(|event| event.kind == EventKind::ChatCreated)
             .count(),
         2
+    );
+    // A link in an old reply must not outlive the target.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BotDelete {
+            bot: serde_json::from_value(created["id"].clone()).unwrap(),
+        },
+    )
+    .await;
+    assert!(
+        fixture
+            .reply_summary(run)
+            .await
+            .get("created_bots")
+            .is_none()
     );
     fixture.shutdown().await;
 }
@@ -551,6 +590,13 @@ async fn denying_create_writes_no_bot_and_continues_the_run() {
         "succeeded"
     );
     assert_eq!(fixture.bot_count().await, 1);
+    assert!(
+        fixture
+            .reply_summary(run)
+            .await
+            .get("created_bots")
+            .is_none()
+    );
     assert_eq!(
         fixture
             .events()
@@ -714,6 +760,10 @@ async fn always_allow_covers_a_later_create_without_another_card() {
         "succeeded"
     );
     assert_eq!(fixture.bot_count().await, 3);
+    let summary = fixture.reply_summary(run).await;
+    let created = summary["created_bots"].as_array().unwrap();
+    assert_eq!(created.len(), 2);
+    assert_ne!(created[0]["bot"], created[1]["bot"]);
     let events = fixture.events().await;
     assert_eq!(
         events

@@ -1067,13 +1067,15 @@
 
   /* The day a span of turns belongs to, and the time a group starts at. Both are
    one centred quiet line: the reference states the time above a span of
-   Messages instead of repeating it on every row. */
+   Messages instead of repeating it on every row. The line sits closer to the
+   Messages it opens than to the reply above it, so a long conversation reads as
+   time-led groups without the field of empty space a symmetric margin gives. */
 
   .chat__day,
   .chat__time {
     display: flex;
     justify-content: center;
-    margin: 10px 0 1px;
+    margin: 8px 0 6px;
     color: var(--ink-time);
     font-size: var(--text-sm);
     line-height: 1.4;
@@ -1129,10 +1131,84 @@
     overflow-wrap: anywhere;
   }
 
-  .chat__empty .chips {
+  /* A one-to-one Chat opens on its Bot, not on a pile of chips: a large
+     picture and name sit in the reading column's centre, with three starting
+     prompts as one quiet list. Thin rules separate the rows instead of a card
+     around each, so the block stays lighter than the conversation it starts. */
+
+  .chat__empty--bot {
     justify-content: center;
-    max-width: 100%;
-    margin-top: var(--sp-4);
+    padding: var(--sp-7) 0 var(--sp-6);
+  }
+
+  .chat__empty--bot .chat__empty-avatar {
+    margin-bottom: var(--sp-4);
+  }
+
+  .chat__empty--bot .chat__empty-avatar .bav {
+    --bav-size: 76px;
+  }
+
+  .chat__empty--bot h2 {
+    font-size: var(--text-display);
+    line-height: 1.2;
+    font-weight: 600;
+    text-wrap: balance;
+  }
+
+  .chat__suggestions {
+    display: flex;
+    flex-direction: column;
+    width: min(100%, 500px);
+    margin-top: var(--sp-5);
+    text-align: start;
+  }
+
+  .chat__suggestion {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: 48px;
+    padding: var(--sp-2) 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    line-height: 1.45;
+    text-align: start;
+    overflow-wrap: anywhere;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .chat__suggestion + .chat__suggestion {
+    border-top: 1px solid var(--line);
+  }
+
+  .chat__suggestion .icon {
+    flex: none;
+    color: var(--ink-4);
+    transition: color 140ms var(--ease-soft);
+  }
+
+  .chat__suggestion:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__suggestion:where(:hover) .icon {
+    color: var(--ink);
+  }
+
+  /* A short window cannot afford to centre the welcome block: top-align it so
+     every starting prompt stays in the stream's scroll instead of above it. */
+
+  @media (max-height: 640px) {
+    .chat__empty--bot {
+      justify-content: flex-start;
+      padding-block: var(--sp-5) var(--sp-4);
+    }
   }
 
   /* -------------------------------------------------------------- turns --- */
@@ -1300,10 +1376,11 @@
   }
 
   /* Quiet action strip for Bot turns (Copy + opt-in Run details): rides in the
-   row right beside the bubble's bottom-trailing edge on wide columns so it
-   never floats across empty space on short replies, stays shorter than a single
-   bubble line, and reveals with opacity only so hover or focus never shifts
-   row geometry. */
+   row right beside the bubble's bottom-trailing edge, so it never floats across
+   empty space on short replies, stays shorter than a single bubble line, and
+   reveals with opacity only so hover or focus never shifts row geometry. A
+   container too narrow to hold it, or a screen without hover, moves the strip
+   below the bubble in flow instead; there it stays visible and reachable. */
 
   .chat__bot-actions {
     flex: none;
@@ -1601,6 +1678,54 @@
   }
 
   @container (max-width: 600px) {
+    /* The Group's reply bar takes its own short line; it must stay reachable
+     without a hover, so this one is not deferred to the no-hover screen. */
+
+    .chat__turn-actions {
+      position: static;
+      align-self: flex-end;
+      margin-top: 2px;
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .chat__turn--user .chat__turn-actions {
+      align-self: flex-start;
+    }
+  }
+
+  /* A narrow column still has room for the copy glyph beside the bubble, so
+     only a genuinely tiny column (or a phone) gives the strip its own line.
+     That keeps a laptop-sized Chat with both panels open line-for-line with a
+     wide one instead of adding a blank row under every reply. */
+
+  @container (max-width: 480px) {
+    .chat__bubble-row {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+    }
+
+    .chat__turn--user .chat__bubble-row {
+      align-items: flex-end;
+    }
+
+    .chat__bot-actions {
+      position: static;
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .chat__bot-actions .chat__run-entry {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  /* Without a hover the strip cannot be discovered by pointing, so it stays in
+     the flow and visible; the same treatment the tiny-column rule gives it. */
+
+  @media (hover: none) {
     .chat__bubble-row {
       flex-direction: column;
       align-items: flex-start;
@@ -1622,6 +1747,9 @@
       pointer-events: auto;
     }
 
+    /* A touch screen has no hover to reveal the Group bar or a finger-sized
+       copy target either, so both take their flow place and the 40px floor. */
+
     .chat__turn-actions {
       position: static;
       align-self: flex-end;
@@ -1632,6 +1760,11 @@
 
     .chat__turn--user .chat__turn-actions {
       align-self: flex-start;
+    }
+
+    .chat__copy {
+      width: 40px;
+      height: 40px;
     }
   }
 
@@ -1897,6 +2030,25 @@
     font-size: var(--text-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* A shared Bot on an available Space default shows the same quiet Model
+     glyph as the owner's capsule; the inherited value remains in its title and
+     its visually hidden text. */
+
+  .chat-model__value--compact {
+    display: grid;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding-inline: 0;
+    place-items: center;
+    border-radius: var(--r-pill);
+    color: var(--ink-4);
+  }
+
+  .chat-model__value--compact .icon {
+    width: 18px;
+    height: 18px;
   }
 
   .chat-model__error {
@@ -2480,7 +2632,7 @@
 
     .chat__day,
     .chat__time {
-      margin: 8px 0 1px;
+      margin: 6px 0 4px;
     }
 
     .chat__empty {
@@ -2489,6 +2641,23 @@
 
     .chat__empty-avatar .bav {
       --bav-size: 48px;
+    }
+
+    .chat__empty--bot {
+      padding: var(--sp-5) var(--sp-3) var(--sp-4);
+    }
+
+    .chat__empty--bot .chat__empty-avatar .bav {
+      --bav-size: 64px;
+    }
+
+    .chat__suggestions {
+      margin-top: var(--sp-4);
+    }
+
+    .chat__suggestion {
+      min-height: 48px;
+      padding-block: 10px;
     }
 
     /* The composer floats at the foot: the `+` circle beside the pill input and

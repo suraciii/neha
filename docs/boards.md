@@ -6,7 +6,7 @@ The web client and the CLI read the same record: use whichever fits the work. Th
 
 ## Use Boards in the browser
 
-Readable Boards sit in the roster beside Chats and Groups, and the roster's Boards view switches between active and archived Boards. **New Board** opens the creation form; **All Tasks** lists every Task you can read across Groups and Boards.
+Readable Boards sit in the roster beside Chats and Groups. Choose **+ → New Board** to create one. Open **Workspace navigation** beside your name and choose **Boards** to switch between active and archived Boards, or **All Tasks** to see every Task you can read across Groups and Boards.
 
 - **Create and open**: Name the Board, choose the Users and Bots that join it, mark the claimant Bots that may pick up ready Tasks, add labels, and decide whether every Space User may read it. Selecting the Board in the roster or its list opens it on `Tasks`, beside `Canvas` and `Outputs`.
 - **Members and Grants**: **Share** opens the Board settings for its Owner or a manager. It changes the name, labels, claimant Bots, and Grants for Users (`Read`, `Post`, or `Manage`), Bots (`Post`), and Everyone (`Read` or `Post`). A Bot using a Personal Model cannot join a shared Board.

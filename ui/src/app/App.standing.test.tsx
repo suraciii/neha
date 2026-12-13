@@ -9,7 +9,6 @@ import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space, standingFireOf, standingWorkOf } from "@/test/fakeSpace";
 import {
-  button,
   desktop,
   drain,
   element,
@@ -17,11 +16,13 @@ import {
   openBotPanel,
   openBotTab,
   openChat,
+  openComputerPanel,
   record,
   rosterRow,
   useView,
   type View,
 } from "@/test/view";
+import { chooseWorkspace, workspaceTrigger } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -96,6 +97,8 @@ describe("Standing work", () => {
       }),
     ];
     const view = await openChat();
+    // The overview is on demand: opening it starts the preview read.
+    openComputerPanel(view);
     await waitFor(() => expect(element(view, ".computer").textContent).toContain("Morning digest"));
     expect(element(view, ".computer").textContent).not.toContain("Evening digest");
     expect(space.asked).not.toContain("standing_work_history");
@@ -138,6 +141,7 @@ describe("Standing work", () => {
   it("starts a new scheduled task in the composer without replacing or sending a draft", async () => {
     desktop();
     const view = await openChat();
+    openComputerPanel(view);
     const input = element<HTMLTextAreaElement>(view, ".composer__input");
     flush(() => fireEvent.input(input, { target: { value: "Keep my notes" } }));
     const create = await view.findByRole("button", { name: "New scheduled task" });
@@ -664,12 +668,12 @@ describe("Standing work", () => {
   it("replaces the open Chat and clears its roster highlight when Automations opens", async () => {
     space.standingWork = [standingWorkOf()];
     const view = await openChat();
+    const workspace = workspaceTrigger(view);
 
     expect(view.container.querySelector(".chat-pane")).toBeTruthy();
     expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(true);
 
-    const automationsButton = button(view, "Automations");
-    flush(() => fireEvent.click(automationsButton));
+    await chooseWorkspace(view, "Automations");
     await waitFor(() => expect(element(view, ".automations-page")).toBeTruthy());
     await waitFor(() =>
       expect(element(view, ".automations-page").textContent).toContain("Weekly report"),
@@ -677,14 +681,14 @@ describe("Standing work", () => {
 
     expect(view.container.querySelector(".chat-pane")).toBeNull();
     expect(view.container.querySelector(".select-chat")).toBeNull();
-    expect(automationsButton.classList.contains("is-active")).toBe(true);
-    expect(automationsButton.getAttribute("aria-current")).toBe("page");
+    expect(workspace.classList.contains("is-active")).toBe(true);
+    expect(workspace.getAttribute("aria-current")).toBe("page");
     expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(false);
 
     flush(() => fireEvent.click(element(view, ".automations-page__back")));
     await waitFor(() => expect(view.container.querySelector(".automations-page")).toBeNull());
     expect(view.container.querySelector(".chat-pane")).toBeTruthy();
-    expect(automationsButton.classList.contains("is-active")).toBe(false);
+    expect(workspace.classList.contains("is-active")).toBe(false);
     expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(true);
   });
 });

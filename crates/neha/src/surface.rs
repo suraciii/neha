@@ -3628,6 +3628,10 @@ pub struct RunSummary {
     /// line's counts describe all of them even when `actions` is a sample.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub action_counts: Vec<RunSummaryActionCount>,
+    /// Bots this reply created for its reader. These are results, not a sample
+    /// of external calls; their names and pictures come from the current roster.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_bots: Vec<RunCreatedBot>,
     /// How long a finished Run with visible calls took, in milliseconds, when
     /// both endpoints are recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3638,6 +3642,16 @@ pub struct RunSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub failed_count: Option<u32>,
+}
+
+/// A successful creation can be followed by a separate instructions write.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct RunCreatedBot {
+    /// The new Bot, never a name guessed from the Model's text.
+    pub bot: Id,
+    /// The Run tried to set working instructions but did not save them.
+    pub instructions_failed: bool,
 }
 
 /// One tool-and-path group of the calls a finished Run made.

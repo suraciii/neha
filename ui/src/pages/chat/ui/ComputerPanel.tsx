@@ -477,6 +477,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     if (target.computer.kind === "ssh") return t("computer.panel.sshNoScreenNote");
     return target.computer.screen === true ? t("chat.target.screenElsewhere") : null;
   };
+  // Keep problems, ongoing Compute charges, and actionable screens prominent.
+  // Only a healthy idle machine moves its explanation into Details.
+  const quietMachine = (target: PanelTarget) => {
+    if (activeWork()) return false;
+    if (!target.home) return online(target);
+    if (screenOffered() || localWatchable() || draining() || canStopComputer()) return false;
+    const phase = desktopState();
+    return phase === "asleep" || (phase === null && online(target));
+  };
 
   // A reader whose pointer or keyboard is on a screen entry is about to open the
   // Screen: warm its chunk while the press is still coming. The local-here
@@ -616,7 +625,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   its card names the machine and state without an action. The
                   Home Computer without a screen keeps the same quiet card. */}
               <Show when={!target().home || !screenOffered()}>
-                <div class="computer__screen computer__screen--compact" data-computer={target().id}>
+                <div
+                  class={`computer__screen computer__screen--compact${quietMachine(target()) ? " computer__screen--quiet" : ""}`}
+                  data-computer={target().id}
+                >
                   <span class="computer__screen-meta">
                     <span class="computer__screen-title">{targetTitle(target())}</span>
                     <span
@@ -625,11 +637,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                       <span class={targetDot(target())} aria-hidden="true" />
                       {targetState(target())}
                     </span>
-                    <span class="computer__screen-text">{targetReason(target())}</span>
+                    <Show when={!quietMachine(target())}>
+                      <span class="computer__screen-text">{targetReason(target())}</span>
+                    </Show>
                   </span>
-                  <span class="computer__thumb" aria-hidden="true">
-                    <Icon name="monitor" size="md" />
-                  </span>
+                  <Show when={!quietMachine(target())}>
+                    <span class="computer__thumb" aria-hidden="true">
+                      <Icon name="monitor" size="md" />
+                    </span>
+                  </Show>
                 </div>
               </Show>
               {/* The Home Computer's screen is the one this Chat can open. Its
@@ -787,6 +803,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     <dt>{t("bot.computer.sharing")}</dt>
                     <dd>{computerSharing(target().computer.sharing)}</dd>
                   </div>
+                  <Show when={quietMachine(target())}>
+                    <div class="computer__fact">
+                      <dt>{t("chat.screen")}</dt>
+                      <dd>{targetReason(target())}</dd>
+                    </div>
+                  </Show>
                   <Show when={sshEndpoint(target().computer) !== null}>
                     <div class="computer__fact">
                       <dt>{t("bot.computer.sshAddress")}</dt>

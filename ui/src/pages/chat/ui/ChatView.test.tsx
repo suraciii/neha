@@ -767,6 +767,12 @@ describe("ChatView", () => {
     expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
   });
 
+  it("uses only the time for a conversation starting today", () => {
+    const at = new Date().toISOString();
+    const screen = view({ messages: [message("today", "bot", at, "m1")] });
+    expect(texts(screen.container, ".chat__day")).toEqual([timeOfDay(at)]);
+  });
+
   it("opens a new centred time group after a lull", () => {
     const screen = view({
       messages: [
@@ -1226,8 +1232,10 @@ describe("ChatView", () => {
     flush(() => fireEvent.input(input, { target: { value: "My unfinished message" } }));
     expect(screen.container.querySelector(".chat__empty button")).toBeNull();
     flush(() => fireEvent.input(input, { target: { value: "" } }));
-    flush(() => fireEvent.click(screen.getByRole("button", { name: "Say hello" })));
-    expect(input.value).toBe("Say hello");
+    flush(() =>
+      fireEvent.click(screen.getByRole("button", { name: "What can you help me with?" })),
+    );
+    expect(input.value).toBe("What can you help me with?");
     expect(document.activeElement).toBe(input);
     expect(onSend).not.toHaveBeenCalled();
   });

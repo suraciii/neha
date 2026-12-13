@@ -1932,6 +1932,8 @@ describe("App Groups", () => {
 
   it("opens the Group approval the Bot's roster row is waiting on", async () => {
     space.groups = [{ ...groupFixture(), status: "waiting" }];
+    space.chats = [space.chat, space.otherChat];
+    space.primaryBot = space.bot.id;
     const view = await openChat();
     const approval: Approval = {
       approval: "a-group",
@@ -1955,6 +1957,15 @@ describe("App Groups", () => {
     await waitFor(() =>
       expect(rosterRow(view, space.bot.name).textContent).toContain("Waiting on you"),
     );
+    // The preview is still the private conversation. Opening it must not
+    // follow the Group's waiting request or clear the mark on the Bot row.
+    flush(() => fireEvent.click(rosterRow(view, space.otherBot.name)));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
+    flush(() => rosterRow(view, space.bot.name).focus());
+    const preview = await waitFor(() => element(view, ".roster__peek-body"));
+    flush(() => fireEvent.click(preview));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    expect(rosterRow(view, space.bot.name).textContent).toContain("Waiting on you");
     flush(() => fireEvent.click(rosterRow(view, space.bot.name)));
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Launch"),

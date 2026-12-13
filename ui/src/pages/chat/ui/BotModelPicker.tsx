@@ -185,6 +185,15 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   const levelName = (level: string) => t(`level.${level as ThinkingLevel}`);
 
+  // Fold only an entirely inherited, usable pair. A level can be chosen
+  // independently of the Model and must remain visible too.
+  const compact = () =>
+    props.variant === "pill" &&
+    props.model === "" &&
+    props.thinking === "" &&
+    followsDefault() &&
+    currentMarks().length === 0;
+
   // The row's value says what the Bot uses. A Bot that follows a Space default
   // says so rather than naming a Model the User never chose.
   function value(): string {
@@ -298,7 +307,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     <div class={props.variant === "pill" ? "bot-model bot-model--pill" : "bot-model"}>
       <button
         ref={trigger}
-        class={`bot-model__trigger${props.variant === "pill" ? " bot-model__trigger--capsule" : ""}`}
+        class={`bot-model__trigger${props.variant === "pill" ? " bot-model__trigger--capsule" : ""}${compact() ? " bot-model__trigger--compact" : ""}`}
         type="button"
         aria-haspopup="dialog"
         aria-expanded={picking() ? "true" : "false"}

@@ -2477,6 +2477,19 @@ provider: string,
 api_key: string, };
 
 /**
+ * A successful creation can be followed by a separate instructions write.
+ */
+export type RunCreatedBot = {
+/**
+ * The new Bot, never a name guessed from the Model's text.
+ */
+bot: string,
+/**
+ * The Run tried to set working instructions but did not save them.
+ */
+instructions_failed: boolean, };
+
+/**
  * The parameters of `run_item_detail`.
  */
 export type RunItemDetail = {
@@ -2681,6 +2694,11 @@ actions?: Array<RunSummaryAction>,
  * line's counts describe all of them even when `actions` is a sample.
  */
 action_counts?: Array<RunSummaryActionCount>,
+/**
+ * Bots this reply created for its reader. These are results, not a sample
+ * of external calls; their names and pictures come from the current roster.
+ */
+created_bots?: Array<RunCreatedBot>,
 /**
  * How long a finished Run with visible calls took, in milliseconds, when
  * both endpoints are recorded.

@@ -373,6 +373,34 @@ describe("BotModelPicker", () => {
     expect(surface.querySelector(".bot-model__warn")?.textContent).toContain("Provider is paused");
   });
 
+  it("collapses an inherited default to its glyph but keeps the full pair accessible", () => {
+    renderPicker({ variant: "pill", model: "" });
+    const button = trigger();
+    expect(button.classList.contains("bot-model__trigger--compact")).toBe(true);
+    // The visible capsule is one icon; the inherited Model and the way to
+    // change it survive in the control's name and tooltip.
+    expect(button.getAttribute("aria-label")).toBe(
+      "Model Follow default · Claude Sonnet 4. Change the Model",
+    );
+    expect(button.getAttribute("title")).toBe("Follow default · Claude Sonnet 4");
+  });
+
+  it("keeps an explicit thinking level visible on an inherited Model", () => {
+    renderPicker({ variant: "pill", model: "", thinking: "high" });
+    expect(trigger().classList.contains("bot-model__trigger--compact")).toBe(false);
+    expect(trigger().textContent).toContain("Claude Sonnet 4 · High");
+  });
+
+  it("keeps the warning words when the followed default is disabled", () => {
+    const [first] = models;
+    if (!first) throw new Error("no Model fixture");
+    const disabled = { ...first, overrides: { enabled: false } };
+    renderPicker({ variant: "pill", model: "", models: [disabled, ...models.slice(1)] });
+    const button = trigger();
+    expect(button.classList.contains("bot-model__trigger--compact")).toBe(false);
+    expect(button.textContent).toContain("disabled");
+  });
+
   it("counts no scope header for a scope whose only Model is paused", () => {
     const personal = model("personal-off", "personal-off", "p2", {
       scope: "personal",
