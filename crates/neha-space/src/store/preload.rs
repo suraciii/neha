@@ -1211,15 +1211,18 @@ mod tests {
     }
 
     /// The writer manifest covers the CLI login bridges a Bot keeps per
-    /// Computer: a v18 hot state predates the field and must rebuild rather
-    /// than hydrate bots with no bridges.
+    /// Computer. Older writers cannot certify the new DTO fields, so their
+    /// snapshots are untrusted and rebuild rather than hydrate bots with no
+    /// bridges.
     #[test]
     fn the_writer_manifest_covers_the_cli_login_bridge_field() {
-        assert_eq!(HOT_STATE_MANIFEST_VERSION, "19");
-        assert!(
-            projection_snapshot(Some("1"), Some("18")).is_err(),
-            "an older writer's snapshot is untrusted"
-        );
+        assert_eq!(HOT_STATE_MANIFEST_VERSION, "20");
+        for older in ["18", "19"] {
+            assert!(
+                projection_snapshot(Some("1"), Some(older)).is_err(),
+                "an older writer's snapshot is untrusted"
+            );
+        }
     }
 
     #[test]

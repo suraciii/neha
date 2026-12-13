@@ -686,7 +686,7 @@ pub(crate) fn refreshed_values(_sources: &[std::path::PathBuf]) -> Result<Vec<St
 pub(crate) const STAGED_LOGIN_UNREADABLE: &str =
     "a staged CLI login is no longer readable, so this answer was withheld";
 
-/// Replaces every bridged credential in one action's result./// Replaces every bridged credential in one action's result.
+/// Replaces every bridged credential in one action's result.
 pub(crate) fn scrub_result(
     mut result: crate::action::ActionResult,
     redactor: &Redactor,

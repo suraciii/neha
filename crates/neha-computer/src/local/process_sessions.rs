@@ -322,13 +322,12 @@ struct Session {
     /// The set accumulates every value a staged file ever showed, so a token
     /// that appears in output after a later refresh is still scrubbed.
     redactor: Mutex<super::cli_bridge::Redactor>,
-    /// The staged login files a later read re-scans for a refreshed token.
-    redaction_sources: Vec<std::path::PathBuf>,
     /// The CLI login copies, held until this record is removed.
     ///
     /// The command ending drops its secret files but not these: a read of the
-    /// output still needs the sources to verify a refreshed credential.
-    _bridges: super::cli_bridge::StagedBridges,
+    /// output still needs the sources to verify a refreshed credential. On
+    /// macOS the same guard owns the Seatbelt scratch those sources live in.
+    _bridges: super::shell::BridgeHome,
     /// Serializes one session's read and stop protocol.
     ///
     /// Claiming a cursor, taking the output snapshot, and committing the next
@@ -523,7 +522,7 @@ impl Session {
     /// Any expected source that cannot be read safely fails the answer closed:
     /// a token the daemon cannot see must not be answered as plain output.
     async fn refresh_redactor(&self) -> Result<super::cli_bridge::Redactor, String> {
-        let sources = self.redaction_sources.clone();
+        let sources = self._bridges.redaction_sources().to_vec();
         let refreshed = if sources.is_empty() {
             Vec::new()
         } else {
@@ -1737,7 +1736,6 @@ impl ProcessManager {
             command: request.command.to_owned(),
             pty,
             redactor: Mutex::new(spawned.redactor),
-            redaction_sources: spawned.redaction_sources,
             _bridges: spawned.bridges,
             read_lock: tokio::sync::Mutex::new(()),
             answer_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -3555,6 +3553,89 @@ mod tests {
             .await;
     }
 
+    /// A command's exit drops its secret files, but the bridge sources stay
+    /// with the session record so a read of buffered output can still verify
+    /// a refreshed login. The record's removal releases them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_exited_session_keeps_its_bridge_sources_until_its_record_is_removed() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"exit-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf '%s\\n' \"$CODEX_HOME\"; true",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let staged = std::path::PathBuf::from(
+            reply
+                .stdout
+                .text
+                .lines()
+                .next()
+                .expect("the staged directory is named"),
+        );
+        // The answer may already report the exit; the staged source is still
+        // there for the refresh that a later read performs.
+        let after_exit = manager
+            .read(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: reply.stdout.next_cursor,
+                    stderr: 0,
+                },
+                Duration::ZERO,
+            )
+            .await
+            .expect("a read after exit still verifies the login");
+        assert!(staged.is_dir(), "the exit removed the staged bridge source");
+        let _ = manager
+            .stop(
+                owner,
+                &reply.session,
+                Cursors {
+                    stdout: after_exit.stdout.next_cursor,
+                    stderr: 0,
+                },
+            )
+            .await;
+        assert!(
+            !staged.exists(),
+            "removing the session record releases the staged copy"
+        );
+    }
+
     /// A token that was current during one refresh and replaced before the
     /// next must still be scrubbed when the command prints it later. The set
     /// accumulates each value a staged file ever showed.
@@ -4094,7 +4175,7 @@ mod tests {
                 cursor = next.stdout.next_cursor;
                 read = next;
             }
-            let _ = manager
+            let stopped = manager
                 .stop(
                     owner,
                     &read.session,
@@ -4103,7 +4184,14 @@ mod tests {
                         stderr: 0,
                     },
                 )
-                .await;
+                .await
+                .expect("the session stops after its login was read");
+            assert!(
+                !stopped.stdout.text.contains("shared-token-0123456789")
+                    && !stopped.stderr.text.contains("shared-token-0123456789"),
+                "the stop answer carried the token: {:?}",
+                stopped
+            );
         }
     }
 

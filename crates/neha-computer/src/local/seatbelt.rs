@@ -37,6 +37,22 @@ pub(super) struct Fence {
 }
 
 impl Fence {
+    /// Builds a fence whose scratch has no sandbox policy attached.
+    ///
+    /// Only a macOS test that checks the scratch's lifetime uses it; the
+    /// production constructor always starts from a real policy.
+    #[cfg(test)]
+    pub(super) fn for_test() -> Self {
+        let temporary = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .expect("a temporary fence scratch");
+        Self {
+            _profile: NamedTempFile::new().expect("a temporary sandbox profile"),
+            temporary,
+        }
+    }
+
     fn command(policy: &Policy<'_>, pty: Option<&Path>) -> io::Result<(Command, Self)> {
         let temporary = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))

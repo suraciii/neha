@@ -1364,7 +1364,6 @@ impl LocalRuntime {
             },
         )?;
         let redactor = shell.redactor.clone();
-        let redaction_sources = shell.redaction_sources.clone();
         let PreparedShell {
             command: mut process,
             _secret_files,
@@ -1382,13 +1381,14 @@ impl LocalRuntime {
             redactor: _,
             redaction_sources: _,
         } = shell;
-        let bridges = _bridges;
+        #[cfg(target_os = "macos")]
+        let bridges = BridgeHome::new(_bridges, _seatbelt);
+        #[cfg(not(target_os = "macos"))]
+        let bridges = BridgeHome::new(_bridges);
         let guards = SessionGuards {
             _secret_files,
             #[cfg(target_os = "linux")]
             _grant_handles,
-            #[cfg(target_os = "macos")]
-            _seatbelt,
             #[cfg(windows)]
             _temporary_files,
             #[cfg(windows)]
@@ -1407,13 +1407,7 @@ impl LocalRuntime {
         #[cfg(windows)]
         if sandboxed {
             return self
-                .spawn_windows_sandbox_session(
-                    process,
-                    guards,
-                    bridges,
-                    redactor,
-                    redaction_sources,
-                )
+                .spawn_windows_sandbox_session(process, guards, bridges, redactor)
                 .await;
         }
         #[cfg(windows)]
@@ -1491,7 +1485,6 @@ impl LocalRuntime {
             guards,
             bridges,
             redactor,
-            redaction_sources,
             #[cfg(target_os = "macos")]
             tree: Some(crate::local::darwin_process::Tree::new(pid)),
         })
@@ -1551,9 +1544,8 @@ impl LocalRuntime {
         &self,
         mut process: Command,
         mut guards: SessionGuards,
-        bridges: StagedBridges,
+        bridges: BridgeHome,
         redactor: Redactor,
-        redaction_sources: Vec<std::path::PathBuf>,
     ) -> Result<SessionChild, ActionResult> {
         for file in guards._secret_files.files() {
             if let Err(error) = super::windows_sandbox::grant_read_file(&self.root, file.path()) {
@@ -1590,7 +1582,6 @@ impl LocalRuntime {
             guards,
             bridges,
             redactor,
-            redaction_sources,
             #[cfg(target_os = "macos")]
             tree: None,
         })
@@ -1741,6 +1732,39 @@ impl<'a> ShellIo<'a> {
     }
 }
 
+/// The bridge copies one managed session keeps, with the macOS scratch that
+/// holds them.
+///
+/// A Seatbelt fence allows reads in its own scratch directory alone, so that
+/// directory must live exactly as long as the staged copies inside it. Keeping
+/// both in one value ties the scratch's release to the session record instead
+/// of the command's exit.
+pub(super) struct BridgeHome {
+    bridges: StagedBridges,
+    #[cfg(target_os = "macos")]
+    _seatbelt: Option<super::seatbelt::Fence>,
+}
+
+impl BridgeHome {
+    #[cfg(target_os = "macos")]
+    pub(super) fn new(bridges: StagedBridges, seatbelt: Option<super::seatbelt::Fence>) -> Self {
+        Self {
+            bridges,
+            _seatbelt: seatbelt,
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn new(bridges: StagedBridges) -> Self {
+        Self { bridges }
+    }
+
+    /// The staged login files a later read re-scans.
+    pub(super) fn redaction_sources(&self) -> &[std::path::PathBuf] {
+        &self.bridges.redaction_sources
+    }
+}
+
 /// One spawned managed session: its child, streams, and the guards its command
 /// needs for as long as it runs.
 ///
@@ -1773,15 +1797,11 @@ pub(super) struct SessionChild {
     /// The private files, seatbelt fence, and descriptors this session's
     /// command needs while it runs.
     pub(super) guards: SessionGuards,
-    /// The CLI login copies this session's reads may re-scan.
-    ///
-    /// They outlive the command so a read of its buffered output can still
-    /// verify a refreshed credential; the record's removal drops them.
-    pub(super) bridges: StagedBridges,
+    /// The CLI login copies and, on macOS, the fence whose scratch holds
+    /// them.
+    pub(super) bridges: BridgeHome,
     /// The credentials this session's command may print, for its output.
     pub(super) redactor: Redactor,
-    /// The staged files a read re-scans for a refreshed credential.
-    pub(super) redaction_sources: Vec<std::path::PathBuf>,
     /// The processes observed below the session's leader while it runs.
     ///
     /// Darwin has no subreaper: a descendant that leaves the process group is
@@ -1829,8 +1849,6 @@ pub(super) struct SessionGuards {
     _secret_files: SecretFiles,
     #[cfg(target_os = "linux")]
     _grant_handles: Vec<std::fs::File>,
-    #[cfg(target_os = "macos")]
-    _seatbelt: Option<super::seatbelt::Fence>,
     #[cfg(windows)]
     _temporary_files: Vec<TemporaryScript>,
     /// The restricted-token fence the session's command runs under.
@@ -3857,6 +3875,77 @@ mod macos_tests {
         assert!(directories.contains(&"/opt/homebrew/bin"));
         assert!(directories.contains(&"/opt/homebrew/sbin"));
         assert!(directories.contains(&"/usr/local/bin"));
+    }
+}
+
+/// The bridge guard's release timing: sources must survive the command and
+/// end with the session record.
+#[cfg(all(test, unix))]
+mod bridge_home_tests {
+    use std::collections::BTreeSet;
+
+    use neha::surface::CliBridge;
+
+    use super::BridgeHome;
+    use super::cli_bridge;
+
+    #[test]
+    fn a_session_bridge_home_keeps_its_staged_sources_past_the_command() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"held-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let staged = cli_bridge::stage_host(Some(home.path()), &BTreeSet::from([CliBridge::Codex]))
+            .expect("the login stages");
+        let source = staged.redaction_sources[0].clone();
+        assert!(source.is_file());
+        #[cfg(target_os = "macos")]
+        let held = BridgeHome::new(staged, None);
+        #[cfg(not(target_os = "macos"))]
+        let held = BridgeHome::new(staged);
+        // This is the same value the session record owns; on macOS it also
+        // owns the Seatbelt scratch the sources are written into.
+        assert!(
+            source.is_file(),
+            "the session record keeps the staged source readable"
+        );
+        assert_eq!(held.redaction_sources(), std::slice::from_ref(&source));
+        drop(held);
+        assert!(
+            !source.exists(),
+            "removing the record releases the staged copy"
+        );
+    }
+
+    /// The macOS scratch itself follows the same guard: a staged file inside
+    /// it stays readable until the bridge home is dropped.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_session_bridge_home_keeps_the_seatbelt_scratch() {
+        let fence = super::super::seatbelt::Fence::for_test();
+        let scratch = fence.temporary.path().to_path_buf();
+        let staged_file = scratch.join("neha-cli/codex/auth.json");
+        std::fs::create_dir_all(staged_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &staged_file,
+            r#"{"tokens":{"access_token":"x-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let held = BridgeHome::new(cli_bridge::StagedBridges::default(), Some(fence));
+        assert!(
+            staged_file.is_file(),
+            "the session record keeps the scratch and its staged login readable"
+        );
+        assert!(scratch.is_dir());
+        drop(held);
+        assert!(
+            !scratch.exists(),
+            "the scratch ends with the session record"
+        );
     }
 }
 
