@@ -642,6 +642,31 @@ mod tests {
         assert_eq!(answered, "hello [redacted]");
     }
 
+    /// The Model names the read cursor it saw, and the Space answers only the
+    /// boundary it left the Model at. A cursor inside a redacted secret is
+    /// refused before the Computer ever sees it.
+    #[test]
+    fn a_model_cursor_inside_a_redacted_secret_is_refused() {
+        let secret = "supersecretvalue";
+        let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply(0, 26, "hello supersecretvalue\n", true),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "hello [redacted]\n");
+        let refused = sessions.windowed(computer, Some((7, 0)), reply(26, 26, "", true), &scrubber);
+        assert!(
+            refused.is_err_and(|error| error.contains("read cursor is out of date")),
+            "a cursor inside the secret is refused"
+        );
+    }
+
     #[test]
     fn a_short_output_is_answered_at_once() {
         // A dev server that prints one short line and keeps running must not

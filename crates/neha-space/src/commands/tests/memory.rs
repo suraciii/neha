@@ -2307,6 +2307,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         chat: group,
         cwd: None,
         access: AccessView {
+            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),

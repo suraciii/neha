@@ -167,6 +167,23 @@ const app: Record<AppKey, string> = {
   "bot.fullAccess.on": "完全访问已开启。",
   "bot.fullAccess.risk":
     "开启完全访问后，Bot 可以读写这台计算机的用户能接触到的任何文件，包括 Workspace 之外的文件。它还能读取 Neha 的配置目录（默认为 ~/.config/neha），其中保存着配对信息、机器令牌和 CLI 会话凭证。只在你信任的计算机上开启。",
+  "bot.bridges.claude": "Claude Code",
+  "bot.bridges.claude.hint": "Claude Code，使用这台机器用户已保存的登录。",
+  "bot.bridges.codex": "Codex",
+  "bot.bridges.codex.hint": "Codex，使用这台机器用户已保存的登录。",
+  "bot.bridges.failed":
+    "CLI 登录设置没有保存成功。请确认计算机在线，并把这台计算机上的 Neha 更新到最新版本。",
+  "bot.bridges.note":
+    "让 Bot 使用你在这台计算机上已经登录的编码代理。每条命令执行期间，Neha 只把该 CLI 的登录文件复制到 Bot 的私有临时目录，在命令输出中不显示其中的 Token，并在命令结束后删除该文件；登录目录本身始终不会被打开，你随时可以关闭任意一项。",
+  "bot.bridges.off": "关闭",
+  "bot.bridges.offline": "连接这台计算机后，Bot 才能使用本机已安装 CLI 的登录。",
+  "bot.bridges.on": "开启",
+  "bot.bridges.pi": "Pi",
+  "bot.bridges.pi.hint": "Pi 编码代理，使用这台机器用户已保存的登录。",
+  "bot.bridges.remove": "关闭 {bridge} 登录",
+  "bot.bridges.revokeHint": "这台计算机上的 Neha 更新前不能添加登录，你仍然可以关闭已有的登录。",
+  "bot.bridges.section": "CLI 登录",
+  "bot.bridges.unsupported": "更新这台计算机上的 Neha 后，Bot 才能使用本机已安装 CLI 的登录。",
   "bot.info.channel": "消息通道",
   "bot.info.channel.connected": "已连接到微信",
   "bot.info.channel.open": "打开消息通道设置",

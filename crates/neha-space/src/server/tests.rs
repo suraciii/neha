@@ -79,8 +79,16 @@ async fn a_demotion_between_catch_up_pages_hides_later_invitation_changes() {
 #[test]
 fn a_greeting_written_before_access_fields_derives_them_from_sandbox() {
     assert_eq!(
-        super::hello_access(false, None, None, None, None),
+        super::hello_access(
+            neha_computer::channel::CLI_BRIDGES_VERSION - 1,
+            false,
+            None,
+            None,
+            None,
+            None
+        ),
         AccessCapabilities {
+            cli_bridges: false,
             grants: false,
             full_access: false,
             supports_cwd: false,
@@ -89,13 +97,28 @@ fn a_greeting_written_before_access_fields_derives_them_from_sandbox() {
         }
     );
     assert_eq!(
-        super::hello_access(true, None, None, None, None),
+        super::hello_access(
+            neha_computer::channel::CLI_BRIDGES_VERSION,
+            true,
+            None,
+            None,
+            None,
+            None
+        ),
         AccessCapabilities::SUPPORTED
     );
     // A newer greeting declares each capability itself.
     assert_eq!(
-        super::hello_access(true, Some(false), Some(true), None, None),
+        super::hello_access(
+            neha_computer::channel::CLI_BRIDGES_VERSION - 1,
+            true,
+            Some(false),
+            Some(true),
+            None,
+            None
+        ),
         AccessCapabilities {
+            cli_bridges: false,
             grants: false,
             full_access: true,
             supports_cwd: false,
@@ -105,8 +128,16 @@ fn a_greeting_written_before_access_fields_derives_them_from_sandbox() {
     );
     // An unsandboxed greeting says so, whatever its capabilities claim.
     assert_eq!(
-        super::hello_access(false, Some(false), Some(false), None, None),
+        super::hello_access(
+            neha_computer::channel::CLI_BRIDGES_VERSION - 1,
+            false,
+            Some(false),
+            Some(false),
+            None,
+            None
+        ),
         AccessCapabilities {
+            cli_bridges: false,
             grants: false,
             full_access: false,
             supports_cwd: false,
@@ -117,8 +148,33 @@ fn a_greeting_written_before_access_fields_derives_them_from_sandbox() {
 }
 
 #[test]
+fn a_windows_greeting_declares_no_cli_login_bridge() {
+    // The daemon speaks the version, but its restricted-token fence cannot
+    // stage a login directory, so the Space must not offer the control.
+    let windows = super::hello_access(
+        neha_computer::channel::CLI_BRIDGES_VERSION,
+        true,
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(neha::folder::PathStyle::Windows),
+    );
+    assert!(!windows.cli_bridges, "{windows:?}");
+    let posix = super::hello_access(
+        neha_computer::channel::CLI_BRIDGES_VERSION,
+        true,
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(neha::folder::PathStyle::Posix),
+    );
+    assert!(posix.cli_bridges, "{posix:?}");
+}
+
+#[test]
 fn a_v10_greeting_keeps_windows_paths_and_cwd_independent() {
     let access = super::hello_access(
+        10,
         true,
         Some(false),
         Some(false),
@@ -128,6 +184,7 @@ fn a_v10_greeting_keeps_windows_paths_and_cwd_independent() {
     assert_eq!(
         access,
         AccessCapabilities {
+            cli_bridges: false,
             grants: false,
             full_access: false,
             supports_cwd: false,

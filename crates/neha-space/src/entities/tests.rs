@@ -144,6 +144,7 @@ fn run(id: Id) -> RunView {
         once_read_grant: None,
         computer: Some(Id::new()),
         access: Some(AccessView {
+            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: true,
             grants: vec!["/tmp".to_owned()],
@@ -618,6 +619,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         draining_reason: None,
         supports_grants: true,
         supports_full_access: true,
+        supports_cli_bridges: true,
         supports_cwd: true,
         path_style: neha::folder::PathStyle::Posix,
         sandboxed: Some(false),
@@ -642,6 +644,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         "supports_local_control",
         "supports_grants",
         "supports_full_access",
+        "supports_cli_bridges",
         "supports_cwd",
         "path_style",
         "sandboxed",

@@ -2533,6 +2533,7 @@ async fn admin_inventory_lists_every_managed_computer() {
         permissions: vec![],
         asleep: false,
         starting: false,
+        supports_cli_bridges: false,
         awake_since: None,
         draining_reason: None,
         supports_grants: true,
@@ -2811,6 +2812,7 @@ async fn desktops_can_be_renamed() {
         permissions: vec![],
         asleep: false,
         starting: false,
+        supports_cli_bridges: false,
         awake_since: None,
         draining_reason: None,
         supports_grants: true,
@@ -3147,6 +3149,7 @@ async fn an_idle_worker_stops_without_work() {
 /// projection, as a record written by another process would replay.
 fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView {
     neha_space::ComputerView {
+        supports_cli_bridges: false,
         id: computer,
         owner,
         kind: "hosted".to_owned(),

@@ -688,6 +688,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
         state.write().unwrap().computers.insert(
             computer,
             crate::state::ComputerView {
+                supports_cli_bridges: false,
                 id: computer,
                 owner: user,
                 kind: "local".to_owned(),

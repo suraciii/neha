@@ -3,6 +3,72 @@
 use super::*;
 
 #[test]
+fn a_bot_update_bridges_cli_logins_per_computer() {
+    let mut state = State::default();
+    let owner = Id::new();
+    a_user(&mut state, owner, 1);
+    let bot = a_bot(&mut state, owner, 2);
+    let computer = state.bots[&bot].computer;
+    state
+        .apply(&event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "cli_bridges": ["codex", "pi", "codex"],
+            }),
+            3,
+        ))
+        .unwrap();
+    // The record holds a list; the projection keeps the set the daemon stages,
+    // so one preset is staged once.
+    assert_eq!(
+        state.bots[&bot].computer_access[&computer].cli_bridges,
+        std::collections::BTreeSet::from([
+            neha::surface::CliBridge::Codex,
+            neha::surface::CliBridge::Pi,
+        ])
+    );
+
+    // An empty list removes every bridge.
+    state
+        .apply(&event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "cli_bridges": []}),
+            4,
+        ))
+        .unwrap();
+    assert!(
+        state.bots[&bot].computer_access[&computer]
+            .cli_bridges
+            .is_empty()
+    );
+
+    // An update that names no bridges leaves the set unchanged.
+    state
+        .apply(&event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "cli_bridges": ["claude-code"]}),
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "full_access": false}),
+            6,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.bots[&bot].computer_access[&computer].cli_bridges,
+        std::collections::BTreeSet::from([neha::surface::CliBridge::ClaudeCode])
+    );
+}
+
+#[test]
 fn deleting_a_bot_removes_its_standing_work() {
     let mut state = State::default();
     let owner = Id::new();
@@ -650,6 +716,7 @@ fn a_run_access_is_pinned_when_it_starts() {
     assert_eq!(
         state.runs[&run].access,
         Some(AccessView {
+            cli_bridges: Default::default(),
             read_grants: Vec::new(),
             full_access: false,
             grants: vec!["/data/shared".to_owned()],

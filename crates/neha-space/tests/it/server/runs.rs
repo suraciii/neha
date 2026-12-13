@@ -1941,6 +1941,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
             &mut bot_socket,
             Id::new(),
             CommandCall::BotUpdate(BotUpdate {
+                cli_bridges: None,
                 picture: None,
                 bot,
                 name: Some("Scout Two".to_owned()),

@@ -395,6 +395,7 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
                 full_access: false,
                 write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
                 read_roots: Vec::new(),
+                cli_bridges: Default::default(),
             })
             .with_once_grant("/data/once"),
     );
@@ -424,6 +425,7 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
+            cli_bridges: Default::default(),
             current_grants: None,
             current_read_grants: None,
             full_access: false,
@@ -461,6 +463,7 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
+            cli_bridges: Default::default(),
             current_grants: None,
             current_read_grants: None,
             full_access: false,
@@ -766,6 +769,7 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
         full_access: true,
         write_roots: vec!["/data/shared".to_owned()],
         read_roots: Vec::new(),
+        cli_bridges: Default::default(),
     };
     let runtime = Arc::new(runtime.with_access(access.clone()));
 

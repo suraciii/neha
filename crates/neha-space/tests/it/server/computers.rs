@@ -469,6 +469,7 @@ async fn a_computer_that_cannot_serve_access_refuses_it() {
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let unsupported = AccessCapabilities {
+        cli_bridges: Default::default(),
         grants: false,
         full_access: false,
         supports_cwd: false,
@@ -909,6 +910,7 @@ async fn a_move_refuses_grants_from_another_path_style() {
         paired_computer_with_token(&mut socket, &running, &machine_token_n(89)).await;
     let mut posix_device = connect_computer(&running, &posix_machine, posix).await;
     let windows_access = AccessCapabilities {
+        cli_bridges: Default::default(),
         grants: true,
         full_access: true,
         supports_cwd: true,
@@ -2098,6 +2100,7 @@ fn bot_access_update(
     grant_remove: Option<String>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        cli_bridges: None,
         picture: None,
         bot,
         name: None,
@@ -2509,11 +2512,15 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
     running.shutdown().await;
 }
 
-/// A Computer whose known channel version predates the process frames cannot
-/// serve a process tool. The refusal happens while the approval is planned:
-/// no first-use card, and nothing behind the card runs.
+/// A Computer that speaks the Space's adjacent older channel version still
+/// receives process frames when that version already introduced them.
+///
+/// The channel bump that added CLI login bridges must not drop a v14 daemon's
+/// process support: the Space accepts `CHANNEL_VERSION - 1` and gates the
+/// process frames on [`neha_computer::PROCESS_VERSION`], not on the newest
+/// version.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_old_computer_never_asks_for_a_process_start() {
+async fn an_adjacent_version_computer_still_receives_process_frames() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (computer, machine) =
@@ -2521,7 +2528,7 @@ async fn an_old_computer_never_asks_for_a_process_start() {
     let mut device = raw_computer(&running, &machine).await;
     send_hello(
         &mut device,
-        neha_computer::PROCESS_VERSION - 1,
+        neha_computer::CHANNEL_VERSION - 1,
         &computer.to_string(),
         true,
     )
@@ -2539,16 +2546,26 @@ async fn an_old_computer_never_asks_for_a_process_start() {
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let run = run_of(&submit(&mut socket, chat, "start the dev server", None).await);
+    allow_first_use(&mut socket, chat).await;
+    let id = match next_host_frame(&mut device).await {
+        HostFrame::ProcessStart { id, command, .. } => {
+            assert_eq!(command, "npm run dev");
+            id
+        }
+        other => panic!("a v14 Computer receives a process start, got {other:?}"),
+    };
+    reply_process(
+        &mut device,
+        id,
+        &process_reply("process-1", 0, 5, "ready", false),
+    )
+    .await;
     let shown = wait_run(&mut socket, run).await;
     assert_eq!(shown["status"], "succeeded", "{shown}");
     let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
     assert!(
-        requests.contains("channel version"),
-        "the Model reads the version refusal: {requests}"
-    );
-    assert!(
-        approvals_in(&mut socket, Some(chat)).await.is_empty(),
-        "an unservable tool never asks for an approval"
+        !requests.contains("channel version"),
+        "the adjacent version is served rather than refused: {requests}"
     );
 
     device.close(None).await.unwrap();
@@ -2787,4 +2804,100 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
     running.shutdown().await;
     provider_task.abort();
     socket.close(None).await.unwrap();
+}
+
+/// A Computer that downgrades to a channel without CLI login bridges must not
+/// receive a stored bridge: the two strips in the writer run in order, so the
+/// stamp cannot put back a field the older daemon would silently ignore.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_fourteen_computer_never_receives_a_stored_cli_login_bridge() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(82)).await;
+    // The current-version daemon lets the owner store a bridge.
+    let mut current = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let created = command(&mut socket, Id::new(), add_bot("Bridge", Some(computer))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            bot,
+            cli_bridges: Some(vec![neha::surface::CliBridge::Codex]),
+            picture: None,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        updated["computer_access"][computer.to_string()]["cli_bridges"],
+        json!(["codex"])
+    );
+    current.close(None).await.unwrap();
+    // A version 14 daemon replaces the connection and knows nothing of the
+    // field. The stored bridge stays recorded, but no frame may carry it.
+    let mut device = raw_computer(&running, &machine).await;
+    send_hello(
+        &mut device,
+        neha_computer::CHANNEL_VERSION - 1,
+        &computer.to_string(),
+        true,
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            "process_start",
+            json!({"command": "npm run dev", "wait_ms": 0}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let run = run_of(&submit(&mut socket, chat, "start the dev server", None).await);
+    allow_first_use(&mut socket, chat).await;
+    let id = match next_host_frame(&mut device).await {
+        HostFrame::ProcessStart { id, access, .. } => {
+            assert!(
+                access.cli_bridges.is_empty(),
+                "a v14 daemon received a bridge it cannot stage: {access:?}"
+            );
+            id
+        }
+        other => panic!("a v14 Computer receives its process start, got {other:?}"),
+    };
+    reply_process(
+        &mut device,
+        id,
+        &process_reply("process-1", 0, 5, "ready", false),
+    )
+    .await;
+    let shown = wait_run(&mut socket, run).await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+
+    device.close(None).await.unwrap();
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }

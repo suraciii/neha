@@ -95,6 +95,7 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
     state.computers.insert(
         computer,
         neha_space::state::ComputerView {
+            supports_cli_bridges: false,
             id: computer,
             owner: Id::new(),
             kind: "hosted".to_owned(),

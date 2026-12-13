@@ -836,6 +836,7 @@ async fn the_owner_sets_and_clears_the_bots_instructions() {
 
     let update = |instructions: Option<&str>, clear: bool| {
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: None,

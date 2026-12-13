@@ -723,3 +723,17 @@ neha chat send --bot "$BOT_ID" --cwd /data/project "review the notes here"
 On a Local Computer, `--cwd` names the directory the run starts in; without it the run starts in the Bot's own directory inside the Computer's Workspace. A Hosted Computer starts in the Bot's own directory and refuses `--cwd`; its shell can reach the rest of the Computer's Workspace. The directory must be absolute, must already exist, and must be a folder. On POSIX, a directory whose name ends in a space is typed with a trailing `/.`, which folds away and keeps the space: `--cwd '/data/logs /.'` records `/data/logs `. A POSIX path that ends in the space itself is trimmed and names the folder next to it. Windows uses the drive-letter rules above and rejects a component that ends in a space or dot.
 
 The directory is that run's file-tool write root and grants nothing to a later run. The shell may also write there when the directory passes its fence checks. The directory is recorded with the run and appears on an approval card. In granted mode the Computer refuses a run whose directory sits inside a hidden root, holds one, or contains a user-sensitive path. The shell mounts an outside write root as writable only when its tree holds no link or special file and stays inside the scan limits; the file tools check every write path. In granted mode a read outside the Bot's directory, its grants, the toolchain, and the system runtime makes the run wait for your answer: Allow reads once, Always allow records a read-only grant for that folder, and Deny rejects that action. A read of a hidden or user-sensitive path is refused without a card. With full access, reads follow the machine user's rights.
+
+## Use an installed coding-agent CLI
+
+A Local Computer can let one Bot drive a coding agent you already signed in to on this machine: `codex`, `pi`, or `claude-code`. You enable a preset for the Bot; the Record stores the preset name, never a path to your login.
+
+```sh
+neha bot bridge list "$BOT_ID"
+neha bot bridge add "$BOT_ID" codex
+neha bot bridge remove "$BOT_ID" codex
+```
+
+For one shell command or managed process session at a time, the daemon copies that CLI's one auth file (`~/.codex/auth.json`, `~/.pi/agent/auth.json`, or `~/.claude/.credentials.json`) into a private `0700` directory. It points the CLI at that copy with `CODEX_HOME`, `PI_CODING_AGENT_DIR`, or `CLAUDE_CONFIG_DIR`, hides the copy's tokens from the command's output, and removes the copy when the action ends or, for a managed session, when its record is removed after the command ends; on macOS the sandbox scratch holding it follows the same lifetime. It never opens the login directory, settings, extensions, sessions, or projects. Turn the bridge off at any time with `neha bot bridge remove`, or with the switch in the Bot's **Computer** details, and the next command runs without it.
+
+On macOS a CLI may keep its login only in the Keychain, which a sandboxed shell cannot read. The command then fails and says so. Switch that CLI to file storage (for Codex, set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` and sign in again), or save an API key in the Vault instead. A granted shell finds a CLI installed by `nvm`, `mise`, `asdf`, `pyenv`, `uv`, `cargo`, or `bun` because it searches the toolchain directories the Bot may already read; the bridge grants no extra file access. A Windows Local Computer does not support a bridge yet.

@@ -192,7 +192,10 @@ pub(crate) async fn finish_quiet_run(
                     links.ids(),
                     tool_timeout.saturating_add(TIMEOUT_GRACE),
                 )
-                .with_access(run_access(&pending.access, pending.cwd.as_deref()))
+                .with_access(run_access(
+                    &pending.access.scoped(pending.computer, pending.computer),
+                    pending.cwd.as_deref(),
+                ))
                 .with_env(system_env.clone()),
             )
         }
@@ -858,7 +861,10 @@ pub(crate) async fn finish_run_with(
                     links.ids(),
                     tool_timeout.saturating_add(TIMEOUT_GRACE),
                 )
-                .with_access(run_access(&pending.access, pending.cwd.as_deref()));
+                .with_access(run_access(
+                    &pending.access.scoped(pending.computer, pending.computer),
+                    pending.cwd.as_deref(),
+                ));
                 if let Some(cwd) = &pending.cwd {
                     runtime = runtime.with_working_dir(cwd);
                 }

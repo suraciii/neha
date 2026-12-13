@@ -40,6 +40,7 @@ Subagent Run tokens permit `neha file get <id>` alone and MUST NOT send Messages
 - **Device & SSH trust**: Device-code sign-in prints fixed-prefix code/URL lines (TTY countdown only) and saves after verification. SSH probe, add, and host/port edits require host-fingerprint confirmation (non-TTY fails without one).
 - **Runs & waits**: Sends follow Runs by default (staying attached through Screen waits even non-TTY) honoring Sending preference unless overridden. TTY handles Approval, hidden Credential, and Question prompts; non-TTY prints ids and exits, and User-stopped Runs exit `0`.
 - **Output & exit codes**: `--json` prints structured responses where supported; terminal output escapes line breaks and control characters in summaries, titles, and errors. Computer wake/stop exit `2` on Space refusal and `1` on other errors; failed probes, tests, scans, missing steps, and migration mismatches exit nonzero.
+- **CLI login bridges**: `neha bot bridge list <bot>` prints each preset's state, and `add|remove <bot> <codex|pi|claude-code>` changes it, with `--computer` for a granted Computer. Only the owner changes a bridge; a Hosted or SSH Computer refuses one, and removing a preset needs no daemon support.
 
 ## Command groups
 

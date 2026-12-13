@@ -797,6 +797,7 @@ pub(crate) fn pinned_access(run: &RunView) -> crate::state::AccessView {
             full_access: false,
             grants: Vec::new(),
             read_grants: Vec::new(),
+            cli_bridges: std::collections::BTreeSet::new(),
             cwd_writable: false,
             computers: Vec::new(),
         })
@@ -820,6 +821,9 @@ pub(crate) fn resumed_access(
             full_access: bot.full_access,
             grants: bot.grants.clone(),
             read_grants: bot.read_grants.clone(),
+            // Bridges are per Computer, so the pinned snapshot below carries
+            // the Home Computer's; the top-level mirror stays empty.
+            cli_bridges: std::collections::BTreeSet::new(),
             cwd_writable: run.cwd_writable,
             computers: Vec::new(),
         }
@@ -874,12 +878,14 @@ pub(crate) fn resumed_access_with(
             access.full_access = entry.full_access;
             access.grants = entry.grants.clone();
             access.read_grants = entry.read_grants.clone();
+            access.cli_bridges = entry.cli_bridges.clone();
         }
         computers.push(neha::record::RunComputerAccess {
             computer,
             full_access: entry.full_access,
             grants: entry.grants,
             read_grants: entry.read_grants,
+            cli_bridges: entry.cli_bridges,
             cwd_writable: computer == home && run.cwd_writable,
         });
     }
@@ -955,6 +961,7 @@ mod tests {
             standing_command: None,
             cwd: None,
             access: AccessView {
+                cli_bridges: Default::default(),
                 full_access: false,
                 grants: Vec::new(),
                 read_grants: Vec::new(),

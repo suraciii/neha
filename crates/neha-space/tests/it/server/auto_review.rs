@@ -1585,6 +1585,7 @@ async fn enable_management(socket: &mut Socket, bot: Id) {
         socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: None,

@@ -101,6 +101,7 @@ impl Fixture {
             &mut self.socket,
             Id::new(),
             CommandCall::BotUpdate(neha::surface::BotUpdate {
+                cli_bridges: None,
                 picture: None,
                 bot: self.bot,
                 name: None,
@@ -142,6 +143,7 @@ impl Fixture {
             &mut self.socket,
             Id::new(),
             CommandCall::BotUpdate(neha::surface::BotUpdate {
+                cli_bridges: None,
                 picture: None,
                 bot: self.bot,
                 name: None,
@@ -877,6 +879,7 @@ async fn a_local_run_also_waits_for_management_approval() {
         &mut local.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot: local.bot,
             name: None,

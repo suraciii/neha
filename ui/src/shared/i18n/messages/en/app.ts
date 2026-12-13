@@ -170,6 +170,25 @@ const app = {
   "bot.fullAccess.on": "Full access is on.",
   "bot.fullAccess.risk":
     "With full access on, the Bot may read and change any file this Computer's user can reach, including files outside its Workspace. It can also read Neha's configuration directory, ~/.config/neha by default, which holds the saved pairing, the machine's token, and CLI sessions. Turn it on only for a Computer you trust.",
+  "bot.bridges.claude": "Claude Code",
+  "bot.bridges.claude.hint": "Claude Code, using the login saved for this machine's user.",
+  "bot.bridges.codex": "Codex",
+  "bot.bridges.codex.hint": "OpenAI Codex, using the login saved for this machine's user.",
+  "bot.bridges.failed":
+    "The CLI login change was not saved. Check that the Computer is online and its Neha app is up to date.",
+  "bot.bridges.note":
+    "Let the Bot drive a coding agent you already signed in to on this Computer. For one command at a time, Neha copies only that CLI's login file into the Bot's private temporary folder, hides its token from command output, and removes the copy when the command ends. The login folder itself is never opened, and you can turn any of these off at any time.",
+  "bot.bridges.off": "Off",
+  "bot.bridges.offline": "Connect this Computer to let the Bot use its installed CLI logins.",
+  "bot.bridges.on": "On",
+  "bot.bridges.pi": "Pi",
+  "bot.bridges.pi.hint": "Pi coding agent, using the login saved for this machine's user.",
+  "bot.bridges.remove": "Turn off the {bridge} login",
+  "bot.bridges.revokeHint":
+    "This Computer cannot add a login until its Neha app is updated, but you can still turn off a login it already has.",
+  "bot.bridges.section": "CLI logins",
+  "bot.bridges.unsupported":
+    "Update Neha on this Computer to let the Bot use its installed CLI logins.",
   "bot.info.channel": "Channel",
   "bot.info.channel.connected": "Connected to WeChat",
   "bot.info.channel.open": "Open channel settings",

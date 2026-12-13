@@ -680,6 +680,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         .insert(
             computer,
             neha_space::state::ComputerView {
+                supports_cli_bridges: false,
                 id: computer,
                 owner: account.id,
                 kind: "hosted".to_owned(),
@@ -2839,6 +2840,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
             .insert(
                 computer,
                 neha_space::state::ComputerView {
+                    supports_cli_bridges: false,
                     id: computer,
                     owner: account.id,
                     kind: "hosted".to_owned(),

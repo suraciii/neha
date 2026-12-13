@@ -1203,6 +1203,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: None,
@@ -1252,6 +1253,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: None,
@@ -1287,6 +1289,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             picture: None,
             bot,
             name: None,
@@ -1496,6 +1499,7 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
 
     let update = |value, response_mode| {
         CommandCall::BotUpdate(BotUpdate {
+            cli_bridges: None,
             bot,
             picture: Some(neha::surface::BotPicture::Dice {
                 colour: neha::surface::BotPictureColour::Cyan,

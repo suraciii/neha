@@ -40,7 +40,12 @@ use neha::folder::PathStyle;
 /// input, stops it, lists the sessions of a Run, and ends a whole Run's
 /// sessions. A Space accepts version 14 and version 13 during a rolling
 /// upgrade and never sends a process frame to a version 13 Computer.
-pub const CHANNEL_VERSION: u32 = 14;
+/// Version 15 adds `AccessFrame::cli_bridges`: the owner's symbolic
+/// coding-agent login presets, which the Computer stages into each shell and
+/// process session from its own machine's files without ever mounting a login
+/// directory. A Space accepts version 15 and version 14 during a rolling
+/// upgrade and sends no bridges to a version 14 Computer.
+pub const CHANNEL_VERSION: u32 = 15;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -64,6 +69,13 @@ pub const SECRET_FILES_VERSION: u32 = 13;
 /// channel. This stays its own number so the next bump does not start dropping
 /// a process frame a Computer already understands.
 pub const PROCESS_VERSION: u32 = 14;
+
+/// The channel version that first carries [`AccessFrame::cli_bridges`].
+///
+/// A Space sends none to a Computer that speaks an older version. This stays
+/// its own number so the next bump does not start stripping a bridge from a
+/// Computer that already understands it.
+pub const CLI_BRIDGES_VERSION: u32 = 15;
 
 pub use neha::record::PlatformPermission;
 
@@ -149,6 +161,14 @@ pub struct AccessFrame {
     /// list makes no statement about persistent read-only grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_read_grants: Option<Vec<String>>,
+    /// The coding-agent CLI login presets this Bot may use here.
+    ///
+    /// Each preset names one installed CLI, never a host path: the Computer
+    /// reads that CLI's one minimal auth file from its own machine and stages
+    /// a private copy for the shell. A Space that speaks an older channel
+    /// version sends none, and an older Computer ignores the field.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub cli_bridges: std::collections::BTreeSet<neha::surface::CliBridge>,
 }
 
 impl AccessFrame {
@@ -158,6 +178,7 @@ impl AccessFrame {
             && self.read_roots.is_empty()
             && self.current_grants.is_none()
             && self.current_read_grants.is_none()
+            && self.cli_bridges.is_empty()
     }
 }
 
@@ -801,7 +822,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CANCEL_VERSION, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
+        CANCEL_VERSION, CHANNEL_VERSION, CLI_BRIDGES_VERSION, ControlEvent, DeviceFrame, HostFrame,
         MAX_CHANNEL_FRAME_BYTES, PROCESS_VERSION, ProcessSignal, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
@@ -811,10 +832,11 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_fourteen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 14);
+    fn the_channel_is_pinned_to_version_fifteen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 15);
         assert_eq!(CANCEL_VERSION, 12);
         assert_eq!(PROCESS_VERSION, 14);
+        assert_eq!(CLI_BRIDGES_VERSION, 15);
         const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
         const { assert!(PROCESS_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
@@ -1042,6 +1064,7 @@ mod tests {
                         full_access: true,
                         write_roots: Vec::new(),
                         read_roots: Vec::new(),
+                        cli_bridges: Default::default(),
                     },
                 },
                 json!({
@@ -1080,6 +1103,7 @@ mod tests {
                         full_access: false,
                         write_roots: vec!["/data/shared".to_owned()],
                         read_roots: Vec::new(),
+                        cli_bridges: Default::default(),
                     },
                 },
                 json!({
@@ -1598,6 +1622,7 @@ mod tests {
                     full_access: false,
                     ref write_roots,
                     read_roots: _,
+                    cli_bridges: _,
                 },
                 ..
             } if write_roots.is_empty()
@@ -1619,6 +1644,7 @@ mod tests {
                     full_access: false,
                     ref write_roots,
                     read_roots: _,
+                    cli_bridges: _,
                 },
                 ..
             } if write_roots.is_empty()

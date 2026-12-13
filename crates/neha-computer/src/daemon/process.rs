@@ -132,6 +132,11 @@ struct Served {
     /// the ticket, which rolls the session back when the answer is refused or
     /// cannot be queued.
     start: Option<StartTicket>,
+    /// Serializes a read or stop answer through its channel enqueue.
+    ///
+    /// It is held until the answer is queued, so the queue order is the commit
+    /// order even when two frames for one session run concurrently.
+    _answer_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl Served {
@@ -140,6 +145,7 @@ impl Served {
         Self {
             answer,
             start: None,
+            _answer_guard: None,
         }
     }
 }
@@ -188,6 +194,8 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
         let Some(mut served) = answer else {
             return;
         };
+        #[cfg(all(test, feature = "test-support"))]
+        answer_pause::wait(request_id).await;
         let Some(start) = served.start.as_mut() else {
             // No session depends on this answer: one that cannot enter the
             // queue is simply not answered.
@@ -210,6 +218,22 @@ async fn serve(
     frame: HostFrame,
     reserved: Option<Result<StartTicket, String>>,
 ) -> Served {
+    // A read or stop commits its next cursor inside the manager. Hold the
+    // session's answer lock from that commit through the queue call, so a
+    // slower answer cannot be queued after a newer one.
+    let answer_guard = match &frame {
+        HostFrame::ProcessRead {
+            bot, run, session, ..
+        }
+        | HostFrame::ProcessStop {
+            bot, run, session, ..
+        } => context
+            .processes
+            .answer_guard(ProcessOwner { bot, run }, session)
+            .await
+            .ok(),
+        _ => None,
+    };
     let answer = match frame {
         HostFrame::ProcessStart {
             id,
@@ -294,6 +318,7 @@ async fn serve(
                 Ok(reply) => Served {
                     answer: session_answer(id, Ok(reply)),
                     start: Some(ticket),
+                    _answer_guard: None,
                 },
                 Err(message) => Served::answered(DeviceFrame::Failed { id, message }),
             };
@@ -395,7 +420,65 @@ async fn serve(
             message: "a non-process frame reached the process task".to_owned(),
         },
     };
-    Served::answered(answer)
+    Served {
+        answer,
+        start: None,
+        _answer_guard: answer_guard,
+    }
+}
+
+/// A test-only pause between building one answer and queueing it.
+///
+/// It reproduces the queue-order race deterministically: a test arms one
+/// frame id, waits until that answer is built, lets a second read run, and
+/// then releases the first. With the per-session answer lock the second read
+/// cannot overtake the first.
+#[cfg(all(test, feature = "test-support"))]
+mod answer_pause {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use tokio::sync::Notify;
+
+    struct Pause {
+        id: u64,
+        reached: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    static PAUSE: OnceLock<Mutex<Option<Pause>>> = OnceLock::new();
+
+    /// Arms one answer id and returns the reached and release signals.
+    pub(super) fn arm(id: u64) -> (Arc<Notify>, Arc<Notify>) {
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *PAUSE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(Pause {
+            id,
+            reached: Arc::clone(&reached),
+            release: Arc::clone(&release),
+        });
+        (reached, release)
+    }
+
+    /// Waits before one armed answer enters the queue.
+    pub(super) async fn wait(id: Option<u64>) {
+        let pause = {
+            let mut slot = PAUSE
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match slot.as_ref() {
+                Some(pause) if Some(pause.id) == id => slot.take(),
+                _ => None,
+            }
+        };
+        if let Some(pause) = pause {
+            pause.reached.notify_one();
+            pause.release.notified().await;
+        }
+    }
 }
 
 /// Turns one session answer into the result frame the Space reads.
@@ -429,7 +512,7 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use crate::local::{ProcessManager, ProcessOwner, ReadIsolation};
-    use crate::{HostFrame, channel::AccessFrame};
+    use crate::{DeviceFrame, HostFrame, channel::AccessFrame};
 
     use super::{ProcessContext, ProcessTasks, spawn};
     use crate::daemon::test_support::config;
@@ -506,6 +589,143 @@ mod tests {
     async fn assert_rolled_back(processes: &ProcessManager, owner: ProcessOwner<'_>, pid: u32) {
         assert_no_records(processes, owner).await;
         wait_for_exit(pid).await;
+    }
+
+    /// Two concurrent reads from the same cursor must reach the Space in
+    /// commit order. The first answer is paused before its enqueue; the second
+    /// read must not overtake it, and the boundary the Space is left at must
+    /// remain readable afterwards.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_read_answers_keep_the_commit_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let bot = neha::id::Id::new().to_string();
+        let run = neha::id::Id::new().to_string();
+        let processes = Arc::new(ProcessManager::new());
+        let (answers, mut received) = mpsc::channel(8);
+        let (stop, _stop_rx) = watch::channel(false);
+        let tasks = Arc::new(ProcessTasks::default());
+        let first_context = context(
+            &workspace,
+            &bot,
+            &processes,
+            answers.clone(),
+            stop.clone(),
+            &tasks,
+        );
+        let second_context = context(
+            &workspace,
+            &bot,
+            &processes,
+            answers.clone(),
+            stop.clone(),
+            &tasks,
+        );
+        let start = HostFrame::ProcessStart {
+            id: 1,
+            bot: bot.clone(),
+            run: run.clone(),
+            command: "printf '12345'; sleep 2".to_owned(),
+            pty: false,
+            working_dir: None,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            wait_ms: 0,
+        };
+        spawn(first_context, start);
+        let (text, _) = received.recv().await.expect("the start answers");
+        let DeviceFrame::Result { .. } = serde_json::from_str::<DeviceFrame>(&text).unwrap() else {
+            panic!("the start failed: {text}");
+        };
+        // The start answer carries the session id in its reply payload.
+        let DeviceFrame::Result { output, .. } =
+            serde_json::from_str::<DeviceFrame>(&text).unwrap()
+        else {
+            unreachable!()
+        };
+        let started: crate::ProcessReply = serde_json::from_str(&output.text).unwrap();
+        let session = started.session;
+
+        let read = |id: u64| HostFrame::ProcessRead {
+            id,
+            bot: bot.clone(),
+            run: run.clone(),
+            session: session.clone(),
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+            wait_ms: 0,
+        };
+        let (reached, release) = super::answer_pause::arm(101);
+        spawn(second_context, read(101));
+        reached.notified().await;
+        // The first answer has been built and paused before its enqueue. A
+        // second read must wait for the per-session answer lock, not answer.
+        let third_context = context(
+            &workspace,
+            &bot,
+            &processes,
+            answers.clone(),
+            stop.clone(),
+            &tasks,
+        );
+        spawn(third_context, read(102));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), received.recv())
+                .await
+                .is_err(),
+            "a concurrent read overtook the paused answer"
+        );
+        release.notify_one();
+        let (first, _) = received.recv().await.expect("the first answer arrives");
+        let (second, _) = received.recv().await.expect("the second answer arrives");
+        let answer = |text: &str| {
+            let DeviceFrame::Result { id, output, .. } =
+                serde_json::from_str::<DeviceFrame>(text).unwrap()
+            else {
+                panic!("a read failed: {text}");
+            };
+            let reply: crate::ProcessReply = serde_json::from_str(&output.text).unwrap();
+            (id, reply.stdout.next_cursor)
+        };
+        let (first_id, first_next) = answer(&first);
+        let (second_id, second_next) = answer(&second);
+        assert_eq!((first_id, second_id), (101, 102));
+        assert!(
+            second_next >= first_next,
+            "answers were queued out of commit order: {first_next} then {second_next}"
+        );
+        // The boundary the Space ends on is still readable.
+        processes
+            .read(
+                ProcessOwner {
+                    bot: &bot,
+                    run: &run,
+                },
+                &session,
+                crate::local::ProcessCursors {
+                    stdout: second_next.max(first_next),
+                    stderr: 0,
+                },
+                Duration::ZERO,
+            )
+            .await
+            .expect("the committed boundary remains readable");
+        let _ = processes
+            .stop(
+                ProcessOwner {
+                    bot: &bot,
+                    run: &run,
+                },
+                &session,
+                crate::local::ProcessCursors {
+                    stdout: second_next.max(first_next),
+                    stderr: 0,
+                },
+            )
+            .await;
+        tasks.join_all().await;
     }
 
     /// A Run's end that the reader serves right after the start frame, before

@@ -31,6 +31,7 @@ Built-in behaviors dispatch exhaustively over compile-time closed sets; Plugins 
 
 - **Validation**: Archives follow Agent Plugins layout (`plugin.json`, `skills/`, `mcp.json`, `extensions["ai.neha"]`) and validate against bundled schemas with zero remote fetches or code execution. Invalid manifests reject; invalid components skip with a report, and `engines.neha` gates Space CalVer via Cargo SemVer comparators.
 - **Storage & guards**: Verified archives store in Space File store by digest (≤ 64 MiB read cap, retained after removal) before emitting Events; preview and install pin identical checks. `builtin://official` validates offline; external HTTPS indexes (≤ 8 bases; loopback HTTP, no userinfo) enforce 30s timeouts, no redirects, 5 MiB/8 MiB caps, `sha256`, and safe paths.
+- **Skill-only partners**: `builtin://official` also ships `codex` and `pi`, each `plugin.json` and one `skills/<name>/SKILL.md` with no `mcp.json`. They validate through the same digest and preview pipeline without network requests.
 
 ## Updates
 
