@@ -1887,13 +1887,22 @@ async fn postgres_manifest_eighteen_rebuild_keeps_a_cli_login_bridge() {
         .close()
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE meta SET value = '18'          WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
+    // The raw runtime pool has row-level security: a marker write needs the
+    // Space-scoped transaction that sets `neha_current_space_id()`.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = '18' \
+             WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     // An old writer meeting the newer marker is refused before it can append.
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
