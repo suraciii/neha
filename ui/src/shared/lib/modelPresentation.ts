@@ -1,45 +1,143 @@
 import type { Bot, CatalogVendor, Model, Provider } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { distinctName } from "./computerIdentity";
 
-// The name a reader recognizes for a Provider: the catalog vendor's name, the
-// host of a custom endpoint, or the identifier the Space still holds. The same
-// rule names a Provider in Settings and in a Model chooser.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Old ledgers and user-supplied names may include an entire endpoint. Keep
+// the host and port, never credentials, path, query or fragment. A bare
+// address may use an intranet hostname or IPv6, not just a public suffix.
+export function safeProviderName(value: string): string {
+  const name = value.trim();
+  if (!name || UUID.test(name)) return "";
+  const authority = name.split(/[/?#\\]/u, 1)[0] ?? "";
+  const address =
+    name.includes("://") ||
+    name.startsWith("//") ||
+    (authority.includes(":") && authority.includes("@")) ||
+    (authority !== name &&
+      (/[.:[]/u.test(authority) ||
+        authority.toLowerCase() === "localhost" ||
+        name.includes("=") ||
+        (!/\s/u.test(name) && !/^[A-Z]+\/[A-Z]+$/u.test(name))));
+  if (!address) return name;
+  try {
+    const url = new URL(name.includes("://") ? name : `https://${name.replace(/^\/\//, "")}`);
+    return url.host;
+  } catch {
+    return "";
+  }
+}
+
+// The part of an endpoint a reader may see.
+export function providerHost(provider: Provider): string {
+  try {
+    return new URL(provider.base_url).host;
+  } catch {
+    return "";
+  }
+}
+
+// The name a reader recognizes for a Provider: the name an Admin gave it, the
+// catalog vendor's name, or the host of a custom endpoint. It never repeats a
+// URL's credentials, path, query, fragment, or a raw identifier.
 export function providerDisplayName(provider: Provider, vendors: CatalogVendor[]): string {
-  const named = provider.name?.trim() ?? "";
+  const named = safeProviderName(provider.name ?? "");
   if (named !== "") return named;
   const known = vendors.find((vendor) => vendor.id === provider.vendor);
   if (known) return known.name;
-  try {
-    const host = new URL(provider.base_url).host;
-    if (host !== "") return host;
-  } catch {
-    // A base URL the pocket held before a refresh is not a URL; fall through.
-  }
-  return provider.vendor ?? provider.base_url;
+  const host = providerHost(provider);
+  if (host !== "") return host;
+  return safeProviderName(provider.vendor ?? "") || t("settings.models.provider.unknown");
 }
 
-// The endpoint part that tells two Providers with one name apart.
-export function providerAddress(provider: Provider): string {
-  try {
-    const url = new URL(provider.base_url);
-    const path = url.pathname.replace(/\/+$/, "");
-    return `${url.host}${path}`;
-  } catch {
-    return provider.base_url;
-  }
-}
-
-// The name a chooser shows for a Provider. Two Providers may share a catalog
-// name or a custom name; then the endpoint's host and path disambiguate them.
-export function providerChooserName(
+// Reuse the same short discriminator in pickers and historical charges. A
+// host alone cannot distinguish two accounts on the same gateway.
+export function providerSourceName(
   provider: Provider,
   vendors: CatalogVendor[],
-  all: Provider[],
+  all: readonly Provider[],
 ): string {
-  const name = providerDisplayName(provider, vendors);
-  const clash = all.some(
-    (other) => other.id !== provider.id && providerDisplayName(other, vendors) === name,
+  const scope = provider.scope ?? "space";
+  const peers = all.filter((source) => (source.scope ?? "space") === scope);
+  return distinctName(provider, peers, (source) => providerDisplayName(source, vendors));
+}
+
+// The name a reader recognizes for a Model before its Provider is named.
+export function modelLabel(model: Model): string {
+  const named = model.display_name?.trim() ?? "";
+  return named === "" ? model.name : named;
+}
+
+// Whether another Provider offers a Model with the same label. The real
+// `provider` reference answers this: two same-named Models never share a source
+// just because their scopes or display names look alike.
+export function modelNeedsSource(model: Model, models: readonly Model[]): boolean {
+  const label = modelLabel(model);
+  return models.some((other) => other.provider !== model.provider && modelLabel(other) === label);
+}
+
+// A Provider a reader cannot look up (a partial read, a removed record) still
+// has to tell same-named Models apart. Number them in provider-and-model order
+// so neither a raw identifier nor an unreadable URL reaches the label.
+function unresolvedProviderSource(
+  model: Model,
+  models: readonly Model[],
+  providers: readonly Provider[],
+): string {
+  const label = modelLabel(model);
+  const unresolved = [
+    ...new Set(
+      models
+        .filter(
+          (other) =>
+            modelLabel(other) === label &&
+            !providers.some((provider) => provider.id === other.provider),
+        )
+        .map((other) => other.provider),
+    ),
+  ].sort();
+  if (unresolved.length < 2) return t("settings.models.provider.unknown");
+  const position = unresolved.indexOf(model.provider) + 1;
+  return `${t("settings.models.provider.unknown")} (${position})`;
+}
+
+// The Provider that really offers a Model, in a label a reader can tell apart.
+export function modelProviderSource(
+  model: Model,
+  models: readonly Model[],
+  providers: readonly Provider[],
+  vendors: CatalogVendor[],
+): string {
+  const provider = providers.find((known) => known.id === model.provider);
+  if (!provider) return unresolvedProviderSource(model, models, providers);
+  const source = providerSourceName(provider, vendors, providers);
+  const scope = provider.scope ?? model.scope ?? "space";
+  // Scope separates otherwise identical personal and shared sources. Adding
+  // a Personal connection must not renumber the shared Provider cards.
+  const ambiguous = providers.some(
+    (other) =>
+      (other.scope ?? "space") !== scope &&
+      models.some(
+        (candidate) =>
+          candidate.provider === other.id && modelLabel(candidate) === modelLabel(model),
+      ) &&
+      providerSourceName(other, vendors, providers) === source,
   );
-  return clash ? `${name} · ${providerAddress(provider)}` : name;
+  return ambiguous ? `${t(`settings.usage.scope.${scope}`)} · ${source}` : source;
+}
+
+// A Model's label plus the Provider that really offers it, when a chooser or a
+// selected value could otherwise confuse it with a same-named Model.
+export function modelSourceLabel(
+  model: Model,
+  models: readonly Model[],
+  providers: readonly Provider[],
+  vendors: CatalogVendor[],
+): string {
+  const label = modelLabel(model);
+  if (!modelNeedsSource(model, models)) return label;
+  return `${label} · ${modelProviderSource(model, models, providers, vendors)}`;
 }
 
 // Whether a Model offers reasoning control at all: the current Space states a

@@ -45,6 +45,7 @@ pub(crate) mod projection;
 #[doc(hidden)]
 pub mod proxy;
 pub(crate) mod push;
+mod redaction;
 pub mod schema;
 pub mod seam;
 mod search;

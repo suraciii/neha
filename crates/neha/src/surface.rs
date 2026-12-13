@@ -4020,6 +4020,13 @@ pub struct DailyUsagePoint {
 pub struct ModelUsageRow {
     /// Which Provider scope served these calls.
     pub provider_scope: crate::usage::ProviderScope,
+    /// Provider identifier captured with the calls, when the caller may see it.
+    ///
+    /// A deleted Provider keeps its snapshot label here without exposing the
+    /// identifier, and a Personal Provider is only named to its owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_id: Option<Id>,
     /// Provider display label captured with the calls.
     pub provider_name: String,
     /// Model identifier captured with the calls.
@@ -4086,6 +4093,12 @@ pub struct MemberUsageRow {
     pub display_name: String,
     /// Member Space role.
     pub role: crate::role::Role,
+    /// Whether this User is no longer a Space Member (`Some(true)`).
+    ///
+    /// Absent for a current Member and when an older server answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub former: Option<bool>,
     /// Current-month Space-provided spend in micro-USD (used for quota enforcement).
     pub month_spent_micro_usd: u64,
     /// Selected-period Space-provided spend in micro-USD.

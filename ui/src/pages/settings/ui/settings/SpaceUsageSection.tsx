@@ -10,20 +10,22 @@ import type {
   UsageSummaryResult,
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
-import { tokenCount } from "@/shared/lib/format";
 import {
   formatComputeDuration,
   formatCostCoverage,
   formatMicroUsd,
+  hasUsage,
   microUsdToInput,
   parseUsdInputToMicroUsd,
   scopeCoverage,
-  totalTokens,
 } from "@/shared/lib/usage";
-import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SettingsReadStatus } from "../../model/store";
+import UsageBill, { type UsageBillFact, type UsageBillSource } from "./UsageBill";
+import UsageLedger, { type UsageLedgerRow } from "./UsageLedger";
 import UsagePeriodPicker from "./UsagePeriodPicker";
+import { computerUsageRows, modelUsageRows } from "./usageRows";
 import "./SpaceUsageSection.css";
 
 function periodLabel(period: UsagePeriod): MessageKey {
@@ -34,6 +36,13 @@ function modeLabel(mode: MemberQuotaMode): MessageKey {
   return `settings.spaceUsage.mode.${mode}` as MessageKey;
 }
 
+function sessionsLabel(count: number): string {
+  return t(
+    count === 1 ? "settings.usage.compute.sessions.one" : "settings.usage.compute.sessions",
+    { count },
+  );
+}
+
 function scopeCost(answer: UsageSummaryResult, scope: "space" | "deployment") {
   const { calls, unpriced } = scopeCoverage(answer, scope);
   const amount =
@@ -41,38 +50,11 @@ function scopeCost(answer: UsageSummaryResult, scope: "space" | "deployment") {
   return formatCostCoverage(amount, unpriced, calls);
 }
 
-// This is a history of spending, not the editable quota roster. In particular
-// it can include someone who no longer belongs to the Space.
-function MemberSpend(props: { rows: MemberUsageRow[]; compute: boolean; local: boolean }) {
-  const amount = (row: MemberUsageRow, cost: number) =>
-    formatCostCoverage(cost, row.unpriced_calls, row.calls);
-  return (
-    <section class="space-usage__table-block">
-      <h4 class="space-usage__subtitle">{t("settings.spaceUsage.members.periodSpend")}</h4>
-      <dl class="space-usage__history">
-        <For each={props.rows}>
-          {(row) => (
-            <div>
-              <dt>{row.display_name}</dt>
-              <dd>
-                <Show when={props.compute}>
-                  <span class="space-usage__meta">
-                    {t("settings.usage.kind.model")}{" "}
-                    {amount(row, row.period_spent_micro_usd - (row.compute_cost_micro_usd ?? 0))}
-                    {" · "}
-                    {t("settings.usage.kind.compute")}{" "}
-                    {props.local ? "" : `${formatMicroUsd(row.compute_cost_micro_usd ?? 0)} · `}
-                    {formatComputeDuration(row.compute_seconds ?? 0)}
-                  </span>
-                </Show>
-                <strong>{amount(row, row.period_spent_micro_usd)}</strong>
-              </dd>
-            </div>
-          )}
-        </For>
-      </dl>
-    </section>
-  );
+// The server marks only a row it knows has left the current membership. An
+// absent flag is not "former": an older server, a roster that has not caught a
+// new Member, or a period before the roster all stay named rather than guessed.
+function formerFlag(row: MemberUsageRow): boolean {
+  return row.former === true;
 }
 
 /** Names the UTC billing month the limits below belong to. */
@@ -87,10 +69,20 @@ function monthLabel(monthKey: string | undefined): string {
   }).format(date);
 }
 
+type Dimension = "member" | "model" | "computer";
+
+const DIMENSION_ORDER: Dimension[] = ["member", "model", "computer"];
+const DIMENSION_LABEL: Record<Dimension, MessageKey> = {
+  member: "settings.spaceUsage.members.tab",
+  model: "settings.usage.byModel.title",
+  computer: "settings.spaceUsage.byComputer.title",
+};
+
 // Space Usage & Limits is the Owner's and Admin's bill: the Space's estimated
-// cost first, then the monthly limits it enforces. A period change never leaves
-// the previous period's figures under the new choice, and a quota edit is only
-// offered after the quota read succeeded.
+// cost first, then who or what it belongs to, then the monthly limits it
+// enforces. A period change never leaves the previous period's figures under
+// the new choice, and a quota edit is only offered after the quota read
+// succeeded.
 export default function SpaceUsageSection(props: {
   shown: boolean;
   account: Account;
@@ -114,6 +106,7 @@ export default function SpaceUsageSection(props: {
   ) => Promise<boolean>;
   onOpenModels: () => void;
 }) {
+  const [dimension, setDimension] = createSignal<Dimension>("member");
   const [editingDefault, setEditingDefault] = createSignal(false);
   const [defaultDraft, setDefaultDraft] = createSignal("");
   const [defaultError, setDefaultError] = createSignal<string | null>(null);
@@ -141,7 +134,12 @@ export default function SpaceUsageSection(props: {
   // answer from lending old figures to the new period.
   const summary = () => {
     const answer = props.summary;
-    if (props.summaryStatus !== "ready" || answer == null) return null;
+    // A failed same-period retry keeps the figures of the answer that already
+    // landed; the retry row says the refresh failed. A different period never
+    // lends its numbers to the chosen one.
+    if (props.summaryStatus === "idle" || answer == null) {
+      return null;
+    }
     return answer.period === props.period ? answer : null;
   };
   const awaitingSummary = () =>
@@ -149,10 +147,33 @@ export default function SpaceUsageSection(props: {
     summary() == null &&
     (props.summaryStatus !== "ready" || props.summary != null);
 
-  const members = () => (quotaReady() ? (props.quota?.members ?? []) : []);
   const summaryMembers = createMemo(
     () => new Map((summary()?.by_member ?? []).map((row) => [row.user_id, row])),
   );
+  // The server marks a departed spender on the period summary. The quota read
+  // is a second authoritative source for the same fact: a new Space omits them
+  // there, while an older Space sends no marker at all. Neither path infers
+  // "former" from a roster that simply has not listed someone.
+  const formerMemberIds = createMemo(
+    () =>
+      new Set(
+        (summary()?.by_member ?? []).filter((row) => row.former === true).map((row) => row.user_id),
+      ),
+  );
+  const members = () =>
+    quotaReady()
+      ? (props.quota?.members ?? []).filter(
+          (row) => row.former !== true && !formerMemberIds().has(row.user_id),
+        )
+      : [];
+  const memberNames = createMemo(() => {
+    const names = new Map<string, string>();
+    for (const row of members()) names.set(row.user_id, row.display_name);
+    for (const row of summary()?.by_member ?? []) {
+      if (!names.has(row.user_id)) names.set(row.user_id, row.display_name);
+    }
+    return names;
+  });
 
   const defaultMemberNames = () =>
     members()
@@ -188,7 +209,8 @@ export default function SpaceUsageSection(props: {
   };
 
   // The Control Plane names a Computer's owner; an older answer omits the
-  // field, so the row still reads from the Member list when it can.
+  // field, so the row still reads from the Member list when it can. A bare
+  // identifier is not a person's name and never reaches the row.
   type ComputerRow = ComputerUsageRow & {
     owner_name?: string | null;
     owner_user_id?: string | null;
@@ -198,7 +220,7 @@ export default function SpaceUsageSection(props: {
     if (named) return named;
     const id = row.owner_user_id;
     if (!id) return "—";
-    return summaryMembers().get(id)?.display_name ?? id;
+    return memberNames().get(id) ?? "—";
   };
 
   createEffect(
@@ -379,6 +401,309 @@ export default function SpaceUsageSection(props: {
     }`;
   }
 
+  // One Member line: the amount is the selected period's Space-provided spend;
+  // the month figure, calls, model/compute split, and token counters stay in
+  // the row's disclosure. The roster supplies a current Member's name, role,
+  // and this month's limit spend; the period summary supplies the period total.
+  interface MemberEntry {
+    line: UsageLedgerRow;
+    periodSpent: number;
+  }
+
+  const memberEntry = (
+    identity: MemberUsageRow,
+    spend: MemberUsageRow | undefined,
+    rosterRow: MemberUsageRow | undefined,
+  ): MemberEntry => {
+    const calls = spend?.calls ?? 0;
+    const unpricedCalls = spend?.unpriced_calls ?? 0;
+    const periodSpent = spend?.period_spent_micro_usd ?? 0;
+    const monthSpent = rosterRow?.month_spent_micro_usd ?? spend?.month_spent_micro_usd ?? 0;
+    const facts: UsageBillFact[] = [
+      {
+        label: t("settings.spaceUsage.members.monthSpend"),
+        value:
+          props.period === "month"
+            ? formatCostCoverage(monthSpent, unpricedCalls, calls)
+            : formatMicroUsd(monthSpent),
+      },
+      { label: t("settings.usage.col.calls"), value: calls.toLocaleString() },
+      {
+        label: t("settings.usage.kind.model"),
+        value: formatCostCoverage(
+          (spend?.space_cost_micro_usd ?? 0) + (spend?.deployment_cost_micro_usd ?? 0),
+          unpricedCalls,
+          calls,
+        ),
+      },
+    ];
+    if (hasCompute()) {
+      const computeCost = spend?.compute_cost_micro_usd ?? 0;
+      const runtime = formatComputeDuration(spend?.compute_seconds ?? 0);
+      facts.push({
+        label: t("settings.usage.kind.compute"),
+        value: props.isLocalDeployment ? runtime : `${formatMicroUsd(computeCost)} · ${runtime}`,
+      });
+    }
+    if (unpricedCalls > 0) {
+      facts.push({
+        label: t("settings.usage.detail.unpriced"),
+        value: unpricedCalls.toLocaleString(),
+      });
+    }
+    const subParts: string[] = [];
+    if (props.account.id === identity.user_id) {
+      subParts.push(t("settings.spaceUsage.members.you"));
+    }
+    if (identity.role !== "member") subParts.push(roleLabel(identity.role));
+    // A Local Deployment bills no Model money; when this Member used only
+    // Hosted Compute, their row reads the billed runtime instead of $0.00.
+    const localRuntimeOnlyMember =
+      props.isLocalDeployment === true &&
+      calls === 0 &&
+      (spend?.space_cost_micro_usd ?? 0) + (spend?.deployment_cost_micro_usd ?? 0) === 0 &&
+      (spend?.compute_seconds ?? 0) > 0;
+    return {
+      periodSpent,
+      line: {
+        key: `member:${identity.user_id}`,
+        name: identity.display_name,
+        sub: subParts.length > 0 ? subParts.join(" · ") : undefined,
+        amount: localRuntimeOnlyMember
+          ? formatComputeDuration(spend?.compute_seconds ?? 0)
+          : formatCostCoverage(periodSpent, unpricedCalls, calls),
+        facts,
+        usage: spend?.usage,
+      },
+    };
+  };
+
+  // A former Member's name is not needed to explain the bill. One muted total
+  // keeps the history exact without printing people who have left.
+  const formerEntry = (rows: MemberUsageRow[]): UsageLedgerRow => {
+    let cost = 0;
+    let calls = 0;
+    let seconds = 0;
+    let unpricedCalls = 0;
+    for (const row of rows) {
+      cost += row.period_spent_micro_usd;
+      seconds += row.compute_seconds ?? 0;
+      calls += row.calls;
+      unpricedCalls += row.unpriced_calls;
+    }
+    return {
+      key: "former-members",
+      name: t("settings.spaceUsage.members.former"),
+      sub: t(
+        rows.length === 1
+          ? "settings.spaceUsage.members.formerCount.one"
+          : "settings.spaceUsage.members.formerCount",
+        { count: rows.length },
+      ),
+      amount:
+        props.isLocalDeployment && calls === 0 && cost === 0 && seconds > 0
+          ? formatComputeDuration(seconds)
+          : formatCostCoverage(cost, unpricedCalls, calls),
+      muted: true,
+    };
+  };
+
+  const memberRows = createMemo((): UsageLedgerRow[] => {
+    const answer = summary();
+    if (answer == null) return [];
+    const rows = answer.by_member ?? [];
+    const named = rows.filter((row) => !formerFlag(row));
+    const former = rows.filter((row) => formerFlag(row));
+    const lines: UsageLedgerRow[] = [];
+    if (quotaReady()) {
+      // A roster that still names someone the ledger already marks as former
+      // reads from the ledger: one authoritative answer per person.
+      const formerIds = new Set(former.map((row) => row.user_id));
+      const roster = (props.quota?.members ?? []).filter((row) => !formerIds.has(row.user_id));
+      const byUser = new Map(named.map((row) => [row.user_id, row]));
+      const listed = new Set<string>();
+      const current: MemberEntry[] = roster.map((rosterRow) => {
+        listed.add(rosterRow.user_id);
+        return memberEntry(rosterRow, byUser.get(rosterRow.user_id), rosterRow);
+      });
+      current.sort((left, right) => right.periodSpent - left.periodSpent);
+      lines.push(...current.map((entry) => entry.line));
+      // A roster can lag a Member who just joined. Their spend stays named
+      // rather than being folded into the former total or hidden.
+      const extra: MemberEntry[] = named
+        .filter((row) => !listed.has(row.user_id))
+        .map((row) => memberEntry(row, row, undefined));
+      extra.sort((left, right) => right.periodSpent - left.periodSpent);
+      lines.push(...extra.map((entry) => entry.line));
+    } else {
+      // Without a confirmed roster every row stays named, so a failed quota
+      // read never hides costs that the period summary can still explain.
+      lines.push(...named.map((row) => memberEntry(row, row, undefined).line));
+    }
+    if (former.length > 0) lines.push(formerEntry(former));
+    return lines;
+  });
+
+  const modelRows = createMemo((): UsageLedgerRow[] => modelUsageRows(summary()?.by_model ?? []));
+
+  const computerRows = createMemo((): UsageLedgerRow[] =>
+    computerUsageRows(summary()?.by_computer ?? [], {
+      local: props.isLocalDeployment === true,
+      ownerOf,
+    }),
+  );
+
+  const dimensionValues = (): Dimension[] => {
+    const values: Dimension[] = [];
+    if (memberRows().length > 0) values.push("member");
+    if ((summary()?.by_model.length ?? 0) > 0) values.push("model");
+    if (hasCompute() && (summary()?.by_computer?.length ?? 0) > 0) values.push("computer");
+    // An empty read still needs one panel to carry its empty state.
+    return values.length > 0 ? values : ["member"];
+  };
+
+  const activeDimension = (): Dimension => {
+    const values = dimensionValues();
+    return values.includes(dimension()) ? dimension() : (values[0] ?? "member");
+  };
+
+  const activeRows = (): UsageLedgerRow[] => {
+    if (activeDimension() === "member") return memberRows();
+    if (activeDimension() === "model") return modelRows();
+    return computerRows();
+  };
+
+  createEffect(
+    () => ({ answer: summary(), values: dimensionValues(), selected: dimension() }),
+    ({ answer, values, selected }) => {
+      // During a period change the answer clears; keeping the reader's
+      // dimension until the new list arrives avoids a jump they did not cause.
+      if (answer == null) return;
+      if (!values.includes(selected)) setDimension(values[0] ?? "member");
+    },
+  );
+
+  const totalAmount = (): string => {
+    const answer = summary();
+    if (answer == null) return "";
+    return formatCostCoverage(
+      answer.total_cost_micro_usd,
+      answer.unpriced_calls,
+      answer.call_count,
+    );
+  };
+
+  // A Local Deployment with only Hosted Compute has no Model money to price;
+  // its bill reads runtime, never a free $0.00 or an empty source line.
+  const localRuntimeOnly = (): boolean => {
+    const answer = summary();
+    return (
+      props.isLocalDeployment === true &&
+      hasCompute() &&
+      answer != null &&
+      answer.call_count === 0 &&
+      (answer.by_model?.length ?? 0) === 0 &&
+      (answer.compute_seconds ?? 0) > 0
+    );
+  };
+  const runtimeAmount = (): string => {
+    const answer = summary();
+    return answer ? formatComputeDuration(answer.compute_seconds) : "";
+  };
+  const billLabel = () =>
+    localRuntimeOnly() ? t("settings.usage.kpi.compute") : t("settings.spaceUsage.summary.label");
+  const billAmount = () => (localRuntimeOnly() ? runtimeAmount() : totalAmount());
+  const billHint = () => (localRuntimeOnly() ? undefined : t("settings.spaceUsage.summary.hint"));
+  const billNote = (): string | undefined => {
+    const answer = summary();
+    if (answer == null || localRuntimeOnly() || answer.unpriced_calls === 0) return undefined;
+    return t("settings.spaceUsage.unpricedCalls", { count: answer.unpriced_calls });
+  };
+
+  const sourceItems = (): UsageBillSource[] => {
+    const answer = summary();
+    if (answer == null) return [];
+    const items: UsageBillSource[] = [];
+    const deployment = scopeCoverage(answer, "deployment");
+    if (answer.deployment_cost_micro_usd > 0 || deployment.calls > 0) {
+      items.push({
+        key: "deployment",
+        label: t("settings.usage.source.deploymentModels"),
+        amount: scopeCost(answer, "deployment"),
+      });
+    }
+    const space = scopeCoverage(answer, "space");
+    if (answer.space_owned_cost_micro_usd > 0 || space.calls > 0) {
+      items.push({
+        key: "space",
+        label: t("settings.usage.source.spaceModels"),
+        amount: scopeCost(answer, "space"),
+      });
+    }
+    if (hasCompute() && !props.isLocalDeployment) {
+      if ((answer.compute_cost_micro_usd ?? 0) > 0 || (answer.compute_seconds ?? 0) > 0) {
+        items.push({
+          key: "compute",
+          label: t("settings.usage.source.compute"),
+          amount: formatMicroUsd(answer.compute_cost_micro_usd ?? 0),
+        });
+      }
+    }
+    return items;
+  };
+  const billSources = (): UsageBillSource[] => {
+    if (!localRuntimeOnly()) return sourceItems();
+    return [
+      {
+        key: "compute",
+        label: t("settings.usage.source.compute"),
+        amount: runtimeAmount(),
+      },
+    ];
+  };
+
+  // Supporting totals stay folded: runs, calls, cache savings, Compute runtime,
+  // and the five token counters one action away from the bill.
+  const summaryFacts = (): UsageBillFact[] => {
+    const answer = summary();
+    if (answer == null) return [];
+    const facts: UsageBillFact[] = [
+      { label: t("settings.usage.col.runs"), value: answer.run_count.toLocaleString() },
+      { label: t("settings.usage.col.calls"), value: answer.call_count.toLocaleString() },
+    ];
+    if (answer.cache_savings_micro_usd > 0) {
+      facts.push({
+        label: t("settings.usage.kpi.cacheSavings"),
+        value: formatMicroUsd(answer.cache_savings_micro_usd),
+      });
+    }
+    if (hasCompute()) {
+      facts.push({
+        label: t("settings.usage.kpi.compute"),
+        value: `${formatComputeDuration(answer.compute_seconds)} · ${sessionsLabel(
+          answer.compute_sessions,
+        )}`,
+      });
+    }
+    return facts;
+  };
+
+  const summaryTokenUsage = (): UsageSummaryResult["usage"] | null => {
+    const usage = summary()?.usage;
+    return usage && hasUsage(usage) ? usage : null;
+  };
+
+  const empty = (answer: UsageSummaryResult): boolean =>
+    answer.call_count === 0 &&
+    answer.run_count === 0 &&
+    !answer.compute_seconds &&
+    !answer.compute_sessions &&
+    !answer.total_cost_micro_usd &&
+    answer.daily.length === 0 &&
+    (answer.by_model?.length ?? 0) === 0 &&
+    (answer.by_member?.length ?? 0) === 0 &&
+    (answer.by_computer?.length ?? 0) === 0;
+
   return (
     <Show when={props.shown}>
       <section
@@ -435,232 +760,52 @@ export default function SpaceUsageSection(props: {
         <Show when={summary()}>
           {(answer) => (
             <>
-              <div class="space-usage__summary">
-                <div class="space-usage__summary-copy">
-                  <p class="space-usage__summary-label">{t("settings.spaceUsage.summary.label")}</p>
-                  <p class="space-usage__summary-hint">{t("settings.spaceUsage.summary.hint")}</p>
-                </div>
-                <div class="space-usage__amount-block">
-                  <p class="space-usage__amount">
-                    {formatCostCoverage(
-                      answer().total_cost_micro_usd,
-                      answer().unpriced_calls,
-                      answer().call_count,
-                    )}
-                  </p>
-                  <Show when={answer().unpriced_calls > 0}>
-                    <p class="space-usage__amount-note">
-                      {t("settings.spaceUsage.unpricedCalls", {
-                        count: answer().unpriced_calls,
-                      })}
-                    </p>
-                  </Show>
-                </div>
-              </div>
+              <Show when={empty(answer())}>
+                <p class="rows__empty">{t("settings.spaceUsage.summary.empty")}</p>
+              </Show>
 
-              <details class="space-usage__details">
-                <summary class="space-usage__details-title">
-                  <span>{t("settings.spaceUsage.detail.title")}</span>
-                  <Icon name="chevron-down" size="sm" class="space-usage__details-icon" />
-                </summary>
-                <div class="space-usage__detail-body">
-                  <dl class="space-usage__facts">
-                    <div>
-                      <dt>{t("settings.usage.kpi.cacheSavings")}</dt>
-                      <dd>{formatMicroUsd(answer().cache_savings_micro_usd)}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("settings.usage.kpi.tokens")}</dt>
-                      <dd>{tokenCount(totalTokens(answer().usage))}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("settings.usage.kpi.runs")}</dt>
-                      <dd>{answer().run_count.toLocaleString()}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("settings.usage.col.calls")}</dt>
-                      <dd>{answer().call_count.toLocaleString()}</dd>
-                    </div>
-                  </dl>
+              <Show when={!empty(answer())}>
+                <UsageBill
+                  label={billLabel()}
+                  amount={billAmount()}
+                  hint={billHint()}
+                  sources={billSources()}
+                  note={billNote()}
+                  facts={summaryFacts()}
+                  usage={summaryTokenUsage()}
+                />
 
-                  <Show
-                    when={hasCompute()}
-                    fallback={
-                      <p class="space-usage__scope">
-                        {t("settings.usage.scope.deployment")} {scopeCost(answer(), "deployment")} ·{" "}
-                        {t("settings.usage.scope.space")} {scopeCost(answer(), "space")}
-                      </p>
-                    }
-                  >
-                    <p class="space-usage__scope">
-                      {t("settings.spaceUsage.kpi.modelSplit", {
-                        deployment: scopeCost(answer(), "deployment"),
-                        space: scopeCost(answer(), "space"),
-                      })}
-                    </p>
-                    <p class="space-usage__scope">
-                      {t(
-                        props.isLocalDeployment
-                          ? "settings.spaceUsage.kpi.computeRuntime"
-                          : "settings.spaceUsage.kpi.computeSplit",
-                        {
-                          computers: formatMicroUsd(answer().compute_cost_micro_usd ?? 0),
-                          runtime: formatComputeDuration(answer().compute_seconds ?? 0),
-                        },
-                      )}
-                    </p>
-                  </Show>
-
-                  <Show when={answer().by_member?.length}>
-                    <MemberSpend
-                      rows={answer().by_member ?? []}
-                      compute={hasCompute()}
-                      local={props.isLocalDeployment === true}
+                <Show when={activeRows().length > 0}>
+                  <div class="space-usage__breakdown">
+                    <Show
+                      when={dimensionValues().length > 1}
+                      fallback={
+                        <h3 class="space-usage__breakdown-title">
+                          {t(DIMENSION_LABEL[activeDimension()])}
+                        </h3>
+                      }
+                    >
+                      <SegmentedControl<Dimension>
+                        class="space-usage__breakdown-switch"
+                        label={t("settings.usage.detail.dimension")}
+                        value={activeDimension()}
+                        disabled={props.summaryStatus === "loading"}
+                        items={DIMENSION_ORDER.filter((value) =>
+                          dimensionValues().includes(value),
+                        ).map((value) => ({
+                          value,
+                          label: t(DIMENSION_LABEL[value]),
+                        }))}
+                        onChange={(value) => setDimension(value)}
+                      />
+                    </Show>
+                    <UsageLedger
+                      rows={activeRows()}
+                      label={t(DIMENSION_LABEL[activeDimension()])}
                     />
-                  </Show>
-
-                  <Show when={(answer().by_model?.length ?? 0) > 0}>
-                    <div class="space-usage__table-block">
-                      <h4 class="space-usage__subtitle">{t("settings.usage.byModel.title")}</h4>
-                      <div class="space-usage__table-wrap">
-                        <table class="space-usage__table">
-                          <thead>
-                            <tr>
-                              <th scope="col">{t("settings.usage.col.model")}</th>
-                              <th scope="col">{t("settings.usage.col.scope")}</th>
-                              <th scope="col" class="space-usage__num">
-                                {t("settings.usage.col.calls")}
-                              </th>
-                              <th scope="col" class="space-usage__num">
-                                {t("settings.usage.col.tokens")}
-                              </th>
-                              <th scope="col" class="space-usage__num">
-                                {t("settings.usage.col.cost")}
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <For each={answer().by_model}>
-                              {(row) => (
-                                <tr>
-                                  <td class="mono" data-label={t("settings.usage.col.model")}>
-                                    {row.model_name}
-                                  </td>
-                                  <td data-label={t("settings.usage.col.scope")}>
-                                    <span class="badge">
-                                      {t(
-                                        `settings.usage.scope.${row.provider_scope}` as MessageKey,
-                                      )}
-                                    </span>
-                                  </td>
-                                  <td
-                                    class="space-usage__num"
-                                    data-label={t("settings.usage.col.calls")}
-                                  >
-                                    {row.calls.toLocaleString()}
-                                  </td>
-                                  <td
-                                    class="space-usage__num"
-                                    data-label={t("settings.usage.col.tokens")}
-                                  >
-                                    {tokenCount(totalTokens(row.usage))}
-                                  </td>
-                                  <td
-                                    class="space-usage__num"
-                                    data-label={t("settings.usage.col.cost")}
-                                  >
-                                    {formatCostCoverage(
-                                      row.cost_micro_usd,
-                                      row.unpriced_calls,
-                                      row.calls,
-                                    )}
-                                    <Show when={row.unpriced_calls > 0}>
-                                      <span class="caption">
-                                        {t("usage.cost.unpriced", {
-                                          count: row.unpriced_calls,
-                                        })}
-                                      </span>
-                                    </Show>
-                                  </td>
-                                </tr>
-                              )}
-                            </For>
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </Show>
-
-                  <Show when={hasCompute() && (answer().by_computer?.length ?? 0) > 0}>
-                    <div class="space-usage__table-block">
-                      <h4 class="space-usage__subtitle">
-                        {t("settings.spaceUsage.byComputer.title")}
-                      </h4>
-                      <p class="panel__note">{t("settings.spaceUsage.byComputer.hint")}</p>
-                      <div class="space-usage__table-wrap">
-                        <table class="space-usage__table">
-                          <thead>
-                            <tr>
-                              <th scope="col">{t("settings.usage.col.computer")}</th>
-                              <th scope="col">{t("settings.usage.col.owner")}</th>
-                              <th scope="col" class="space-usage__num">
-                                {t("settings.usage.col.runtime")}
-                              </th>
-                              <Show when={!props.isLocalDeployment}>
-                                <th scope="col" class="space-usage__num">
-                                  {t("settings.usage.col.cost")}
-                                </th>
-                              </Show>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <For each={answer().by_computer ?? []}>
-                              {(row) => (
-                                <tr>
-                                  <td data-label={t("settings.usage.col.computer")}>
-                                    <Show
-                                      when={!row.deleted}
-                                      fallback={
-                                        <span>
-                                          {t("settings.usage.deletedComputer", {
-                                            name: row.computer_name,
-                                          })}
-                                        </span>
-                                      }
-                                    >
-                                      <span>
-                                        {row.is_default ? t("computer.space") : row.computer_name}
-                                      </span>
-                                      <Show when={row.is_default}>
-                                        <span class="badge">{t("computer.default")}</span>
-                                      </Show>
-                                    </Show>
-                                  </td>
-                                  <td data-label={t("settings.usage.col.owner")}>{ownerOf(row)}</td>
-                                  <td
-                                    class="space-usage__num"
-                                    data-label={t("settings.usage.col.runtime")}
-                                  >
-                                    {formatComputeDuration(row.seconds)}
-                                  </td>
-                                  <Show when={!props.isLocalDeployment}>
-                                    <td
-                                      class="space-usage__num"
-                                      data-label={t("settings.usage.col.cost")}
-                                    >
-                                      {formatMicroUsd(row.cost_micro_usd)}
-                                    </td>
-                                  </Show>
-                                </tr>
-                              )}
-                            </For>
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </Show>
-                </div>
-              </details>
+                  </div>
+                </Show>
+              </Show>
             </>
           )}
         </Show>

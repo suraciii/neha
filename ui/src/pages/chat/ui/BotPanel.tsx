@@ -37,6 +37,7 @@ import type {
 } from "@/shared/api";
 import { api } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { modelSourceLabel } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
@@ -631,7 +632,9 @@ export default function BotPanel(props: BotPanelProps) {
   // that follows the Space's default says so.
   function modelName(bot: Bot): string {
     const model = inUse(props.models, bot.model ?? "");
-    if (model !== undefined) return model.display_name ?? model.name;
+    if (model !== undefined) {
+      return modelSourceLabel(model, props.models, props.providers, props.vendors ?? []);
+    }
     if (bot.model !== null) {
       if (!isOwner()) return bot.model_name ?? t("bot.model.selected");
       return bot.model_name

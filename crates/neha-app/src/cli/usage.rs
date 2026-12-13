@@ -1,13 +1,17 @@
 //! The `neha usage` and `neha quota` command families.
 
+use std::collections::HashMap;
+
 use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::{
-    CommandCall, MemberQuotaMode, QuotaStatusResult, SpaceQuotaDefaultSet, SpaceQuotaGetResult,
-    SpaceQuotaMemberSet, UsagePeriod, UsageQueryScope, UsageSummaryRequest, UsageSummaryResult,
+    CommandCall, MemberQuotaMode, MemberUsageRow, QuotaStatusResult, SpaceQuotaDefaultSet,
+    SpaceQuotaGetResult, SpaceQuotaMemberSet, UsagePeriod, UsageQueryScope, UsageSummaryRequest,
+    UsageSummaryResult,
 };
-use neha::usage::{UsageKindFilter, format_micro_usd, parse_usd_to_micro_usd};
+use neha::usage::{ProviderScope, UsageKindFilter, format_micro_usd, parse_usd_to_micro_usd};
+use neha_space::billing::safe_provider_label;
 
 use super::{compute_usage_text, escape_text, format_duration};
 use crate::client::{self, Credential};
@@ -365,45 +369,70 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
     let has_compute = summary.compute_seconds > 0
         || summary.compute_sessions > 0
         || summary.compute_cost_micro_usd > 0;
+    let free_compute = summary.compute_rate_micro_usd_per_hour == 0;
+    // A free Compute period needs only the Hosted Compute line. An unpriced
+    // Model call is not free and must still qualify the monetary total.
+    let runtime_only = summary.total_cost_micro_usd == 0
+        && show_compute
+        && free_compute
+        && summary.compute_seconds > 0
+        && summary.call_count == 0;
     let mut out = format!(
-        "{} Usage ({:?})\n  Total cost:    {}\n",
+        "{} Usage ({:?})\n",
         if space_scope { "Space" } else { "Personal" },
-        summary.period,
-        format_micro_usd(summary.total_cost_micro_usd)
+        summary.period
     );
+    if !runtime_only {
+        let total = if show_models {
+            covered(
+                summary.total_cost_micro_usd,
+                (summary.call_count, summary.unpriced_calls),
+            )
+        } else {
+            format_micro_usd(summary.total_cost_micro_usd)
+        };
+        out.push_str(&format!("  Total cost:    {total}\n"));
+    }
     // The split only earns its line once Hosted Compute contributes; a
     // Models-only report would otherwise repeat the total.
-    if show_compute && (summary.compute_cost_micro_usd > 0 || summary.compute_sessions > 0) {
-        if show_models {
-            out.push_str(&format!(
-                "    Models {} · Computers {}\n",
-                format_micro_usd(summary.model_cost_micro_usd),
-                format_micro_usd(summary.compute_cost_micro_usd)
-            ));
-        } else {
-            out.push_str(&format!(
-                "    Computers {}\n",
-                format_micro_usd(summary.compute_cost_micro_usd)
-            ));
-        }
+    if show_models && show_compute && !runtime_only && has_compute {
+        out.push_str(&format!(
+            "    Models {} · Computers {}\n",
+            covered(
+                summary.model_cost_micro_usd,
+                (summary.call_count, summary.unpriced_calls)
+            ),
+            compute_amount(
+                summary.compute_cost_micro_usd,
+                summary.compute_seconds,
+                free_compute
+            )
+        ));
     }
-    if show_models {
+    if show_models && !runtime_only {
+        let deployment = scope_coverage(summary, ProviderScope::Deployment);
+        let space = scope_coverage(summary, ProviderScope::Space);
         if space_scope {
             out.push_str(&format!(
                 "    Deployment: {}  Space Providers: {}\n",
-                format_micro_usd(summary.deployment_cost_micro_usd),
-                format_micro_usd(summary.space_owned_cost_micro_usd),
+                covered(summary.deployment_cost_micro_usd, deployment),
+                covered(summary.space_owned_cost_micro_usd, space),
             ));
         } else {
+            let personal = scope_coverage(summary, ProviderScope::Personal);
+            let provided = (
+                summary.call_count.saturating_sub(personal.0),
+                summary.unpriced_calls.saturating_sub(personal.1),
+            );
             out.push_str(&format!(
                 "    Space-provided: {}  (Deployment: {}, Space: {})\n",
-                format_micro_usd(summary.space_provided_cost_micro_usd),
-                format_micro_usd(summary.deployment_cost_micro_usd),
-                format_micro_usd(summary.space_owned_cost_micro_usd),
+                covered(summary.space_provided_cost_micro_usd, provided),
+                covered(summary.deployment_cost_micro_usd, deployment),
+                covered(summary.space_owned_cost_micro_usd, space),
             ));
             out.push_str(&format!(
                 "    Personal:       {}\n",
-                format_micro_usd(summary.personal_cost_micro_usd)
+                covered(summary.personal_cost_micro_usd, personal)
             ));
         }
         out.push_str(&format!(
@@ -423,14 +452,17 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
         ));
         if summary.unpriced_calls > 0 {
             out.push_str(&format!(
-                "  Note:          {} call(s) lacked Model pricing and recorded $0.00.\n",
+                "  Note:          {} call(s) lacked Model pricing; their cost is not included.\n",
                 summary.unpriced_calls
             ));
         }
     }
     if show_compute && (has_compute || kind == UsageKind::Compute) {
-        let cost =
-            (summary.compute_rate_micro_usd_per_hour > 0).then_some(summary.compute_cost_micro_usd);
+        // Runtime alone means genuinely unbilled; a recorded historical
+        // charge stays visible even after the rate changes to Free.
+        let cost = (summary.compute_rate_micro_usd_per_hour > 0
+            || summary.compute_cost_micro_usd > 0)
+            .then_some(summary.compute_cost_micro_usd);
         out.push_str(&format!(
             "  Hosted Compute: {}\n",
             compute_usage_text(summary.compute_seconds, summary.compute_sessions, cost)
@@ -467,8 +499,8 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             state
         ));
         // The credit is one balance: this split only finds the figure again
-        // once Hosted Compute has spent some of it.
-        if credit.compute_spent_micro_usd > 0 {
+        // once both families are on the page and Hosted Compute has spent.
+        if show_models && show_compute && credit.compute_spent_micro_usd > 0 {
             out.push_str(&format!(
                 "    Models {} · Computers {}\n",
                 format_micro_usd(credit.model_spent_micro_usd),
@@ -484,69 +516,46 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             out.push_str(&format!(
                 "    - {} ({})\n",
                 escape_text(&hint.model_name),
-                escape_text(&hint.provider_name)
+                escape_text(&safe_provider_label(&hint.provider_name))
             ));
         }
     }
     if !summary.by_member.is_empty() {
+        // A departed Member needs no identity in the bill: one anonymous total
+        // keeps their charges exact without printing names, roles, limits, or a
+        // monthly figure the period query cannot attribute. Only the server's
+        // explicit flag moves a row here; an older answer without one stays
+        // named.
+        let (former, named): (Vec<_>, Vec<_>) = summary
+            .by_member
+            .iter()
+            .partition(|row| row.former == Some(true));
+        let totals = former_totals(&former);
         out.push_str("\nBy Member:\n");
-        match kind {
-            UsageKind::All => {
-                out.push_str(&format!(
-                    "  {:<24} {:<8} {:<12} {:<12} {:<12} {:<12} {:<12}\n",
-                    "MEMBER", "ROLE", "MODELS", "COMPUTERS", "TOTAL", "MONTH", "LIMIT"
-                ));
-                for row in &summary.by_member {
-                    out.push_str(&format!(
-                        "  {:<24} {:<8} {:<12} {:<12} {:<12} {:<12} {:<12}\n",
-                        escape_text(&row.display_name),
-                        format!("{:?}", row.role).to_lowercase(),
-                        format_micro_usd(
-                            row.period_spent_micro_usd
-                                .saturating_sub(row.compute_cost_micro_usd)
-                        ),
-                        format_micro_usd(row.compute_cost_micro_usd),
-                        format_micro_usd(row.period_spent_micro_usd),
-                        format_micro_usd(row.month_spent_micro_usd),
-                        member_limit(row),
-                    ));
-                }
-            }
-            UsageKind::Model => {
-                out.push_str(&format!(
-                    "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
-                    "MEMBER", "ROLE", "MODELS", "MONTH", "LIMIT"
-                ));
-                for row in &summary.by_member {
-                    out.push_str(&format!(
-                        "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
-                        escape_text(&row.display_name),
-                        format!("{:?}", row.role).to_lowercase(),
-                        format_micro_usd(
-                            row.period_spent_micro_usd
-                                .saturating_sub(row.compute_cost_micro_usd)
-                        ),
-                        format_micro_usd(row.month_spent_micro_usd),
-                        member_limit(row),
-                    ));
-                }
-            }
-            UsageKind::Compute => {
-                out.push_str(&format!(
-                    "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
-                    "MEMBER", "ROLE", "COMPUTERS", "MONTH", "LIMIT"
-                ));
-                for row in &summary.by_member {
-                    out.push_str(&format!(
-                        "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
-                        escape_text(&row.display_name),
-                        format!("{:?}", row.role).to_lowercase(),
-                        format_micro_usd(row.compute_cost_micro_usd),
-                        format_micro_usd(row.month_spent_micro_usd),
-                        member_limit(row),
-                    ));
-                }
-            }
+        out.push_str(&match kind {
+            UsageKind::All => format!(
+                "  {:<24} {:<8} {:<12} {:<12} {:<12} {:<12} {:<12}\n",
+                "MEMBER", "ROLE", "MODELS", "COMPUTERS", "TOTAL", "MONTH", "LIMIT"
+            ),
+            UsageKind::Model => format!(
+                "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
+                "MEMBER", "ROLE", "MODELS", "MONTH", "LIMIT"
+            ),
+            UsageKind::Compute => format!(
+                "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
+                "MEMBER", "ROLE", "COMPUTERS", "MONTH", "LIMIT"
+            ),
+        });
+        for &row in &named {
+            out.push_str(&member_row(row, kind, summary.period, free_compute));
+        }
+        if !former.is_empty() {
+            out.push_str(&former_member_row(
+                &totals,
+                former.len(),
+                kind,
+                free_compute,
+            ));
         }
     }
     if show_models && !summary.by_model.is_empty() {
@@ -555,14 +564,15 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             "  {:<12} {:<28} {:<8} {:<10} {:<12}\n",
             "SCOPE", "MODEL", "CALLS", "TOKENS", "COST"
         ));
-        for row in &summary.by_model {
+        let labels = model_row_labels(summary);
+        for (row, label) in summary.by_model.iter().zip(&labels) {
             out.push_str(&format!(
                 "  {:<12} {:<28} {:<8} {:<10} {:<12}\n",
                 row.provider_scope.as_str(),
-                escape_text(&row.model_name),
+                label,
                 row.calls,
                 format_tokens(row.usage.budgeted()),
-                format_micro_usd(row.cost_micro_usd)
+                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
             ));
         }
     }
@@ -572,18 +582,19 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             "  {:<24} {:<8} {:<10} {:<12}\n",
             "BOT", "RUNS", "TOKENS", "COST"
         ));
-        for row in &summary.by_bot {
-            let label = if row.deleted {
-                format!("{} (deleted)", escape_text(&row.bot_name))
-            } else {
-                escape_text(&row.bot_name)
-            };
+        let labels = entity_row_labels(
+            summary
+                .by_bot
+                .iter()
+                .map(|row| (row.bot_name.as_str(), row.deleted, row.bot_id)),
+        );
+        for (row, label) in summary.by_bot.iter().zip(&labels) {
             out.push_str(&format!(
                 "  {:<24} {:<8} {:<10} {:<12}\n",
                 label,
                 row.runs,
                 format_tokens(row.usage.budgeted()),
-                format_micro_usd(row.cost_micro_usd)
+                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
             ));
         }
     }
@@ -599,30 +610,39 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
                 row.kind.as_str(),
                 row.calls,
                 format_tokens(row.usage.budgeted()),
-                format_micro_usd(row.cost_micro_usd)
+                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
             ));
         }
     }
     if show_compute && !summary.by_computer.is_empty() {
         out.push_str("\nBy Computer:\n");
+        let show_cost =
+            !free_compute || summary.by_computer.iter().any(|row| row.cost_micro_usd > 0);
+        let cost_heading = if show_cost { "COST" } else { "" };
         // A Member's own report cannot own another Member's Computer, so only
         // the Space report has an Owner column to name.
         if space_scope {
             out.push_str(&format!(
                 "  {:<24} {:<20} {:<8} {:<10} {:<8} {:<12}\n",
-                "COMPUTER", "OWNER", "DEFAULT", "RUNTIME", "SESSIONS", "COST"
+                "COMPUTER", "OWNER", "DEFAULT", "RUNTIME", "SESSIONS", cost_heading
             ));
         } else {
             out.push_str(&format!(
                 "  {:<24} {:<8} {:<10} {:<8} {:<12}\n",
-                "COMPUTER", "DEFAULT", "RUNTIME", "SESSIONS", "COST"
+                "COMPUTER", "DEFAULT", "RUNTIME", "SESSIONS", cost_heading
             ));
         }
-        for row in &summary.by_computer {
-            let label = if row.deleted {
-                format!("{} (deleted)", escape_text(&row.computer_name))
+        let labels = entity_row_labels(
+            summary
+                .by_computer
+                .iter()
+                .map(|row| (row.computer_name.as_str(), row.deleted, row.computer_id)),
+        );
+        for (row, label) in summary.by_computer.iter().zip(&labels) {
+            let cost = if show_cost {
+                format_micro_usd(row.cost_micro_usd)
             } else {
-                escape_text(&row.computer_name)
+                String::new()
             };
             if space_scope {
                 // A Computer's owner is an identity, not a byte of usage: a
@@ -640,7 +660,7 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
                     if row.is_default { "yes" } else { "-" },
                     format_duration(row.seconds),
                     row.sessions,
-                    format_micro_usd(row.cost_micro_usd),
+                    cost,
                 ));
             } else {
                 out.push_str(&format!(
@@ -649,7 +669,7 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
                     if row.is_default { "yes" } else { "-" },
                     format_duration(row.seconds),
                     row.sessions,
-                    format_micro_usd(row.cost_micro_usd),
+                    cost,
                 ));
             }
         }
@@ -657,11 +677,260 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
     out
 }
 
+/// Formats a recorded cost together with its pricing coverage.
+///
+/// Calls whose Model has no price contribute nothing to the total, so a bare
+/// `$0.00` would claim the work was free. A fully unpriced group reads
+/// Unknown; a partly unpriced one keeps the recorded amount and a plus
+/// suffix. The exact micro-USD values stay on the JSON report.
+fn format_cost_coverage(micro_usd: u64, unpriced_calls: u64, calls: u64) -> String {
+    if calls > 0 && unpriced_calls > 0 && unpriced_calls >= calls && micro_usd == 0 {
+        return "Unknown".to_owned();
+    }
+    if unpriced_calls > 0 {
+        return format!("{}+", format_micro_usd(micro_usd));
+    }
+    format_micro_usd(micro_usd)
+}
+
+/// Formats a cost with the `(calls, unpriced calls)` coverage of its rows.
+fn covered(micro_usd: u64, (calls, unpriced_calls): (u64, u64)) -> String {
+    format_cost_coverage(micro_usd, unpriced_calls, calls)
+}
+
+/// Formats a Compute amount: runtime while the rate is Free and nothing was
+/// charged, otherwise the recorded cost. A historical charge is never hidden.
+fn compute_amount(cost_micro_usd: u64, seconds: u64, free: bool) -> String {
+    if free && cost_micro_usd == 0 {
+        format_duration(seconds)
+    } else {
+        format_micro_usd(cost_micro_usd)
+    }
+}
+
+/// The Model calls and unpriced calls one Provider scope contributed.
+fn scope_coverage(summary: &UsageSummaryResult, scope: ProviderScope) -> (u64, u64) {
+    summary
+        .by_model
+        .iter()
+        .filter(|row| row.provider_scope == scope)
+        .fold((0, 0), |(calls, unpriced), row| {
+            (
+                calls.saturating_add(row.calls),
+                unpriced.saturating_add(row.unpriced_calls),
+            )
+        })
+}
+
+/// Disambiguates repeated labels with the shortest common id tail.
+///
+/// Ids are ASCII UUIDs, so a short byte slice is safe. Each repeated label
+/// takes the shortest tail that differs from its peers; a tail never reaches
+/// the full identifier, and rows that still collide get a stable number. Rows
+/// whose id the server withheld are numbered when the label itself repeats.
+fn disambiguate(keys: &[String], labels: &[String], ids: &[Option<Id>]) -> Vec<String> {
+    let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, key) in keys.iter().enumerate() {
+        groups.entry(key.as_str()).or_default().push(index);
+    }
+    let ids: Vec<Option<String>> = ids.iter().map(|id| id.map(|id| id.to_string())).collect();
+    let mut labels = labels.to_vec();
+    for indices in groups.values().filter(|indices| indices.len() > 1) {
+        let (identified, unnamed): (Vec<usize>, Vec<usize>) = indices
+            .iter()
+            .copied()
+            .partition(|&index| ids[index].is_some());
+        if !identified.is_empty() {
+            let mut seen = HashMap::new();
+            for &index in &identified {
+                let id = ids[index].as_deref().expect("an id");
+                let width = (4..id.len())
+                    .find(|&width| {
+                        identified.iter().all(|&other| {
+                            other == index
+                                || id_tail(ids[other].as_deref().expect("an id"), width)
+                                    != id_tail(id, width)
+                        })
+                    })
+                    .unwrap_or_else(|| id.len().saturating_sub(1));
+                let label = format!("{} · {}", labels[index], id_tail(id, width));
+                let count = seen.entry(label.clone()).or_insert(0usize);
+                *count += 1;
+                labels[index] = if *count == 1 {
+                    label
+                } else {
+                    format!("{label} ({count})")
+                };
+            }
+        }
+        if unnamed.len() > 1 {
+            for (position, &index) in unnamed.iter().enumerate() {
+                labels[index] = format!("{} ({})", labels[index], position + 1);
+            }
+        }
+    }
+    labels
+}
+
+/// The last `width` bytes of an ASCII UUID.
+fn id_tail(id: &str, width: usize) -> &str {
+    &id[id.len().saturating_sub(width)..]
+}
+
+/// Labels every Model row. A repeated Model in one scope first names its safe
+/// Provider snapshot; rows that still share a label take the shortest tail.
+fn model_row_labels(summary: &UsageSummaryResult) -> Vec<String> {
+    let mut counts = HashMap::new();
+    for row in &summary.by_model {
+        *counts
+            .entry((row.provider_scope.as_str(), row.model_name.as_str()))
+            .or_insert(0usize) += 1;
+    }
+    let mut keys = Vec::with_capacity(summary.by_model.len());
+    let mut labels = Vec::with_capacity(summary.by_model.len());
+    for row in &summary.by_model {
+        let model = escape_text(&row.model_name);
+        let provider = safe_provider_label(&row.provider_name);
+        let repeated = counts[&(row.provider_scope.as_str(), row.model_name.as_str())] > 1;
+        let label = if repeated
+            && !provider.is_empty()
+            && !provider.eq_ignore_ascii_case(row.provider_scope.as_str())
+        {
+            format!("{model} · {}", escape_text(&provider))
+        } else {
+            model
+        };
+        keys.push(format!("{}\0{label}", row.provider_scope.as_str()));
+        labels.push(label);
+    }
+    let ids: Vec<Option<Id>> = summary.by_model.iter().map(|row| row.provider_id).collect();
+    disambiguate(&keys, &labels, &ids)
+}
+
+/// Labels Bot or Computer rows, keeping a deleted marker part of the name that
+/// repeats.
+fn entity_row_labels<'a>(rows: impl Iterator<Item = (&'a str, bool, Option<Id>)>) -> Vec<String> {
+    let rows: Vec<(String, Option<Id>)> = rows
+        .map(|(name, deleted, id)| {
+            let mut label = escape_text(name);
+            if deleted {
+                label.push_str(" (deleted)");
+            }
+            (label, id)
+        })
+        .collect();
+    let (labels, ids): (Vec<String>, Vec<Option<Id>>) = rows.into_iter().unzip();
+    disambiguate(&labels, &labels, &ids)
+}
+
+/// A Member's current-month spend, qualified only when the report period is
+/// that same month and the period's unpriced calls actually cover it.
+fn member_month(row: &MemberUsageRow, period: UsagePeriod) -> String {
+    if period == UsagePeriod::Month {
+        format_cost_coverage(row.month_spent_micro_usd, row.unpriced_calls, row.calls)
+    } else {
+        format_micro_usd(row.month_spent_micro_usd)
+    }
+}
+
+/// The summed charges of the departed Members one table row replaces.
+#[derive(Default)]
+struct FormerMemberTotals {
+    models: u64,
+    computers: u64,
+    total: u64,
+    seconds: u64,
+    calls: u64,
+    unpriced_calls: u64,
+}
+
+fn former_totals(rows: &[&MemberUsageRow]) -> FormerMemberTotals {
+    rows.iter()
+        .fold(FormerMemberTotals::default(), |mut totals, row| {
+            totals.models = totals.models.saturating_add(
+                row.period_spent_micro_usd
+                    .saturating_sub(row.compute_cost_micro_usd),
+            );
+            totals.computers = totals.computers.saturating_add(row.compute_cost_micro_usd);
+            totals.total = totals.total.saturating_add(row.period_spent_micro_usd);
+            totals.seconds = totals.seconds.saturating_add(row.compute_seconds);
+            totals.calls = totals.calls.saturating_add(row.calls);
+            totals.unpriced_calls = totals.unpriced_calls.saturating_add(row.unpriced_calls);
+            totals
+        })
+}
+
+fn former_label(count: usize) -> String {
+    format!("Former members ({count})")
+}
+
 /// Formats one Member's effective monthly limit, naming the unlimited case.
-fn member_limit(row: &neha::surface::MemberUsageRow) -> String {
+fn member_limit(row: &MemberUsageRow) -> String {
     row.effective_limit_micro_usd
         .map(format_micro_usd)
         .unwrap_or_else(|| "unlimited".to_owned())
+}
+
+/// One named Member row for the selected usage family.
+fn member_row(row: &MemberUsageRow, kind: UsageKind, period: UsagePeriod, free: bool) -> String {
+    let name = escape_text(&row.display_name);
+    let role = format!("{:?}", row.role).to_lowercase();
+    let models = covered(
+        row.period_spent_micro_usd
+            .saturating_sub(row.compute_cost_micro_usd),
+        (row.calls, row.unpriced_calls),
+    );
+    let month = member_month(row, period);
+    let limit = member_limit(row);
+    match kind {
+        UsageKind::All => format!(
+            "  {name:<24} {role:<8} {models:<12} {:<12} {:<12} {month:<12} {limit:<12}\n",
+            compute_amount(row.compute_cost_micro_usd, row.compute_seconds, free),
+            covered(row.period_spent_micro_usd, (row.calls, row.unpriced_calls)),
+        ),
+        UsageKind::Model => {
+            format!("  {name:<24} {role:<8} {models:<12} {month:<12} {limit:<12}\n")
+        }
+        UsageKind::Compute => format!(
+            "  {name:<24} {role:<8} {:<12} {month:<12} {limit:<12}\n",
+            compute_amount(row.compute_cost_micro_usd, row.compute_seconds, free),
+        ),
+    }
+}
+
+/// One anonymous row for the departed Members' exact summed charges.
+fn former_member_row(
+    totals: &FormerMemberTotals,
+    members: usize,
+    kind: UsageKind,
+    free: bool,
+) -> String {
+    let models = covered(totals.models, (totals.calls, totals.unpriced_calls));
+    let total = covered(totals.total, (totals.calls, totals.unpriced_calls));
+    let computers = compute_amount(totals.computers, totals.seconds, free);
+    match kind {
+        UsageKind::All => format!(
+            "  {:<24} {:<8} {models:<12} {computers:<12} {total:<12} {:<12} {:<12}\n",
+            former_label(members),
+            "",
+            "",
+            ""
+        ),
+        UsageKind::Model => format!(
+            "  {:<24} {:<8} {models:<12} {:<12} {:<12}\n",
+            former_label(members),
+            "",
+            "",
+            ""
+        ),
+        UsageKind::Compute => format!(
+            "  {:<24} {:<8} {computers:<12} {:<12} {:<12}\n",
+            former_label(members),
+            "",
+            "",
+            ""
+        ),
+    }
 }
 
 fn print_space_quota(view: &SpaceQuotaGetResult) {
@@ -740,10 +1009,15 @@ fn print_member_quota_status(view: &QuotaStatusResult) {
 
 #[cfg(test)]
 mod tests {
+    use neha::id::Id;
     use neha::surface::UsageSummaryResult;
+    use neha::usage::ProviderScope;
     use serde_json::json;
 
-    use super::{UsageKind, usage_summary_text};
+    use super::{
+        UsageKind, compute_amount, entity_row_labels, format_cost_coverage, model_row_labels,
+        usage_summary_text,
+    };
 
     /// One report with both Model and Hosted Compute usage, so a `kind`
     /// filter has something to leave out.
@@ -923,6 +1197,8 @@ mod tests {
     fn a_free_deployment_shows_compute_time_without_a_cost() {
         let mut summary = summary();
         summary.compute_rate_micro_usd_per_hour = 0;
+        summary.compute_cost_micro_usd = 0;
+        summary.by_computer[0].cost_micro_usd = 0;
 
         let report = usage_summary_text(&summary, false, UsageKind::All);
         let line = report
@@ -983,5 +1259,203 @@ mod tests {
             .expect("a Member header");
         assert!(header.contains("MODELS"), "{header}");
         assert!(!header.contains("COMPUTERS"), "{header}");
+    }
+
+    fn id(suffix: &str) -> Id {
+        format!("01900000-0000-7000-8000-{suffix:0>12}")
+            .parse()
+            .expect("a canonical UUID")
+    }
+
+    #[test]
+    fn unpriced_costs_never_read_as_free() {
+        assert_eq!(format_cost_coverage(0, 2, 2), "Unknown");
+        assert_eq!(format_cost_coverage(2_500_000, 1, 3), "$2.50+");
+        assert_eq!(format_cost_coverage(4_200, 0, 1), "$0.0042");
+        let mut summary = summary();
+        summary.total_cost_micro_usd = 0;
+        summary.model_cost_micro_usd = 0;
+        summary.unpriced_calls = 1;
+        summary.call_count = 1;
+        summary.by_model[0].cost_micro_usd = 0;
+        summary.by_model[0].unpriced_calls = 1;
+        let report = usage_summary_text(&summary, false, UsageKind::Model);
+        assert!(report.contains("Total cost:    Unknown"), "{report}");
+    }
+
+    #[test]
+    fn free_compute_and_credit_splits_follow_the_visible_families() {
+        assert_eq!(compute_amount(0, 45_300, true), "12h 35m");
+        assert_eq!(compute_amount(1_000, 60, true), "$0.0010");
+        let mut summary = summary();
+        summary.compute_rate_micro_usd_per_hour = 0;
+        summary.compute_cost_micro_usd = 0;
+        summary.by_computer[0].cost_micro_usd = 0;
+        summary.total_cost_micro_usd = 0;
+        summary.model_cost_micro_usd = 0;
+        summary.unpriced_calls = 0;
+        summary.call_count = 0;
+        summary.by_model.clear();
+        summary.by_origin.clear();
+        let report = usage_summary_text(&summary, false, UsageKind::All);
+        assert!(report.contains("Hosted Compute: 12h 35m"), "{report}");
+        assert!(
+            !report.contains("Total cost:") && !report.contains("COST"),
+            "{report}"
+        );
+        let row = report
+            .lines()
+            .find(|line| line.contains("Space Computer"))
+            .expect("a Computer row");
+        assert_eq!(row.matches("12h 35m").count(), 1, "{row}");
+        let summary = space_summary();
+        assert!(
+            usage_summary_text(&summary, true, UsageKind::All)
+                .contains("Models $1.00 · Computers $4.00")
+        );
+        assert!(
+            !usage_summary_text(&summary, true, UsageKind::Model)
+                .contains("Models $1.00 · Computers")
+        );
+        assert!(!usage_summary_text(&summary, true, UsageKind::Compute).contains("Models $1.00"));
+    }
+
+    #[test]
+    fn model_labels_use_the_safe_snapshot_and_shortest_tail() {
+        let raw = "https://user:s3cret@api.example.invalid/v1?token=abc";
+        let mut summary = summary();
+        let mut live = summary.by_model[0].clone();
+        live.provider_name = raw.to_owned();
+        live.model_name = "shared".to_owned();
+        live.provider_id = Some(id("01ab12"));
+        let mut twin = live.clone();
+        twin.provider_id = Some(id("02ab12"));
+        summary.by_model = vec![live.clone(), twin.clone()];
+        let labels = model_row_labels(&summary);
+        assert_eq!(labels[0], "shared · api.example.invalid · 1ab12");
+        assert_eq!(labels[1], "shared · api.example.invalid · 2ab12");
+        twin.provider_id = None;
+        summary.by_model = vec![live, twin];
+        let labels = model_row_labels(&summary);
+        assert_eq!(labels[0], "shared · api.example.invalid · ab12");
+        assert_eq!(labels[1], "shared · api.example.invalid");
+        let mut personal = summary.by_model[0].clone();
+        personal.provider_scope = ProviderScope::Personal;
+        personal.provider_name = "Personal Provider".to_owned();
+        summary.by_model = vec![summary.by_model[0].clone(), personal];
+        assert!(
+            model_row_labels(&summary)
+                .iter()
+                .all(|label| label == "shared")
+        );
+        summary.unpriced_space_models = serde_json::from_value(json!([{
+            "model_id": "01900000-0000-7000-8000-0000000000aa",
+            "provider_id": "01900000-0000-7000-8000-0000000000bb",
+            "provider_name": raw,
+            "model_name": "unpriced"
+        }]))
+        .expect("an unpriced hint");
+        let report = usage_summary_text(&summary, false, UsageKind::Model);
+        assert!(
+            report.contains("unpriced (api.example.invalid)"),
+            "{report}"
+        );
+        assert!(
+            !report.contains("s3cret") && !report.contains("token=abc"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn repeated_entity_names_take_a_tail_or_a_number() {
+        let rows = [
+            ("Twin", false, Some(id("b001"))),
+            ("Twin", false, Some(id("b002"))),
+            ("Twin", true, None),
+            ("Twin", true, None),
+        ];
+        let labels = entity_row_labels(
+            rows.iter()
+                .map(|(name, deleted, id)| (*name, *deleted, *id)),
+        );
+        assert_eq!(labels[0], "Twin · b001");
+        assert_eq!(labels[1], "Twin · b002");
+        assert_eq!(labels[2], "Twin (deleted) (1)");
+        assert_eq!(labels[3], "Twin (deleted) (2)");
+
+        let wide = [
+            ("Twin", false, Some(id("0000ab12cd34"))),
+            ("Twin", false, Some(id("0001ab12cd34"))),
+        ];
+        let labels = entity_row_labels(
+            wide.iter()
+                .map(|(name, deleted, id)| (*name, *deleted, *id)),
+        );
+        assert_eq!(labels[0], "Twin · 0ab12cd34");
+        assert_eq!(labels[1], "Twin · 1ab12cd34");
+    }
+
+    #[test]
+    fn former_members_fold_into_one_anonymous_row() {
+        let mut summary = space_summary();
+        let base = &summary.by_member[0];
+        let member = |name: &str,
+                      former: Option<bool>,
+                      (period, compute): (u64, u64),
+                      (calls, unpriced): (u64, u64)| {
+            let mut row = base.clone();
+            row.user_id = Id::new();
+            row.display_name = name.to_owned();
+            row.former = former;
+            row.period_spent_micro_usd = period;
+            row.month_spent_micro_usd = period * 3;
+            row.compute_cost_micro_usd = compute;
+            row.compute_seconds = 3_600;
+            row.calls = calls;
+            row.unpriced_calls = unpriced;
+            row
+        };
+        summary.by_member = vec![
+            member("Ada", None, (200_000, 0), (1, 0)),
+            member("Grace", Some(true), (3_000_000, 1_000_000), (2, 0)),
+            member("Linus", Some(true), (2_000_000, 0), (1, 1)),
+        ];
+        let report = usage_summary_text(&summary, true, UsageKind::All);
+        let former = report
+            .lines()
+            .find(|line| line.contains("Former members"))
+            .expect("a former Members row");
+        assert!(former.contains("Former members (2)"), "{former}");
+        assert!(
+            former.contains("$4.00+") && former.contains("$1.00") && former.contains("$5.00+"),
+            "{former}"
+        );
+        assert!(
+            !report.contains("Grace") && !report.contains("Linus"),
+            "{report}"
+        );
+        assert!(
+            report.contains("Ada"),
+            "an absent flag stays named:\n{report}"
+        );
+        assert!(
+            !former.contains("owner") && !former.contains("$9.00") && !former.contains("$20.00"),
+            "{former}"
+        );
+
+        let mut free = summary.clone();
+        free.compute_rate_micro_usd_per_hour = 0;
+        for row in &mut free.by_member {
+            row.compute_cost_micro_usd = 0;
+        }
+        let report = usage_summary_text(&free, true, UsageKind::All);
+        let former = report
+            .lines()
+            .find(|line| line.contains("Former members"))
+            .expect("a former Members row");
+        assert!(
+            former.contains("2h") && !former.contains("$0.00"),
+            "{former}"
+        );
     }
 }

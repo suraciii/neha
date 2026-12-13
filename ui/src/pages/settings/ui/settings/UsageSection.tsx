@@ -1,30 +1,34 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { UsagePeriod, UsageSummaryResult } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
-import { dateTimeLabel, tokenCount } from "@/shared/lib/format";
+import { dateTimeLabel } from "@/shared/lib/format";
 import {
   formatComputeDuration,
   formatCostCoverage,
   formatHourlyRate,
   formatMicroUsd,
+  hasUsage,
   scopeCoverage,
-  totalTokens,
   USAGE_KINDS,
   type UsageKind,
+  usageEntityNames,
 } from "@/shared/lib/usage";
 import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SettingsReadStatus } from "../../model/store";
+import UsageBill, { type UsageBillFact, type UsageBillSource } from "./UsageBill";
+import UsageLedger, { type UsageLedgerRow } from "./UsageLedger";
 import UsagePeriodPicker from "./UsagePeriodPicker";
+import { computerUsageRows, modelUsageRows } from "./usageRows";
 import "./UsageSection.css";
 
 type ProviderScope = UsageSummaryResult["by_model"][number]["provider_scope"];
-type Dimension = "model" | "bot" | "origin" | "computer";
+type Dimension = "bot" | "model" | "origin" | "computer";
 
-const DIMENSION_ORDER: Dimension[] = ["model", "bot", "origin", "computer"];
+const DIMENSION_ORDER: Dimension[] = ["bot", "model", "origin", "computer"];
 const DIMENSION_LABEL: Record<Dimension, MessageKey> = {
-  model: "settings.usage.byModel.title",
   bot: "settings.usage.byBot.title",
+  model: "settings.usage.byModel.title",
   origin: "settings.usage.byOrigin.title",
   computer: "settings.usage.byComputer.title",
 };
@@ -32,10 +36,6 @@ const DIMENSION_LABEL: Record<Dimension, MessageKey> = {
 // A whole-history trend starts bounded so one busy year cannot become a mile of
 // bars; the reader chooses when earlier records appear.
 const DAILY_STEP = 30;
-
-function scopeLabel(scope: ProviderScope): MessageKey {
-  return `settings.usage.scope.${scope}` as MessageKey;
-}
 
 function originLabel(kind: string): MessageKey {
   return `settings.usage.origin.${kind}` as MessageKey;
@@ -52,14 +52,6 @@ function sessionsLabel(count: number): string {
   );
 }
 
-function callsLabel(count: number): string {
-  return t(count === 1 ? "settings.usage.meta.calls.one" : "settings.usage.meta.calls", { count });
-}
-
-function runsLabel(count: number): string {
-  return t(count === 1 ? "settings.usage.meta.runs.one" : "settings.usage.meta.runs", { count });
-}
-
 // A UTC day key has no time, so read it at local noon: parsing `YYYY-MM-DD`
 // as UTC midnight would name the previous day west of Greenwich.
 function dayText(day: string, withYear: boolean): string {
@@ -71,19 +63,6 @@ function dayText(day: string, withYear: boolean): string {
       ? { year: "numeric", month: "short", day: "numeric" }
       : { month: "short", day: "numeric" },
   ).format(date);
-}
-
-interface SourceRow {
-  key: ProviderScope | "compute";
-  label: string;
-  amount: string;
-}
-
-interface StripItem {
-  key: string;
-  label: string;
-  value: string;
-  sub: string | null;
 }
 
 export default function UsageSection(props: {
@@ -103,7 +82,7 @@ export default function UsageSection(props: {
   onKind: (kind: UsageKind) => Promise<void>;
   onRefresh: () => Promise<void>;
 }) {
-  const [dimension, setDimension] = createSignal<Dimension>("model");
+  const [dimension, setDimension] = createSignal<Dimension>("bot");
 
   // A read answers one query. Showing a summary from another scope or period
   // would label old numbers with the new choice, so only the matching answer
@@ -119,8 +98,9 @@ export default function UsageSection(props: {
   // holds any Compute history, so an empty block never suggests a charge that
   // cannot happen.
   const hasCompute = (): boolean => {
-    const summary = current();
+    if (props.kind === "compute") return true;
     if (props.computeSupported) return true;
+    const summary = current();
     if (summary == null) return false;
     return (
       (summary.compute_cost_micro_usd ?? 0) > 0 ||
@@ -128,6 +108,8 @@ export default function UsageSection(props: {
       (summary.compute_sessions ?? 0) > 0
     );
   };
+  // The family choice only earns a control when a second family exists, and it
+  // stays reachable whenever a non-default family is already chosen.
   const showKindFilter = () => props.kind !== "all" || hasCompute();
   const showModel = () => props.kind !== "compute";
   const showCompute = () => hasCompute() && props.kind !== "model";
@@ -136,12 +118,12 @@ export default function UsageSection(props: {
     if (props.kind === "compute") return ["computer"];
     const summary = current();
     const values: Dimension[] = [];
-    if ((summary?.by_model.length ?? 0) > 0) values.push("model");
     if ((summary?.by_bot.length ?? 0) > 0) values.push("bot");
-    if ((summary?.by_origin.length ?? 0) > 0) values.push("origin");
+    if (showModel() && (summary?.by_model.length ?? 0) > 0) values.push("model");
+    if (showModel() && (summary?.by_origin.length ?? 0) > 0) values.push("origin");
     if (showCompute() && (summary?.by_computer?.length ?? 0) > 0) values.push("computer");
     // An empty read still needs one panel to carry its empty state.
-    return values.length > 0 ? values : ["model"];
+    return values.length > 0 ? values : ["bot"];
   };
 
   // When a new read has no rows for the chosen dimension, show the first one
@@ -150,7 +132,7 @@ export default function UsageSection(props: {
   const activeDimension = (): Dimension => {
     if (props.kind === "compute") return "computer";
     const values = dimensionValues();
-    return values.includes(dimension()) ? dimension() : (values[0] ?? "model");
+    return values.includes(dimension()) ? dimension() : (values[0] ?? "bot");
   };
 
   createEffect(
@@ -169,11 +151,25 @@ export default function UsageSection(props: {
       // reader's dimension until the new list arrives avoids a jump for a
       // control they did not touch.
       if (summary == null) return;
-      if (!values.includes(selected)) setDimension(values[0] ?? "model");
+      if (!values.includes(selected)) setDimension(values[0] ?? "bot");
     },
   );
 
-  const showBill = () => showModel() || (showCompute() && !props.isLocalDeployment);
+  // A Local Deployment with only Hosted Compute has no model usage to price.
+  // Its bill reads the billed runtime, never a free $0.00 or an empty source.
+  const localRuntimeOnly = (): boolean => {
+    const summary = current();
+    return (
+      props.isLocalDeployment === true &&
+      showCompute() &&
+      summary != null &&
+      summary.call_count === 0 &&
+      (summary.by_model?.length ?? 0) === 0 &&
+      (summary.compute_seconds ?? 0) > 0
+    );
+  };
+  const showBill = () =>
+    localRuntimeOnly() || showModel() || (showCompute() && !props.isLocalDeployment);
 
   const sourceAmount = (scope: ProviderScope, cost: number): string => {
     const summary = current();
@@ -190,77 +186,175 @@ export default function UsageSection(props: {
       : formatMicroUsd(summary.total_cost_micro_usd);
   };
 
-  const sourceRows = (): SourceRow[] => {
+  // Only sources that answered in this period appear, so an unused provider
+  // family never reads as a charge. A source that served only unpriced calls
+  // still appears, because hiding it would make the total look accounted for
+  // somewhere else.
+  const sourceItems = (): UsageBillSource[] => {
     const summary = current();
     if (summary == null) return [];
-    const rows: SourceRow[] = [];
+    const items: UsageBillSource[] = [];
     if (showModel()) {
-      const deploymentStats = scopeCoverage(summary, "deployment");
-      // A source that served only unpriced calls has no amount yet, but hiding
-      // it would make the total look accounted for elsewhere.
-      if (summary.deployment_cost_micro_usd > 0 || deploymentStats.calls > 0) {
-        rows.push({
+      const deployment = scopeCoverage(summary, "deployment");
+      if (summary.deployment_cost_micro_usd > 0 || deployment.calls > 0) {
+        items.push({
           key: "deployment",
           label: t("settings.usage.source.deploymentModels"),
           amount: sourceAmount("deployment", summary.deployment_cost_micro_usd),
         });
       }
-      rows.push({
-        key: "space",
-        label: t("settings.usage.source.spaceModels"),
-        amount: sourceAmount("space", summary.space_owned_cost_micro_usd),
-      });
-      rows.push({
-        key: "personal",
-        label: t("settings.usage.source.personalModels"),
-        amount: sourceAmount("personal", summary.personal_cost_micro_usd),
-      });
+      const space = scopeCoverage(summary, "space");
+      if (summary.space_owned_cost_micro_usd > 0 || space.calls > 0) {
+        items.push({
+          key: "space",
+          label: t("settings.usage.source.spaceModels"),
+          amount: sourceAmount("space", summary.space_owned_cost_micro_usd),
+        });
+      }
+      const personal = scopeCoverage(summary, "personal");
+      if (summary.personal_cost_micro_usd > 0 || personal.calls > 0) {
+        items.push({
+          key: "personal",
+          label: t("settings.usage.source.personalModels"),
+          amount: sourceAmount("personal", summary.personal_cost_micro_usd),
+          ...(props.onOpenPersonalModels
+            ? {
+                onClick: () => props.onOpenPersonalModels?.(),
+                linkLabel: t("settings.usage.source.manageModels"),
+              }
+            : {}),
+        });
+      }
     }
     if (showCompute() && !props.isLocalDeployment) {
-      rows.push({
-        key: "compute",
-        label: t("settings.usage.source.compute"),
-        amount: formatMicroUsd(summary.compute_cost_micro_usd),
-      });
+      if ((summary.compute_cost_micro_usd ?? 0) > 0 || (summary.compute_seconds ?? 0) > 0) {
+        items.push({
+          key: "compute",
+          label: t("settings.usage.source.compute"),
+          amount: formatMicroUsd(summary.compute_cost_micro_usd),
+        });
+      }
     }
-    return rows;
+    return items;
   };
 
-  const stripItems = (): StripItem[] => {
+  const runtimeAmount = (): string => {
+    const summary = current();
+    return summary ? formatComputeDuration(summary.compute_seconds) : "";
+  };
+  const billLabel = () =>
+    localRuntimeOnly() ? t("settings.usage.kpi.compute") : t("settings.usage.summary.total");
+  const billAmount = () => (localRuntimeOnly() ? runtimeAmount() : totalAmount());
+  const billSources = (): UsageBillSource[] => {
+    if (!localRuntimeOnly()) return sourceItems();
+    return [
+      {
+        key: "compute",
+        label: t("settings.usage.source.compute"),
+        amount: runtimeAmount(),
+      },
+    ];
+  };
+  const billNote = (): string | undefined => {
+    const summary = current();
+    if (summary == null || !showModel() || summary.unpriced_calls === 0) return undefined;
+    return t("settings.usage.unpricedNote", { count: String(summary.unpriced_calls) });
+  };
+
+  // The first reading is the amount; runs, calls, the token counters, and the
+  // Compute rate are supporting facts one disclosure away.
+  const summaryFacts = (): UsageBillFact[] => {
     const summary = current();
     if (summary == null) return [];
-    const items: StripItem[] = [];
-    if (showModel()) {
-      items.push({
-        key: "runs",
-        label: t("settings.usage.summary.runs"),
-        value: summary.run_count.toLocaleString(),
-        sub: null,
-      });
-      items.push({
-        key: "calls",
-        label: t("settings.usage.summary.calls"),
-        value: summary.call_count.toLocaleString(),
-        sub: null,
-      });
-      items.push({
-        key: "tokens",
-        label: t("settings.usage.kpi.tokens"),
-        value: totalTokens(summary.usage).toLocaleString(),
-        sub: null,
+    const facts: UsageBillFact[] = [
+      { label: t("settings.usage.col.runs"), value: summary.run_count.toLocaleString() },
+      { label: t("settings.usage.col.calls"), value: summary.call_count.toLocaleString() },
+    ];
+    if (showModel() && summary.cache_savings_micro_usd > 0) {
+      facts.push({
+        label: t("settings.usage.kpi.cacheSavings"),
+        value: formatMicroUsd(summary.cache_savings_micro_usd),
       });
     }
     if (showCompute()) {
-      items.push({
-        key: "compute",
-        label: t(
-          props.isLocalDeployment ? "settings.usage.kind.compute" : "settings.usage.kpi.compute",
-        ),
-        value: formatComputeDuration(summary.compute_seconds),
-        sub: sessionsLabel(summary.compute_sessions),
+      facts.push({
+        label: t("settings.usage.kpi.compute"),
+        value: `${formatComputeDuration(summary.compute_seconds)} · ${sessionsLabel(
+          summary.compute_sessions,
+        )}`,
       });
+      if (!props.isLocalDeployment && summary.compute_rate_micro_usd_per_hour > 0) {
+        facts.push({
+          label: t("settings.usage.kpi.rate"),
+          value: formatHourlyRate(summary.compute_rate_micro_usd_per_hour),
+        });
+      }
     }
-    return items;
+    return facts;
+  };
+
+  // Two Bots may carry the same name; the shared naming keeps their rows apart
+  // only when the names actually collide, so ordinary rows stay quiet.
+  const botRows = createMemo((): UsageLedgerRow[] => {
+    const rows = current()?.by_bot ?? [];
+    const names = usageEntityNames(
+      rows.map((row) => ({ id: row.bot_id ?? null, name: row.bot_name })),
+    );
+    return rows.map((row, index) => ({
+      key: `bot:${row.bot_id ?? row.bot_name}:${index}`,
+      name: row.deleted
+        ? t("settings.usage.deletedBot", { name: names[index] ?? row.bot_name })
+        : (names[index] ?? row.bot_name),
+      amount: formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls),
+      facts: [
+        { label: t("settings.usage.col.runs"), value: row.runs.toLocaleString() },
+        { label: t("settings.usage.col.calls"), value: row.calls.toLocaleString() },
+        ...(row.unpriced_calls > 0
+          ? [
+              {
+                label: t("settings.usage.detail.unpriced"),
+                value: row.unpriced_calls.toLocaleString(),
+              },
+            ]
+          : []),
+      ],
+      usage: row.usage,
+    }));
+  });
+
+  // Model rows keep one mapping shared with Space Usage.
+  const modelRows = createMemo((): UsageLedgerRow[] => modelUsageRows(current()?.by_model ?? []));
+
+  const originRows = createMemo((): UsageLedgerRow[] =>
+    (current()?.by_origin ?? []).map((row, index) => ({
+      key: `origin:${row.kind}:${index}`,
+      name: t(originLabel(row.kind)),
+      amount: formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls),
+      facts: [
+        { label: t("settings.usage.col.calls"), value: row.calls.toLocaleString() },
+        ...(row.unpriced_calls > 0
+          ? [
+              {
+                label: t("settings.usage.detail.unpriced"),
+                value: row.unpriced_calls.toLocaleString(),
+              },
+            ]
+          : []),
+      ],
+      usage: row.usage,
+    })),
+  );
+
+  // Computer rows keep one mapping shared with Space Usage.
+  const computerRows = createMemo((): UsageLedgerRow[] =>
+    computerUsageRows(current()?.by_computer ?? [], { local: props.isLocalDeployment === true }),
+  );
+
+  const activeRows = (): UsageLedgerRow[] => {
+    if (activeDimension() === "bot") return botRows();
+    if (activeDimension() === "model") return modelRows();
+    if (activeDimension() === "origin") return originRows();
+    return computerRows();
   };
 
   const quotaPct = (): number => {
@@ -276,46 +370,6 @@ export default function UsageSection(props: {
     // A zero grant is exhausted, not an empty bar: the whole meter is spent.
     if (credit.granted_micro_usd <= 0) return 100;
     return Math.min(100, Math.round((credit.spent_micro_usd / credit.granted_micro_usd) * 100));
-  };
-
-  const activeRows = (): number => {
-    const summary = current();
-    if (summary == null) return 0;
-    if (activeDimension() === "model") return summary.by_model.length;
-    if (activeDimension() === "bot") return summary.by_bot.length;
-    if (activeDimension() === "origin") return summary.by_origin.length;
-    return summary.by_computer?.length ?? 0;
-  };
-
-  // Two providers may serve the same model name; the row keeps them distinct by
-  // naming the Provider, and a phone repeats it only when the names collide.
-  const duplicateModelNames = createMemo((): Set<string> => {
-    const counts = new Map<string, number>();
-    for (const row of current()?.by_model ?? []) {
-      counts.set(row.model_name, (counts.get(row.model_name) ?? 0) + 1);
-    }
-    return new Set(
-      Array.from(counts.entries())
-        .filter(([, count]) => count > 1)
-        .map(([name]) => name),
-    );
-  });
-
-  const modelMeta = (row: UsageSummaryResult["by_model"][number]): string => {
-    const scope = t(scopeLabel(row.provider_scope));
-    const meta = [scope];
-    if (
-      row.provider_name &&
-      row.provider_name !== scope &&
-      duplicateModelNames().has(row.model_name)
-    ) {
-      meta.push(row.provider_name);
-    }
-    meta.push(callsLabel(row.calls), tokenCount(totalTokens(row.usage)));
-    if (row.unpriced_calls > 0) {
-      meta.push(t("usage.cost.unpriced", { count: row.unpriced_calls }));
-    }
-    return meta.join(" · ");
   };
 
   const daily = () => current()?.daily ?? [];
@@ -342,7 +396,8 @@ export default function UsageSection(props: {
   // A year is shown whenever the range can name a day outside the current
   // reading year, so a bar is never the only clue which December it is.
   const showYear = () => props.period === "all" || yearCount() > 1;
-  const runtimeOnly = () => props.isLocalDeployment === true && !showModel();
+  const runtimeOnly = () =>
+    props.isLocalDeployment === true && (localRuntimeOnly() || !showModel());
   const singleDay = () => (visibleDays().length === 1 ? (visibleDays()[0] ?? null) : null);
 
   const maxDailyCost = createMemo((): number => {
@@ -437,11 +492,20 @@ export default function UsageSection(props: {
         amount: formatMicroUsd(point.compute_cost_micro_usd ?? 0),
       });
     }
+    // Pricing can be missing for any Model kind, so the day names only the
+    // count that has no amount; it never guesses which source they came from.
+    if (showModel() && point.unpriced_calls > 0) {
+      rows.push({
+        key: "unpriced",
+        label: t("settings.usage.detail.unpriced"),
+        amount: point.unpriced_calls.toLocaleString(),
+      });
+    }
     return rows;
   };
 
   const multiSourceDay = (point: UsageSummaryResult["daily"][number]): boolean =>
-    daySources(point).length > 1;
+    daySources(point).length > 1 || (showModel() && point.unpriced_calls > 0);
 
   // The bar's title is a pointer extra only: a day with several paid sources
   // expands to name each amount.
@@ -492,7 +556,33 @@ export default function UsageSection(props: {
     !summary.compute_sessions &&
     !summary.total_cost_micro_usd &&
     summary.daily.length === 0 &&
-    activeRows() === 0;
+    activeRows().length === 0;
+
+  const summaryTokenUsage = (): UsageSummaryResult["usage"] | null => {
+    const usage = current()?.usage;
+    return usage && hasUsage(usage) ? usage : null;
+  };
+
+  // The family scope filters the whole read, so it sits above the breakdown
+  // dimension instead of becoming a second tab bar. While no answer matches the
+  // chosen period it still renders, so a Compute-only state always has a way
+  // back even when its read failed.
+  const KindControl = () => (
+    <Show when={showKindFilter()}>
+      <SegmentedControl<UsageKind>
+        class="usage-scope"
+        label={t("settings.usage.kindFilter")}
+        value={props.kind}
+        disabled={props.status === "loading"}
+        items={USAGE_KINDS.map((kind) => ({
+          value: kind,
+          label: t(kindLabel(kind)),
+          disabled: kind === "compute" && !hasCompute(),
+        }))}
+        onChange={(kind) => void props.onKind(kind)}
+      />
+    </Show>
+  );
 
   return (
     <Show when={props.shown}>
@@ -506,20 +596,6 @@ export default function UsageSection(props: {
           disabled={props.status === "loading"}
           onPeriod={props.onPeriod}
         />
-
-        <Show when={showKindFilter()}>
-          <SegmentedControl<UsageKind>
-            class="usage-kinds"
-            label={t("settings.usage.kindFilter")}
-            value={props.kind}
-            disabled={props.status === "loading"}
-            items={USAGE_KINDS.map((kind) => ({
-              value: kind,
-              label: t(kindLabel(kind)),
-            }))}
-            onChange={(kind) => void props.onKind(kind)}
-          />
-        </Show>
 
         <Show when={props.status === "error"}>
           <div class="usage-status" role="alert">
@@ -537,6 +613,10 @@ export default function UsageSection(props: {
           </p>
         </Show>
 
+        <Show when={current() == null}>
+          <KindControl />
+        </Show>
+
         <Show when={current()}>
           {(summary) => (
             <>
@@ -544,7 +624,7 @@ export default function UsageSection(props: {
                 <p class="rows__empty">{t("settings.usage.daily.empty")}</p>
                 <Show when={showModel() && props.onOpenPersonalModels}>
                   <button
-                    class="usage-source__link"
+                    class="usage-bill__link"
                     type="button"
                     onClick={() => props.onOpenPersonalModels?.()}
                   >
@@ -553,50 +633,52 @@ export default function UsageSection(props: {
                   </button>
                 </Show>
               </Show>
+
               <Show when={!empty(summary()) && showBill()}>
-                <div class="usage-bill">
-                  <div class="usage-bill__total">
-                    <span class="usage-bill__label">{t("settings.usage.summary.total")}</span>
-                    <span class="usage-bill__value">{totalAmount()}</span>
-                    <Show when={showModel() && summary().cache_savings_micro_usd > 0}>
-                      <span class="usage-bill__savings">
-                        {t("settings.usage.kpi.cacheSavings")}{" "}
-                        {formatMicroUsd(summary().cache_savings_micro_usd)}
-                      </span>
-                    </Show>
-                  </div>
-                  <dl class="usage-sources">
-                    <For each={sourceRows()}>
-                      {(row) => (
-                        <div class="usage-source">
-                          <dt class="usage-source__label">
-                            <Show
-                              when={row.key === "personal" && props.onOpenPersonalModels}
-                              fallback={<span>{row.label}</span>}
-                            >
-                              <button
-                                class="usage-source__link"
-                                type="button"
-                                aria-label={t("settings.usage.source.manageModels")}
-                                onClick={() => props.onOpenPersonalModels?.()}
-                              >
-                                {row.label}
-                                <Icon name="chevron-right" size="sm" />
-                              </button>
-                            </Show>
-                          </dt>
-                          <dd class="usage-source__amount">{row.amount}</dd>
-                        </div>
-                      )}
-                    </For>
-                  </dl>
+                <UsageBill
+                  label={billLabel()}
+                  amount={billAmount()}
+                  sources={billSources()}
+                  note={billNote()}
+                  facts={summaryFacts()}
+                  usage={summaryTokenUsage()}
+                />
+              </Show>
+
+              <KindControl />
+
+              <Show when={!empty(summary()) && activeRows().length > 0}>
+                <div class="usage-breakdown">
+                  <Show
+                    when={dimensionValues().length > 1}
+                    fallback={
+                      <h3 class="usage-breakdown__title">
+                        {t(DIMENSION_LABEL[activeDimension()])}
+                      </h3>
+                    }
+                  >
+                    <SegmentedControl<Dimension>
+                      class="usage-breakdown__switch"
+                      label={t("settings.usage.detail.dimension")}
+                      value={activeDimension()}
+                      disabled={props.status === "loading"}
+                      items={DIMENSION_ORDER.filter((value) =>
+                        dimensionValues().includes(value),
+                      ).map((value) => ({
+                        value,
+                        label: t(DIMENSION_LABEL[value]),
+                      }))}
+                      onChange={(value) => setDimension(value)}
+                    />
+                  </Show>
+                  <UsageLedger rows={activeRows()} label={t(DIMENSION_LABEL[activeDimension()])} />
                 </div>
               </Show>
 
-              <Show when={showModel() && summary().unpriced_calls > 0}>
-                <p class="usage-note">
-                  {t("settings.usage.unpricedNote", { count: String(summary().unpriced_calls) })}
-                </p>
+              <Show
+                when={showCompute() && !props.isLocalDeployment && summary().hosted_compute_paused}
+              >
+                <p class="usage-note usage-note--danger">{t("settings.usage.compute.paused")}</p>
               </Show>
 
               <Show when={summary().my_quota}>
@@ -697,505 +779,215 @@ export default function UsageSection(props: {
                 )}
               </Show>
 
-              <Show when={!empty(summary()) && stripItems().length > 0}>
-                <dl
-                  class={`usage-strip${
-                    stripItems().length === 4
-                      ? " usage-strip--four"
-                      : stripItems().length === 1
-                        ? " usage-strip--one"
-                        : ""
-                  }`}
-                >
-                  <For each={stripItems()}>
-                    {(item) => (
-                      <div class="usage-strip__item">
-                        <dt class="usage-strip__label">{item.label}</dt>
-                        <dd class="usage-strip__value">{item.value}</dd>
-                        <Show when={item.sub}>
-                          <span class="usage-strip__sub">{item.sub}</span>
+              <Show
+                when={singleDay()}
+                fallback={
+                  <Show when={visibleDays().length > 1}>
+                    <details class="usage-daily">
+                      <summary class="usage-daily__head">
+                        <span class="usage-daily__title">
+                          {t(
+                            runtimeOnly()
+                              ? "settings.usage.daily.runtimeTitle"
+                              : "settings.usage.daily.title",
+                          )}
+                        </span>
+                        <Show when={peakLabel()}>
+                          {(peak) => <span class="usage-daily__meta">{peak()}</span>}
                         </Show>
-                      </div>
-                    )}
-                  </For>
-                </dl>
-              </Show>
-
-              <Show
-                when={showCompute() && !props.isLocalDeployment && summary().hosted_compute_paused}
-              >
-                <p class="usage-note usage-note--danger">{t("settings.usage.compute.paused")}</p>
-              </Show>
-
-              <Show
-                when={
-                  showCompute() &&
-                  !props.isLocalDeployment &&
-                  summary().compute_rate_micro_usd_per_hour > 0
-                }
-              >
-                <p class="usage-note">
-                  {t("settings.usage.compute.rate", {
-                    rate: formatHourlyRate(summary().compute_rate_micro_usd_per_hour),
-                  })}
-                </p>
-              </Show>
-
-              <Show when={activeRows() > 0}>
-                <div class="usage-detail">
-                  <div class="usage-detail__head">
-                    <h3 class="usage-detail__title">{t("settings.usage.detail.title")}</h3>
-                    <Show when={dimensionValues().length > 1}>
-                      <SegmentedControl<Dimension>
-                        class="usage-detail__switch"
-                        label={t("settings.usage.detail.dimension")}
-                        value={activeDimension()}
-                        disabled={props.status === "loading"}
-                        items={DIMENSION_ORDER.filter((value) =>
-                          dimensionValues().includes(value),
-                        ).map((value) => ({
-                          value,
-                          label: t(DIMENSION_LABEL[value]),
-                        }))}
-                        onChange={(value) => setDimension(value)}
-                      />
-                    </Show>
-                  </div>
-                  <Show when={activeDimension() === "model"}>
-                    <table class="usage-ledger usage-ledger--model">
-                      <caption class="sr-only">{t("settings.usage.byModel.title")}</caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">{t("settings.usage.col.model")}</th>
-                          <th scope="col">{t("settings.usage.col.provider")}</th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.calls")}
-                          </th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.tokens")}
-                          </th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.estimatedCost")}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={summary().by_model}>
-                          {(row) => (
-                            <tr>
-                              <td class="mono usage-ledger__name">{row.model_name}</td>
-                              <td class="usage-ledger__provider">
-                                <span>{t(scopeLabel(row.provider_scope))}</span>
-                                <Show
-                                  when={
-                                    duplicateModelNames().has(row.model_name) &&
-                                    row.provider_name &&
-                                    row.provider_name !== t(scopeLabel(row.provider_scope))
-                                  }
-                                >
-                                  <span class="usage-ledger__provider-name">
-                                    {row.provider_name}
-                                  </span>
-                                </Show>
-                              </td>
-                              <td class="usage-ledger__num">{row.calls.toLocaleString()}</td>
-                              <td class="usage-ledger__num">
-                                {totalTokens(row.usage).toLocaleString()}
-                              </td>
-                              <td class="usage-ledger__num usage-ledger__cost">
-                                {formatCostCoverage(
-                                  row.cost_micro_usd,
-                                  row.unpriced_calls,
-                                  row.calls,
-                                )}
-                                <Show when={row.unpriced_calls > 0}>
-                                  <span class="usage-ledger__unpriced">
-                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
-                                  </span>
-                                </Show>
-                              </td>
-                              <td class="usage-ledger__meta">{modelMeta(row)}</td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </Show>
-
-                  <Show when={activeDimension() === "bot"}>
-                    <table class="usage-ledger usage-ledger--bot">
-                      <caption class="sr-only">{t("settings.usage.byBot.title")}</caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">{t("settings.usage.col.bot")}</th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.runs")}
-                          </th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.calls")}
-                          </th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.tokens")}
-                          </th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.estimatedCost")}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={summary().by_bot}>
-                          {(row) => (
-                            <tr>
-                              <td class="usage-ledger__name">
-                                {row.deleted
-                                  ? t("settings.usage.deletedBot", { name: row.bot_name })
-                                  : row.bot_name}
-                              </td>
-                              <td class="usage-ledger__num">{row.runs.toLocaleString()}</td>
-                              <td class="usage-ledger__num">{row.calls.toLocaleString()}</td>
-                              <td class="usage-ledger__num">
-                                {totalTokens(row.usage).toLocaleString()}
-                              </td>
-                              <td class="usage-ledger__num usage-ledger__cost">
-                                {formatCostCoverage(
-                                  row.cost_micro_usd,
-                                  row.unpriced_calls,
-                                  row.calls,
-                                )}
-                                <Show when={row.unpriced_calls > 0}>
-                                  <span class="usage-ledger__unpriced">
-                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
-                                  </span>
-                                </Show>
-                              </td>
-                              <td class="usage-ledger__meta">
-                                {[
-                                  runsLabel(row.runs),
-                                  callsLabel(row.calls),
-                                  tokenCount(totalTokens(row.usage)),
-                                  ...(row.unpriced_calls > 0
-                                    ? [t("usage.cost.unpriced", { count: row.unpriced_calls })]
-                                    : []),
-                                ].join(" · ")}
-                              </td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </Show>
-
-                  <Show when={activeDimension() === "origin"}>
-                    <table class="usage-ledger usage-ledger--origin">
-                      <caption class="sr-only">{t("settings.usage.byOrigin.title")}</caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">{t("settings.usage.col.scope")}</th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.calls")}
-                          </th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.tokens")}
-                          </th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.estimatedCost")}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={summary().by_origin}>
-                          {(row) => (
-                            <tr>
-                              <td class="usage-ledger__name">{t(originLabel(row.kind))}</td>
-                              <td class="usage-ledger__num">{row.calls.toLocaleString()}</td>
-                              <td class="usage-ledger__num">
-                                {totalTokens(row.usage).toLocaleString()}
-                              </td>
-                              <td class="usage-ledger__num usage-ledger__cost">
-                                {formatCostCoverage(
-                                  row.cost_micro_usd,
-                                  row.unpriced_calls,
-                                  row.calls,
-                                )}
-                                <Show when={row.unpriced_calls > 0}>
-                                  <span class="usage-ledger__unpriced">
-                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
-                                  </span>
-                                </Show>
-                              </td>
-                              <td class="usage-ledger__meta">
-                                {[
-                                  callsLabel(row.calls),
-                                  tokenCount(totalTokens(row.usage)),
-                                  ...(row.unpriced_calls > 0
-                                    ? [t("usage.cost.unpriced", { count: row.unpriced_calls })]
-                                    : []),
-                                ].join(" · ")}
-                              </td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </Show>
-
-                  <Show when={activeDimension() === "computer"}>
-                    <table
-                      class={`usage-ledger usage-ledger--computer${
-                        props.isLocalDeployment ? " usage-ledger--computer-local" : ""
-                      }`}
-                    >
-                      <caption class="sr-only">{t("settings.usage.byComputer.title")}</caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">{t("settings.usage.col.computer")}</th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.runtime")}
-                          </th>
-                          <th scope="col" class="usage-ledger__num">
-                            {t("settings.usage.col.sessions")}
-                          </th>
-                          <Show when={!props.isLocalDeployment}>
-                            <th scope="col" class="usage-ledger__num">
-                              {t("settings.usage.col.estimatedCost")}
-                            </th>
-                          </Show>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={summary().by_computer ?? []}>
-                          {(row) => (
-                            <tr>
-                              <td class="usage-ledger__name">
-                                {row.deleted
-                                  ? t("settings.usage.deletedComputer", {
-                                      name: row.computer_name,
-                                    })
-                                  : row.is_default
-                                    ? t("computer.space")
-                                    : row.computer_name}
-                              </td>
-                              <td class="usage-ledger__num">
-                                {formatComputeDuration(row.seconds)}
-                              </td>
-                              <td class="usage-ledger__num">{row.sessions.toLocaleString()}</td>
-                              <Show when={!props.isLocalDeployment}>
-                                <td class="usage-ledger__num usage-ledger__cost">
-                                  {formatMicroUsd(row.cost_micro_usd)}
-                                </td>
-                              </Show>
-                              <td class="usage-ledger__meta">
-                                {[
-                                  formatComputeDuration(row.seconds),
-                                  sessionsLabel(row.sessions),
-                                ].join(" · ")}
-                              </td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </Show>
-                </div>
-              </Show>
-
-              <Show when={visibleDays().length > 0}>
-                <div class="usage-daily">
-                  <div class="usage-daily__head">
-                    <h3 class="usage-daily__title">
-                      {t(
-                        runtimeOnly()
-                          ? "settings.usage.daily.runtimeTitle"
-                          : "settings.usage.daily.title",
-                      )}
-                    </h3>
-                    <Show when={peakLabel()}>
-                      {(peak) => <span class="usage-daily__meta">{peak()}</span>}
-                    </Show>
-                  </div>
-
-                  <Show when={singleDay()}>
-                    {(point) => (
-                      <Show
-                        when={multiSourceDay(point())}
-                        fallback={
-                          <div class="usage-daily__single">
-                            <span class="usage-daily__single-day">
-                              {dayText(point().day, showYear())}
-                            </span>
-                            <span class="usage-daily__single-value">{dayAmount(point())}</span>
-                          </div>
-                        }
-                      >
-                        <details class="usage-daily__item">
-                          <summary class="usage-daily__single">
-                            <span class="usage-daily__single-day">
-                              {dayText(point().day, showYear())}
-                            </span>
-                            <span class="usage-daily__single-value">
-                              {dayAmount(point())}
-                              <Icon name="chevron-down" size="sm" class="usage-daily__disclosure" />
-                            </span>
-                            <span class="sr-only">{t("settings.usage.daily.showBreakdown")}</span>
-                          </summary>
-                          <dl class="usage-daily__split">
-                            <For each={daySources(point())}>
-                              {(source) => (
-                                <div class="usage-daily__split-row">
-                                  <dt>{source.label}</dt>
-                                  <dd>{source.amount}</dd>
-                                </div>
+                        <Icon name="chevron-down" size="sm" class="usage-daily__disclosure" />
+                      </summary>
+                      <div class="usage-daily__body">
+                        <Show when={legendItems().length > 0}>
+                          <div class="usage-daily__legend">
+                            <For each={legendItems()}>
+                              {(item) => (
+                                <span class="usage-daily__legend-item">
+                                  <span
+                                    class={`usage-daily__swatch usage-daily__swatch--${item.swatch}`}
+                                  />
+                                  {item.label}
+                                </span>
                               )}
                             </For>
-                          </dl>
-                        </details>
-                      </Show>
-                    )}
-                  </Show>
-
-                  <Show when={visibleDays().length > 1}>
-                    <Show when={legendItems().length > 0}>
-                      <div class="usage-daily__legend">
-                        <For each={legendItems()}>
-                          {(item) => (
-                            <span class="usage-daily__legend-item">
-                              <span
-                                class={`usage-daily__swatch usage-daily__swatch--${item.swatch}`}
-                              />
-                              {item.label}
-                            </span>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                    <ul
-                      class={`usage-daily__rows${showYear() ? " usage-daily__rows--year" : ""}`}
-                      aria-label={t("settings.usage.daily.title")}
-                    >
-                      <For each={visibleDays()}>
-                        {(point) => {
-                          const content = (
-                            <>
-                              <span class="usage-daily__day">{chartDay(point.day)}</span>
-                              <Show when={!runtimeOnly()}>
-                                <span class="usage-daily__track" title={dailyTooltip(point)}>
-                                  <Show when={showModel() && point.deployment_cost_micro_usd > 0}>
-                                    <span
-                                      class="usage-daily__seg usage-daily__seg--deployment"
-                                      style={{
-                                        width: `${segmentPct(point.deployment_cost_micro_usd)}%`,
-                                      }}
-                                    />
-                                  </Show>
-                                  <Show when={showModel() && point.space_cost_micro_usd > 0}>
-                                    <span
-                                      class="usage-daily__seg usage-daily__seg--space"
-                                      style={{
-                                        width: `${segmentPct(point.space_cost_micro_usd)}%`,
-                                      }}
-                                    />
-                                  </Show>
-                                  <Show when={showModel() && point.personal_cost_micro_usd > 0}>
-                                    <span
-                                      class="usage-daily__seg usage-daily__seg--personal"
-                                      style={{
-                                        width: `${segmentPct(point.personal_cost_micro_usd)}%`,
-                                      }}
-                                    />
-                                  </Show>
-                                  <Show
-                                    when={
-                                      showCompute() &&
-                                      !props.isLocalDeployment &&
-                                      (point.compute_cost_micro_usd ?? 0) > 0
-                                    }
-                                  >
-                                    <span
-                                      class="usage-daily__seg usage-daily__seg--compute"
-                                      style={{
-                                        width: `${segmentPct(point.compute_cost_micro_usd ?? 0)}%`,
-                                      }}
-                                    />
-                                  </Show>
-                                </span>
-                              </Show>
-                              <span class="usage-daily__val">
-                                {dayAmount(point)}
-                                <Show when={multiSourceDay(point)}>
-                                  <Icon
-                                    name="chevron-down"
-                                    size="sm"
-                                    class="usage-daily__disclosure"
-                                  />
-                                </Show>
-                              </span>
-                            </>
-                          );
-                          return (
-                            <Show
-                              when={multiSourceDay(point)}
-                              fallback={
-                                <li
-                                  class={`usage-daily__row${runtimeOnly() ? " usage-daily__row--runtime" : ""}`}
-                                >
-                                  {content}
-                                </li>
-                              }
-                            >
-                              <li>
-                                <details class="usage-daily__item">
-                                  <summary
-                                    class={`usage-daily__row${runtimeOnly() ? " usage-daily__row--runtime" : ""}`}
-                                  >
-                                    {content}
-                                    <span class="sr-only">
-                                      {t("settings.usage.daily.showBreakdown")}
+                          </div>
+                        </Show>
+                        <ul
+                          class={`usage-daily__rows${showYear() ? " usage-daily__rows--year" : ""}`}
+                          aria-label={t("settings.usage.daily.title")}
+                        >
+                          <For each={visibleDays()}>
+                            {(point) => {
+                              const content = (
+                                <>
+                                  <span class="usage-daily__day">{chartDay(point.day)}</span>
+                                  <Show when={!runtimeOnly()}>
+                                    <span class="usage-daily__track" title={dailyTooltip(point)}>
+                                      <Show
+                                        when={showModel() && point.deployment_cost_micro_usd > 0}
+                                      >
+                                        <span
+                                          class="usage-daily__seg usage-daily__seg--deployment"
+                                          style={{
+                                            width: `${segmentPct(point.deployment_cost_micro_usd)}%`,
+                                          }}
+                                        />
+                                      </Show>
+                                      <Show when={showModel() && point.space_cost_micro_usd > 0}>
+                                        <span
+                                          class="usage-daily__seg usage-daily__seg--space"
+                                          style={{
+                                            width: `${segmentPct(point.space_cost_micro_usd)}%`,
+                                          }}
+                                        />
+                                      </Show>
+                                      <Show when={showModel() && point.personal_cost_micro_usd > 0}>
+                                        <span
+                                          class="usage-daily__seg usage-daily__seg--personal"
+                                          style={{
+                                            width: `${segmentPct(point.personal_cost_micro_usd)}%`,
+                                          }}
+                                        />
+                                      </Show>
+                                      <Show
+                                        when={
+                                          showCompute() &&
+                                          !props.isLocalDeployment &&
+                                          (point.compute_cost_micro_usd ?? 0) > 0
+                                        }
+                                      >
+                                        <span
+                                          class="usage-daily__seg usage-daily__seg--compute"
+                                          style={{
+                                            width: `${segmentPct(
+                                              point.compute_cost_micro_usd ?? 0,
+                                            )}%`,
+                                          }}
+                                        />
+                                      </Show>
                                     </span>
-                                  </summary>
-                                  <dl class="usage-daily__split">
-                                    <For each={daySources(point)}>
-                                      {(source) => (
-                                        <div class="usage-daily__split-row">
-                                          <dt>{source.label}</dt>
-                                          <dd>{source.amount}</dd>
-                                        </div>
-                                      )}
-                                    </For>
-                                  </dl>
-                                </details>
-                              </li>
-                            </Show>
-                          );
-                        }}
-                      </For>
-                    </ul>
+                                  </Show>
+                                  <span class="usage-daily__val">
+                                    {dayAmount(point)}
+                                    <Show when={multiSourceDay(point)}>
+                                      <Icon
+                                        name="chevron-down"
+                                        size="sm"
+                                        class="usage-daily__disclosure"
+                                      />
+                                    </Show>
+                                  </span>
+                                </>
+                              );
+                              return (
+                                <Show
+                                  when={multiSourceDay(point)}
+                                  fallback={
+                                    <li
+                                      class={`usage-daily__row${runtimeOnly() ? " usage-daily__row--runtime" : ""}`}
+                                    >
+                                      {content}
+                                    </li>
+                                  }
+                                >
+                                  <li>
+                                    <details class="usage-daily__item">
+                                      <summary
+                                        class={`usage-daily__row${runtimeOnly() ? " usage-daily__row--runtime" : ""}`}
+                                      >
+                                        {content}
+                                        <span class="sr-only">
+                                          {t("settings.usage.daily.showBreakdown")}
+                                        </span>
+                                      </summary>
+                                      <dl class="usage-daily__split">
+                                        <For each={daySources(point)}>
+                                          {(source) => (
+                                            <div class="usage-daily__split-row">
+                                              <dt>{source.label}</dt>
+                                              <dd>{source.amount}</dd>
+                                            </div>
+                                          )}
+                                        </For>
+                                      </dl>
+                                    </details>
+                                  </li>
+                                </Show>
+                              );
+                            }}
+                          </For>
+                        </ul>
+                        <Show when={dailyOverflow()}>
+                          <div class="usage-daily__footer">
+                            <p class="usage-daily__window">
+                              {t("settings.usage.daily.window", {
+                                shown: String(visibleDays().length),
+                                total: String(daily().length),
+                              })}
+                            </p>
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              onClick={() => {
+                                setVisibleCount((count) =>
+                                  Math.min(daily().length, count + DAILY_STEP),
+                                );
+                              }}
+                            >
+                              {t(
+                                earlierCount() === 1
+                                  ? "settings.usage.daily.showEarlier.one"
+                                  : "settings.usage.daily.showEarlier",
+                                { count: earlierCount() },
+                              )}
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
+                    </details>
                   </Show>
-
-                  <Show when={dailyOverflow()}>
-                    <div class="usage-daily__footer">
-                      <p class="usage-daily__window">
-                        {t("settings.usage.daily.window", {
-                          shown: String(visibleDays().length),
-                          total: String(daily().length),
-                        })}
-                      </p>
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        onClick={() => {
-                          setVisibleCount((count) => Math.min(daily().length, count + DAILY_STEP));
-                        }}
-                      >
-                        {t(
-                          earlierCount() === 1
-                            ? "settings.usage.daily.showEarlier.one"
-                            : "settings.usage.daily.showEarlier",
-                          { count: earlierCount() },
-                        )}
-                      </button>
+                }
+              >
+                {(point) => (
+                  <Show
+                    when={multiSourceDay(point())}
+                    fallback={
+                      <div class="usage-daily usage-daily--single">
+                        <div class="usage-daily__single">
+                          <span class="usage-daily__single-day">
+                            {dayText(point().day, showYear())}
+                          </span>
+                          <span class="usage-daily__single-value">{dayAmount(point())}</span>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <div class="usage-daily usage-daily--single">
+                      <details class="usage-daily__item">
+                        <summary class="usage-daily__single">
+                          <span class="usage-daily__single-day">
+                            {dayText(point().day, showYear())}
+                          </span>
+                          <span class="usage-daily__single-value">
+                            {dayAmount(point())}
+                            <Icon name="chevron-down" size="sm" class="usage-daily__disclosure" />
+                          </span>
+                          <span class="sr-only">{t("settings.usage.daily.showBreakdown")}</span>
+                        </summary>
+                        <dl class="usage-daily__split">
+                          <For each={daySources(point())}>
+                            {(source) => (
+                              <div class="usage-daily__split-row">
+                                <dt>{source.label}</dt>
+                                <dd>{source.amount}</dd>
+                              </div>
+                            )}
+                          </For>
+                        </dl>
+                      </details>
                     </div>
                   </Show>
-                </div>
+                )}
               </Show>
             </>
           )}

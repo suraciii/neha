@@ -769,7 +769,7 @@ fn mask_sensitive(value: &Value) -> Value {
         ),
         Value::Array(items) => Value::Array(items.iter().map(mask_sensitive).collect()),
         Value::String(text) => {
-            let masked = crate::bot::secret::mask(text);
+            let masked = crate::redaction::mask(text);
             if masked == *text {
                 value.clone()
             } else {

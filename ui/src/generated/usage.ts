@@ -179,6 +179,12 @@ display_name: string,
  */
 role: Role,
 /**
+ * Whether this User is no longer a Space Member (`Some(true)`).
+ *
+ * Absent for a current Member and when an older server answered.
+ */
+former?: boolean,
+/**
  * Current-month Space-provided spend in micro-USD (used for quota enforcement).
  */
 month_spent_micro_usd: number,
@@ -272,6 +278,13 @@ export type ModelUsageRow = {
  * Which Provider scope served these calls.
  */
 provider_scope: ProviderScope,
+/**
+ * Provider identifier captured with the calls, when the caller may see it.
+ *
+ * A deleted Provider keeps its snapshot label here without exposing the
+ * identifier, and a Personal Provider is only named to its owner.
+ */
+provider_id?: string,
 /**
  * Provider display label captured with the calls.
  */

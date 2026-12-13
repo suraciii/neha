@@ -52,6 +52,7 @@ function model(
   name: string,
   provider: string,
   options: {
+    display?: string;
     tools?: boolean;
     isDefault?: boolean;
     overrides?: ModelOverrides;
@@ -61,6 +62,7 @@ function model(
   return {
     id,
     name,
+    display_name: options.display,
     provider,
     context_limit: 128_000,
     max_output: 8_192,
@@ -205,6 +207,29 @@ describe("the default Model card", () => {
     const trigger = openPicker(view);
     await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("names the Provider beside a default Model that shares its label", async () => {
+    const onDefault = vi.fn(async () => true);
+    const view = renderSection({
+      onDefault,
+      models: [
+        model("m1", "atlas", "p1", { display: "Atlas", isDefault: true }),
+        model("m5", "atlas", "p2", { display: "Atlas" }),
+        model("m3", "o3", "p1"),
+      ],
+    });
+    const card = view.container.querySelector(".model-default-card");
+    expect(card?.textContent).toContain("Atlas · OpenAI");
+
+    openPicker(view);
+    const sources = [...pickerOf().querySelectorAll(".model-picker__group, .model-picker__id")].map(
+      (source) => source.textContent,
+    );
+    expect(sources).toEqual(["OpenAI", "Anthropic"]);
+
+    flush(() => fireEvent.click(radio("m5")));
+    await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m5"));
   });
 
   it("warns when no default Model is set and disables a chooser with nothing usable", () => {
@@ -352,6 +377,33 @@ describe("the default Model card", () => {
 });
 
 describe("connected Providers", () => {
+  it("keeps two same-named Providers tellable apart and keeps their actions", () => {
+    const production = (id: string, baseUrl: string): Provider => ({
+      id,
+      protocol: "chat_completions",
+      base_url: baseUrl,
+      vendor: null,
+      name: "Production",
+    });
+    const view = renderSection({
+      providers: [
+        production("provider-1a2b", "https://user:secret@east.example/gateway?key=hidden"),
+        production("provider-9c8d", "https://west.example/v1"),
+      ],
+      models: [],
+    });
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    expect(cards.map((card) => card.querySelector(".provider-card__name")?.textContent)).toEqual([
+      "Production · 1a2b",
+      "Production · 9c8d",
+    ]);
+    expect(view.container.innerHTML).not.toMatch(/secret@|key=hidden|\/gateway/);
+    expect(view.getByText("east.example")).toBeTruthy();
+    for (const card of cards) {
+      expect(within(card).getByRole("button", { name: /^Provider actions for / })).toBeTruthy();
+    }
+  });
+
   it("lists a Provider compactly and expands to its Models", () => {
     const view = renderSection();
     const card = view.container.querySelector<HTMLElement>(".provider-card");
@@ -422,15 +474,30 @@ describe("connected Providers", () => {
     await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p2", { enabled: false }));
   });
 
-  it("renames a Provider from its actions", async () => {
+  it("renames a Provider without revealing or replacing its saved address", async () => {
     const onProviderEdit = vi.fn(async () => true);
-    const view = renderSection({ onProviderEdit });
+    const view = renderSection({
+      onProviderEdit,
+      providers: providers.map((provider) =>
+        provider.id === "p1"
+          ? {
+              ...provider,
+              vendor: null,
+              base_url: "https://user:private@east.example/v1?token=hidden",
+            }
+          : provider,
+      ),
+    });
     const card = view.container.querySelector<HTMLElement>(".provider-card");
     if (!card) throw new Error("no Provider card");
     fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
     flush();
+    const url = card.querySelector<HTMLInputElement>('input[name="provider_base_url"]');
+    expect(url?.value).toBe("");
+    expect(url?.placeholder).toBe("Blank keeps saved address");
+    expect(card.innerHTML).not.toMatch(/private@|token=hidden/);
     const input = card.querySelector<HTMLInputElement>('input[name="provider_name"]');
     if (!input) throw new Error("no name field");
     flush(() => fireEvent.input(input, { target: { value: "Production OpenAI" } }));
@@ -468,7 +535,7 @@ describe("connected Providers", () => {
         { id: "p3", vendor: "openai", protocol: "openai_responses", base_url: url },
       ],
     });
-    expect(view.getByText(url)).toBeTruthy();
+    expect(view.getByText("gateway.example")).toBeTruthy();
     expect(view.queryByText("https://api.openai.com/v1")).toBeNull();
   });
 
@@ -493,7 +560,7 @@ describe("connected Providers", () => {
     expect(card.querySelector('input[name="provider_name"]')).not.toBeNull();
     expect(card.querySelector('input[name="replace_api_key"]')).not.toBeNull();
     expect(card.querySelector('input[name="provider_base_url"]')).toBeNull();
-    expect(card.textContent).toContain("https://api.anthropic.com");
+    expect(card.textContent).toContain("api.anthropic.com");
     const input = card.querySelector<HTMLInputElement>('input[name="provider_name"]');
     if (!input) throw new Error("no name field");
     flush(() => fireEvent.input(input, { target: { value: "Renamed" } }));

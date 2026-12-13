@@ -5,6 +5,7 @@
 import { createMemo, createSignal, createTrackedEffect, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { modelSourceLabel } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import { accepted, inUse, nearestLevel } from "../model/botPanel";
 import BotModelPicker from "./BotModelPicker";
@@ -132,20 +133,23 @@ export default function ChatModelValue(props: {
         ? t("bot.model.disabled.hint")
         : t("bot.model.ownerOnly");
 
+  // The value names the Provider only when another Provider offers a Model with
+  // the same label, so a same-named Model never looks like this one.
+  const labelOf = (model: Model | undefined, fallback: string) =>
+    model === undefined
+      ? fallback
+      : modelSourceLabel(model, props.models, props.providers, props.vendors);
+
   function value(): string {
     if (gone()) return props.bot.model_name ?? t("bot.model.unavailable");
+    const followed = props.models.find((known) => known.is_default);
+    const held = props.models.find((known) => known.id === current().model);
     const model =
       current().model === ""
         ? t("bot.model.follow.current", {
-            model:
-              props.models.find((known) => known.is_default)?.display_name ??
-              props.models.find((known) => known.is_default)?.name ??
-              t("bot.model.default"),
+            model: labelOf(followed, t("bot.model.default")),
           })
-        : (props.models.find((known) => known.id === current().model)?.display_name ??
-          props.models.find((known) => known.id === current().model)?.name ??
-          props.bot.model_name ??
-          current().model);
+        : labelOf(held, props.bot.model_name ?? current().model);
     const level = current().thinking || inheritedThinking() || "";
     return level === "" ? model : `${model} · ${t(`level.${level as ThinkingLevel}`)}`;
   }

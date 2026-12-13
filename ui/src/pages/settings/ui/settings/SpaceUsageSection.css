@@ -1,64 +1,15 @@
 @layer pages {
-  /* Space Usage & Limits reads as a bill: one cost, then the limits that
-     enforce it. Its classes are its own so the personal Usage section can
-     change without moving this layout. */
+  /* Space Usage & Limits reads as a bill: one cost, then who or what it belongs
+     to, then the limits that enforce it. Its classes are its own so the
+     personal Usage section can change without moving this layout. */
 
   .space-usage {
     display: grid;
     gap: var(--sp-5);
   }
 
-  .space-usage__summary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--sp-2) var(--sp-4);
-    padding-bottom: var(--sp-4);
-  }
-
-  .space-usage__summary-copy {
-    display: grid;
-    gap: var(--sp-1);
+  .space-usage > * {
     min-width: 0;
-    max-width: 52ch;
-  }
-
-  .space-usage__summary-label {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    font-weight: 500;
-  }
-
-  .space-usage__summary-hint {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .space-usage__amount-block {
-    display: grid;
-    flex: none;
-    gap: var(--sp-1);
-    margin-inline-start: auto;
-    text-align: end;
-  }
-
-  .space-usage__amount {
-    margin: 0;
-    color: var(--ink);
-    font-size: var(--text-display);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    line-height: 1.15;
-  }
-
-  .space-usage__amount-note {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
   }
 
   .space-usage__read-error {
@@ -100,13 +51,31 @@
     margin: 0;
   }
 
+  .space-usage__breakdown {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .space-usage__breakdown-title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .space-usage__breakdown-switch {
+    max-width: 100%;
+  }
+
+  /* The Deployment credit keeps its warning and balance visible even when the
+     period read is loading or failed; it is not a card inside the pane. */
+
   .space-usage__credit {
     display: grid;
     gap: var(--sp-2);
-    padding: var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--raised);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
   }
 
   .space-usage__credit-head {
@@ -147,70 +116,8 @@
     background: var(--danger);
   }
 
-  .space-usage__details {
-    padding-top: var(--sp-4);
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .space-usage__details-title {
-    display: flex;
-    min-height: var(--h-ctl-md);
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 600;
-    list-style: none;
-    cursor: pointer;
-  }
-
-  .space-usage__details-title::-webkit-details-marker {
-    display: none;
-  }
-
-  .space-usage__details-icon {
-    flex: none;
-    color: var(--ink-3);
-    transition: transform 140ms var(--ease-soft);
-  }
-
-  .space-usage__details[open] .space-usage__details-icon {
-    transform: rotate(180deg);
-  }
-
-  .space-usage__detail-body {
-    display: grid;
-    gap: var(--sp-4);
-    padding-top: var(--sp-3);
-  }
-
-  .space-usage__facts {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--sp-2) var(--sp-4);
-    margin: 0;
-  }
-
-  .space-usage__facts dt {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .space-usage__facts dd {
-    margin: 0;
-    color: var(--ink);
-    font-size: var(--text-lg);
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .space-usage__scope {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
+  /* The editable limits are a stable roster, not a card: each block starts at a
+     hairline and every control keeps its previous name and behavior. */
 
   .space-usage__block {
     display: grid;
@@ -353,46 +260,6 @@
     padding-top: 0;
   }
 
-  .space-usage__subtitle {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  .space-usage__table-block {
-    display: grid;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-
-  .space-usage__history {
-    margin: 0;
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .space-usage__history > div,
-  .space-usage__history dd {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: var(--sp-1) var(--sp-4);
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .space-usage__history > div {
-    padding-block: var(--sp-2);
-    border-bottom: 1px solid var(--line-soft);
-  }
-
-  .space-usage__history strong {
-    margin-inline-start: auto;
-    font-weight: 500;
-  }
-
   .space-usage__sr-only {
     position: absolute;
     width: 1px;
@@ -405,13 +272,21 @@
     border: 0;
   }
 
-  @media (max-width: 900px) {
-    .space-usage__facts {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
   @media (max-width: 560px) {
+    .space-usage__breakdown-switch {
+      display: flex;
+      flex-wrap: wrap;
+      height: auto;
+      overflow: visible;
+      width: 100%;
+    }
+
+    .space-usage__breakdown-switch .segmented__item {
+      flex: 1 1 auto;
+      min-height: var(--h-ctl-sm);
+      padding-inline: var(--sp-2);
+    }
+
     /* The Member's name, month spend, and limit become one stacked card, so a
        320px viewport never hides the price behind a horizontal scroll. */
     .space-usage__table thead {
@@ -522,10 +397,6 @@
       width: 100%;
     }
 
-    .space-usage__facts {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
     .space-usage .btn--sm {
       min-height: var(--h-ctl-lg);
     }
@@ -537,6 +408,12 @@
     .space-usage .space-usage__input {
       min-height: var(--h-ctl-lg);
       font-size: 16px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .space-usage__meter-fill {
+      transition: none;
     }
   }
 }

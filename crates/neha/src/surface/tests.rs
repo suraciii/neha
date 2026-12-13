@@ -1244,6 +1244,46 @@ fn a_usage_summary_request_omits_the_default_kind_family() {
 }
 
 #[test]
+fn a_model_usage_row_reads_an_older_answer_and_omits_an_unknown_provider() {
+    // A newer client reads an older Space's answer, which has no provider_id.
+    let legacy: super::ModelUsageRow = serde_json::from_value(serde_json::json!({
+        "provider_scope": "space",
+        "provider_name": "Space",
+        "model_name": "model",
+        "calls": 1,
+        "usage": {
+            "uncached_input": 1,
+            "cache_read": 0,
+            "cache_write": 0,
+            "output": 0,
+            "reasoning": 0
+        },
+        "cost_micro_usd": 1,
+        "cache_savings_micro_usd": 0,
+        "unpriced_calls": 0
+    }))
+    .expect("an older ModelUsageRow");
+    assert_eq!(legacy.provider_id, None);
+    // A withheld or absent id stays off the wire, so an unchanged report keeps
+    // its previous shape while an old reader ignores a new field.
+    assert!(
+        serde_json::to_value(&legacy)
+            .unwrap()
+            .get("provider_id")
+            .is_none()
+    );
+    let id = Id::new();
+    let row = super::ModelUsageRow {
+        provider_id: Some(id),
+        ..legacy
+    };
+    assert_eq!(
+        serde_json::to_value(&row).unwrap()["provider_id"],
+        serde_json::json!(id)
+    );
+}
+
+#[test]
 fn a_message_send_result_ignores_fields_a_later_release_adds() {
     // A previous-release CLI reads this result through its own strict type;
     // a Space one release ahead may widen it without failing that read.

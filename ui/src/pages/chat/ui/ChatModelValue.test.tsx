@@ -110,6 +110,35 @@ describe("the Chat's Model value", () => {
     expect(view.container.textContent).not.toContain("High");
   });
 
+  it("names the Provider of a same-named Model in the Chat value", async () => {
+    const colliding: Model[] = [
+      { ...model("m1", "atlas"), display_name: "Atlas" },
+      { ...model("m5", "atlas"), provider: "p2", display_name: "Atlas" },
+    ];
+    const both: Provider[] = [
+      ...providers,
+      {
+        id: "p2",
+        protocol: "chat_completions",
+        base_url: "https://west.example/v1",
+        vendor: null,
+      },
+    ];
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={{ ...bot("u1"), model: "m5" } as Bot}
+        models={colliding}
+        providers={both}
+        vendors={vendors}
+        busy={false}
+        onModel={async () => true}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("Atlas · west.example"));
+    expect(view.container.textContent).not.toContain("Atlas · api.openai.com");
+  });
+
   it("resolves the Space preference against a fixed thinking Model", () => {
     const thinkingModel: Model = {
       ...model("m4", "Claude Thinking"),

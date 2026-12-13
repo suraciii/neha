@@ -1,3 +1,6 @@
+// Personal Usage: the bill's amount and sources, the by-Bot first reading, the
+// supporting counts behind a row, and the boundaries that keep a failed or
+// stale read from lending old figures to a new choice.
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +19,7 @@ const emptyUsage = {
 };
 
 type DailyPoint = UsageSummaryResult["daily"][number];
+type ModelRow = UsageSummaryResult["by_model"][number];
 
 function day(dayKey: string, overrides: Partial<DailyPoint> = {}): DailyPoint {
   return {
@@ -28,6 +32,20 @@ function day(dayKey: string, overrides: Partial<DailyPoint> = {}): DailyPoint {
     compute_seconds: 0,
     tokens: 0,
     calls: 0,
+    unpriced_calls: 0,
+    ...overrides,
+  };
+}
+
+function model(overrides: Partial<ModelRow> & { provider_id?: string } = {}): ModelRow {
+  return {
+    provider_scope: "space",
+    provider_name: "Space",
+    model_name: "gpt-5",
+    calls: 10,
+    usage: emptyUsage,
+    cost_micro_usd: 10_000_000,
+    cache_savings_micro_usd: 0,
     unpriced_calls: 0,
     ...overrides,
   };
@@ -49,32 +67,43 @@ function summary(overrides: Partial<UsageSummaryResult> = {}): UsageSummaryResul
     run_count: 3,
     call_count: 10,
     unpriced_calls: 0,
-    space_provided_cost_micro_usd: 14_200_000,
-    space_owned_cost_micro_usd: 14_200_000,
-    deployment_cost_micro_usd: 0,
-    personal_cost_micro_usd: 0,
+    space_provided_cost_micro_usd: 12_500_000,
+    space_owned_cost_micro_usd: 10_000_000,
+    deployment_cost_micro_usd: 2_500_000,
+    personal_cost_micro_usd: 1_700_000,
     daily: [],
     by_model: [
-      {
-        provider_scope: "space",
-        provider_name: "Space",
-        model_name: "gpt-5",
-        calls: 10,
-        usage: emptyUsage,
-        cost_micro_usd: 14_200_000,
-        cache_savings_micro_usd: 0,
-        unpriced_calls: 0,
-      },
+      model({
+        provider_scope: "deployment",
+        provider_name: "Deployment",
+        cost_micro_usd: 2_500_000,
+      }),
+      model({ cost_micro_usd: 10_000_000 }),
+      model({
+        provider_scope: "personal",
+        provider_name: "https://personal.example/v1",
+        cost_micro_usd: 1_700_000,
+      }),
     ],
     by_bot: [
       {
-        bot_id: "bot-1",
+        bot_id: "bot-helper",
         bot_name: "Helper",
         deleted: false,
         runs: 3,
-        calls: 10,
+        calls: 7,
         usage: emptyUsage,
-        cost_micro_usd: 14_200_000,
+        cost_micro_usd: 11_600_000,
+        unpriced_calls: 0,
+      },
+      {
+        bot_id: "bot-research",
+        bot_name: "Research",
+        deleted: false,
+        runs: 2,
+        calls: 3,
+        usage: emptyUsage,
+        cost_micro_usd: 2_600_000,
         unpriced_calls: 0,
       },
     ],
@@ -143,11 +172,28 @@ function renderSection(
   return { ...view, onPeriod, onKind, onRefresh };
 }
 
-function sourceRow(container: HTMLElement, label: string): Element | null {
-  const term = Array.from(container.querySelectorAll(".usage-source__label")).find((element) =>
-    element.textContent?.includes(label),
+function ledgerRows(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(".usage-ledger__item"));
+}
+
+function rowWith(container: HTMLElement, name: string): HTMLElement {
+  const row = ledgerRows(container).find((element) =>
+    element.querySelector(".usage-ledger__name")?.textContent?.includes(name),
   );
-  return term?.closest(".usage-source") ?? null;
+  if (!row) throw new Error(`missing usage row: ${name}`);
+  return row;
+}
+
+function openLedgerRow(container: HTMLElement, name: string) {
+  const row = rowWith(container, name);
+  const summary = row.querySelector("summary");
+  if (!summary) throw new Error(`row is not expandable: ${name}`);
+  flush(() => fireEvent.click(summary));
+  return row;
+}
+
+function press(view: ReturnType<typeof renderSection>, name: string) {
+  flush(() => fireEvent.click(view.getByRole("button", { name })));
 }
 
 beforeEach(() => setLocale("en-US"));
@@ -158,149 +204,58 @@ afterEach(() => {
 });
 
 describe("UsageSection bill", () => {
-  it("shows one total and non-overlapping sources, never the Space-provided sum", () => {
-    const view = renderSection({
-      summary: summary({
-        deployment_cost_micro_usd: 2_500_000,
-        space_owned_cost_micro_usd: 10_000_000,
-        personal_cost_micro_usd: 1_700_000,
-        space_provided_cost_micro_usd: 12_500_000,
-        total_cost_micro_usd: 18_400_000,
-      }),
-    });
-    expect(view.getByText("Estimated total cost")).toBeTruthy();
-    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("$18.40");
-    expect(sourceRow(view.container, "Deployment models")?.textContent).toContain("$2.50");
-    expect(sourceRow(view.container, "Space models")?.textContent).toContain("$10.00");
-    expect(sourceRow(view.container, "Personal models")?.textContent).toContain("$1.70");
-    expect(sourceRow(view.container, "Hosted Computers")?.textContent).toContain("$4.20");
-    expect(view.container.textContent).not.toContain("Space-provided");
-    expect(view.container.querySelector(".usage-bill__savings")?.textContent).toContain(
-      "Cache savings $0.50",
-    );
-  });
-
-  it("keeps Hosted Compute separate with its runtime, sessions, and hourly rate", () => {
+  it("leads with the amount and its non-overlapping sources, then By Bot", () => {
     const view = renderSection();
-    const strip = view.container.querySelector(".usage-strip");
-    expect(strip?.textContent).toContain("Runs");
-    expect(strip?.textContent).toContain("Calls");
-    expect(strip?.textContent).toContain("Tokens");
-    expect(strip?.textContent).toContain("12h 35m");
-    expect(strip?.textContent).toContain("8 sessions");
-    expect(sourceRow(view.container, "Hosted Computers")?.textContent).toContain("$4.20");
-    expect(view.getByText("Hosted Compute: $0.06/hr")).toBeTruthy();
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("$18.40");
+    const sources = view.container.querySelector(".usage-bill__sources")?.textContent;
+    expect(sources).toContain("Deployment models $2.50");
+    expect(sources).toContain("Space models $10.00");
+    expect(sources).toContain("Personal models $1.70");
+    expect(sources).toContain("Hosted Computers $4.20");
+    expect(view.container.textContent).not.toContain("Space-provided");
+    expect(view.getByRole("button", { name: "By Bot" }).getAttribute("aria-pressed")).toBe("true");
+    expect(view.getByText("Helper")).toBeTruthy();
+    expect(view.queryByText("gpt-5")).toBeNull();
   });
 
-  it("marks unpriced calls instead of claiming a free total", () => {
+  it("keeps the supporting counts and token counters behind the row", () => {
+    const usage = {
+      uncached_input: 1_000,
+      cache_read: 2_000,
+      cache_write: 3_000,
+      output: 4_000,
+      reasoning: 5_000,
+    };
     const view = renderSection({
       summary: summary({
-        total_cost_micro_usd: 0,
-        model_cost_micro_usd: 0,
-        compute_cost_micro_usd: 0,
-        compute_seconds: 0,
-        compute_sessions: 0,
-        cache_savings_micro_usd: 0,
-        space_provided_cost_micro_usd: 0,
-        space_owned_cost_micro_usd: 0,
-        deployment_cost_micro_usd: 0,
-        personal_cost_micro_usd: 0,
-        run_count: 1,
-        call_count: 3,
-        unpriced_calls: 3,
-        by_model: [
+        by_bot: [
           {
-            provider_scope: "space",
-            provider_name: "Space",
-            model_name: "unpriced-model",
-            calls: 3,
-            usage: emptyUsage,
-            cost_micro_usd: 0,
-            cache_savings_micro_usd: 0,
-            unpriced_calls: 3,
+            bot_id: "bot-helper",
+            bot_name: "Helper",
+            deleted: false,
+            runs: 3,
+            calls: 7,
+            usage,
+            cost_micro_usd: 11_600_000,
+            unpriced_calls: 2,
           },
         ],
-        by_bot: [],
-        by_origin: [],
-        by_computer: [],
       }),
     });
-    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("Unknown");
-    expect(sourceRow(view.container, "Space models")?.textContent).toContain("Unknown");
-    expect(view.getByText("Unpriced calls: 3; + means partly priced.")).toBeTruthy();
-  });
-
-  it("names the monthly Space limit and keeps its exhausted warning visible", () => {
-    const view = renderSection({
-      summary: summary({
-        my_quota: {
-          month_key: "2026-12",
-          spent_micro_usd: 8_000_000,
-          limit_micro_usd: 8_000_000,
-          mode: "custom",
-          resets_at: "2027-01-01T00:00:00Z",
-          low_quota: false,
-          exhausted: true,
-        },
-      }),
-    });
-    expect(view.getByText("My Space monthly limit")).toBeTruthy();
-    expect(view.container.querySelector(".usage-quota__meta")?.textContent).toContain(
-      "$8.00 / $8.00",
+    expect(view.container.querySelector<HTMLDetailsElement>(".usage-ledger__details")?.open).toBe(
+      false,
     );
-    expect(view.getByText("Monthly Space limit reached")).toBeTruthy();
-    expect(view.container.querySelector(".usage-quota__fill--danger")).not.toBeNull();
+    const row = openLedgerRow(view.container, "Helper");
+    expect(row.textContent).toContain("Runs");
+    expect(row.textContent).toContain("3");
+    expect(row.textContent).toContain("Calls");
+    expect(row.textContent).toContain("Unpriced calls");
+    expect(row.textContent).toContain("2");
+    expect(row.textContent).toContain("Uncached input");
+    expect(row.textContent).toContain("1,000 tokens");
   });
 
-  it("keeps a Deployment credit warning and its balance visible", () => {
-    const view = renderSection({
-      summary: summary({
-        deployment_credit: {
-          granted_micro_usd: 10_000_000,
-          spent_micro_usd: 4_000_000,
-          compute_spent_micro_usd: 1_000_000,
-          model_spent_micro_usd: 3_000_000,
-          remaining_micro_usd: 6_000_000,
-          suspended: false,
-          global_paused: true,
-          low_credit: false,
-          exhausted: false,
-        },
-      }),
-    });
-    expect(view.getByText("Deployment credit balance")).toBeTruthy();
-    expect(view.getByText(/^\$6\.00 remaining/)).toBeTruthy();
-    expect(
-      view.getByText("Hosted Models are currently paused by the deployment Operator."),
-    ).toBeTruthy();
-    expect(view.container.textContent).toContain("Models $3.00 · Computers $1.00");
-  });
-
-  it("shows a used-up Deployment credit instead of an empty meter when the grant is zero", () => {
-    const view = renderSection({
-      summary: summary({
-        deployment_credit: {
-          granted_micro_usd: 0,
-          spent_micro_usd: 0,
-          compute_spent_micro_usd: 0,
-          model_spent_micro_usd: 0,
-          remaining_micro_usd: 0,
-          suspended: false,
-          global_paused: false,
-          low_credit: true,
-          exhausted: true,
-        },
-      }),
-    });
-    expect(view.getByText("Deployment credit used up.")).toBeTruthy();
-    const fill = view.container.querySelector(".usage-credit__fill");
-    expect(fill?.classList.contains("usage-credit__fill--danger")).toBe(true);
-    expect((fill as HTMLElement | null)?.style.width).toBe("100%");
-  });
-});
-
-describe("UsageSection breakdown", () => {
-  it("shows one dimension at a time and falls back when it disappears", () => {
+  it("switches the breakdown and falls back when a dimension disappears", () => {
     const [data, setData] = createSignal(summary());
     const view = render(() => (
       <UsageSection
@@ -316,36 +271,197 @@ describe("UsageSection breakdown", () => {
       />
     ));
 
-    expect(view.getByText("gpt-5")).toBeTruthy();
-    expect(view.queryByText("Helper")).toBeNull();
-
-    fireEvent.click(view.getByRole("button", { name: "By Bot" }));
-    flush();
     expect(view.getByText("Helper")).toBeTruthy();
-    expect(view.queryByText("gpt-5")).toBeNull();
-    expect(view.container.querySelectorAll(".usage-ledger").length).toBe(1);
-
-    // A new read with no Bot rows falls back to the dimension that answers.
-    setData(summary({ by_bot: [] }));
-    flush();
-    expect(view.getByText("gpt-5")).toBeTruthy();
+    press(view as ReturnType<typeof renderSection>, "By Model");
+    expect(view.getAllByText("gpt-5").length).toBeGreaterThan(0);
     expect(view.queryByText("Helper")).toBeNull();
+    press(view as ReturnType<typeof renderSection>, "By call type");
+    expect(view.getByText("Chat")).toBeTruthy();
+    press(view as ReturnType<typeof renderSection>, "By Computer");
+    expect(view.getByText("Default Computer")).toBeTruthy();
+
+    // A new read with no Bot rows leaves the Bot view for one that answers.
+    setData(
+      summary({
+        by_bot: [],
+        by_computer: [],
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+      }),
+    );
+    flush();
+    expect(view.queryByText("Helper")).toBeNull();
+    expect(view.getAllByText("gpt-5").length).toBeGreaterThan(0);
+    expect(view.queryByRole("button", { name: "By Bot" })).toBeNull();
+  });
+
+  it("defaults to By Model when the period has no Bot rows", () => {
+    const view = renderSection({ summary: summary({ by_bot: [] }) });
     expect(view.getByRole("button", { name: "By Model" }).getAttribute("aria-pressed")).toBe(
       "true",
     );
+    expect(view.getAllByText("gpt-5").length).toBeGreaterThan(0);
   });
 
-  it("asks for one family when a filter chip is chosen", () => {
-    const view = renderSection();
-    fireEvent.click(view.getByRole("button", { name: "Computers" }));
-    expect(view.onKind).toHaveBeenCalledWith("compute");
-    fireEvent.click(view.getByRole("button", { name: "Models" }));
-    expect(view.onKind).toHaveBeenCalledWith("model");
-  });
-
-  it("keeps the family filter reachable after choosing Models without Compute history", () => {
+  it("keeps same-name sources apart with the scope, snapshot name, and unique tail", () => {
     const view = renderSection({
-      kind: "model",
+      summary: summary({
+        by_bot: [],
+        by_model: [
+          model({ provider_name: "OpenAI", provider_id: "provider-east-1a2b" }),
+          model({ provider_name: "OpenAI", provider_id: "provider-west-9c8d" }),
+        ],
+      }),
+    });
+    const rows = ledgerRows(view.container);
+    expect(rows).toHaveLength(2);
+    const subs = rows.map((row) => row.querySelector(".usage-ledger__sub")?.textContent ?? "");
+    expect(subs.some((text) => text.includes("Space · OpenAI · 1a2b"))).toBe(true);
+    expect(subs.some((text) => text.includes("Space · OpenAI · 9c8d"))).toBe(true);
+
+    cleanup();
+    const scopes = renderSection({
+      summary: summary({
+        by_bot: [],
+        by_model: [
+          model({ provider_scope: "space", provider_name: "https://space.example/v1" }),
+          model({
+            provider_scope: "personal",
+            provider_name: "https://personal.example/v1",
+            cost_micro_usd: 1_700_000,
+          }),
+        ],
+      }),
+    });
+    const scoped = ledgerRows(scopes.container).map(
+      (row) => row.querySelector(".usage-ledger__sub")?.textContent,
+    );
+    expect(scoped).toEqual(["Space", "Personal"]);
+    expect(scopes.container.textContent).not.toContain("https://");
+    expect(scopes.container.textContent).not.toContain("#");
+
+    // An older Space that omitted Provider ids over the same name numbers the
+    // rows rather than inventing an identifier.
+    cleanup();
+    const unnamed = renderSection({
+      summary: summary({
+        by_bot: [],
+        by_model: [model({ provider_name: "OpenAI" }), model({ provider_name: "OpenAI" })],
+      }),
+    });
+    const unnamedSubs = ledgerRows(unnamed.container).map(
+      (row) => row.querySelector(".usage-ledger__sub")?.textContent ?? "",
+    );
+    expect(unnamedSubs.some((text) => text.includes("Space · OpenAI (1)"))).toBe(true);
+    expect(unnamedSubs.some((text) => text.includes("Space · OpenAI (2)"))).toBe(true);
+
+    // An older Space omits provider_id; the rows still render without inventing
+    // a tail or a Provider label beyond the scope.
+    cleanup();
+    const older = renderSection({
+      summary: summary({ by_bot: [], by_model: [model({ provider_name: "OpenAI" })] }),
+    });
+    expect(older.container.querySelector(".usage-ledger__sub")?.textContent).toBe("Space");
+    expect(older.container.textContent).not.toContain("#");
+  });
+
+  it("keeps same-name Bots distinct and records a deleted Bot as history", () => {
+    const view = renderSection({
+      summary: summary({
+        by_bot: [
+          {
+            bot_id: "bot-aaaa1111",
+            bot_name: "同名助手",
+            deleted: false,
+            runs: 1,
+            calls: 1,
+            usage: emptyUsage,
+            cost_micro_usd: 1_000_000,
+            unpriced_calls: 0,
+          },
+          {
+            bot_id: "bot-bbbb2222",
+            bot_name: "同名助手",
+            deleted: false,
+            runs: 1,
+            calls: 1,
+            usage: emptyUsage,
+            cost_micro_usd: 2_000_000,
+            unpriced_calls: 0,
+          },
+          {
+            bot_id: "bot-old",
+            bot_name: "Old helper",
+            deleted: true,
+            runs: 1,
+            calls: 1,
+            usage: emptyUsage,
+            cost_micro_usd: 3_000_000,
+            unpriced_calls: 0,
+          },
+        ],
+      }),
+    });
+    expect(view.container.textContent).toContain("同名助手 · 1111");
+    expect(view.container.textContent).toContain("同名助手 · 2222");
+    expect(view.container.textContent).not.toContain("#");
+    expect(view.getByText("Old helper (deleted)")).toBeTruthy();
+  });
+
+  it("marks unpriced and partly priced amounts instead of claiming $0.00", () => {
+    const view = renderSection({
+      summary: summary({
+        total_cost_micro_usd: 0,
+        model_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+        cache_savings_micro_usd: 0,
+        deployment_cost_micro_usd: 0,
+        space_owned_cost_micro_usd: 0,
+        personal_cost_micro_usd: 0,
+        call_count: 3,
+        unpriced_calls: 3,
+        by_bot: [],
+        by_model: [model({ calls: 3, cost_micro_usd: 0, unpriced_calls: 3 })],
+        by_computer: [],
+      }),
+    });
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("Unknown");
+    expect(view.container.querySelector(".usage-bill__sources")?.textContent).toContain(
+      "Space models Unknown",
+    );
+    expect(view.getByText("Unpriced calls: 3; + means partly priced.")).toBeTruthy();
+    expect(rowWith(view.container, "gpt-5").textContent).toContain("Unknown");
+    const opened = openLedgerRow(view.container, "gpt-5");
+    expect(opened.textContent).toContain("Unpriced calls");
+    expect(opened.textContent).toContain("3");
+  });
+
+  it("shows a partly priced total and row with the plus suffix", () => {
+    const view = renderSection({
+      summary: summary({
+        total_cost_micro_usd: 1_000_000,
+        model_cost_micro_usd: 1_000_000,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+        call_count: 3,
+        unpriced_calls: 1,
+        by_bot: [],
+        by_model: [model({ calls: 3, cost_micro_usd: 1_000_000, unpriced_calls: 1 })],
+        by_computer: [],
+      }),
+    });
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("$1.00+");
+    expect(rowWith(view.container, "gpt-5").textContent).toContain("$1.00+");
+  });
+});
+
+describe("UsageSection scope and compute", () => {
+  it("offers the family control only when Compute can answer and never traps it", () => {
+    const hidden = renderSection({
       computeSupported: false,
       summary: summary({
         compute_cost_micro_usd: 0,
@@ -355,196 +471,88 @@ describe("UsageSection breakdown", () => {
         by_computer: [],
       }),
     });
-    const all = view.getByRole("button", { name: "All" });
-    expect(all.getAttribute("aria-pressed")).toBe("false");
-    expect(view.getByRole("button", { name: "Models" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(all);
-    expect(view.onKind).toHaveBeenCalledWith("all");
-  });
+    expect(hidden.queryByRole("group", { name: "Usage family" })).toBeNull();
 
-  it("hides Compute blocks when the Space cannot run them and has no history", () => {
-    const view = renderSection({
-      computeSupported: false,
-      summary: summary({
-        total_cost_micro_usd: 14_200_000,
-        model_cost_micro_usd: 14_200_000,
-        compute_cost_micro_usd: 0,
-        compute_seconds: 0,
-        compute_sessions: 0,
-        compute_rate_micro_usd_per_hour: 0,
-        by_computer: [],
-      }),
-    });
-    expect(view.queryByText("Hosted Computers")).toBeNull();
-    expect(view.queryByRole("button", { name: "Computers" })).toBeNull();
-    expect(view.queryByText("By Computer")).toBeNull();
-    expect(view.queryByText(/Models \+ Computers/)).toBeNull();
-  });
+    cleanup();
+    const shown = renderSection();
+    const computers = shown.getByRole("button", { name: "Computers" });
+    expect(computers.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(computers);
+    expect(shown.onKind).toHaveBeenCalledWith("compute");
+    expect(shown.getByRole("button", { name: "All" })).toBeTruthy();
+    expect(shown.getByRole("button", { name: "Models" })).toBeTruthy();
 
-  it("opens a compute-only history on its Computer detail instead of an empty Model table", () => {
-    const view = renderSection({
+    // A Compute-only state keeps a way back even when the Space no longer runs
+    // Hosted Computers.
+    cleanup();
+    const revert = renderSection({
+      kind: "compute",
       computeSupported: false,
       summary: summary({
         total_cost_micro_usd: 4_200_000,
         model_cost_micro_usd: 0,
-        space_provided_cost_micro_usd: 0,
         space_owned_cost_micro_usd: 0,
         deployment_cost_micro_usd: 0,
         personal_cost_micro_usd: 0,
-        cache_savings_micro_usd: 0,
-        run_count: 0,
         call_count: 0,
         by_model: [],
         by_bot: [],
         by_origin: [],
-        daily: [
-          day("2026-12-10", {
-            cost_micro_usd: 4_200_000,
-            compute_cost_micro_usd: 4_200_000,
-            compute_seconds: 45_300,
-            calls: 0,
-          }),
-        ],
       }),
     });
-    expect(view.container.querySelector(".usage-ledger--model")).toBeNull();
-    expect(view.container.querySelector(".usage-ledger--computer")).not.toBeNull();
+    const back = revert.getByRole("button", { name: "All" });
+    fireEvent.click(back);
+    expect(revert.onKind).toHaveBeenCalledWith("all");
+  });
+
+  it("opens a compute-only history on its Computer row and keeps Local runtime money-free", () => {
+    const view = renderSection({
+      kind: "compute",
+      summary: summary({
+        total_cost_micro_usd: 4_200_000,
+        model_cost_micro_usd: 0,
+        space_owned_cost_micro_usd: 0,
+        deployment_cost_micro_usd: 0,
+        personal_cost_micro_usd: 0,
+        call_count: 0,
+        by_model: [],
+        by_bot: [],
+        by_origin: [],
+      }),
+    });
+    expect(view.queryByText("gpt-5")).toBeNull();
     expect(view.getByText("Default Computer")).toBeTruthy();
-    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("$4.20");
-  });
-
-  it("hides Model-only facts when the read is Computers", () => {
-    const view = renderSection({ kind: "compute" });
-    expect(view.queryByText("Cache savings")).toBeNull();
-    expect(view.queryByText("Runs")).toBeNull();
-    expect(view.queryByText("Tokens")).toBeNull();
-    expect(view.queryByText("Default Computer")).toBeTruthy();
     expect(view.queryByRole("button", { name: "By Model" })).toBeNull();
-  });
+    expect(rowWith(view.container, "Default Computer").textContent).toContain("$4.20");
+    const opened = openLedgerRow(view.container, "Default Computer");
+    expect(opened.textContent).toContain("Runtime");
+    expect(opened.textContent).toContain("12h 35m");
 
-  it("hides the Computer dimension when the read is Models", () => {
-    const view = renderSection({ kind: "model" });
-    expect(view.queryByText("Hosted Computers")).toBeNull();
-    expect(view.queryByRole("button", { name: "By Computer" })).toBeNull();
-    expect(view.getByText(/Cache savings/)).toBeTruthy();
-    expect(view.getByRole("button", { name: "By source" })).toBeTruthy();
-  });
-});
-
-describe("UsageSection daily trend", () => {
-  it("reads a single day as one line with no chart or legend", () => {
-    const view = renderSection({
-      summary: summary({
-        daily: [
-          day("2026-12-10", {
-            cost_micro_usd: 70_000,
-            space_cost_micro_usd: 70_000,
-            calls: 2,
-          }),
-        ],
-      }),
-    });
-    expect(view.container.querySelector(".usage-daily__single")).not.toBeNull();
-    expect(view.getByText("Dec 10")).toBeTruthy();
-    expect(view.container.querySelector(".usage-daily__single-value")?.textContent).toBe("$0.07");
-    expect(view.container.querySelector(".usage-daily__track")).toBeNull();
-    expect(view.container.querySelector(".usage-daily__legend")).toBeNull();
-  });
-
-  it("bounds a long history and keeps date, amount, peak, and only non-zero sources", () => {
-    const days = Array.from({ length: 40 }, (_, index) => {
-      const date = new Date(Date.UTC(2026, 10, 1 + index));
-      return day(date.toISOString().slice(0, 10), {
-        cost_micro_usd: 1_000_000 + index * 100_000,
-        space_cost_micro_usd: 1_000_000 + index * 100_000,
-        calls: 1,
-      });
-    });
-    const view = renderSection({ summary: summary({ daily: days }) });
-    const rows = view.container.querySelectorAll(".usage-daily__row");
-    expect(rows.length).toBe(30);
-    expect(rows[0]?.querySelector(".usage-daily__day")?.textContent).toBe("11-11");
-    expect(rows[0]?.querySelector(".usage-daily__val")?.textContent).toBe("$2.00");
-    expect(view.getByText("Showing the latest 30 of 40 days")).toBeTruthy();
-    expect(view.getByText("Peak $4.90")).toBeTruthy();
-    const legend = view.container.querySelectorAll(".usage-daily__legend-item");
-    expect(legend.length).toBe(1);
-    expect(legend[0]?.textContent).toContain("Space");
-
-    // Earlier records stay reachable; the chart never hard-truncates history.
-    fireEvent.click(view.getByRole("button", { name: "Show 10 earlier days" }));
-    flush();
-    expect(view.container.querySelectorAll(".usage-daily__row").length).toBe(40);
-    expect(view.queryByText("Showing the latest 30 of 40 days")).toBeNull();
-  });
-
-  it("keeps the Models part of a daily tooltip marked when pricing is missing", () => {
-    const view = renderSection({
-      summary: summary({
-        daily: [
-          day("2026-12-09", {
-            cost_micro_usd: 1_400_000,
-            deployment_cost_micro_usd: 1_000_000,
-            compute_cost_micro_usd: 400_000,
-            compute_seconds: 600,
-            tokens: 10,
-            calls: 2,
-            unpriced_calls: 1,
-          }),
-          day("2026-12-10", { cost_micro_usd: 10_000, space_cost_micro_usd: 10_000, calls: 1 }),
-        ],
-      }),
-    });
-    const track = view.container.querySelector(".usage-daily__track");
-    expect(track?.getAttribute("title")).toContain("$1.40+");
-    expect(track?.getAttribute("title")).toContain("Models $1.00+");
-  });
-
-  it("keeps a Local Deployment Computers read to runtime without money or legend", () => {
-    const view = renderSection({
+    cleanup();
+    const local = renderSection({
       kind: "compute",
       isLocalDeployment: true,
       summary: summary({
         total_cost_micro_usd: 0,
         model_cost_micro_usd: 0,
-        compute_cost_micro_usd: 0,
-        cache_savings_micro_usd: 0,
-        space_provided_cost_micro_usd: 0,
         space_owned_cost_micro_usd: 0,
         deployment_cost_micro_usd: 0,
         personal_cost_micro_usd: 0,
+        call_count: 0,
         by_model: [],
-        by_computer: [
-          {
-            computer_name: "Build Room",
-            is_default: true,
-            deleted: false,
-            sessions: 8,
-            seconds: 45_300,
-            cost_micro_usd: 0,
-          },
-        ],
-        daily: [
-          day("2026-12-09", { compute_seconds: 600 }),
-          day("2026-12-10", { compute_seconds: 1_200 }),
-        ],
+        by_bot: [],
+        by_origin: [],
       }),
     });
-    expect(view.queryByText("Estimated total cost")).toBeNull();
-    expect(view.queryByText("Hosted Compute: $0.06/hr")).toBeNull();
-    expect(view.getByText("Daily runtime")).toBeTruthy();
-    const rows = view.container.querySelectorAll(".usage-daily__row");
-    expect(rows.length).toBe(2);
-    expect(rows[0]?.querySelector(".usage-daily__val")?.textContent).toBe("10m");
-    expect(rows[1]?.querySelector(".usage-daily__val")?.textContent).toBe("20m");
-    expect(view.container.querySelector(".usage-daily__track")).toBeNull();
-    expect(view.container.querySelector(".usage-daily__legend")).toBeNull();
-    expect(view.container.querySelector(".usage-ledger__cost")).toBeNull();
+    expect(local.container.querySelector(".usage-bill__value")?.textContent).toBe("12h 35m");
+    expect(local.container.querySelector(".usage-bill__sources")?.textContent).toContain(
+      "Hosted Computers 12h 35m",
+    );
+    expect(rowWith(local.container, "Default Computer").textContent).toContain("12h 35m");
+    expect(local.container.querySelector(".usage-ledger__amount")?.textContent).not.toContain("$");
   });
-});
 
-describe("UsageSection reads and recovery", () => {
-  it("reports an empty period once and keeps the separate month limit visible", () => {
+  it("keeps an empty period to one message and its separate month limit", () => {
     const view = renderSection({
       summary: summary({
         call_count: 0,
@@ -554,6 +562,10 @@ describe("UsageSection reads and recovery", () => {
         compute_cost_micro_usd: 0,
         compute_seconds: 0,
         compute_sessions: 0,
+        cache_savings_micro_usd: 0,
+        space_owned_cost_micro_usd: 0,
+        deployment_cost_micro_usd: 0,
+        personal_cost_micro_usd: 0,
         by_model: [],
         by_bot: [],
         by_origin: [],
@@ -562,17 +574,18 @@ describe("UsageSection reads and recovery", () => {
       }),
     });
     expect(view.getByText("No recorded usage in this period.")).toBeTruthy();
-    expect(view.container.querySelector(".usage-quota")).toBeTruthy();
-    expect(view.container.querySelector(".usage-strip, .usage-ledger, .usage-daily")).toBeNull();
+    expect(view.container.querySelector(".usage-quota")).not.toBeNull();
+    expect(view.container.querySelector(".usage-ledger, .usage-daily, .usage-bill")).toBeNull();
   });
+});
 
-  it("never shows a summary from another period under the chosen one", () => {
+describe("UsageSection reads and recovery", () => {
+  it("never shows another period's summary under the chosen one", () => {
     const view = renderSection({
       period: "days7",
       status: "loading",
       summary: summary({ period: "month" }),
     });
-    expect(view.queryByText("Estimated total cost")).toBeNull();
     expect(view.queryByText("$18.40")).toBeNull();
     expect(view.getByRole("status").textContent).toContain("Loading");
 
@@ -582,7 +595,7 @@ describe("UsageSection reads and recovery", () => {
       status: "error",
       summary: summary({ period: "month" }),
     });
-    expect(failed.queryByText("Estimated total cost")).toBeNull();
+    expect(failed.queryByText("$18.40")).toBeNull();
     expect(failed.getByText("This could not be read.")).toBeTruthy();
     fireEvent.click(failed.getByRole("button", { name: "Try again" }));
     expect(failed.onRefresh).toHaveBeenCalledTimes(1);
@@ -596,7 +609,7 @@ describe("UsageSection reads and recovery", () => {
     expect(view.onRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it("opens Personal Models from the Personal models source only when offered", () => {
+  it("opens Personal Models from the Personal source only when offered", () => {
     const open = vi.fn();
     const view = renderSection({ onOpenPersonalModels: open });
     fireEvent.click(view.getByRole("button", { name: "Manage personal models" }));
@@ -608,86 +621,69 @@ describe("UsageSection reads and recovery", () => {
   });
 });
 
-describe("UsageSection detail columns", () => {
-  it("restores the desktop table columns and only shows a Provider name when models collide", () => {
+describe("UsageSection supporting detail", () => {
+  it("folds the supporting totals and token counters behind one summary", () => {
     const view = renderSection({
       summary: summary({
-        by_model: [
-          {
-            provider_scope: "space",
-            provider_name: "http://127.0.0.1:39611/v1",
-            model_name: "gpt-4o",
-            calls: 6,
-            usage: emptyUsage,
-            cost_micro_usd: 60_000,
-            cache_savings_micro_usd: 0,
-            unpriced_calls: 4,
-          },
-        ],
+        usage: {
+          uncached_input: 1_000,
+          cache_read: 0,
+          cache_write: 0,
+          output: 2_000,
+          reasoning: 0,
+        },
       }),
     });
-    expect(view.getByRole("columnheader", { name: "Model" })).toBeTruthy();
-    expect(view.getByRole("columnheader", { name: "Provider" })).toBeTruthy();
-    expect(view.getByRole("columnheader", { name: "Calls" })).toBeTruthy();
-    expect(view.getByRole("columnheader", { name: "Tokens" })).toBeTruthy();
-    expect(view.getByRole("columnheader", { name: "Estimated cost" })).toBeTruthy();
-    const provider = view.container.querySelector(".usage-ledger__provider");
-    expect(provider?.textContent).toContain("Space");
-    expect(provider?.textContent).not.toContain("http://");
-
-    cleanup();
-    const collision = renderSection({
-      summary: summary({
-        by_model: [
-          {
-            provider_scope: "space",
-            provider_name: "http://127.0.0.1:39611/v1",
-            model_name: "gpt-4o",
-            calls: 6,
-            usage: emptyUsage,
-            cost_micro_usd: 60_000,
-            cache_savings_micro_usd: 0,
-            unpriced_calls: 0,
-          },
-          {
-            provider_scope: "deployment",
-            provider_name: "Vendor B",
-            model_name: "gpt-4o",
-            calls: 2,
-            usage: emptyUsage,
-            cost_micro_usd: 20_000,
-            cache_savings_micro_usd: 0,
-            unpriced_calls: 0,
-          },
-        ],
-      }),
-    });
-    const providers = Array.from(
-      collision.container.querySelectorAll(".usage-ledger__provider"),
-    ).map((cell) => cell.textContent);
-    expect(providers.some((text) => text?.includes("http://127.0.0.1:39611/v1"))).toBe(true);
-    expect(providers.some((text) => text?.includes("Vendor B"))).toBe(true);
+    expect(view.container.querySelector<HTMLDetailsElement>(".usage-bill__fold")?.open).toBe(false);
+    flush(() => fireEvent.click(view.getByText("Usage details")));
+    expect(view.container.querySelector<HTMLDetailsElement>(".usage-bill__fold")?.open).toBe(true);
+    expect(view.getByText("Cache savings")).toBeTruthy();
+    expect(view.getByText("$0.50")).toBeTruthy();
+    expect(view.getByText("Hosted Compute")).toBeTruthy();
+    expect(view.getByText("Uncached input")).toBeTruthy();
+    expect(view.getByText("1,000 tokens")).toBeTruthy();
+    expect(view.getByText("$0.06/hr")).toBeTruthy();
   });
 
-  it("names the year when a trend crosses it", () => {
+  it("folds a long daily trend, bounds it, and keeps earlier days reachable", () => {
+    const days = Array.from({ length: 40 }, (_, index) => {
+      const date = new Date(Date.UTC(2026, 10, 1 + index));
+      return day(date.toISOString().slice(0, 10), {
+        cost_micro_usd: 1_000_000 + index * 100_000,
+        space_cost_micro_usd: 1_000_000 + index * 100_000,
+        calls: 1,
+      });
+    });
     const view = renderSection({
-      period: "days7",
       summary: summary({
-        period: "days7",
-        daily: [
-          day("2025-12-31", { cost_micro_usd: 100_000, space_cost_micro_usd: 100_000, calls: 1 }),
-          day("2026-01-01", { cost_micro_usd: 200_000, space_cost_micro_usd: 200_000, calls: 1 }),
-        ],
+        by_bot: [],
+        by_model: [model({ cost_micro_usd: 4_900_000 })],
+        daily: days,
       }),
     });
-    const days = view.container.querySelectorAll(".usage-daily__day");
-    expect(days[0]?.textContent).toBe("2025-12-31");
-    expect(days[1]?.textContent).toBe("2026-01-01");
+    expect(view.container.querySelector<HTMLDetailsElement>(".usage-daily")?.open).toBe(false);
+    expect(view.getByText("Peak $4.90")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByText("Daily spend")));
+    expect(view.container.querySelector<HTMLDetailsElement>(".usage-daily")?.open).toBe(true);
+    const rows = view.container.querySelectorAll(".usage-daily__row");
+    expect(rows.length).toBe(30);
+    expect(rows[0]?.querySelector(".usage-daily__day")?.textContent).toBe("11-11");
+    expect(rows[0]?.querySelector(".usage-daily__val")?.textContent).toBe("$2.00");
+    expect(view.getByText("Showing the latest 30 of 40 days")).toBeTruthy();
+    expect(view.getByText("Peak $4.90")).toBeTruthy();
+    expect(view.container.querySelectorAll(".usage-daily__legend-item").length).toBe(1);
+
+    fireEvent.click(view.getByRole("button", { name: "Show 10 earlier days" }));
+    flush();
+    expect(view.container.querySelectorAll(".usage-daily__row").length).toBe(40);
+    expect(view.queryByText("Showing the latest 30 of 40 days")).toBeNull();
   });
 
-  it("expands a multi-source day instead of leaving the split to a title", () => {
+  it("keeps a single day as one line with its multi-source split", () => {
     const view = renderSection({
       summary: summary({
+        by_bot: [],
+        by_model: [model({ cost_micro_usd: 1_000_000 })],
         daily: [
           day("2026-12-09", {
             cost_micro_usd: 1_400_000,
@@ -695,85 +691,54 @@ describe("UsageSection detail columns", () => {
             compute_cost_micro_usd: 400_000,
             compute_seconds: 600,
             calls: 2,
-          }),
-          day("2026-12-10", {
-            cost_micro_usd: 10_000,
-            space_cost_micro_usd: 10_000,
-            calls: 1,
+            unpriced_calls: 1,
           }),
         ],
       }),
     });
-    const items = view.container.querySelectorAll(".usage-daily__item");
-    expect(items.length).toBe(1);
-    const split = items[0]?.querySelector(".usage-daily__split");
-    expect(split?.textContent).toContain("Deployment");
-    expect(split?.textContent).toContain("$1.00");
-    expect(split?.textContent).toContain("Hosted Computers");
-    expect(split?.textContent).toContain("$0.40");
+    const single = view.container.querySelector(".usage-daily__single");
+    expect(single?.textContent).toContain("Dec 9");
+    expect(single?.textContent).toContain("$1.40+");
+    const item = view.container.querySelector(".usage-daily__item");
+    expect(item?.querySelector(".usage-daily__split")?.textContent).toContain("Deployment");
+    expect(item?.querySelector(".usage-daily__split")?.textContent).toContain("$1.00");
   });
 
-  it("names each row's unpriced calls on desktop and in the phone line", () => {
+  it("names the unpriced count in an expanded day without guessing its source", () => {
     const view = renderSection({
       summary: summary({
-        unpriced_calls: 6,
-        by_model: [
-          {
-            provider_scope: "space",
-            provider_name: "Space",
-            model_name: "gpt-4o",
-            calls: 5,
-            usage: emptyUsage,
-            cost_micro_usd: 50_000,
-            cache_savings_micro_usd: 0,
-            unpriced_calls: 1,
-          },
-        ],
-        by_bot: [
-          {
-            bot_id: "bot-1",
-            bot_name: "Helper",
-            deleted: false,
-            runs: 2,
-            calls: 3,
-            usage: emptyUsage,
-            cost_micro_usd: 30_000,
+        by_bot: [],
+        by_model: [model({ cost_micro_usd: 1_000_000 })],
+        daily: [
+          day("2026-12-09", {
+            cost_micro_usd: 1_000_000,
+            space_cost_micro_usd: 1_000_000,
+            calls: 2,
             unpriced_calls: 2,
-          },
-        ],
-        by_origin: [
-          {
-            kind: "chat",
-            calls: 3,
-            usage: emptyUsage,
-            cost_micro_usd: 30_000,
-            unpriced_calls: 3,
-          },
+          }),
+          day("2026-12-10", { calls: 3, unpriced_calls: 3 }),
         ],
       }),
     });
-    const modelCost = view.container.querySelector(".usage-ledger--model .usage-ledger__cost");
-    expect(modelCost?.textContent).toContain("1 unpriced");
-    expect(
-      view.container.querySelector(".usage-ledger--model .usage-ledger__meta")?.textContent,
-    ).toContain("1 unpriced");
+    flush(() => fireEvent.click(view.getByText("Daily spend")));
+    const items = view.container.querySelectorAll(".usage-daily__item");
+    expect(items.length).toBe(2);
 
-    fireEvent.click(view.getByRole("button", { name: "By Bot" }));
-    flush();
-    expect(
-      view.container.querySelector(".usage-ledger--bot .usage-ledger__cost")?.textContent,
-    ).toContain("2 unpriced");
-    expect(
-      view.container.querySelector(".usage-ledger--bot .usage-ledger__meta")?.textContent,
-    ).toContain("2 unpriced");
+    flush(() => fireEvent.click(items[0]?.querySelector("summary") as HTMLElement));
+    const paidSplit = items[0]?.querySelector(".usage-daily__split")?.textContent;
+    expect(paidSplit).toContain("Space");
+    expect(paidSplit).toContain("$1.00");
+    expect(paidSplit).toContain("Unpriced calls");
+    expect(paidSplit).toContain("2");
 
-    fireEvent.click(view.getByRole("button", { name: "By source" }));
-    flush();
-    expect(
-      view.container.querySelector(".usage-ledger--origin .usage-ledger__cost")?.textContent,
-    ).toContain("3 unpriced");
-    expect(
-      view.container.querySelector(".usage-ledger--origin .usage-ledger__meta")?.textContent,
-    ).toContain("3 unpriced");
+    // Pricing can be missing for any Model kind, so a fully unpriced day still
+    // expands to its count and names no made-up source.
+    flush(() => fireEvent.click(items[1]?.querySelector("summary") as HTMLElement));
+    const unpricedSplit = items[1]?.querySelector(".usage-daily__split")?.textContent;
+    expect(unpricedSplit).toContain("Unpriced calls");
+    expect(unpricedSplit).toContain("3");
+    expect(unpricedSplit).not.toContain("Space");
+    expect(unpricedSplit).not.toContain("Personal");
+    expect(unpricedSplit).not.toContain("Deployment");
   });
 });

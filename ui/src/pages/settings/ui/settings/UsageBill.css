@@ -1,0 +1,200 @@
+@layer pages {
+  /* One bill presentation for Personal and Space Usage. The amount stays the
+     first reading; its sources and supporting totals follow the same rhythm on
+     both surfaces. */
+
+  .usage-bill {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .usage-bill__total {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-2) var(--sp-3);
+    margin: 0;
+  }
+
+  .usage-bill__label {
+    color: var(--ink-3);
+    font-size: var(--text-md);
+  }
+
+  .usage-bill__value {
+    color: var(--ink);
+    font-size: var(--text-display);
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .usage-bill__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .usage-bill__sources {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-1) 0;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .usage-bill__source {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px;
+  }
+
+  .usage-bill__source + .usage-bill__source {
+    margin-inline-start: var(--sp-2);
+  }
+
+  .usage-bill__source + .usage-bill__source::before {
+    content: "·";
+    margin-inline-end: var(--sp-2);
+    color: var(--ink-3);
+  }
+
+  .usage-bill__source-label {
+    color: var(--ink-2);
+  }
+
+  .usage-bill__amount {
+    color: var(--ink);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  /* The label itself opens more detail, one quiet affordance on the phrase
+     rather than a second button beside it. */
+
+  .usage-bill__link {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .usage-bill__link:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .usage-bill__note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* Supporting totals fold: the bill's detail is one action away, never a
+     second stack of headline numbers. */
+
+  .usage-bill__fold {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .usage-bill__fold-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-2) 0;
+    color: var(--ink-2);
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .usage-bill__fold-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .usage-bill__fold-summary::marker {
+    content: "";
+  }
+
+  .usage-bill__fold-title {
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .usage-bill__fold-icon {
+    flex: none;
+    color: var(--ink-3);
+    transition: transform 140ms var(--ease-soft);
+  }
+
+  .usage-bill__fold[open] > .usage-bill__fold-summary .usage-bill__fold-icon {
+    transform: rotate(180deg);
+  }
+
+  .usage-bill__fold-body {
+    display: grid;
+    gap: var(--sp-3);
+    padding: 0 0 var(--sp-2);
+  }
+
+  .usage-bill__facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+    gap: var(--sp-3) var(--sp-4);
+    margin: 0;
+  }
+
+  .usage-bill__fact {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .usage-bill__fact dt {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .usage-bill__fact dd {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 500;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 560px) {
+    .usage-bill__link {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .usage-bill__fold-summary {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .usage-bill__fold-icon {
+      transition: none;
+    }
+  }
+}

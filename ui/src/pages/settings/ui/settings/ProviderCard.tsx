@@ -10,10 +10,18 @@ import type {
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
+import {
+  modelEnabled,
+  providerDisplayName,
+  providerEnabled,
+  providerHost,
+  providerSourceName,
+  safeProviderName,
+} from "@/shared/lib/modelPresentation";
 import { providerTestMessage } from "@/shared/lib/providerTest";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -39,6 +47,9 @@ export type ProviderRefreshOutcome = "endpoint" | "metadata" | false;
 // the connection probe, and the Model list's add/remove/batch controls.
 export default function ProviderCard(props: {
   provider: Provider;
+  // The Providers shown beside this one. Two cards may share a name; the
+  // heading then adds the endpoint's host so the cards stay tellable apart.
+  siblings?: Provider[];
   models: Model[];
   vendors: CatalogVendor[];
   admin: boolean;
@@ -123,7 +134,11 @@ export default function ProviderCard(props: {
       }
     },
   );
-  const name = () => providerDisplayName(props.provider, props.vendors);
+  const name = () =>
+    providerSourceName(props.provider, props.vendors, props.siblings ?? [props.provider]);
+  const markName = () => providerDisplayName(props.provider, props.vendors);
+  const host = () => providerHost(props.provider);
+  const editableName = () => safeProviderName(props.provider.name ?? "");
   const enabled = () => providerEnabled(props.provider);
   const custom = () => props.provider.vendor === null;
   // A catalog connection may override its endpoint or protocol. Only collapse
@@ -156,7 +171,7 @@ export default function ProviderCard(props: {
   // unchanged fields is not a write.
   const editDirty = () => {
     if (editKey().trim() !== "") return true;
-    if (editName().trim() !== (props.provider.name ?? "")) return true;
+    if (editName().trim() !== editableName()) return true;
     if (!custom()) return false;
     return (
       (editBaseUrl().trim() !== "" && editBaseUrl().trim() !== props.provider.base_url) ||
@@ -177,8 +192,11 @@ export default function ProviderCard(props: {
     setEditing(true);
     setAddingModels(false);
     setNote(null);
-    setEditName(props.provider.name ?? "");
-    setEditBaseUrl(props.provider.base_url ?? "");
+    setEditName(editableName());
+    // An empty replacement keeps the saved endpoint. Never prefill embedded
+    // credentials just because an Admin opened the form to change a name.
+    const url = props.provider.base_url;
+    setEditBaseUrl(/[?#@]/.test(url) ? "" : url);
     setEditProtocol((props.provider.protocol as ProviderProtocol) ?? "chat_completions");
     setEditMetadataVendor(props.provider.metadata_vendor ?? "");
     setEditKey("");
@@ -196,7 +214,7 @@ export default function ProviderCard(props: {
       api_key?: string;
     } = {};
     const nextName = editName().trim();
-    if (nextName !== (props.provider.name ?? "")) changes.name = nextName;
+    if (nextName !== editableName()) changes.name = nextName;
     if (custom()) {
       const nextBase = editBaseUrl().trim();
       if (nextBase !== "" && nextBase !== props.provider.base_url) changes.base_url = nextBase;
@@ -389,7 +407,7 @@ export default function ProviderCard(props: {
     >
       <header class="provider-card__head">
         <ProviderMark
-          name={name()}
+          name={markName()}
           vendor={props.provider.vendor ?? props.provider.metadata_vendor}
         />
         <div class="provider-card__identity">
@@ -415,19 +433,20 @@ export default function ProviderCard(props: {
           </p>
           <Show when={props.open || !matchesCatalog()}>
             <p class="provider-card__meta provider-card__address">
-              <span class="mono" title={props.provider.base_url}>
-                {props.provider.base_url}
-              </span>
+              <Show when={host() && host() !== markName()}>
+                <span class="mono">{host()}</span>
+              </Show>
               <Badge>{protocolLabel(props.provider.protocol)}</Badge>
             </p>
           </Show>
         </div>
         <div class="provider-card__actions">
-          <button
-            class="btn btn--ghost btn--sm provider-card__expand"
-            type="button"
-            aria-expanded={props.open ? "true" : "false"}
-            aria-label={t(
+          <Button
+            variant="ghost"
+            size="sm"
+            class="provider-card__expand"
+            ariaExpanded={props.open}
+            ariaLabel={t(
               props.open ? "settings.models.provider.collapse" : "settings.models.provider.expand",
               { name: name() },
             )}
@@ -435,7 +454,7 @@ export default function ProviderCard(props: {
           >
             <span>{props.open ? t("settings.models.collapse") : t("settings.models.group")}</span>
             <Icon name={props.open ? "chevron-up" : "chevron-down"} size="sm" />
-          </button>
+          </Button>
           <Show when={props.admin}>
             <ActionMenu
               label={t("settings.models.provider.more", { name: name() })}
@@ -553,6 +572,7 @@ export default function ProviderCard(props: {
                       name="provider_base_url"
                       inputmode="url"
                       autocomplete="off"
+                      placeholder={t("settings.providers.edit.savedAddress")}
                       value={editBaseUrl()}
                       onInput={(event) => setEditBaseUrl(event.currentTarget.value)}
                     />
@@ -618,31 +638,29 @@ export default function ProviderCard(props: {
                 <span class="field__hint">{t("settings.providers.edit.hint")}</span>
               </label>
               <div class="provider-edit__actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
+                  variant="quiet"
                   onClick={() => {
                     setEditing(false);
                     setEditKey("");
                   }}
                 >
                   {t("common.cancel")}
-                </button>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                </Button>
+                <Button
+                  variant="quiet"
                   disabled={props.busy || testing()}
                   onClick={() => void testEdit()}
                 >
                   {testing() ? t("common.working") : t("settings.providers.test")}
-                </button>
-                <button
-                  class="btn btn--primary"
+                </Button>
+                <Button
+                  variant="primary"
                   type="submit"
                   disabled={props.busy || saving() || !editDirty()}
                 >
                   {props.busy || saving() ? t("common.working") : t("common.save")}
-                </button>
+                </Button>
               </div>
             </form>
           </Show>
@@ -697,15 +715,15 @@ export default function ProviderCard(props: {
               onInput={setQuery}
             />
             <Show when={custom() && canMaintainModels()}>
-              <button
-                class="btn btn--ghost btn--sm"
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
                 disabled={props.busy || saving()}
                 onClick={toggleAddModels}
               >
                 <Icon name="plus" size="sm" />
                 {t("settings.providers.addModel")}
-              </button>
+              </Button>
             </Show>
           </div>
 
@@ -756,16 +774,15 @@ export default function ProviderCard(props: {
               }}
             >
               <div class="provider-add-model__discover">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
+                  variant="quiet"
                   disabled={props.busy || fetchingModels()}
                   onClick={() => void fetchModels()}
                 >
                   {fetchingModels()
                     ? t("settings.providers.addModel.fetching")
                     : t("settings.providers.addModel.fetch")}
-                </button>
+                </Button>
                 <Show when={fetchError()}>
                   {(message) => (
                     <p class="field__hint" role="status">
@@ -803,18 +820,17 @@ export default function ProviderCard(props: {
                 <span class="field__hint">{t("settings.providers.addModel.hint")}</span>
               </label>
               <div class="provider-edit__actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
+                  variant="quiet"
                   onClick={() => {
                     setAddingModels(false);
                     setNewModels("");
                   }}
                 >
                   {t("common.cancel")}
-                </button>
-                <button
-                  class="btn btn--primary"
+                </Button>
+                <Button
+                  variant="primary"
                   type="submit"
                   disabled={
                     props.busy ||
@@ -823,7 +839,7 @@ export default function ProviderCard(props: {
                   }
                 >
                   {t("settings.providers.addModel")}
-                </button>
+                </Button>
               </div>
             </form>
           </Show>

@@ -208,6 +208,31 @@ export function createSettings(deps: SettingsDeps) {
     spaceQuotaRequest += 1;
   });
 
+  // The bill belongs to one account and one set of permissions. A same-period
+  // retry may keep its figures, but a different account or role must never
+  // inherit them; the shell resets this whole store on a Space switch, and
+  // this guard covers an account or role change that lands in place.
+  const usageIdentity = () => {
+    const me = account();
+    return me ? `${me.id}:${me.role}:${me.is_admin}` : "";
+  };
+  createEffect(usageIdentity, (owner, previous) => {
+    if (previous && owner !== previous) {
+      // Drop an answer still in flight from the previous account or role.
+      myUsageRequest += 1;
+      spaceUsageRequest += 1;
+      spaceQuotaRequest += 1;
+      patch({
+        myUsage: null,
+        myUsageStatus: "idle",
+        spaceUsage: null,
+        spaceUsageStatus: "idle",
+        spaceQuota: null,
+        spaceQuotaStatus: "idle",
+      });
+    }
+  });
+
   async function refreshComputers(): Promise<void> {
     const request = ++computersRequest;
     const read = deps.readComputers;
@@ -1052,7 +1077,16 @@ export function createSettings(deps: SettingsDeps) {
       return;
     }
     const activePeriod = period ?? state.spaceUsagePeriod;
-    patch({ spaceUsagePeriod: activePeriod, spaceUsage: null, spaceUsageStatus: "loading" });
+    // A same-period refresh keeps the last successful answer while it runs and
+    // if it fails; the section marks the retry without relabelling another
+    // period's figures. A new period clears first. The session and Space reset
+    // clears this store entirely, so no previous account's bill survives a
+    // switch.
+    patch({
+      spaceUsagePeriod: activePeriod,
+      ...(activePeriod === state.spaceUsagePeriod ? {} : { spaceUsage: null }),
+      spaceUsageStatus: "loading",
+    });
     try {
       const summary = await commands.command("usage_summary", {
         scope: "space",
@@ -1461,14 +1495,18 @@ export function createSettings(deps: SettingsDeps) {
   );
 
   createEffect(
-    () => deps.open() && deps.section() === "usage",
+    () => deps.open() && deps.section() === "usage" && usageIdentity(),
     (shown) => {
       if (shown) void refreshMyUsage();
     },
   );
 
   createEffect(
-    () => deps.open() && deps.section() === "space-usage" && account()?.is_admin === true,
+    () =>
+      deps.open() &&
+      deps.section() === "space-usage" &&
+      account()?.is_admin === true &&
+      usageIdentity(),
     (shown) => {
       if (shown) {
         void refreshSpaceUsage();

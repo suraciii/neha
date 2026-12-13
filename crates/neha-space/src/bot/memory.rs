@@ -307,7 +307,7 @@ pub(crate) fn plan_remember(
     // outlives the Run that saw it. Both the Model's `remember` tool and the
     // silent compaction flush pass through this planner; a User's own client
     // save (`plan_memory_save`) does not.
-    if crate::bot::secret::has_credential(text) {
+    if crate::redaction::has_credential(text) {
         return MemoryWrite::Nothing(
             "I cannot remember that: the text carries a private key or an API key. \
              Secrets belong in the Vault, not in Memory: save the value with the vault \

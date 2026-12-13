@@ -1,5 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
+import type { UsageSummaryResult } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   computeAwakeSeconds,
@@ -8,9 +9,34 @@ import {
   formatCostCoverage,
   formatHourlyRate,
   formatRunCost,
+  modelProviderId,
+  modelSourceLabels,
+  usageEntityNames,
 } from "./usage";
 
 afterEach(() => setLocale("en-US"));
+
+type ModelRow = UsageSummaryResult["by_model"][number];
+
+function modelRow(overrides: Partial<ModelRow> & { provider_id?: string } = {}): ModelRow {
+  return {
+    provider_scope: "space",
+    provider_name: "Space",
+    model_name: "gpt-5",
+    calls: 1,
+    usage: {
+      uncached_input: 0,
+      cache_read: 0,
+      cache_write: 0,
+      output: 0,
+      reasoning: 0,
+    },
+    cost_micro_usd: 1_000_000,
+    cache_savings_micro_usd: 0,
+    unpriced_calls: 0,
+    ...overrides,
+  };
+}
 
 describe("formatHourlyRate", () => {
   it("renders a two-decimal hourly rate", () => {
@@ -92,10 +118,66 @@ describe("cost coverage", () => {
   it("keeps a fully priced total exact", () => {
     expect(formatCostCoverage(2_500_000, 0, 3)).toBe("$2.50");
     expect(formatRunCost(2_500_000, 0)).toBe("$2.50");
+    expect(formatCostCoverage(1, 0, 1)).toBe("<$0.0001");
+    expect(formatCostCoverage(100, 0, 1)).toBe("$0.0001");
   });
 
   it("translates the unknown label", () => {
     flush(() => setLocale("zh-CN"));
     expect(formatCostCoverage(0, 1, 1)).toBe("未知");
+  });
+});
+
+describe("provider identity", () => {
+  it("reads the Provider id newer Spaces attach and yields null when absent", () => {
+    expect(modelProviderId(modelRow({ provider_id: "provider-east" }))).toBe("provider-east");
+    expect(modelProviderId(modelRow({ provider_id: "  " }))).toBeNull();
+    expect(modelProviderId(modelRow())).toBeNull();
+  });
+
+  it("keeps an absent id on its own row and widens only the tails that collide", () => {
+    const rows = [null, "east-xyz1", "west-xyz1", "solo-0001"].map((id) => ({
+      name: "Computer",
+      id,
+    }));
+    expect(usageEntityNames(rows)).toEqual([
+      "Computer",
+      "Computer · ast-xyz1",
+      "Computer · est-xyz1",
+      "Computer · 0001",
+    ]);
+  });
+
+  it("keeps the Provider snapshot hidden when the scope already separates rows", () => {
+    const labels = modelSourceLabels([
+      modelRow({ provider_scope: "space", provider_name: "https://east.example/v1" }),
+      modelRow({ provider_scope: "personal", provider_name: "https://west.example/v1" }),
+    ]);
+    expect(labels).toEqual([null, null]);
+  });
+
+  it("shows the snapshot name only when one scope repeats the Model name", () => {
+    const labels = modelSourceLabels([
+      modelRow({ provider_name: "https://east.example/v1", provider_id: "provider-east-0001" }),
+      modelRow({ provider_name: "https://west.example/v1", provider_id: "provider-west-0002" }),
+    ]);
+    expect(labels).toEqual(["east.example", "west.example"]);
+  });
+
+  it("adds a short id tail only when the snapshot name repeats too", () => {
+    const labels = modelSourceLabels([
+      modelRow({ provider_name: "OpenAI", provider_id: "provider-east-1a2b" }),
+      modelRow({ provider_name: "OpenAI", provider_id: "provider-west-9c8d" }),
+    ]);
+    expect(labels).toEqual(["OpenAI · 1a2b", "OpenAI · 9c8d"]);
+  });
+
+  it("distinguishes a live Provider from historical sources without displaying old credentials", () => {
+    const labels = modelSourceLabels([
+      modelRow({ provider_name: "https://person:password@intranet:4000/path?key=private" }),
+      modelRow({ provider_name: "intranet:4000", provider_id: "provider-9000" }),
+      modelRow({ provider_name: "intranet:4000/v1" }),
+    ]);
+    expect(labels).toEqual(["intranet:4000 (1)", "intranet:4000 · 9000", "intranet:4000 (2)"]);
   });
 });
