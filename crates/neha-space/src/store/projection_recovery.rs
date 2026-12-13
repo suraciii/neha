@@ -969,6 +969,418 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
 }
 
 #[tokio::test]
+async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_failed_and_tombstones()
+ {
+    let (directory, _home, record, projected) = sqlite_fixture().await;
+    let (owner, computer, bot, chat, board, surviving_board, root, task, run, page) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    let (
+        approval,
+        action,
+        question,
+        vault_req,
+        surviving_root,
+        surviving_run,
+        doomed_computer,
+        doomed_bot,
+        doomed_chat,
+    ) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    let author = Author::User(owner);
+    let setup = projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "board-cascade-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    author,
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    author,
+                    json!({
+                        "computer": computer, "owner": owner, "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    author,
+                    json!({
+                        "computer": doomed_computer, "owner": owner, "kind": "hosted",
+                        "workspace": "/tmp/workspace-doomed",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    author,
+                    json!({
+                        "bot": bot, "owner": owner, "name": "Scout",
+                        "computer": computer, "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    author,
+                    json!({
+                        "bot": doomed_bot, "owner": owner, "name": "TempBot",
+                        "computer": doomed_computer, "chat": doomed_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    author,
+                    json!({
+                        "board": board, "owner": owner, "name": "Temp",
+                        "standalone": true, "claimants": [bot], "tags": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    author,
+                    json!({
+                        "board": board,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    author,
+                    json!({
+                        "board": surviving_board, "owner": owner, "name": "Keep",
+                        "standalone": true, "claimants": [bot], "tags": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    author,
+                    json!({
+                        "board": surviving_board,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    author,
+                    json!({
+                        "board": surviving_board,
+                        "principal": {"kind": "bot", "id": doomed_bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    author,
+                    json!({"message": root, "chat": board, "text": "task root"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    author,
+                    json!({
+                        "task": task, "group": board, "root_message": root,
+                        "owner": owner, "state": "ready", "tags": [], "needs": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run, "chat": board, "bot": bot,
+                        "command": run, "message": root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run, "chat": board, "bot": bot,
+                        "command": run, "message": root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": approval, "run": run, "bot": bot,
+                        "computer": computer, "chat": board, "acting": owner, "action": action,
+                        "index": 0, "step": 1, "call": "c1", "tool": "shell",
+                        "arguments": {"command": "ls"}, "summary": "ls", "reason": "rule",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    author,
+                    json!({
+                        "approval": approval, "run": run,
+                        "allow": true, "lasting": false, "user": owner,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": question, "chat": board, "reply_to": root,
+                        "text": "Continue?", "run": run,
+                        "card": {
+                            "kind": "question",
+                            "question": question,
+                            "input": {"text": "Continue?"},
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": question, "message": question, "run": run,
+                        "chat": board, "bot": bot, "acting": owner, "step": 1, "index": 0,
+                        "call": "q1", "input": {"text": "Continue?"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    author,
+                    json!({
+                        "question": question, "run": run, "user": owner,
+                        "message": null, "decision": {"kind": "skipped"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "request": vault_req, "run": run, "chat": board, "bot": bot,
+                        "acting": owner, "step": 1, "index": 0, "call": "v1",
+                        "kind": "secret", "name": "api-key", "label": "API Key",
+                        "purpose": "used by Board Bot",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultDeclined,
+                    author,
+                    json!({"request": vault_req, "run": run, "user": owner}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page, "owner": owner, "bot": bot,
+                        "source_chat": board, "title": "Board Report",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": run, "status": "succeeded", "tainted": false}),
+                )
+                .acting(owner),
+                // On surviving_board, record a failed Run and later delete a Bot
+                // to verify BoardDto hydrates both `failed` and `deleted_bots`.
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    author,
+                    json!({"message": surviving_root, "chat": surviving_board, "text": "go"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": surviving_run, "chat": surviving_board, "bot": bot,
+                        "command": surviving_run, "message": surviving_root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": surviving_run, "chat": surviving_board, "bot": bot,
+                        "command": surviving_run, "message": surviving_root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": surviving_run, "status": "failed", "tainted": false}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let root_seq = setup
+        .events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::MessageAdded
+                && event.data.get("message").and_then(|value| value.as_str())
+                    == Some(&root.to_string())
+        })
+        .expect("root message event")
+        .seq;
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "board-cascade-compact".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot),
+                    json!({
+                        "chat": board, "thread": root, "bot": bot,
+                        "up_to_seq": root_seq, "summary": "done",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // Restart so decided approvals, closed questions, and compactions are Cold
+    // (absent from Hot) before BoardDeleted commits.
+    drop(projected);
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        assert!(
+            state
+                .chat_runs
+                .get(&surviving_board)
+                .is_some_and(|runs| runs.failed),
+            "hydration must restore chat_runs.failed for standalone Boards"
+        );
+    }
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "board-cascade-delete".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::BoardDeleted,
+                    author,
+                    json!({
+                        "board": board, "owner": owner, "members": [owner], "was_public": false,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantRevoked,
+                    author,
+                    json!({
+                        "board": surviving_board,
+                        "principal": {"kind": "bot", "id": doomed_bot},
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotDeleted,
+                    author,
+                    json!({"bot": doomed_bot, "deleted_by": owner, "groups": [surviving_board]}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let pool = sqlite_pool(&directory).await;
+    for (table, sql) in [
+        (
+            "proj_tasks",
+            "SELECT COUNT(*) FROM proj_tasks WHERE group_id = ?",
+        ),
+        (
+            "proj_approvals",
+            "SELECT COUNT(*) FROM proj_approvals WHERE chat_id = ?",
+        ),
+        (
+            "proj_questions",
+            "SELECT COUNT(*) FROM proj_questions WHERE chat_id = ?",
+        ),
+        (
+            "proj_compactions",
+            "SELECT COUNT(*) FROM proj_compactions WHERE chat_id = ?",
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(sql)
+            .bind(board.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{table} must be cleared on BoardDeleted");
+    }
+    let pages_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_pages WHERE page_id = ?")
+        .bind(page.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        pages_left, 1,
+        "PageAccess::Board Pages survive BoardDeleted"
+    );
+
+    let incremental = sqlite_dump(&pool).await;
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(incremental, sqlite_dump(&pool).await);
+
+    let reopened = ProjectedStore::open(record).await.unwrap();
+    let shared = reopened.shared_state();
+    let state = shared.read().unwrap();
+    assert!(!state.tasks.contains_key(&task));
+    assert!(state.page_acls.contains_key(&page));
+    assert!(
+        state
+            .chat_runs
+            .get(&surviving_board)
+            .is_some_and(|runs| runs.failed),
+        "standalone Board chat_runs.failed survives rebuild + hydrate"
+    );
+    assert_eq!(
+        state.boards[&surviving_board].deleted_bots,
+        vec![crate::state::BotTombstone {
+            bot: doomed_bot,
+            name: "TempBot".to_owned(),
+        }],
+        "BotDeleted records a tombstone on affected standalone Boards"
+    );
+}
+
+#[tokio::test]
 async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
     let (directory, _home, record, projected) = sqlite_fixture().await;
     let ids = append_parity_corpus(&projected).await;

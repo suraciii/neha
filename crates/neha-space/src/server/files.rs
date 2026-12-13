@@ -680,12 +680,14 @@ pub(super) async fn bot_file_download(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        // Board Files are bound to the same Grant as the Bot's Run.
+        // Group and Board Files follow the container's live Grants, not global
+        // Bot Access, so an OwnerOnly Bot on a shared container can serve a
+        // non-owner acting User while revoking the User's Grant refuses access.
         let allowed = if state.is_threaded_container(token.chat) {
-            state
-                .bot_container_role(token.chat, token.bot)
-                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-                && state.can_use_bot(token.bot, token.acting).is_some()
+            state.reads_container(token.chat, token.acting)
+                && state
+                    .bot_container_role(token.chat, token.bot)
+                    .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
         } else {
             state
                 .reads_chat(token.chat, token.acting)

@@ -70,6 +70,14 @@ impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
         self.secrets.partial_suffix_len(raw)
     }
 
+    fn leading_partial_len(&self, raw: &str) -> usize {
+        self.secrets.leading_partial_len(raw)
+    }
+
+    fn needs_more_post_gap(&self, raw: &str) -> bool {
+        self.secrets.needs_more_post_gap(raw)
+    }
+
     fn scrub_prefix(&self, raw: &str, limit: usize, budget: usize) -> (String, usize) {
         // Every match is replaced with the same marker `scrub_text` writes, so
         // a window and a whole-result scrub agree on the final text. The

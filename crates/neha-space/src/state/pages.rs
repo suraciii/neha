@@ -352,13 +352,18 @@ pub(super) fn sync_removed_user_page_acls<S: StateAccess>(
     event: &Event,
     user: Id,
     owner: Id,
+    solo_boards: &std::collections::HashSet<Id>,
 ) -> Result<(), String> {
     let affected = state
         .page_acl_entries()
-        .filter_map(|(page, acl)| (acl.owner == user).then_some((*page, acl.access.clone())))
+        .filter_map(|(page, acl)| {
+            (acl.owner == user).then_some((*page, acl.access.clone(), acl.source_chat))
+        })
         .collect::<Vec<_>>();
-    for (page, access) in affected {
-        if access == PageAccess::OwnerOnly {
+    for (page, access, source_chat) in affected {
+        if access == PageAccess::OwnerOnly
+            || (access == PageAccess::Board && solo_boards.contains(&source_chat))
+        {
             state.remove_page_known(&page);
             state.remove_page_acl(&page);
             continue;

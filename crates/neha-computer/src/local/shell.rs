@@ -25,7 +25,8 @@ use crate::win32::JobObject;
 
 #[cfg(unix)]
 use super::FILE_MODE;
-use super::cli_bridge::{self, Redactor, StagedBridges};
+use super::cli_bridge::{self, RedactionSource, Redactor, StagedBridges};
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
 use super::fs::hidden_is_file;
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::fs::scan_bot_folder;
@@ -262,6 +263,13 @@ impl LocalRuntime {
                 Ok(secrets) => secrets,
                 Err(message) => return ActionResult::failed(message),
             };
+            let bridges = match cli_bridge::stage_host(
+                cli_bridge::bridge_home(&self.isolation).as_deref(),
+                &self.cli_bridges,
+            ) {
+                Ok(bridges) => bridges,
+                Err(message) => return ActionResult::failed(message),
+            };
             let mut environment = self.env.lock().map(|env| env.clone()).unwrap_or_default();
             environment.push(("NEHA_SCRIPT_PATH".to_owned(), path.to_owned()));
             environment.push(("NEHA_SCRIPT_ARGS".to_owned(), arguments_path.to_owned()));
@@ -279,15 +287,18 @@ impl LocalRuntime {
                 .arg(wrapper.path());
             let mut command = self.configure_shell_command(command, &environment);
             command.envs(secrets.env.iter().cloned());
+            command.envs(bridges.env.iter().cloned());
+            let redactor = bridges.redactor();
+            let redaction_sources = bridges.redaction_sources.clone();
             let process = PreparedShell {
                 command,
                 _secret_files: secrets,
+                _bridges: bridges,
+                redactor,
+                redaction_sources,
                 _temporary_files: vec![script, arguments_file, wrapper],
                 #[cfg(windows)]
                 sandboxed: !self.full_access,
-                _bridges: StagedBridges::default(),
-                redactor: Redactor::default(),
-                redaction_sources: Vec::new(),
             };
             // The guards unlink all staged files when this future ends,
             // including when a channel drop cancels it.
@@ -642,11 +653,21 @@ impl LocalRuntime {
                 }
                 #[cfg(target_os = "macos")]
                 Mode::Machine { folder, .. } => {
+                    // Stage CLI login copies in their own dedicated `0700`
+                    // directory outside writable `TMPDIR`, then grant Seatbelt
+                    // read-only access to that directory so a sandboxed child
+                    // can never swap a parent directory with a symlink.
+                    let staged = cli_bridge::stage_host(
+                        cli_bridge::bridge_home(&self.isolation).as_deref(),
+                        &self.cli_bridges,
+                    )
+                    .map_err(ActionResult::failed)?;
                     let (process, fence) = super::seatbelt::shell(
                         self,
                         folder,
                         command,
                         io.pty.and_then(super::pty::Pty::slave_path),
+                        staged.directory(),
                     )
                     .map_err(|error| {
                         ActionResult::failed(format!("cannot start a fenced macOS shell: {error}"))
@@ -657,14 +678,7 @@ impl LocalRuntime {
                     let secret = SecretFiles::in_directory(fence.temporary.path(), secret_entries)
                         .map_err(ActionResult::failed)?;
                     secrets = Some(secret);
-                    bridges = Some(
-                        cli_bridge::stage_in_directory(
-                            fence.temporary.path(),
-                            cli_bridge::bridge_home(&self.isolation).as_deref(),
-                            &self.cli_bridges,
-                        )
-                        .map_err(ActionResult::failed)?,
-                    );
+                    bridges = Some(staged);
                     seatbelt = Some(fence);
                     process
                 }
@@ -942,13 +956,14 @@ impl LocalRuntime {
         if !environment.iter().any(|(key, _)| key == "TERM") {
             process.env("TERM", TERM_DEFAULT);
         }
-        let descriptor = pty.slave_fd();
         // SAFETY: the closure runs in the child between `fork` and `exec`,
-        // where `login_tty` calls only `setsid`, `ioctl`, `dup2`, and `close`;
-        // it allocates nothing and touches only this child. The descriptor is
-        // the slave this `Pty` owns, and that value outlives the spawn.
+        // after `Command` has already dup2'd the PTY slave onto standard
+        // descriptors 0..=2. Calling `claim_controlling_terminal(0)` only
+        // invokes `setsid` and `ioctl(0, TIOCSCTTY, 0)` on fd 0, allocating
+        // nothing and never touching higher fds such as bubblewrap's
+        // `MOUNT_FD` or `SCRIPT_FD`.
         unsafe {
-            process.pre_exec(move || super::pty::claim_controlling_terminal(descriptor));
+            process.pre_exec(|| super::pty::claim_controlling_terminal(libc::STDIN_FILENO));
         }
         Ok(())
     }
@@ -1216,7 +1231,7 @@ impl LocalRuntime {
         shell: PreparedShell,
         release: impl FnOnce(),
         redactor: Redactor,
-        redaction_sources: Vec<std::path::PathBuf>,
+        redaction_sources: Vec<RedactionSource>,
     ) -> ActionResult {
         let _shell_guard = self.shell_lock.lock().await;
         #[cfg(windows)]
@@ -1384,20 +1399,13 @@ impl LocalRuntime {
             redactor: _,
             redaction_sources: _,
         } = shell;
-        #[cfg(target_os = "macos")]
-        let (bridges, seatbelt_guard) = if _bridges.is_empty() {
-            (BridgeHome::new(_bridges, None), _seatbelt)
-        } else {
-            (BridgeHome::new(_bridges, _seatbelt), None)
-        };
-        #[cfg(not(target_os = "macos"))]
         let bridges = BridgeHome::new(_bridges);
         let guards = SessionGuards {
             _secret_files,
             #[cfg(target_os = "linux")]
             _grant_handles,
             #[cfg(target_os = "macos")]
-            _seatbelt: seatbelt_guard,
+            _seatbelt,
             #[cfg(windows)]
             _temporary_files,
             #[cfg(windows)]
@@ -1505,7 +1513,7 @@ impl LocalRuntime {
         &self,
         process: Command,
         redactor: Redactor,
-        redaction_sources: Vec<std::path::PathBuf>,
+        redaction_sources: Vec<RedactionSource>,
     ) -> ActionResult {
         let mut process = process;
         let fence = match self.windows_fence(&mut process, "shell").await {
@@ -1741,35 +1749,25 @@ impl<'a> ShellIo<'a> {
     }
 }
 
-/// The bridge copies one managed session keeps, with the macOS scratch that
-/// holds them.
+/// The bridge copies one managed session keeps for as long as the session
+/// record exists.
 ///
-/// A Seatbelt fence allows reads in its own scratch directory alone, so that
-/// directory must live exactly as long as the staged copies inside it. Keeping
-/// both in one value ties the scratch's release to the session record instead
-/// of the command's exit.
+/// Every non-bubblewrap shell (including a fenced macOS Seatbelt shell) stages
+/// its copies into a dedicated `0700` directory owned by [`StagedBridges`]
+/// outside the command's writable scratch, so the command's exit releases the
+/// scratch and Vault secret files immediately while the bridge copies stay
+/// readable until the session record is dropped.
 pub(super) struct BridgeHome {
     bridges: StagedBridges,
-    #[cfg(target_os = "macos")]
-    _seatbelt: Option<super::seatbelt::Fence>,
 }
 
 impl BridgeHome {
-    #[cfg(target_os = "macos")]
-    pub(super) fn new(bridges: StagedBridges, seatbelt: Option<super::seatbelt::Fence>) -> Self {
-        Self {
-            bridges,
-            _seatbelt: seatbelt,
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
     pub(super) fn new(bridges: StagedBridges) -> Self {
         Self { bridges }
     }
 
     /// The staged login files a later read re-scans.
-    pub(super) fn redaction_sources(&self) -> &[std::path::PathBuf] {
+    pub(super) fn redaction_sources(&self) -> &[RedactionSource] {
         &self.bridges.redaction_sources
     }
 }
@@ -1858,10 +1856,11 @@ pub(super) struct SessionGuards {
     _secret_files: SecretFiles,
     #[cfg(target_os = "linux")]
     _grant_handles: Vec<std::fs::File>,
-    /// The fence whose scratch the command uses when it has no bridge copies.
+    /// The Seatbelt fence and writable scratch the command uses while it runs.
     ///
-    /// A session with a bridge moves the fence into its `BridgeHome`; one
-    /// without a bridge keeps the fence command-scoped as before.
+    /// CLI bridge copies live in their own dedicated `0700` directory inside
+    /// `BridgeHome`, so the fence and its writable scratch always drop with
+    /// the command.
     #[cfg(target_os = "macos")]
     _seatbelt: Option<super::seatbelt::Fence>,
     #[cfg(windows)]
@@ -1903,7 +1902,7 @@ struct PreparedShell {
     /// The credentials those copies carried, for this command's output.
     redactor: Redactor,
     /// The staged files a later session read re-scans for a refreshed token.
-    redaction_sources: Vec<std::path::PathBuf>,
+    redaction_sources: Vec<RedactionSource>,
 }
 
 /// The private files one action's `secret_files` are delivered in.
@@ -2297,6 +2296,7 @@ pub fn probe_hosted(bwrap: &Path, workspace: &Path) -> Result<(), RuntimeError> 
 /// These are the roots a granted machine's file tools already read, so a shell
 /// and a file tool see the same system. `/run` is never mounted: it carries the
 /// session bus, the Docker socket, and the user's runtime sockets.
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
 const SYSTEM_READ_ROOTS: [&str; 8] = [
     "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/nix",
 ];
@@ -2310,9 +2310,11 @@ const SYSTEM_READ_ROOTS: [&str; 8] = [
 /// the command never inherits a host directory descriptor. Binding
 /// `/proc/self/fd/<number>` instead would leave that number open in the
 /// command, and a shell cannot close a two-digit descriptor.
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
 type GrantMount = (i32, PathBuf);
 
 /// The pieces a granted shell's minimal root file system mounts.
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
 pub(super) struct GrantedSandbox<'a> {
     /// The runtime's opened Bot folder, bound read-write at `folder`.
     pub source: &'a OsStr,
@@ -2343,6 +2345,7 @@ pub(super) struct GrantedSandbox<'a> {
 }
 
 /// Builds bubblewrap arguments from string literals.
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
 fn os_arguments<const N: usize>(arguments: [&'static str; N]) -> Vec<OsString> {
     arguments.into_iter().map(OsString::from).collect()
 }
@@ -2368,6 +2371,7 @@ fn os_arguments<const N: usize>(arguments: [&'static str; N]) -> Vec<OsString> {
 ///
 /// Returns a sentence when the resolver layout cannot be shown to the sandbox,
 /// which refuses the shell instead of running it half-fenced.
+#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
 pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>, String> {
     let mut arguments: Vec<OsString> = Vec::new();
     let mut system_mounts = Vec::new();
@@ -3933,65 +3937,36 @@ mod bridge_home_tests {
         .unwrap();
         let staged = cli_bridge::stage_host(Some(home.path()), &BTreeSet::from([CliBridge::Codex]))
             .expect("the login stages");
-        let source = staged.redaction_sources[0].clone();
-        assert!(source.is_file());
-        #[cfg(target_os = "macos")]
-        let held = BridgeHome::new(staged, None);
-        #[cfg(not(target_os = "macos"))]
+        let source_path = staged.redaction_sources[0].path().to_path_buf();
+        assert!(source_path.is_file());
         let held = BridgeHome::new(staged);
-        // This is the same value the session record owns; on macOS it also
-        // owns the Seatbelt scratch the sources are written into.
         assert!(
-            source.is_file(),
+            source_path.is_file(),
             "the session record keeps the staged source readable"
         );
-        assert_eq!(held.redaction_sources(), std::slice::from_ref(&source));
+        assert_eq!(held.redaction_sources().len(), 1);
+        assert_eq!(held.redaction_sources()[0].path(), source_path.as_path());
         drop(held);
         assert!(
-            !source.exists(),
+            !source_path.exists(),
             "removing the record releases the staged copy"
         );
     }
 
-    /// The macOS scratch itself follows the same guard: a staged file inside
-    /// it stays readable until the bridge home is dropped.
+    /// On macOS Seatbelt, the CLI bridge copies live in their own dedicated
+    /// `0700` directory outside the fence's writable `TMPDIR` scratch: the
+    /// command's exit releases the scratch and Vault secret files, while the
+    /// bridge copies stay readable until the session's `BridgeHome` is dropped.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_session_bridge_home_keeps_the_seatbelt_scratch() {
-        let fence = super::super::seatbelt::Fence::for_test();
-        let scratch = fence.temporary.path().to_path_buf();
-        let staged_file = scratch.join("neha-cli/codex/auth.json");
-        std::fs::create_dir_all(staged_file.parent().unwrap()).unwrap();
-        std::fs::write(
-            &staged_file,
-            r#"{"tokens":{"access_token":"x-token-0123456789"}}"#,
-        )
-        .unwrap();
-        let held = BridgeHome::new(cli_bridge::StagedBridges::default(), Some(fence));
-        assert!(
-            staged_file.is_file(),
-            "the session record keeps the scratch and its staged login readable"
-        );
-        assert!(scratch.is_dir());
-        drop(held);
-        assert!(
-            !scratch.exists(),
-            "the scratch ends with the session record"
-        );
-    }
-
-    /// Both lifetimes inside one macOS Seatbelt scratch: the command's Vault
-    /// secret files disappear when its guards drop, while the bridge copies
-    /// stay readable until the session's `BridgeHome` is dropped.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_seatbelt_session_releases_secret_files_but_keeps_bridge_copies() {
+    fn a_seatbelt_session_releases_scratch_and_secrets_but_keeps_bridge_copies() {
+        use std::os::unix::fs::PermissionsExt as _;
         use std::path::PathBuf;
 
         use super::SecretFiles;
 
         let fence = super::super::seatbelt::Fence::for_test();
-        let scratch = fence.temporary.path().to_path_buf();
+        let scratch = fence.temporary.path().canonicalize().unwrap();
         let home = tempfile::tempdir().expect("a temporary home");
         let login = home.path().join(".codex/auth.json");
         std::fs::create_dir_all(login.parent().unwrap()).unwrap();
@@ -4000,39 +3975,46 @@ mod bridge_home_tests {
             r#"{"tokens":{"access_token":"mac-token-0123456789"}}"#,
         )
         .unwrap();
-        let staged = cli_bridge::stage_in_directory(
-            &scratch,
-            Some(home.path()),
-            &BTreeSet::from([CliBridge::Codex]),
-        )
-        .expect("the bridge stages into the fence scratch");
-        let bridge_source = staged.redaction_sources[0].clone();
+        let staged = cli_bridge::stage_host(Some(home.path()), &BTreeSet::from([CliBridge::Codex]))
+            .expect("the bridge stages into its dedicated private directory");
+        let bridge_dir = staged
+            .directory()
+            .expect("macOS staged bridges expose their dedicated directory")
+            .to_path_buf();
+        assert!(
+            !bridge_dir.starts_with(&scratch),
+            "bridge copies must sit outside the writable Seatbelt TMPDIR scratch"
+        );
+        assert_eq!(
+            std::fs::metadata(&bridge_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let bridge_source = staged.redaction_sources[0].path().to_path_buf();
         let secrets =
             SecretFiles::in_directory(&scratch, &[("KEY_FILE".to_owned(), "private".to_owned())])
                 .expect("the secret files are written");
         let secret = PathBuf::from(&secrets.env[0].1);
-        let held = BridgeHome::new(staged, Some(fence));
+        let held = BridgeHome::new(staged);
         assert!(bridge_source.is_file(), "the bridge copy is staged");
         assert!(secret.is_file(), "the Vault secret file is staged");
 
-        // The command exits: its guards drop while the session record remains.
+        // The command exits: its fence scratch and secret files drop while the
+        // session record remains.
         drop(secrets);
+        drop(fence);
         assert!(!secret.exists(), "the command's secret file is gone");
-        assert!(
-            !secret.parent().unwrap().exists(),
-            "the command's private directory is gone"
-        );
+        assert!(!scratch.exists(), "the command's writable scratch is gone");
         assert!(
             bridge_source.is_file(),
-            "the bridge copy outlives the command"
+            "the bridge copy outlives the command and its scratch"
         );
 
-        // Removing the record releases the scratch and the bridge copy.
+        // Removing the record releases the dedicated bridge directory.
         drop(held);
         assert!(!bridge_source.exists(), "the bridge copy is gone");
         assert!(
-            !scratch.exists(),
-            "the record's removal releases the scratch"
+            !bridge_dir.exists(),
+            "the record's removal releases the bridge directory"
         );
     }
 }

@@ -45,7 +45,10 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   const botName = (id: string) => props.bots.find((known) => known.id === id)?.name ?? id;
   const roleName = (role: GroupRole | undefined): string =>
     role === undefined ? "—" : t(`group.role.${role}`);
-  const userMembers = () => props.board().members.filter((known) => known.member.kind === "user");
+  const userMembers = () =>
+    props
+      .board()
+      .members.filter((known) => known.member.kind === "user" && known.member.id !== owner());
   const botMembers = () => props.board().members.filter((known) => known.member.kind === "bot");
   const grantableUsers = () =>
     props.users.filter(
@@ -138,7 +141,11 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         board: props.board().board,
         principal,
       }),
-    );
+    ).then((saved) => {
+      if (saved && principal.kind === "bot") {
+        setClaimants((known) => known.filter((id) => id !== principal.id));
+      }
+    });
   }
 
   function addMember(kind: "user" | "bot") {
@@ -176,7 +183,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       footer={{ cancel: { label: t("common.close"), onClick: props.onClose, disabled: busy() } }}
     >
       <Show when={props.board().archived}>
-        <p class="banner banner--error board-settings__note" role="status">
+        <p class="banner banner--info board-settings__note" role="status">
           {t("boards.archivedManage")}
         </p>
       </Show>

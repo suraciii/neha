@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   Account,
   Approval,
@@ -22,7 +22,7 @@ import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/approvals";
 import { computerCanControl } from "@/shared/lib/computerControl";
-import { canManageBoardTask, canPostBoard } from "@/shared/lib/domain";
+import { canManageBoard, canManageBoardTask, canPostBoard } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import type { CredentialSubmission } from "@/shared/lib/vault";
@@ -34,16 +34,19 @@ import {
   TakeoverCard,
 } from "@/shared/ui/AnswerCards";
 import FileCard from "@/shared/ui/FileCard";
-import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Markdown from "@/shared/ui/Markdown";
 import PageHeader from "@/shared/ui/PageHeader";
+import PageViewer, { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
+import StatePill, { type PillState } from "@/shared/ui/StatePill";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
 import { boardCommandError } from "../model/errors";
+import { createBoardPageOverlay } from "../model/pageOverlay";
 import "./BoardThread.css";
 
 interface BoardThreadProps {
   board: BoardView;
+  boards: BoardView[];
   task: TaskView;
   title: string;
   account: Account;
@@ -64,6 +67,7 @@ interface BoardThreadProps {
   commands: Commands;
   // Moves when the record reports a Board, Task, or Message change.
   events: () => number;
+  pageEvents: number;
   onClose: () => void;
   // The Task's own state changed while the Thread was open.
   onTaskChanged: () => void;
@@ -98,7 +102,9 @@ export default function BoardThread(props: BoardThreadProps) {
   const [taskBusy, setTaskBusy] = createSignal(false);
   const [taskError, setTaskError] = createSignal<string | null>(null);
   const [localComputerId, setLocalComputerId] = createSignal<string | null | undefined>(undefined);
+  const pageOverlay = createBoardPageOverlay(() => `${props.board.board}:${props.task.thread}`);
   let generation = 0;
+  let cardsGeneration = 0;
   let settled = false;
   let lastEvent = -1;
   let shownThread = "";
@@ -141,6 +147,7 @@ export default function BoardThread(props: BoardThreadProps) {
   // granted by the Board; a Run read names a Control request, and a refusal
   // there only means no Card is shown.
   async function loadCards(): Promise<void> {
+    const current = ++cardsGeneration;
     const [approvalRows, questionRows, runRow] = await Promise.all([
       props.commands.command("approval_list", { chat: props.board.board }).catch(() => []),
       props.commands.command("question_list", { conversation: props.board.board }).catch(() => []),
@@ -148,6 +155,7 @@ export default function BoardThread(props: BoardThreadProps) {
         ? Promise.resolve(null)
         : props.commands.command("run_show", { run: props.task.active_run }).catch(() => null),
     ]);
+    if (current !== cardsGeneration) return;
     setApprovals(Array.isArray(approvalRows) ? approvalRows : []);
     setQuestions(Array.isArray(questionRows) ? questionRows : []);
     setWait(runRow?.waiting ?? null);
@@ -164,6 +172,8 @@ export default function BoardThread(props: BoardThreadProps) {
         shownThread = key;
         settled = false;
         setMessages([]);
+        setApprovals([]);
+        setQuestions([]);
         setLoading(true);
         setDraft("");
         setSendError(null);
@@ -189,6 +199,11 @@ export default function BoardThread(props: BoardThreadProps) {
     },
   );
 
+  onCleanup(() => {
+    generation += 1;
+    cardsGeneration += 1;
+  });
+
   // The local machine id decides whether a Local Screen may be claimed. The
   // shell answers it narrowly; a known answer survives a failed reread.
   createEffect(
@@ -210,7 +225,7 @@ export default function BoardThread(props: BoardThreadProps) {
         message.author.id
       );
     }
-    return props.bots.find((known) => known.id === message.author.id)?.name ?? message.author.id;
+    return botName(message.author.id);
   }
 
   function userName(id: string | null | undefined): string {
@@ -220,7 +235,10 @@ export default function BoardThread(props: BoardThreadProps) {
 
   function botName(id: string | null | undefined): string {
     if (id === null || id === undefined) return t("group.member");
-    return props.bots.find((known) => known.id === id)?.name ?? id;
+    const known = props.bots.find((bot) => bot.id === id);
+    if (known) return known.name;
+    const deleted = props.board.deleted_bots?.find((bot) => bot.bot === id);
+    return deleted ? t("group.botDeleted", { name: deleted.name }) : id;
   }
 
   async function send(event: SubmitEvent) {
@@ -459,18 +477,64 @@ export default function BoardThread(props: BoardThreadProps) {
     }
   }
 
-  // The Task owner or a Board manager edits and cancels; the owner reopens a
-  // completed Task. The same rules the Group Task Card states.
+  // The Task owner or a Board manager edits and cancels; the owner reopens or
+  // retries a completed or failed Task; the Task owner, Bot owner, or a Board
+  // manager may stop an active Run.
   const manageable = () => canManageBoardTask(props.board, props.account, props.task);
+  const stoppable = () =>
+    !archived() &&
+    props.task.active_run !== null &&
+    (props.task.state === "claimed" || props.task.state === "blocked") &&
+    (props.task.owner === props.account.id ||
+      taskBot()?.owner === props.account.id ||
+      canManageBoard(props.board, props.account));
   const cancellable = () =>
-    manageable() &&
-    props.task.state !== "completed" &&
-    props.task.state !== "failed" &&
-    props.task.state !== "canceled";
+    manageable() && props.task.state !== "completed" && props.task.state !== "canceled";
   const reopenable = () =>
     canPostBoard(props.board, props.account) &&
     props.task.owner === props.account.id &&
-    props.task.state === "completed";
+    (props.task.state === "completed" || props.task.state === "failed");
+
+  const taskPillState = (): PillState => {
+    switch (props.task.state) {
+      case "blocked":
+        return "attention";
+      case "claimed":
+      case "completed":
+        return "connected";
+      case "failed":
+        return "failed";
+      default:
+        return "idle";
+    }
+  };
+
+  function inlineQuestionFor(message: Message): QuestionView | null {
+    const found = questions().find(
+      (known) =>
+        (message.card?.question != null && known.question === message.card.question) ||
+        known.message === message.id,
+    );
+    if (!found) return null;
+    if (!archived() && !found.decision && !found.expired && !found.closed) return null;
+    return found;
+  }
+
+  async function stopTaskRun(): Promise<void> {
+    const run = props.task.active_run;
+    if (taskBusy() || run === null) return;
+    setTaskBusy(true);
+    setTaskError(null);
+    try {
+      await props.commands.command("run_stop", { run });
+      props.onTaskChanged();
+      await loadCards();
+    } catch (reason) {
+      setTaskError(boardCommandError(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
 
   async function cancelTask(): Promise<void> {
     if (taskBusy()) return;
@@ -511,13 +575,18 @@ export default function BoardThread(props: BoardThreadProps) {
         onBack={props.onClose}
         actions={
           <div class="board-thread__actions">
-            <span
-              class={`state-pill state-pill--${props.task.state === "failed" ? "failed" : "idle"}`}
-            >
-              <span class="state-pill__dot" aria-hidden="true" />
-              {t(`task.state.${props.task.state}`)}
-            </span>
-            <Show when={!archived() && (manageable() || reopenable())}>
+            <StatePill state={taskPillState()} label={t(`task.state.${props.task.state}`)} />
+            <Show when={!archived() && (manageable() || reopenable() || stoppable())}>
+              <Show when={stoppable()}>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={taskBusy()}
+                  onClick={() => void stopTaskRun()}
+                >
+                  {t("chat.stop")}
+                </button>
+              </Show>
               <Show when={manageable()}>
                 <button
                   class="btn btn--quiet"
@@ -535,7 +604,7 @@ export default function BoardThread(props: BoardThreadProps) {
                   disabled={taskBusy()}
                   onClick={() => void reopenTask()}
                 >
-                  {t("task.reopen")}
+                  {props.task.state === "failed" ? t("task.retry") : t("task.reopen")}
                 </button>
               </Show>
               <Show when={cancellable()}>
@@ -612,14 +681,39 @@ export default function BoardThread(props: BoardThreadProps) {
                       </div>
                     </Show>
                     <Show when={message.card}>
-                      {(card) => (
-                        <p class="board-thread__card">
-                          <Icon name="inbox" size="sm" />
-                          {card().question
-                            ? t("boards.thread.cardQuestion", { question: card().question ?? "" })
-                            : t("boards.thread.card", { kind: card().kind })}
-                        </p>
-                      )}
+                      {(card) => {
+                        if (card().kind === "task") return null;
+                        if (card().kind === "page") {
+                          return (
+                            <PageCard
+                              card={card()}
+                              commands={props.commands}
+                              pageEvents={props.pageEvents}
+                              onOpen={(page) => pageOverlay.open(page)}
+                            />
+                          );
+                        }
+                        if (card().kind === "question") {
+                          return (
+                            <Show when={inlineQuestionFor(message)}>
+                              {(question) => (
+                                <QuestionCard
+                                  question={question()}
+                                  text={message.text}
+                                  viewer={props.account.id}
+                                  canAnswer={false}
+                                  actingName={userName(question().acting)}
+                                  pending={false}
+                                  closed={question().closed === true}
+                                  readOnly
+                                  onDecide={() => {}}
+                                />
+                              )}
+                            </Show>
+                          );
+                        }
+                        return <CardPlaceholder kind={card().kind} />;
+                      }}
                     </Show>
                     <Show when={message.file}>
                       {(file) => <FileCard id={file()} file={props.files[file()] ?? null} />}
@@ -784,6 +878,19 @@ export default function BoardThread(props: BoardThreadProps) {
             void loadCards();
           }}
         />
+      </Show>
+      <Show when={pageOverlay.openPage()}>
+        {(page) => (
+          <PageViewer
+            page={page()}
+            commands={props.commands}
+            account={props.account}
+            users={props.users}
+            boards={props.boards}
+            pageEvents={props.pageEvents}
+            onClose={pageOverlay.close}
+          />
+        )}
       </Show>
     </section>
   );

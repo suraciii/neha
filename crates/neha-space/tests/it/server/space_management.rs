@@ -2537,6 +2537,17 @@ async fn a_later_step_failure_reports_and_wakes_what_committed() {
     )
     .await;
     let board: Id = serde_json::from_value(board["board"].clone()).unwrap();
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            board,
+            name: None,
+            claimants: Some(vec![worker]),
+            tags: None,
+        },
+    )
+    .await;
     let task = command(
         &mut fixture.socket,
         Id::new(),
@@ -2557,7 +2568,6 @@ async fn a_later_step_failure_reports_and_wakes_what_committed() {
                 SPACE_UPDATE_BOARD,
                 json!({
                     "board": board,
-                    "claimants": [worker],
                     "grants": [
                         {"principal": {"kind": "bot", "id": worker}, "role": "post"},
                         {"principal": {"kind": "bot", "id": private_bot}, "role": "post"},

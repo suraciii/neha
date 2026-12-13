@@ -250,7 +250,10 @@ async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
         state
             .tasks
             .values()
-            .filter(|task| crate::board::is_bound(task.state))
+            .filter(|task| {
+                crate::board::is_bound(task.state)
+                    && crate::state::StateAccess::is_threaded_container(&*state, task.group)
+            })
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -3067,5 +3070,48 @@ mod space_options_tests {
         assert!(server.store.record().master_key().await.unwrap().is_some());
         assert!(server.local_hosted.is_none());
         assert!(server.local_plugins.is_none());
+    }
+
+    #[tokio::test]
+    async fn settle_board_tasks_skips_tasks_whose_container_was_deleted() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let record = Arc::new(Store::open(&home).await.unwrap());
+        let store = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let task_id = Id::new();
+        {
+            let shared = store.shared_state();
+            let mut state = shared.write().unwrap();
+            state.tasks.insert(
+                task_id,
+                crate::state::TaskView {
+                    task: task_id,
+                    group: Id::new(),
+                    root_message: Id::new(),
+                    thread: Id::new(),
+                    owner: Id::new(),
+                    assignee: None,
+                    tags: Vec::new(),
+                    needs: Vec::new(),
+                    state: neha::record::TaskState::Claimed,
+                    active_run: Some(Id::new()),
+                    claimed_by: Some(Id::new()),
+                    created: neha::time::Timestamp::UNIX_EPOCH,
+                    changed_seq: neha::seq::Seq::ZERO,
+                },
+            );
+        }
+        settle_board_tasks(&store)
+            .await
+            .expect("orphan Task with missing container must be skipped cleanly");
+        let events = store
+            .events_from(neha::seq::Seq::ZERO, 100)
+            .await
+            .unwrap()
+            .events;
+        assert!(
+            events.is_empty(),
+            "settle_board_tasks must not append events for deleted containers"
+        );
     }
 }

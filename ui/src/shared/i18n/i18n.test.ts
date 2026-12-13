@@ -228,6 +228,8 @@ describe("i18n", () => {
     expect(t("auth.password.hint")).not.toContain("byte");
     flush(() => setLocale("zh-CN"));
     expect(t("auth.fine")).not.toContain("HttpOnly");
+    expect(t("boards.error.personalModel")).toContain("个人模型");
+    expect(t("boards.tab.canvas")).toBe("Canvas");
   });
 
   it("remembers the chosen locale", () => {

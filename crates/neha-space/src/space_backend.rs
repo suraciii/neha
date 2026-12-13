@@ -695,9 +695,18 @@ pub(crate) struct DepartureGroupRow<'a> {
     pub members: &'a [GroupMemberView],
 }
 
+pub(crate) struct DepartureBoardRow<'a> {
+    pub board: Id,
+    pub owner: Id,
+    pub standalone: bool,
+    pub members: &'a [GroupMemberView],
+    pub everyone: Option<neha::record::GroupRole>,
+}
+
 pub(crate) struct DeparturePageRow<'a> {
     pub owner: Id,
     pub access: &'a neha::record::PageAccess,
+    pub source_chat: Id,
     pub read_only: bool,
 }
 
@@ -720,9 +729,17 @@ pub(crate) fn departure_impact_for_state(state: &State, account: Id) -> Departur
             owner: group.owner,
             members: &group.members,
         }),
+        state.boards.values().map(|board| DepartureBoardRow {
+            board: board.board,
+            owner: board.owner,
+            standalone: board.standalone,
+            members: &board.members,
+            everyone: board.everyone,
+        }),
         state.page_acls.values().map(|acl| DeparturePageRow {
             owner: acl.owner,
             access: &acl.access,
+            source_chat: acl.source_chat,
             read_only: acl.read_only,
         }),
         account,
@@ -730,10 +747,11 @@ pub(crate) fn departure_impact_for_state(state: &State, account: Id) -> Departur
 }
 
 /// Counts departure effects from the same rows used by the replayed State.
-pub(crate) fn departure_impact_for_rows<'a, B, S, G, P>(
+pub(crate) fn departure_impact_for_rows<'a, B, S, G, D, P>(
     bots: B,
     standing_work: S,
     groups: G,
+    boards: D,
     pages: P,
     account: Id,
 ) -> DepartureImpact
@@ -741,10 +759,12 @@ where
     B: IntoIterator<Item = DepartureBotRow<'a>>,
     S: IntoIterator<Item = DepartureStandingWorkRow>,
     G: IntoIterator<Item = DepartureGroupRow<'a>>,
+    D: IntoIterator<Item = DepartureBoardRow<'a>>,
     P: IntoIterator<Item = DeparturePageRow<'a>>,
 {
     use neha::record::{BotAccess, GroupMemberRef, PageAccess};
     let bots: Vec<DepartureBotRow<'a>> = bots.into_iter().collect();
+    let boards: Vec<DepartureBoardRow<'a>> = boards.into_iter().collect();
     let pages: Vec<DeparturePageRow<'a>> = pages.into_iter().collect();
     let owned_bots: Vec<&DepartureBotRow> =
         bots.iter().filter(|bot| bot.owner == account).collect();
@@ -756,15 +776,28 @@ where
         .into_iter()
         .filter(|work| work.creator != account && owned_bots.iter().any(|bot| bot.id == work.bot))
         .count();
+    let is_shared_board = |board: &DepartureBoardRow<'a>| {
+        board.everyone.is_some()
+            || board.members.iter().any(
+                |member| matches!(member.member, GroupMemberRef::User { id } if id != board.owner),
+            )
+    };
+    let solo_boards: std::collections::HashSet<Id> = boards
+        .iter()
+        .filter(|board| board.standalone && board.owner == account && !is_shared_board(board))
+        .map(|board| board.board)
+        .collect();
+    let is_private_page = |page: &DeparturePageRow<'a>| {
+        page.access == &PageAccess::OwnerOnly
+            || (page.access == &PageAccess::Board && solo_boards.contains(&page.source_chat))
+    };
     let shared_pages_to_archive = pages
         .iter()
-        .filter(|page| {
-            page.owner == account && page.access != &PageAccess::OwnerOnly && !page.read_only
-        })
+        .filter(|page| page.owner == account && !is_private_page(page) && !page.read_only)
         .count();
     let private_pages_deleted = pages
         .iter()
-        .filter(|page| page.owner == account && page.access == &PageAccess::OwnerOnly)
+        .filter(|page| page.owner == account && is_private_page(page))
         .count();
     let groups_needing_successor = groups
         .into_iter()
@@ -774,7 +807,11 @@ where
                     |member| matches!(member.member, GroupMemberRef::User { id } if id != account),
                 )
         })
-        .count();
+        .count()
+        + boards
+            .iter()
+            .filter(|board| board.standalone && board.owner == account && is_shared_board(board))
+            .count();
     DepartureImpact {
         owned_bots: owned_bots.len(),
         shared_bots,

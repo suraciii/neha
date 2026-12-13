@@ -407,6 +407,7 @@ fn scrub_stream(
     let (head, _covered) = redactor.scrub_prefix(&head, false);
     let tail = String::from_utf8_lossy(&stream.tail()).into_owned();
     let leading = redactor.leading_partial_len(&tail);
+    let leading = redactor.trim_point(&tail, leading);
     let (tail, _covered) = redactor.scrub_prefix(&tail[leading..], true);
     ShellStream::from_parts(head.into_bytes(), tail.into_bytes(), stream.total)
 }

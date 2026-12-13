@@ -54,6 +54,17 @@ const TIOCSWINSZ: libc::c_ulong = 0x8008_7467;
 #[cfg(not(target_os = "macos"))]
 const TIOCSWINSZ: libc::c_ulong = libc::TIOCSWINSZ as libc::c_ulong;
 
+/// The lowest descriptor number a PTY slave may keep.
+///
+/// On non-macOS Unix (Linux), bubblewrap moves the Bot's folder descriptor to
+/// `MOUNT_FD` (9) and a sealed script to `SCRIPT_FD` (3) in a `pre_exec` hook.
+/// Keeping the slave strictly above `MOUNT_FD` avoids any collision with fixed
+/// sandbox descriptors as well as standard streams 0..=2.
+#[cfg(all(unix, not(target_os = "macos")))]
+const MIN_SLAVE_FD: RawFd = super::MOUNT_FD + 1;
+#[cfg(target_os = "macos")]
+const MIN_SLAVE_FD: RawFd = 3;
+
 /// The master side of one session's terminal and the slave description.
 pub(super) struct Pty {
     master: OwnedFd,
@@ -140,10 +151,10 @@ impl Pty {
         // the platform named instead of being decoded, so an unusual name
         // cannot silently drop the path the fence has to grant.
         let slave_path = Some(PathBuf::from(OsStr::from_bytes(slave_name.as_bytes())));
-        // A slave numbered below three would make the controlling-terminal
-        // claim abandon a standard stream. The daemon keeps its own standard
-        // streams, so this only guards a process started with them closed.
-        if slave.as_raw_fd() <= 2 {
+        // Keep the slave strictly above the standard streams (and above
+        // `MOUNT_FD` / `SCRIPT_FD` on Linux bubblewrap) so no fixed child fd
+        // can collide with it.
+        if slave.as_raw_fd() < MIN_SLAVE_FD {
             slave = raise_descriptor(&slave).map_err(|error| error.to_string())?;
         }
         Ok(Self {
@@ -170,11 +181,8 @@ impl Pty {
             .map_err(|error| format!("cannot hand a terminal to the command: {error}"))
     }
 
-    /// Returns the slave descriptor the child claims as its controlling
-    /// terminal.
-    ///
-    /// The descriptor is valid in the child because this `Pty` outlives the
-    /// spawn that clones it.
+    /// Returns the slave descriptor for tests.
+    #[cfg(test)]
     pub(super) fn slave_fd(&self) -> RawFd {
         self.slave.as_raw_fd()
     }
@@ -245,6 +253,9 @@ pub(super) fn claim_controlling_terminal(descriptor: RawFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     for target in 0..=2 {
+        if target == descriptor {
+            continue;
+        }
         // SAFETY: both descriptors belong to this child; `dup2` only replaces
         // the target's entry in its descriptor table.
         if unsafe { libc::dup2(descriptor, target) } < 0 {
@@ -283,11 +294,12 @@ fn set_nonblocking(descriptor: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-/// Duplicates one descriptor to a number above the standard streams.
+/// Duplicates one descriptor to a number at or above [`MIN_SLAVE_FD`].
 fn raise_descriptor(descriptor: &OwnedFd) -> io::Result<OwnedFd> {
     // SAFETY: the source descriptor is valid and the request duplicates it at
-    // three or above, which the caller now owns.
-    let raised = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    // `MIN_SLAVE_FD` or above, which the caller now owns.
+    let raised =
+        unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_DUPFD_CLOEXEC, MIN_SLAVE_FD) };
     if raised < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -304,7 +316,7 @@ mod tests {
     #[test]
     fn a_terminal_pair_names_its_slave_and_keeps_its_descriptors_private() {
         let pty = Pty::open().expect("a pseudo-terminal opens");
-        assert!(pty.slave_fd() > 2);
+        assert!(pty.slave_fd() >= super::MIN_SLAVE_FD);
         #[cfg(target_os = "macos")]
         {
             let path = pty.slave_path().expect("the platform names the slave");
@@ -330,5 +342,77 @@ mod tests {
                 "descriptor {descriptor} is close-on-exec from creation"
             );
         }
+    }
+
+    /// Spawning a PTY child whose earlier `pre_exec` installs a directory onto
+    /// `MOUNT_FD` (FD 9 on Linux) must claim the controlling terminal cleanly
+    /// via stdin (FD 0) and leave FD 9 intact as that directory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pty_spawn_succeeds_when_mount_fd_is_installed_in_earlier_pre_exec() {
+        use std::io::Read as _;
+        use std::os::unix::process::CommandExt as _;
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let dir_file = std::fs::File::open(dir.path()).expect("open temp dir");
+        let dir_fd = dir_file.as_raw_fd();
+        let mount_fd = super::super::MOUNT_FD;
+
+        let pty = Pty::open().expect("a pseudo-terminal opens");
+        assert!(
+            pty.slave_fd() > mount_fd,
+            "slave fd {} must sit above MOUNT_FD ({mount_fd})",
+            pty.slave_fd()
+        );
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "test -t 0 && printf 'tty-ok ' > /dev/tty && test -d /proc/self/fd/{mount_fd} && printf 'fd9-ok\\n'"
+            ))
+            .stdin(pty.stdio().unwrap())
+            .stdout(pty.stdio().unwrap())
+            .stderr(pty.stdio().unwrap());
+        // SAFETY: pre_exec #1 mirrors bubblewrap's MOUNT_FD dup2; pre_exec #2
+        // mirrors `configure_terminal_session` claiming stdin (fd 0).
+        unsafe {
+            command.pre_exec(move || {
+                if dir_fd != mount_fd && libc::dup2(dir_fd, mount_fd) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::fcntl(mount_fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+            command.pre_exec(|| super::claim_controlling_terminal(libc::STDIN_FILENO));
+        }
+
+        let mut child = command.spawn().expect("PTY child spawns");
+        // Drop `command` and `pty.slave` in the parent so only the child holds
+        // the slave side; otherwise reading `master` waits forever for EOF.
+        drop(command);
+        let master = pty.into_master();
+        // Restore blocking mode on master so `read_to_end` reads until EOF.
+        // SAFETY: `master` is a live owned descriptor.
+        let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        // SAFETY: clears O_NONBLOCK on the owned master descriptor.
+        assert_eq!(
+            unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) },
+            0
+        );
+        let status = child.wait().expect("child exits");
+        assert!(status.success(), "child failed: {status}");
+        let mut reader = std::fs::File::from(master);
+        let mut output = Vec::new();
+        let _ = reader.read_to_end(&mut output);
+        let text = String::from_utf8_lossy(&output);
+        assert!(
+            text.contains("tty-ok") && text.contains("fd9-ok"),
+            "unexpected PTY output: {text:?}"
+        );
     }
 }

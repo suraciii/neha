@@ -15,7 +15,8 @@ use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
 
 use super::{
-    DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow, DepartureStandingWorkRow,
+    DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow,
+    DepartureStandingWorkRow,
 };
 use crate::db::{ScopedPgTx, set_space_config};
 use crate::entities::{EntityKindName, EntityPayload};
@@ -325,7 +326,7 @@ impl PgSpaceBackend {
                  FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
             )
             .bind(*space_id.as_uuid())
-            .bind(["bot", "standing_work", "group"])
+            .bind(["bot", "standing_work", "group", "board"])
             .fetch_all(tx.conn_mut())
             .await?;
             let mut entities = Vec::new();
@@ -338,13 +339,14 @@ impl PgSpaceBackend {
                     EntityPayload::Bot(_)
                         | EntityPayload::StandingWork(_)
                         | EntityPayload::Group(_)
+                        | EntityPayload::Board(_)
                 ) {
                     return Ok(None);
                 }
                 entities.push(payload);
             }
             let pages = sqlx::query(
-                "SELECT owner_id, access, read_only FROM proj_pages \
+                "SELECT owner_id, chat_id, access, read_only FROM proj_pages \
                  WHERE space_id = $1 AND owner_id = $2",
             )
             .bind(*space_id.as_uuid())
@@ -357,6 +359,10 @@ impl PgSpaceBackend {
                 if owner.parse::<Id>().ok() != Some(account) {
                     return Ok(None);
                 }
+                let source_chat: Id = match page.try_get::<String, _>("chat_id")?.parse() {
+                    Ok(chat) => chat,
+                    Err(_) => return Ok(None),
+                };
                 let access: PageAccess = match page.try_get::<String, _>("access") {
                     Ok(text) => match serde_json::from_str(&text) {
                         Ok(access) => access,
@@ -369,7 +375,7 @@ impl PgSpaceBackend {
                     1 => true,
                     _ => return Ok(None),
                 };
-                page_rows.push((access, read_only));
+                page_rows.push((source_chat, access, read_only));
             }
             Ok(Some(super::departure_impact_for_rows(
                 entities.iter().filter_map(|payload| match payload {
@@ -394,11 +400,22 @@ impl PgSpaceBackend {
                     }),
                     _ => None,
                 }),
+                entities.iter().filter_map(|payload| match payload {
+                    EntityPayload::Board(board) => Some(DepartureBoardRow {
+                        board: board.board,
+                        owner: board.owner,
+                        standalone: board.standalone,
+                        members: &board.members,
+                        everyone: board.everyone,
+                    }),
+                    _ => None,
+                }),
                 page_rows
                     .iter()
-                    .map(|(access, read_only)| DeparturePageRow {
+                    .map(|(source_chat, access, read_only)| DeparturePageRow {
                         owner: account,
                         access,
+                        source_chat: *source_chat,
                         read_only: *read_only,
                     }),
                 account,

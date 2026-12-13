@@ -232,9 +232,10 @@ where
                 TaskState::Blocked,
                 TaskState::Claimed | TaskState::Ready | TaskState::Failed | TaskState::Canceled
             )
+            | (TaskState::Completed, TaskState::Ready | TaskState::Waiting)
             | (
-                TaskState::Completed | TaskState::Failed,
-                TaskState::Ready | TaskState::Waiting
+                TaskState::Failed,
+                TaskState::Ready | TaskState::Waiting | TaskState::Canceled
             )
     );
     let allowed = allowed || task.state == TaskState::Ready && data.state == TaskState::Waiting;
@@ -303,6 +304,7 @@ where
             everyone: None,
             archived: false,
             canvas_present: data.standalone.then_some(false),
+            deleted_bots: Vec::new(),
         },
     );
     Ok(())
@@ -422,6 +424,9 @@ pub(super) fn apply_board_grant_revoked<S: StateAccess>(
             .position(|grant| grant.member == member)
             .ok_or("a revoked Board member holds a Grant")?;
         board.members.remove(index);
+        if let GroupMemberRef::Bot { id } = member {
+            board.claimants.retain(|claimant| *claimant != id);
+        }
     } else {
         board
             .everyone
@@ -559,6 +564,11 @@ where
         state.remove_group_threads(data.board);
         state.remove_chat_runs(&data.board);
         state.remove_board_canvas(&data.board);
+        state.retain_tasks(|_, task| task.group != data.board);
+        state.retain_approvals(|approval| approval.chat != data.board);
+        state.retain_questions(|_, question| question.chat != data.board);
+        state.retain_vault_requests(|_, request| request.chat != data.board);
+        state.retain_compactions(|(chat, _, _), _| *chat != data.board);
     }
     state.retain_notification_mutes(|(_, scope), _| {
         *scope != (NotificationScope::Board { board: data.board })
@@ -1062,8 +1072,13 @@ mod tests {
                 ))
                 .unwrap();
         }
-        // A Board with no remaining member falls back to the Space Owner and
-        // stays instead of being deleted with its Owner.
+        // A strictly private solo Board (no other User Grant and everyone == None)
+        // is deleted when its Owner leaves instead of transferring private content
+        // to the Space Owner. A public Board with no explicit remaining User falls
+        // back to the Space Owner, and a shared Board where the Space Owner held
+        // Read/Post promotes their row to Manage cleanly.
+        let public_board = Id::new();
+        let owner_read_board = Id::new();
         state
             .apply(&event(
                 EventKind::BoardCreated,
@@ -1077,10 +1092,52 @@ mod tests {
             .unwrap();
         state
             .apply(&event(
+                EventKind::BoardCreated,
+                Author::User(leaving),
+                json!({
+                    "board": public_board, "owner": leaving, "name": "Public", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                9,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BoardGrantSet,
+                Author::User(leaving),
+                json!({
+                    "board": public_board, "principal": {"kind": "everyone"}, "role": "read",
+                }),
+                10,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                Author::User(leaving),
+                json!({
+                    "board": owner_read_board, "owner": leaving, "name": "SharedWithOwner", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                11,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BoardGrantSet,
+                Author::User(leaving),
+                json!({
+                    "board": owner_read_board, "principal": {"kind": "user", "id": space_owner}, "role": "read",
+                }),
+                12,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
                 EventKind::UserRemoved,
                 Author::User(leaving),
                 json!({"user": leaving, "owner": space_owner}),
-                9,
+                13,
             ))
             .unwrap();
 
@@ -1098,10 +1155,28 @@ mod tests {
             Some(GroupRole::Manage),
             "the successor manages the Board"
         );
-        assert_eq!(state.boards[&empty_board].owner, space_owner);
         assert!(
-            state.boards.contains_key(&empty_board),
-            "a Board is never deleted with its Owner"
+            !state.boards.contains_key(&empty_board),
+            "a strictly private solo Board is deleted with its Owner"
+        );
+        assert_eq!(state.boards[&public_board].owner, space_owner);
+        assert_eq!(
+            state.container_role(public_board, space_owner),
+            Some(GroupRole::Manage),
+            "a public Board with no explicit remaining member falls back to the Space Owner"
+        );
+        let owner_inherited = &state.boards[&owner_read_board];
+        assert_eq!(owner_inherited.owner, space_owner);
+        let owner_rows: Vec<_> = owner_inherited
+            .members
+            .iter()
+            .filter(|grant| grant.member == GroupMemberRef::User { id: space_owner })
+            .collect();
+        assert_eq!(owner_rows.len(), 1);
+        assert_eq!(
+            owner_rows[0].role,
+            GroupRole::Manage,
+            "a Space Owner successor's existing Read/Post row is promoted to Manage"
         );
         assert_eq!(
             state.container_role(board, space_owner),

@@ -528,4 +528,41 @@ describe("chat selectors", () => {
     expect(isUnfinished("waiting")).toBe(true);
     expect(isUnfinished("succeeded")).toBe(false);
   });
+
+  it("carries conversationId on Board audience approvals and counts them in waitingBots", () => {
+    inRoot(
+      () =>
+        setup({
+          attention: {
+            questions: {},
+            approvals: { ab1: "board1" },
+            requests: {},
+            takeovers: {},
+          },
+          groupApprovals: {
+            board1: [
+              {
+                approval: "ab1",
+                conversation: "board1",
+                bot: null,
+                tool: "shell",
+                summary: "deploy",
+                reason: "rule",
+                cautions: [],
+                waiting_on: "u2",
+                decided: null,
+                can_answer: true,
+              } as unknown as ChatState["groupApprovals"][string][number],
+            ],
+          },
+        }),
+      ({ selectors }) => {
+        const entries = selectors.attentionEntries();
+        expect(entries).toHaveLength(1);
+        expect(entries[0]?.conversationId).toBe("board1");
+        expect(entries[0]?.bot).toBeNull();
+        expect(selectors.waitingBots()).toBe(1);
+      },
+    );
+  });
 });

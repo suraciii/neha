@@ -87,7 +87,7 @@ pub(super) async fn run(
     in_flight: InFlight<'_>,
     timeout: Duration,
     redactor: super::cli_bridge::Redactor,
-    redaction_sources: Vec<std::path::PathBuf>,
+    redaction_sources: Vec<super::cli_bridge::RedactionSource>,
 ) -> ActionResult {
     let pid = child.id();
     let stdout = child.stdout.take();
@@ -132,7 +132,7 @@ pub(super) async fn run_running(
     mut in_flight: InFlight<'_>,
     timeout: Duration,
     redactor: super::cli_bridge::Redactor,
-    redaction_sources: Vec<std::path::PathBuf>,
+    redaction_sources: Vec<super::cli_bridge::RedactionSource>,
 ) -> ActionResult {
     let RunningShell {
         pid,
@@ -211,7 +211,7 @@ pub(super) async fn run_running(
 /// action: a refreshed token the daemon cannot see must not be answered raw.
 async fn refresh_action_redactor(
     redactor: super::cli_bridge::Redactor,
-    sources: Vec<std::path::PathBuf>,
+    sources: Vec<super::cli_bridge::RedactionSource>,
 ) -> Result<super::cli_bridge::Redactor, String> {
     if sources.is_empty() {
         return Ok(redactor);

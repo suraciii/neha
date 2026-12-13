@@ -2104,7 +2104,7 @@ pub(crate) fn project_for_viewer(
             group
                 .as_str()
                 .and_then(|group| group.parse::<Id>().ok())
-                .is_some_and(|group| view.readable_groups.contains(&group))
+                .is_some_and(|group| view.reads_threaded(group))
         });
     }
     if matches!(

@@ -61,12 +61,18 @@ use crate::schema;
 /// an unknown schema format from a newer snapshot. A Space holding an earlier
 /// manifest rebuilds once.
 ///
+/// Version 22 adds `BoardDto.failed` and `BoardDto.deleted_bots` and clears
+/// `proj_approvals`, `proj_questions`, and `proj_group_bot_activity` when a
+/// standalone Board is deleted, so upgraded Spaces holding version 21 or
+/// earlier rebuild once to hydrate Board failure state, deleted-Bot
+/// tombstones, and cleaned projection tables.
+///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 21 as soon as its schema expansion includes every additive
+/// version 22 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 21 refuses its own append and
+/// startup. An N-1 writer that meets version 22 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "21";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "22";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

@@ -2635,7 +2635,7 @@ fn waking_deliveries(children: impl IntoIterator<Item = (RunView, Option<Id>)>) 
         .collect()
 }
 
-async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, ApiError> {
+async fn load_delivery_child_raw(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, ApiError> {
     if let Some(hot) = deps
         .plane
         .state
@@ -2647,14 +2647,16 @@ async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunVie
     {
         return Ok(Some(hot));
     }
-    let Some(projected) = deps
-        .plane
+    deps.plane
         .store
         .reader()
         .run_by_id(run_id)
         .await
-        .map_err(crate::commit::store_error)?
-    else {
+        .map_err(crate::commit::store_error)
+}
+
+async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, ApiError> {
+    let Some(run) = load_delivery_child_raw(deps, run_id).await? else {
         return Ok(None);
     };
     let state = deps
@@ -2662,19 +2664,20 @@ async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunVie
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    // An evicted Board Run remains reachable only while its Board exists.
-    if !state.bots.contains_key(&projected.bot)
-        || crate::state::StateAccess::container_kind(&*state, projected.chat).is_none()
+    // A delivery targets only a live, unarchived Container whose Bot still exists.
+    if !state.bots.contains_key(&run.bot)
+        || crate::state::StateAccess::container_kind(&*state, run.chat).is_none()
+        || crate::state::StateAccess::container_archived(&*state, run.chat)
     {
         return Ok(None);
     }
-    Ok(Some(projected))
+    Ok(Some(run))
 }
 
 async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), ApiError> {
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
-    let Some(child) = load_delivery_child(deps, child.id).await? else {
+    let Some(child) = load_delivery_child_raw(deps, child.id).await? else {
         return Ok(());
     };
     let child = &child;
@@ -2682,8 +2685,9 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         return Ok(());
     }
     // A child end frees a concurrency slot even when no delivery Run is
-    // created (parent working, cancelled child, or exhausted budget). Wake the
-    // lanes waiting on that slot before any early return below.
+    // created (parent working, cancelled child, archived/deleted container, or
+    // exhausted budget). Wake the lanes waiting on that slot before any early
+    // return below.
     deps.plane
         .runs
         .wake_queued_subagents(deps, bot, child.subagent);

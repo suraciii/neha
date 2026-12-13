@@ -12,9 +12,15 @@
 //! hands them to the daemon's redaction set, so printing the staged file with
 //! `cat` cannot carry a token into the Record or the Model's context.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::{
+    STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
+    URL_SAFE as BASE64_URL_SAFE, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
+};
 use neha::surface::CliBridge;
 
 use super::read_isolation::ReadIsolation;
@@ -105,6 +111,30 @@ struct Loaded {
     redactions: Vec<String>,
 }
 
+/// One staged login file pinned to its staging root directory descriptor.
+///
+/// Re-reading walks from the pinned root directory with
+/// `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` for every component and
+/// `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` for the leaf, so a child that swaps
+/// any directory along the path with a symlink can never redirect the daemon's
+/// read to another host file.
+#[derive(Clone, Debug)]
+pub(crate) struct RedactionSource {
+    #[cfg(unix)]
+    root: std::sync::Arc<std::fs::File>,
+    #[cfg(unix)]
+    relative: PathBuf,
+    #[cfg(all(test, unix))]
+    path: PathBuf,
+}
+
+#[cfg(all(test, unix))]
+impl RedactionSource {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// The copies one command may read, and the credentials they carried.
 ///
 /// Dropping the guard removes the directory the copies were written into. A
@@ -119,8 +149,13 @@ pub(crate) struct StagedBridges {
     /// The staged files a later read re-scans for a refreshed token.
     ///
     /// A bubblewrap copy is sealed in memory, so it has no host path to
-    /// refresh; every other shell's guard owns a real file.
-    pub(crate) redaction_sources: Vec<std::path::PathBuf>,
+    /// refresh; every other shell's guard owns a real file pinned to its
+    /// staging root directory descriptor.
+    pub(crate) redaction_sources: Vec<RedactionSource>,
+    /// The canonical host path of the private staging directory, when macOS
+    /// Seatbelt needs a read-only `(subpath ...)` rule for it.
+    #[cfg(target_os = "macos")]
+    directory_path: Option<PathBuf>,
     /// The private host directory the copies were written into.
     #[cfg(unix)]
     _directory: Option<tempfile::TempDir>,
@@ -130,10 +165,11 @@ pub(crate) struct StagedBridges {
 }
 
 impl StagedBridges {
-    /// Whether this command staged any login copy.
+    /// The canonical private staging directory, when this command staged host
+    /// copies that a macOS Seatbelt fence must allow read-only.
     #[cfg(target_os = "macos")]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.env.is_empty()
+    pub(crate) fn directory(&self) -> Option<&Path> {
+        self.directory_path.as_deref()
     }
 
     /// Returns the redaction set one staged command carries.
@@ -150,11 +186,11 @@ impl StagedBridges {
     }
 }
 
-/// Writes the copies into a new private host directory.
+/// Writes the copies into a new private `0700` host directory.
 ///
-/// A managed Workspace, a full-access machine, and a fenced macOS shell with
-/// no bubblewrap read a host path, and the guard removes it when the command
-/// ends.
+/// A managed Workspace, a full-access machine, and a fenced macOS shell read
+/// from this dedicated directory outside writable `TMPDIR`, and the guard
+/// removes it when the command or session record ends.
 #[cfg(unix)]
 pub(crate) fn stage_host(
     home: Option<&Path>,
@@ -165,36 +201,22 @@ pub(crate) fn stage_host(
     }
     let loaded = load(home, bridges)?;
     let directory = private_directory()?;
-    write_loaded(directory.path(), &loaded)?;
+    let root_path = directory
+        .path()
+        .canonicalize()
+        .unwrap_or_else(|_| directory.path().to_path_buf());
+    let root_fd = std::sync::Arc::new(
+        super::fs::open_directory_path(&root_path)
+            .map_err(|error| format!("cannot open the CLI bridge directory: {error}"))?,
+    );
+    write_loaded(&root_fd, &loaded)?;
     Ok(StagedBridges {
-        env: environment(directory.path(), &loaded),
+        env: environment(&root_path, &loaded),
         redactions: redactions(&loaded),
-        redaction_sources: staged_paths(directory.path(), &loaded),
+        redaction_sources: staged_sources(&root_fd, &root_path, &loaded),
+        #[cfg(target_os = "macos")]
+        directory_path: Some(root_path),
         _directory: Some(directory),
-        ..StagedBridges::default()
-    })
-}
-
-/// Writes the copies into a directory the shell's own fence provides.
-///
-/// A macOS fence allows reads in its scratch directory alone, so the copies
-/// live there and the fence removes them with the shell.
-#[cfg(target_os = "macos")]
-pub(crate) fn stage_in_directory(
-    directory: &Path,
-    home: Option<&Path>,
-    bridges: &BTreeSet<CliBridge>,
-) -> Result<StagedBridges, String> {
-    if bridges.is_empty() {
-        return Ok(StagedBridges::default());
-    }
-    let loaded = load(home, bridges)?;
-    let staged_directory = directory.join("neha-cli");
-    write_loaded(&staged_directory, &loaded)?;
-    Ok(StagedBridges {
-        env: environment(&staged_directory, &loaded),
-        redactions: redactions(&loaded),
-        redaction_sources: staged_paths(&staged_directory, &loaded),
         ..StagedBridges::default()
     })
 }
@@ -290,10 +312,15 @@ fn load(home: Option<&Path>, bridges: &BTreeSet<CliBridge>) -> Result<Vec<Loaded
                 .to_owned(),
         );
     };
+    let Some(&first) = bridges.first() else {
+        return Ok(Vec::new());
+    };
+    let home_dir =
+        open_home_directory(home).map_err(|error| auth_error(file_for(first), &error))?;
     let mut loaded = Vec::with_capacity(bridges.len());
     for bridge in bridges {
         let file = file_for(*bridge);
-        let contents = read_auth(&home.join(file.source), file)?;
+        let contents = read_auth(&home_dir, file)?;
         loaded.push(Loaded {
             file,
             redactions: credential_values(&contents),
@@ -303,30 +330,109 @@ fn load(home: Option<&Path>, bridges: &BTreeSet<CliBridge>) -> Result<Vec<Loaded
     Ok(loaded)
 }
 
-/// Reads one minimal auth file without following an unbounded or special file.
+/// Opens the trusted home root as a directory descriptor.
+///
+/// The home path itself comes from the daemon's own environment or read
+/// isolation and may sit under a system mount symlink; every component walked
+/// below it refuses symlinks via `openat(..., O_DIRECTORY | O_NOFOLLOW)`.
+#[cfg(unix)]
+fn open_home_directory(home: &Path) -> std::io::Result<std::fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let name = CString::new(home.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid home path"))?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    // SAFETY: `name` is NUL-terminated; a successful return is a fresh
+    // directory descriptor owned here.
+    let fd = unsafe { libc::open(name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a fresh descriptor returned by `open`.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+/// Reads one minimal auth file without following an intermediate symlink, leaf
+/// symlink, or blocking on a special file.
 ///
 /// The refusal names the preset and the reason only: the machine user's home
 /// path is the machine's own business, and an action result travels to the
 /// Space and may enter the Record and the Model context.
 #[cfg(unix)]
-fn read_auth(path: &Path, file: &'static BridgeFile) -> Result<String, String> {
-    let opened = safe_open(path).map_err(|error| auth_error(file, &error))?;
+fn read_auth(home: &std::fs::File, file: &'static BridgeFile) -> Result<String, String> {
+    let opened =
+        safe_open_below(home, Path::new(file.source)).map_err(|error| auth_error(file, &error))?;
     read_bounded(opened).map_err(|error| auth_error(file, &error))
 }
 
-/// Opens one login file without following a link or blocking on a special file.
+/// Opens one login file below a verified directory descriptor without following
+/// any intermediate or leaf symlink or blocking on a special file.
 ///
-/// `O_NOFOLLOW` rejects a symlink, `O_NONBLOCK` makes a FIFO open return at
-/// once, and the opened descriptor's own `fstat` decides whether the object is
-/// a regular file. The path is never trusted between a check and the open.
+/// Every intermediate component is walked with
+/// `openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` (matching
+/// `local/fs.rs`), the leaf is opened with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,
+/// and the opened descriptor's own `fstat` decides whether the object is a
+/// regular file. No path is ever trusted between a check and an open.
 #[cfg(unix)]
-fn safe_open(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
+fn safe_open_below(root: &std::fs::File, relative: &Path) -> std::io::Result<std::fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Component;
 
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)?;
+    let mut components: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => components.push(part),
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "not a relative path",
+                ));
+            }
+        }
+    }
+    let Some(leaf) = components.pop() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    };
+    let mut current: Option<std::fs::File> = None;
+    for component in components {
+        let parent_fd = current
+            .as_ref()
+            .map_or_else(|| root.as_raw_fd(), |file| file.as_raw_fd());
+        let name = CString::new(component.as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path component")
+        })?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `parent_fd` is a live directory descriptor (`root` or an
+        // owned `File` in `current`), and `name` is NUL-terminated.
+        let fd = unsafe { libc::openat(parent_fd, name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is a fresh descriptor returned by `openat`.
+        current = Some(unsafe { std::fs::File::from_raw_fd(fd) });
+    }
+    let parent_fd = current
+        .as_ref()
+        .map_or_else(|| root.as_raw_fd(), |file| file.as_raw_fd());
+    let leaf_name = CString::new(leaf.as_bytes()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path component")
+    })?;
+    let leaf_flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: `parent_fd` is a live directory descriptor and `leaf_name` is
+    // NUL-terminated.
+    let fd = unsafe { libc::openat(parent_fd, leaf_name.as_ptr(), leaf_flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a fresh descriptor returned by `openat`.
+    let opened = unsafe { std::fs::File::from_raw_fd(fd) };
     if !opened.metadata()?.file_type().is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -412,44 +518,100 @@ fn private_directory() -> Result<tempfile::TempDir, String> {
         .map_err(|error| format!("cannot create the CLI bridge directory: {error}"))
 }
 
-/// Writes every copy below `directory`, readable by its owner alone.
+/// Writes every copy below `root`, readable by its owner alone, without
+/// following symlinks or leaking host paths in any error.
 #[cfg(unix)]
-fn write_loaded(directory: &Path, loaded: &[Loaded]) -> Result<(), String> {
+fn write_loaded(root: &std::fs::File, loaded: &[Loaded]) -> Result<(), String> {
+    use std::ffi::CString;
     use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Component;
 
     for item in loaded {
-        let path = directory.join(item.file.staged);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                format!(
-                    "cannot create the CLI bridge directory {}: {error}",
-                    parent.display()
-                )
-            })?;
+        let mut components: Vec<&std::ffi::OsStr> = Path::new(item.file.staged)
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(part) => Some(part),
+                _ => None,
+            })
+            .collect();
+        let leaf = components
+            .pop()
+            .ok_or_else(|| "cannot create a CLI bridge file: missing name".to_owned())?;
+        let mut current: Option<std::fs::File> = None;
+        for component in components {
+            let parent_fd = current
+                .as_ref()
+                .map_or_else(|| root.as_raw_fd(), |file| file.as_raw_fd());
+            let name = CString::new(component.as_bytes())
+                .map_err(|_| "cannot create the CLI bridge directory: invalid name".to_owned())?;
+            // SAFETY: `parent_fd` is a live directory descriptor and `name` is
+            // NUL-terminated.
+            let created = unsafe { libc::mkdirat(parent_fd, name.as_ptr(), 0o700 as libc::mode_t) };
+            if created != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(format!("cannot create the CLI bridge directory: {error}"));
+                }
+            }
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            // SAFETY: `parent_fd` is a live directory descriptor and `name` is
+            // NUL-terminated; a successful return is a fresh owned fd.
+            let fd = unsafe { libc::openat(parent_fd, name.as_ptr(), flags) };
+            if fd < 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(format!("cannot create the CLI bridge directory: {error}"));
+            }
+            // SAFETY: `fd` is a fresh descriptor returned by `openat`.
+            current = Some(unsafe { std::fs::File::from_raw_fd(fd) });
         }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(super::FILE_MODE)
-            .open(&path)
-            .map_err(|error| format!("cannot create a CLI bridge file: {error}"))?;
+        let parent_fd = current
+            .as_ref()
+            .map_or_else(|| root.as_raw_fd(), |file| file.as_raw_fd());
+        let leaf_name = CString::new(leaf.as_bytes())
+            .map_err(|_| "cannot create a CLI bridge file: invalid name".to_owned())?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `parent_fd` is a live directory descriptor and `leaf_name` is
+        // NUL-terminated; `FILE_MODE` is passed as C varargs mode (`u32`).
+        let fd = unsafe { libc::openat(parent_fd, leaf_name.as_ptr(), flags, super::FILE_MODE) };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            return Err(format!("cannot create a CLI bridge file: {error}"));
+        }
+        // SAFETY: `fd` is a fresh descriptor returned by `openat`.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
         file.write_all(item.contents.as_bytes())
             .map_err(|error| format!("cannot write a CLI bridge file: {error}"))?;
         // A CLI never needs to change the copy, and a writable copy is one
         // more place a token could be replaced without the daemon knowing.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400))
-            .map_err(|error| format!("cannot make a CLI bridge file read-only: {error}"))?;
+        // SAFETY: `file` is an owned descriptor; `fchmod` operates on the
+        // opened file object rather than re-resolving any path.
+        if unsafe { libc::fchmod(file.as_raw_fd(), 0o400 as libc::mode_t) } != 0 {
+            let error = std::io::Error::last_os_error();
+            return Err(format!("cannot make a CLI bridge file read-only: {error}"));
+        }
     }
     Ok(())
 }
 
-/// The staged paths a later read re-scans for a refreshed credential.
+/// The staged sources a later read re-scans for a refreshed credential, each
+/// pinned to the staging root directory descriptor.
 #[cfg(unix)]
-fn staged_paths(directory: &Path, loaded: &[Loaded]) -> Vec<std::path::PathBuf> {
+fn staged_sources(
+    root: &std::sync::Arc<std::fs::File>,
+    #[cfg_attr(not(test), allow(unused_variables))] directory: &Path,
+    loaded: &[Loaded],
+) -> Vec<RedactionSource> {
     loaded
         .iter()
-        .map(|item| directory.join(item.file.staged))
+        .map(|item| RedactionSource {
+            root: std::sync::Arc::clone(root),
+            relative: PathBuf::from(item.file.staged),
+            #[cfg(test)]
+            path: directory.join(item.file.staged),
+        })
         .collect()
 }
 
@@ -543,34 +705,75 @@ fn looks_like_a_token(value: &str) -> bool {
 
 /// A compiled set of credential strings a command's output must not carry.
 ///
-/// Matching is plain substring matching over the exact values the login files
-/// held. A value that starts under the answered prefix and crosses it is
-/// withheld, so a token split across two reads is never answered in part.
+/// Matching covers each extracted credential in plain form, standard and
+/// URL-safe base64 (full and 3-phase alignment cores), case-insensitive
+/// RFC 3986 and form percent-encoding, and JSON-escaped spellings (`\/`,
+/// `\"`, `\\`, control escapes, and `\uXXXX` Unicode escapes). A value that
+/// starts under the answered prefix and crosses it is withheld, so a token
+/// split across two reads is never answered in part.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Redactor {
-    /// The values to replace, longest first so one nested value is replaced
-    /// before a shorter value inside it.
-    values: Vec<String>,
+    /// The raw extracted credential seeds kept for accumulation across token
+    /// refreshes so re-compiling never re-encodes already-expanded needles.
+    seeds: Vec<String>,
+    /// Every plain and encoded needle to replace, longest first.
+    patterns: Vec<String>,
+    /// Subset of `patterns` containing `%`, used for case-insensitive `%xx`
+    /// matching.
+    percent_patterns: Vec<String>,
+    /// Length in bytes of the longest compiled pattern.
+    max_pattern_len: usize,
 }
 
 impl Redactor {
-    /// Compiles one set from the values the staged files carried.
+    /// Compiles one set from the raw credential values the staged files carried.
     pub(crate) fn new(mut values: Vec<String>) -> Self {
         values.retain(|value| value.len() >= MIN_REDACT_BYTES);
         values.sort();
         values.dedup();
-        values.sort_by_key(|left| std::cmp::Reverse(left.len()));
-        Self { values }
+        if values.is_empty() {
+            return Self::default();
+        }
+        let mut patterns = Vec::new();
+        for value in &values {
+            patterns.push(value.clone());
+            patterns.extend(base64_forms(value));
+            patterns.extend(percent_forms(value));
+            patterns.extend(json_escaped_forms(value));
+        }
+        patterns.retain(|pattern| !pattern.is_empty());
+        patterns.sort();
+        patterns.dedup();
+        patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.len()));
+        let percent_patterns: Vec<String> = patterns
+            .iter()
+            .filter(|pattern| pattern.contains('%'))
+            .cloned()
+            .collect();
+        let max_pattern_len = patterns.first().map_or(0, String::len);
+        Self {
+            seeds: values,
+            patterns,
+            percent_patterns,
+            max_pattern_len,
+        }
     }
 
     /// Whether this set matches nothing.
     pub(crate) fn is_empty(&self) -> bool {
-        self.values.is_empty()
+        self.patterns.is_empty()
     }
 
-    /// The values this set matches.
+    /// The raw credential seeds this set was compiled from.
     pub(crate) fn values(&self) -> &[String] {
-        &self.values
+        &self.seeds
+    }
+
+    /// How many raw bytes at the start of an evicted ring buffer must be probed
+    /// to detect any leading partial suffix (including `\uXXXX`-escaped forms)
+    /// and any full match straddling its end.
+    pub(crate) fn max_leading_probe_bytes(&self) -> usize {
+        self.max_pattern_len.saturating_mul(12)
     }
 
     /// Returns `text` with every credential replaced by [`REDACTED`].
@@ -585,96 +788,575 @@ impl Redactor {
     /// credential is withheld for the next read. A credential that starts
     /// before the answer ends and does not fit is withheld whole.
     pub(crate) fn scrub_prefix(&self, raw: &str, at_end: bool) -> (String, usize) {
-        if self.values.is_empty() {
+        if self.patterns.is_empty() || raw.is_empty() {
             return (raw.to_owned(), raw.len());
         }
         let limit = if at_end {
             raw.len()
         } else {
-            raw.len() - self.partial_suffix_len(raw)
+            let hold = self.partial_suffix_len(raw);
+            floor_char_boundary(raw, raw.len().saturating_sub(hold))
         };
+        let spans = self.match_spans(raw);
         let mut text = String::with_capacity(limit);
         let mut cursor = 0;
-        let mut scanned = 0;
-        while scanned < limit {
-            let mut earliest: Option<(usize, usize)> = None;
-            for value in &self.values {
-                if let Some(offset) = raw[scanned..].find(value) {
-                    let start = scanned + offset;
-                    let end = start + value.len();
-                    if earliest.is_none_or(|(known, _)| start < known) {
-                        earliest = Some((start, end));
-                    }
-                }
+        let mut stop = limit;
+        for (start, end) in spans {
+            if start >= limit {
+                break;
             }
-            match earliest {
-                Some((start, end)) if end <= limit => {
-                    text.push_str(&raw[cursor..start]);
-                    text.push_str(REDACTED);
-                    cursor = end;
-                    scanned = end;
-                }
-                Some((start, _)) => {
-                    // The credential crosses the answer's end: withhold it
-                    // from its first byte so no read answers half of it.
-                    text.push_str(&raw[cursor..start]);
-                    return (text, start);
-                }
-                None => {
-                    text.push_str(&raw[cursor..limit]);
-                    return (text, limit);
-                }
+            if end > limit {
+                // The credential crosses the answer's end: withhold it
+                // from its first byte so no read answers half of it.
+                stop = start;
+                break;
             }
+            text.push_str(&raw[cursor..start]);
+            text.push_str(REDACTED);
+            cursor = end;
         }
-        (text, cursor)
+        text.push_str(&raw[cursor..stop]);
+        (text, stop)
     }
 
     /// Returns how many leading raw bytes could still complete a credential.
     ///
-    /// A tail window may begin in the middle of a token whose start was in the
-    /// omitted middle. Such a prefix is not a whole match, so it is withheld
-    /// until the window boundary cannot hide part of a credential.
+    /// A tail window or post-eviction ring prefix may begin in the middle of a
+    /// token whose start was dropped. Such a prefix is not a whole match, so
+    /// it is withheld until the boundary cannot hide part of a credential.
     pub(crate) fn leading_partial_len(&self, raw: &str) -> usize {
-        let mut longest = 0;
-        for value in &self.values {
-            let most = value.len().saturating_sub(1).min(raw.len());
-            for length in (1..=most).rev() {
-                if raw.is_char_boundary(length) && value.ends_with(&raw[..length]) {
-                    longest = longest.max(length);
-                    break;
-                }
+        if self.patterns.is_empty() || raw.is_empty() {
+            return 0;
+        }
+        let mut longest = leading_partial_len_in(&self.patterns, raw);
+        if !self.percent_patterns.is_empty()
+            && let Cow::Owned(normalized) = normalize_percent_hex(raw)
+        {
+            longest = longest.max(leading_partial_len_in(&self.percent_patterns, &normalized));
+        }
+        if raw.as_bytes().contains(&b'\\') {
+            let unescaped = unescape_json(raw, true);
+            let mut u_len = leading_partial_len_in(&self.patterns, &unescaped.text);
+            if !self.percent_patterns.is_empty()
+                && let Cow::Owned(normalized) = normalize_percent_hex(&unescaped.text)
+            {
+                u_len = u_len.max(leading_partial_len_in(&self.percent_patterns, &normalized));
+            }
+            if u_len > 0 {
+                longest = longest.max(unescaped.raw_end[u_len - 1]);
             }
         }
         longest
     }
 
+    /// Returns the first byte offset at or after `from` that starts outside
+    /// every full credential match in `raw`, on a UTF-8 character boundary.
+    ///
+    /// Cutting at a raw leading-partial offset could otherwise slice through a
+    /// full credential that starts inside it (for example when a token starts
+    /// and ends with the same byte) and leave its remainder in plaintext.
+    pub(crate) fn trim_point(&self, raw: &str, from: usize) -> usize {
+        let mut point = floor_char_boundary(raw, from);
+        if point == 0 || self.patterns.is_empty() {
+            return point;
+        }
+        for (start, end) in self.match_spans(raw) {
+            if end <= point {
+                continue;
+            }
+            if start >= point {
+                break;
+            }
+            point = end;
+        }
+        point
+    }
+
+    /// Returns the ordered, disjoint byte spans of every credential match in
+    /// `raw`, covering plain, base64, case-insensitive percent-encoded, and
+    /// JSON-escaped forms.
+    fn match_spans(&self, raw: &str) -> Vec<(usize, usize)> {
+        if self.patterns.is_empty() || raw.is_empty() {
+            return Vec::new();
+        }
+        let mut spans = Vec::new();
+        collect_pattern_spans(&self.patterns, raw, &mut spans);
+        if !self.percent_patterns.is_empty()
+            && let Cow::Owned(normalized) = normalize_percent_hex(raw)
+        {
+            collect_pattern_spans(&self.percent_patterns, &normalized, &mut spans);
+        }
+        if raw.as_bytes().contains(&b'\\') {
+            let unescaped = unescape_json(raw, true);
+            let mut u_spans = Vec::new();
+            collect_pattern_spans(&self.patterns, &unescaped.text, &mut u_spans);
+            if !self.percent_patterns.is_empty()
+                && let Cow::Owned(normalized) = normalize_percent_hex(&unescaped.text)
+            {
+                collect_pattern_spans(&self.percent_patterns, &normalized, &mut u_spans);
+            }
+            for (u_start, u_end) in u_spans {
+                if u_start < u_end {
+                    spans.push((unescaped.raw_start[u_start], unescaped.raw_end[u_end - 1]));
+                }
+            }
+        }
+        merge_spans(spans)
+    }
+
     /// Returns how many trailing raw bytes could still become a credential.
     fn partial_suffix_len(&self, raw: &str) -> usize {
-        let mut longest = 0;
-        for value in &self.values {
-            let most = value.len().saturating_sub(1).min(raw.len());
-            for length in (1..=most).rev() {
-                let start = raw.len() - length;
-                if raw.is_char_boundary(start) && value.starts_with(&raw[start..]) {
-                    longest = longest.max(length);
-                    break;
-                }
+        if self.patterns.is_empty() || raw.is_empty() {
+            return 0;
+        }
+        let mut longest = partial_suffix_len_in(&self.patterns, raw);
+        if !self.percent_patterns.is_empty()
+            && let Cow::Owned(normalized) = normalize_percent_hex_with_tail(raw)
+        {
+            longest = longest.max(partial_suffix_len_in(&self.percent_patterns, &normalized));
+        }
+        if raw.as_bytes().contains(&b'\\') {
+            let unescaped = unescape_json(raw, false);
+            if unescaped.incomplete_from < raw.len() {
+                longest = longest.max(raw.len() - unescaped.incomplete_from);
+            }
+            let mut u_len = partial_suffix_len_in(&self.patterns, &unescaped.text);
+            if !self.percent_patterns.is_empty()
+                && let Cow::Owned(normalized) = normalize_percent_hex_with_tail(&unescaped.text)
+            {
+                u_len = u_len.max(partial_suffix_len_in(&self.percent_patterns, &normalized));
+            }
+            if u_len > 0 {
+                let u_start = unescaped.text.len() - u_len;
+                let raw_hold = raw.len() - unescaped.raw_start[u_start];
+                longest = longest.max(raw_hold);
             }
         }
         longest
     }
 }
 
+/// Collects every literal match of `patterns` in `haystack` into `spans`.
+fn collect_pattern_spans(patterns: &[String], haystack: &str, spans: &mut Vec<(usize, usize)>) {
+    for pattern in patterns {
+        let mut offset = 0;
+        while offset < haystack.len() {
+            let Some(found) = haystack[offset..].find(pattern.as_str()) else {
+                break;
+            };
+            let start = offset + found;
+            let end = start + pattern.len();
+            spans.push((start, end));
+            let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+            offset = start + step;
+        }
+    }
+}
+
+/// Sorts and merges overlapping or touching byte spans.
+fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    if spans.is_empty() {
+        return spans;
+    }
+    spans.sort_unstable_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)));
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
+/// Longest prefix of `raw` that is a proper suffix of any pattern in `patterns`.
+fn leading_partial_len_in(patterns: &[String], raw: &str) -> usize {
+    let mut longest = 0;
+    for value in patterns {
+        let most = value.len().saturating_sub(1).min(raw.len());
+        for length in (1..=most).rev() {
+            if length <= longest {
+                break;
+            }
+            if raw.is_char_boundary(length) && value.ends_with(&raw[..length]) {
+                longest = length;
+                break;
+            }
+        }
+    }
+    longest
+}
+
+/// Longest suffix of `raw` that is a proper prefix of any pattern in `patterns`.
+fn partial_suffix_len_in(patterns: &[String], raw: &str) -> usize {
+    let mut longest = 0;
+    for value in patterns {
+        let most = value.len().saturating_sub(1).min(raw.len());
+        for length in (1..=most).rev() {
+            if length <= longest {
+                break;
+            }
+            let start = raw.len() - length;
+            if raw.is_char_boundary(start) && value.starts_with(&raw[start..]) {
+                longest = length;
+                break;
+            }
+        }
+    }
+    longest
+}
+
+fn floor_char_boundary(text: &str, limit: usize) -> usize {
+    let mut limit = limit.min(text.len());
+    while limit > 0 && !text.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    limit
+}
+
+/// Standard and URL-safe base64 encodings (padded, unpadded, and 3-phase
+/// byte-alignment cores) for one credential of at least [`MIN_REDACT_BYTES`].
+fn base64_forms(value: &str) -> Vec<String> {
+    let bytes = value.as_bytes();
+    let mut forms = Vec::with_capacity(10);
+    forms.push(BASE64_STANDARD.encode(bytes));
+    forms.push(BASE64_STANDARD_NO_PAD.encode(bytes));
+    forms.push(BASE64_URL_SAFE.encode(bytes));
+    forms.push(BASE64_URL_SAFE_NO_PAD.encode(bytes));
+    for offset in 0..3 {
+        forms.push(base64_phase_core(bytes, offset, &BASE64_STANDARD_NO_PAD));
+        forms.push(base64_phase_core(bytes, offset, &BASE64_URL_SAFE_NO_PAD));
+    }
+    forms
+}
+
+/// Returns the base64 substring invariant when `secret` appears at
+/// `byte_position % 3 == offset` inside a larger byte stream.
+fn base64_phase_core(
+    secret: &[u8],
+    offset: usize,
+    engine: &base64::engine::GeneralPurpose,
+) -> String {
+    let mut buf = Vec::with_capacity(offset + secret.len());
+    buf.resize(offset, 0);
+    buf.extend_from_slice(secret);
+    let encoded = engine.encode(&buf);
+    let start = (offset * 8).div_ceil(6);
+    let end = ((offset + secret.len()) * 8) / 6;
+    encoded[start..end].to_owned()
+}
+
+/// Returns RFC 3986 percent-encoded (and form `+` when spaces appear) variants.
+fn percent_forms(value: &str) -> Vec<String> {
+    let rfc = percent_encode_with(value, false);
+    if !value.contains(' ') {
+        return if rfc == value { Vec::new() } else { vec![rfc] };
+    }
+    let form = percent_encode_with(value, true);
+    let mut forms = Vec::new();
+    if rfc != value {
+        forms.push(rfc.clone());
+    }
+    if form != value && form != rfc {
+        forms.push(form);
+    }
+    forms
+}
+
+fn percent_encode_with(value: &str, space_as_plus: bool) -> String {
+    let unchanged =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+    if value.bytes().all(unchanged) {
+        return value.to_owned();
+    }
+    let mut encoded = String::with_capacity(value.len() * 3);
+    for byte in value.bytes() {
+        if unchanged(byte) {
+            encoded.push(char::from(byte));
+        } else if space_as_plus && byte == b' ' {
+            encoded.push('+');
+        } else {
+            encoded.push('%');
+            encoded.push(hex_upper(byte >> 4));
+            encoded.push(hex_upper(byte & 0x0F));
+        }
+    }
+    encoded
+}
+
+fn hex_upper(nibble: u8) -> char {
+    match nibble {
+        0..=9 => char::from(b'0' + nibble),
+        10..=15 => char::from(b'A' + (nibble - 10)),
+        _ => unreachable!("nibble is 0..=15"),
+    }
+}
+
+/// Returns JSON-escaped interior spellings when `value` contains control bytes,
+/// `"`, `\`, or `/`.
+fn json_escaped_forms(value: &str) -> Vec<String> {
+    if !value
+        .bytes()
+        .any(|b| b < 0x20 || matches!(b, b'"' | b'\\' | b'/'))
+    {
+        return Vec::new();
+    }
+    let Ok(quoted) = serde_json::to_string(value) else {
+        return Vec::new();
+    };
+    let interior = &quoted[1..quoted.len() - 1];
+    let mut forms = Vec::new();
+    if interior != value {
+        forms.push(interior.to_owned());
+    }
+    if value.contains('/') {
+        let slash_escaped = interior.replace('/', r"\/");
+        if slash_escaped != value && slash_escaped != interior {
+            forms.push(slash_escaped);
+        }
+    }
+    forms
+}
+
+/// Uppercases `%[0-9a-fA-F]{2}` escapes on an equal-byte-length copy of `text`.
+fn normalize_percent_hex(text: &str) -> Cow<'_, str> {
+    normalize_percent_hex_inner(text, false)
+}
+
+/// Like [`normalize_percent_hex`], also uppercasing a trailing `%[a-f]` so a
+/// partial lowercase percent escape at a chunk boundary still matches a prefix.
+fn normalize_percent_hex_with_tail(text: &str) -> Cow<'_, str> {
+    normalize_percent_hex_inner(text, true)
+}
+
+fn normalize_percent_hex_inner(text: &str, include_trailing_nibble: bool) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut needs_norm = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            if bytes[i + 1].is_ascii_lowercase() || bytes[i + 2].is_ascii_lowercase() {
+                needs_norm = true;
+                break;
+            }
+            i += 3;
+        } else if include_trailing_nibble
+            && bytes[i] == b'%'
+            && i + 2 == bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 1].is_ascii_lowercase()
+        {
+            needs_norm = true;
+            break;
+        } else {
+            i += 1;
+        }
+    }
+    if !needs_norm {
+        return Cow::Borrowed(text);
+    }
+    let mut normalized = bytes.to_vec();
+    let mut i = 0;
+    while i < normalized.len() {
+        if normalized[i] == b'%'
+            && i + 2 < normalized.len()
+            && normalized[i + 1].is_ascii_hexdigit()
+            && normalized[i + 2].is_ascii_hexdigit()
+        {
+            normalized[i + 1] = normalized[i + 1].to_ascii_uppercase();
+            normalized[i + 2] = normalized[i + 2].to_ascii_uppercase();
+            i += 3;
+        } else if include_trailing_nibble
+            && normalized[i] == b'%'
+            && i + 2 == normalized.len()
+            && normalized[i + 1].is_ascii_hexdigit()
+        {
+            normalized[i + 1] = normalized[i + 1].to_ascii_uppercase();
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Cow::Owned(String::from_utf8(normalized).expect("ASCII hex uppercasing preserves UTF-8"))
+}
+
+struct JsonUnescaped {
+    text: String,
+    raw_start: Vec<usize>,
+    raw_end: Vec<usize>,
+    incomplete_from: usize,
+}
+
+/// Decodes JSON string escapes (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`,
+/// and `\uXXXX` including UTF-16 surrogate pairs) while recording the exact raw
+/// byte span for each emitted UTF-8 byte.
+fn unescape_json(raw: &str, at_end: bool) -> JsonUnescaped {
+    let bytes = raw.as_bytes();
+    let mut text = String::with_capacity(raw.len());
+    let mut raw_start = Vec::with_capacity(raw.len());
+    let mut raw_end = Vec::with_capacity(raw.len());
+    let mut incomplete_from = raw.len();
+    let mut push_char = |ch: char, start: usize, end: usize| {
+        let mut buf = [0u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        text.push_str(encoded);
+        for _ in 0..encoded.len() {
+            raw_start.push(start);
+            raw_end.push(end);
+        }
+    };
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            let ch = raw[i..].chars().next().expect("non-empty UTF-8 slice");
+            let next = i + ch.len_utf8();
+            push_char(ch, i, next);
+            i = next;
+            continue;
+        }
+        if i + 1 == bytes.len() {
+            if !at_end {
+                incomplete_from = i;
+                break;
+            }
+            push_char('\\', i, i + 1);
+            i += 1;
+            continue;
+        }
+        match bytes[i + 1] {
+            b'"' => {
+                push_char('"', i, i + 2);
+                i += 2;
+            }
+            b'\\' => {
+                push_char('\\', i, i + 2);
+                i += 2;
+            }
+            b'/' => {
+                push_char('/', i, i + 2);
+                i += 2;
+            }
+            b'b' => {
+                push_char('\x08', i, i + 2);
+                i += 2;
+            }
+            b'f' => {
+                push_char('\x0C', i, i + 2);
+                i += 2;
+            }
+            b'n' => {
+                push_char('\n', i, i + 2);
+                i += 2;
+            }
+            b'r' => {
+                push_char('\r', i, i + 2);
+                i += 2;
+            }
+            b't' => {
+                push_char('\t', i, i + 2);
+                i += 2;
+            }
+            b'u' => {
+                if i + 6 > bytes.len() {
+                    if !at_end && bytes[i + 2..].iter().all(u8::is_ascii_hexdigit) {
+                        incomplete_from = i;
+                        break;
+                    }
+                    push_char('\\', i, i + 1);
+                    i += 1;
+                    continue;
+                }
+                let Some(code) = parse_hex4(&bytes[i + 2..i + 6]) else {
+                    push_char('\\', i, i + 1);
+                    i += 1;
+                    continue;
+                };
+                if (0xD800..=0xDBFF).contains(&code) {
+                    let rest = &bytes[i + 6..];
+                    if rest.len() >= 6
+                        && rest[0] == b'\\'
+                        && rest[1] == b'u'
+                        && let Some(low) = parse_hex4(&rest[2..6])
+                        && (0xDC00..=0xDFFF).contains(&low)
+                    {
+                        let scalar = 0x10000
+                            + ((u32::from(code) - 0xD800) << 10)
+                            + (u32::from(low) - 0xDC00);
+                        if let Some(ch) = char::from_u32(scalar) {
+                            push_char(ch, i, i + 12);
+                            i += 12;
+                            continue;
+                        }
+                    } else if !at_end && is_incomplete_unicode_escape(rest) {
+                        incomplete_from = i;
+                        break;
+                    }
+                    push_char('\\', i, i + 1);
+                    i += 1;
+                } else if let Some(ch) = char::from_u32(u32::from(code)) {
+                    push_char(ch, i, i + 6);
+                    i += 6;
+                } else {
+                    push_char('\\', i, i + 1);
+                    i += 1;
+                }
+            }
+            _ => {
+                push_char('\\', i, i + 1);
+                i += 1;
+            }
+        }
+    }
+    JsonUnescaped {
+        text,
+        raw_start,
+        raw_end,
+        incomplete_from,
+    }
+}
+
+fn parse_hex4(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() != 4 {
+        return None;
+    }
+    let mut value = 0u16;
+    for &byte in bytes {
+        let digit = match byte {
+            b'0'..=b'9' => u16::from(byte - b'0'),
+            b'a'..=b'f' => u16::from(byte - b'a' + 10),
+            b'A'..=b'F' => u16::from(byte - b'A' + 10),
+            _ => return None,
+        };
+        value = (value << 4) | digit;
+    }
+    Some(value)
+}
+
+fn is_incomplete_unicode_escape(rest: &[u8]) -> bool {
+    match rest {
+        [] | [b'\\'] | [b'\\', b'u'] => true,
+        [b'\\', b'u', tail @ ..] if tail.len() < 4 => tail.iter().all(u8::is_ascii_hexdigit),
+        _ => false,
+    }
+}
+
 /// Collects every credential the staged files carry now, failing closed.
 ///
-/// A coding agent may refresh its token while a session runs. The copy is
-/// read-only, but the command can replace it; the caller re-reads the sources
-/// before every answer and refuses to answer if one cannot be read safely.
+/// A coding agent may refresh its token while a session runs. Each source is
+/// pinned to its staging root directory descriptor and walked with
+/// `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` so a child that swaps
+/// any parent directory with a symlink cannot redirect the daemon's read; the
+/// caller withholds the answer if any source cannot be read safely.
 #[cfg(unix)]
-pub(crate) fn refreshed_values(sources: &[std::path::PathBuf]) -> Result<Vec<String>, String> {
+pub(crate) fn refreshed_values(sources: &[RedactionSource]) -> Result<Vec<String>, String> {
     let mut values = Vec::new();
-    for path in sources {
-        let opened = safe_open(path).map_err(|_| STAGED_LOGIN_UNREADABLE.to_owned())?;
+    for source in sources {
+        let opened = safe_open_below(&source.root, &source.relative)
+            .map_err(|_| STAGED_LOGIN_UNREADABLE.to_owned())?;
         let text = read_bounded(opened).map_err(|_| STAGED_LOGIN_UNREADABLE.to_owned())?;
         values.extend(credential_values(&text));
     }
@@ -683,7 +1365,7 @@ pub(crate) fn refreshed_values(sources: &[std::path::PathBuf]) -> Result<Vec<Str
 
 /// A platform with no host staging has no file to re-read.
 #[cfg(not(unix))]
-pub(crate) fn refreshed_values(_sources: &[std::path::PathBuf]) -> Result<Vec<String>, String> {
+pub(crate) fn refreshed_values(_sources: &[RedactionSource]) -> Result<Vec<String>, String> {
     Ok(Vec::new())
 }
 
@@ -846,7 +1528,7 @@ mod tests {
         assert!(redactor.scrub("old-token-0123456789") == "[redacted]");
         // A CLI may replace the read-only copy rather than write it. The next
         // read re-scans the source, so the new token is scrubbed too.
-        let source = &staged.redaction_sources[0];
+        let source = staged.redaction_sources[0].path();
         std::fs::set_permissions(source, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(
             source,
@@ -943,9 +1625,9 @@ mod tests {
         let first = refreshed_values(std::slice::from_ref(source)).unwrap();
         assert!(first.iter().any(|value| value == "first-token-0123456789"));
 
-        std::fs::set_permissions(source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(source.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(
-            source,
+            source.path(),
             r#"{"tokens":{"access_token":"second-token-0123456789"}}"#,
         )
         .unwrap();
@@ -958,10 +1640,102 @@ mod tests {
 
         // A source that cannot be read safely is an error, not an empty list:
         // the caller must withhold rather than answer with the old set.
-        std::fs::remove_file(source).unwrap();
+        std::fs::remove_file(source.path()).unwrap();
         assert!(refreshed_values(std::slice::from_ref(source)).is_err());
-        std::fs::create_dir(source).unwrap();
+        std::fs::create_dir(source.path()).unwrap();
         assert!(refreshed_values(std::slice::from_ref(source)).is_err());
+    }
+
+    #[test]
+    fn intermediate_directory_symlinks_are_refused_on_load_and_refresh() {
+        use std::os::unix::fs::symlink;
+
+        // 1. Intermediate symlink below home (e.g. ~/.codex -> outside dir).
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(
+            outside.path().join("auth.json"),
+            r#"{"tokens":{"access_token":"outside-token-0123456789"}}"#,
+        )
+        .unwrap();
+        symlink(outside.path(), home.path().join(".codex")).unwrap();
+        let error = stage_host(Some(home.path()), &bridge(CliBridge::Codex)).unwrap_err();
+        assert!(error.contains("Codex"), "{error}");
+        assert!(
+            !error.contains(home.path().to_str().unwrap()),
+            "a host path leaked into the refusal: {error}"
+        );
+
+        // 2. Intermediate symlink swapped into the staged parent directory
+        // between staging and refresh must fail closed instead of following the
+        // link to a host file.
+        let real_home = home_with(&[(
+            ".codex/auth.json",
+            r#"{"tokens":{"access_token":"staged-token-0123456789"}}"#,
+        )]);
+        let staged = stage_host(Some(real_home.path()), &bridge(CliBridge::Codex)).unwrap();
+        let source = &staged.redaction_sources[0];
+        let parent_dir = source.path().parent().unwrap().to_path_buf();
+        std::fs::remove_file(source.path()).unwrap();
+        std::fs::remove_dir(&parent_dir).unwrap();
+        symlink(outside.path(), &parent_dir).unwrap();
+        assert!(
+            refreshed_values(std::slice::from_ref(source)).is_err(),
+            "swapping a parent directory with a symlink must fail closed"
+        );
+    }
+
+    #[test]
+    fn redactor_scrubs_json_escaped_base64_and_percent_encoded_tokens() {
+        let token = "tok/en+1=2/secret+val==";
+        let redactor = Redactor::new(vec![token.to_owned()]);
+
+        // JSON with `\/` and `\u002b` / `\u003d` escapes (Go / Python / HTML-safe JSON).
+        let json_escaped = r#"{"access_token":"tok\/en\u002b1\u003d2\/secret\u002bval\u003d="}"#;
+        assert_eq!(
+            redactor.scrub(json_escaped),
+            r#"{"access_token":"[redacted]"}"#
+        );
+
+        // Streaming split right inside `\u002b` must withhold until complete.
+        let (first, covered) = redactor.scrub_prefix(r#"k=tok\/en\u00"#, false);
+        assert_eq!(first, "k=");
+        assert_eq!(covered, 2);
+
+        // Base64 (standard, URL-safe, and embedded at byte offsets 0, 1, 2).
+        for prefix in [b"" as &[u8], b"a", b"ab"] {
+            let mut framed = prefix.to_vec();
+            framed.extend_from_slice(token.as_bytes());
+            framed.extend_from_slice(b"!");
+            for encoded in [
+                BASE64_STANDARD.encode(&framed),
+                BASE64_STANDARD_NO_PAD.encode(&framed),
+                BASE64_URL_SAFE.encode(&framed),
+                BASE64_URL_SAFE_NO_PAD.encode(&framed),
+            ] {
+                let scrubbed = redactor.scrub(&format!("b64={encoded};"));
+                assert!(
+                    scrubbed.contains(REDACTED) && !scrubbed.contains(&encoded),
+                    "missed base64 form {encoded}: {scrubbed}"
+                );
+            }
+        }
+
+        // Percent-encoded (uppercase, lowercase, mixed case).
+        let upper = percent_encode_with(token, false);
+        let lower = upper.to_ascii_lowercase();
+        let mixed = upper.replacen("%2F", "%2f", 1);
+        for encoded in [&upper, &lower, &mixed] {
+            assert_eq!(
+                redactor.scrub(&format!("url={encoded}&x=1")),
+                "url=[redacted]&x=1",
+                "missed percent form {encoded}"
+            );
+        }
+
+        // Recompiling from `values()` preserves only raw seeds (no exponential blowup).
+        let recompiled = Redactor::new(redactor.values().to_vec());
+        assert_eq!(recompiled.values(), redactor.values());
     }
 
     #[test]

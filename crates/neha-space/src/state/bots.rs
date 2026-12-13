@@ -317,15 +317,23 @@ where
             .map(|(run, _)| *run)
             .collect::<BTreeSet<_>>(),
     };
-    for group in &data.groups {
-        let group = state
-            .group_mut(group)
-            .ok_or("a deleted Bot names an existing Group")?;
-        if !group.deleted_bots.iter().any(|known| known.bot == data.bot) {
-            group.deleted_bots.push(crate::state::BotTombstone {
-                bot: data.bot,
-                name: name.clone(),
-            });
+    for container in &data.groups {
+        if let Some(group) = state.group_mut(container) {
+            if !group.deleted_bots.iter().any(|known| known.bot == data.bot) {
+                group.deleted_bots.push(crate::state::BotTombstone {
+                    bot: data.bot,
+                    name: name.clone(),
+                });
+            }
+        } else if let Some(board) = state.board_mut(container).filter(|board| board.standalone) {
+            if !board.deleted_bots.iter().any(|known| known.bot == data.bot) {
+                board.deleted_bots.push(crate::state::BotTombstone {
+                    bot: data.bot,
+                    name: name.clone(),
+                });
+            }
+        } else {
+            return Err("a deleted Bot names an existing Group".to_owned());
         }
     }
     state.retain_chats(|chat, _| !chats.contains(chat));

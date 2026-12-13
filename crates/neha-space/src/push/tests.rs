@@ -2148,6 +2148,7 @@ fn board_state() -> (State, Id, Id, Id, Id, Id) {
             everyone: None,
             archived: false,
             canvas_present: Some(false),
+            deleted_bots: Vec::new(),
         },
     );
     state

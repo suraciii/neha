@@ -143,7 +143,7 @@ describe("App roster", () => {
     const items = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
       item.textContent?.trim(),
     );
-    expect(items).toEqual(["New Bot", "New Group"]);
+    expect(items).toEqual(["New Bot", "New Group", "New Board"]);
     const newBot = element<HTMLButtonElement>(view, '[role="menuitem"]');
     expect(newBot.getAttribute("aria-keyshortcuts")).toBe("Meta+Alt+N Control+Alt+N");
     // Escape closes the menu and gives the focus back to the plus.
@@ -377,7 +377,7 @@ describe("App roster", () => {
       [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
         item.textContent?.trim(),
       ),
-    ).toEqual(["New Bot", "New Group"]);
+    ).toEqual(["New Bot", "New Group", "New Board"]);
   });
 
   it("scrolls the active Group row into view when a deep link opens it", async () => {

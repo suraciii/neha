@@ -91,7 +91,10 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       if (id === props.account.id) return props.account.display_name;
       return props.users.find((known) => known.id === id)?.display_name ?? id;
     }
-    return props.bots.find((known) => known.id === id)?.name ?? id;
+    const known = props.bots.find((bot) => bot.id === id);
+    if (known) return known.name;
+    const deleted = props.board.deleted_bots?.find((bot) => bot.bot === id);
+    return deleted ? t("group.botDeleted", { name: deleted.name }) : id;
   };
 
   async function readDocs(): Promise<void> {
@@ -114,7 +117,9 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         // The focus is fresh only while its epoch is current. A selection or a
         // newer Search that landed during the read retires this one.
         if (pendingFocusEpoch === selectionEpoch()) {
-          const matched = rows.find((row) => `${props.board.name} / ${row.doc}` === wanted);
+          const matched = rows.find(
+            (row) => row.doc === wanted || `${props.board.name} / ${row.doc}` === wanted,
+          );
           setPendingDoc(null);
           pendingFocusEpoch = null;
           markFocusMissed(matched === undefined);
@@ -200,7 +205,9 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       setPendingDoc(name);
       pendingFocusEpoch = selectionEpoch();
       if (!docsLoading()) {
-        const matched = summaries().find((row) => `${props.board.name} / ${row.doc}` === name);
+        const matched = summaries().find(
+          (row) => row.doc === name || `${props.board.name} / ${row.doc}` === name,
+        );
         setPendingDoc(null);
         pendingFocusEpoch = null;
         markFocusMissed(matched === undefined);

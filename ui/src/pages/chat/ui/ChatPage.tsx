@@ -178,6 +178,8 @@ export interface ChatPageProps {
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  onCreateBoard?: () => void;
+  onOpenBoardTask?: (board: string, task: string) => void;
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
   /** Opens the Plugins page where an app Card's server signs in. */
   onOpenPlugins?: () => void;
@@ -530,6 +532,8 @@ export default function ChatPage(props: ChatPageProps) {
                 pageEvents={props.pageEvents}
                 taskEvents={props.taskEvents}
                 threadRequest={props.threadRequest}
+                onCreateBoard={props.onCreateBoard}
+                onOpenBoardTask={props.onOpenBoardTask}
                 onOpenRun={props.onOpenRun}
                 onOpenPlugins={props.onOpenPlugins}
                 onOpenModelsSettings={props.onOpenModelsSettings}

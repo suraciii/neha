@@ -81,10 +81,18 @@ where
     {
         return Err("a removed User still owns an MCP server".to_owned());
     }
+    // Identify strictly private solo Standalone Boards owned by the departing
+    // User before syncing Pages: Pages belonging to a solo Board disappear with
+    // it instead of transferring private content to the Space Owner.
+    let solo_boards: std::collections::HashSet<Id> = state
+        .board_entries()
+        .filter(|(_, board)| board.standalone && board.owner == user && !board.grants().is_shared())
+        .map(|(board, _)| *board)
+        .collect();
     // The ACL index names the departing User's Pages without reading Page
     // bodies: private ones disappear and shared ones become the Space Owner's
     // read-only archive.
-    super::pages::sync_removed_user_page_acls(state, event, data.user, data.owner)?;
+    super::pages::sync_removed_user_page_acls(state, event, data.user, data.owner, &solo_boards)?;
 
     // A Group Owner is succeeded by the earliest remaining User manager, or
     // the earliest remaining User. Bots cannot own Groups. With no User left,
@@ -145,15 +153,32 @@ where
     }
 
     // A standalone Board keeps its own Grants. The departing User loses every
-    // Grant; an Owner is succeeded by the earliest remaining User manager,
-    // then the earliest remaining User, and finally the Space Owner. A Board
-    // is never deleted with its Owner.
+    // Grant. Strictly private solo Boards owned by the departing User (no
+    // other User Grant and `everyone == None`) are deleted, mirroring solo
+    // Groups above. Shared Boards owned by the departing User transfer to the
+    // earliest remaining User manager, then the earliest remaining User, and
+    // finally the Space Owner (for public Boards with no explicit User left).
     let boards = state
         .board_entries()
         .filter(|(_, board)| board.standalone)
         .map(|(board, _)| *board)
         .collect::<Vec<_>>();
     for board in boards {
+        if solo_boards.contains(&board) {
+            state.remove_board(&board);
+            state.remove_group_threads(board);
+            state.remove_chat_runs(&board);
+            state.remove_board_canvas(&board);
+            state.retain_tasks(|_, task| task.group != board);
+            state.retain_notification_mutes(|(_, scope), _| {
+                *scope != (neha::record::NotificationScope::Board { board })
+            });
+            state.update_groups_where(
+                |_, group| group.board_id == Some(board),
+                |_, group| group.board_id = None,
+            );
+            continue;
+        }
         let Some(view) = state.board_mut(&board) else {
             continue;
         };
@@ -177,13 +202,19 @@ where
             })
             .unwrap_or(data.owner);
         view.owner = successor;
-        if successor != data.owner
-            && let Some(grant) = view
-                .members
-                .iter_mut()
-                .find(|grant| grant.member == GroupMemberRef::User { id: successor })
+        if let Some(grant) = view
+            .members
+            .iter_mut()
+            .find(|grant| grant.member == GroupMemberRef::User { id: successor })
         {
             grant.role = GroupRole::Manage;
+        } else {
+            view.members.push(GroupMemberView {
+                member: GroupMemberRef::User { id: successor },
+                added_by: None,
+                role: GroupRole::Manage,
+                subscription: None,
+            });
         }
     }
 

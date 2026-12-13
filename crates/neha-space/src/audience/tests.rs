@@ -2377,3 +2377,49 @@ fn vault_secure_forms_projection_strips_ephemeral_only_and_degrades_one_time_cod
         json!("one_time_code")
     );
 }
+
+#[test]
+fn bot_deleted_preserves_readable_standalone_boards_and_strips_unreadable_ones() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let reader = Id::new();
+    let bot = Id::new();
+    let readable_board = Id::new();
+    let private_board = Id::new();
+    for (board, members) in [
+        (
+            readable_board,
+            json!([{"member": {"kind": "user", "id": reader}, "role": "read"}]),
+        ),
+        (private_board, json!([])),
+    ] {
+        let board_view: BoardView = serde_json::from_value(json!({
+            "board": board,
+            "owner": owner,
+            "name": "Board",
+            "standalone": true,
+            "claimants": [],
+            "tags": [],
+            "created": Timestamp::UNIX_EPOCH,
+            "members": members,
+        }))
+        .unwrap();
+        state.boards.insert(board, board_view);
+    }
+    let deleted = event(
+        EventKind::BotDeleted,
+        Author::User(owner),
+        json!({
+            "bot": bot,
+            "deleted_by": owner,
+            "groups": [readable_board, private_board],
+        }),
+    );
+    let projected = full_projection(&state, reader, deleted, &HashSet::new())
+        .expect("a Space member receives BotDeleted");
+    assert_eq!(
+        projected.data["groups"],
+        json!([readable_board]),
+        "readable standalone Board stays in BotDeleted.groups while unreadable Board is stripped"
+    );
+}

@@ -597,6 +597,43 @@ fn a_subagent_continuation_reads_the_taint_of_its_earlier_turn() {
     );
 }
 
+#[test]
+fn a_subagent_inherits_its_parents_taint_for_cross_computer_pivot() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let laptop = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let parent = run(&mut state, &bot, RunOrigin::User);
+    let mut child = run(&mut state, &bot, RunOrigin::Subagent);
+    child.subagent = Some(Id::new());
+    child.subagent_parent = Some(parent.id);
+    state.runs.insert(child.id, child.clone());
+    state.computer_grants.insert((laptop, bot.id));
+
+    assert!(
+        !tainted_outside_computer(&state, &child, laptop),
+        "a clean parent does not taint its Subagent"
+    );
+
+    // Once the parent reads from an MCP server or another Computer, its
+    // Subagent cannot bypass the CrossComputerPivot card.
+    state
+        .runs
+        .get_mut(&parent.id)
+        .unwrap()
+        .actions
+        .push(action(None, Some(Id::new())));
+    assert!(
+        tainted_outside_computer(&state, &child, laptop),
+        "a tainted parent propagates outside taint to its Subagent"
+    );
+    assert!(
+        tainted_outside_computer(&state, &child, home),
+        "an MCP-tainted parent also taints the Subagent on its Home Computer"
+    );
+}
+
 fn action(computer: Option<Id>, server: Option<Id>) -> crate::state::ActionView {
     crate::state::ActionView {
         id: Id::new(),

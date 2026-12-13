@@ -474,7 +474,7 @@ fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached(
         "board": board, "owner": owner, "name": "Launch", "claimants": [], "tags": [],
         "created": Timestamp::UNIX_EPOCH, "standalone": true, "archived": true,
         "members": [{"member": {"kind": "user", "id": Id::new()}, "role": "post"}],
-        "everyone": "read",
+        "everyone": "read", "deleted_bots": [], "failed": false,
     });
     let row = |kind: EntityKindName, entity_id: String, payload: &Value| StoredEntityRow {
         kind: kind.as_str().to_owned(),

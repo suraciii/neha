@@ -52,6 +52,15 @@ pub(crate) trait PrefixScrubber {
     /// matches.
     fn partial_suffix_len(&self, raw: &str) -> usize;
 
+    /// Returns how many leading raw bytes immediately after a dropped range
+    /// (`lost_bytes > 0`) could complete a secret whose prefix was evicted.
+    fn leading_partial_len(&self, raw: &str) -> usize;
+
+    /// Returns whether post-gap `raw` bytes could still grow into a proper
+    /// suffix of an evicted secret (or a full match straddling one) and must
+    /// wait for more bytes before clearing `after_gap`.
+    fn needs_more_post_gap(&self, raw: &str) -> bool;
+
     /// Returns the first position at or after `from` that starts outside
     /// every match and on a character boundary.
     ///
@@ -72,6 +81,9 @@ struct Window {
     computer: u64,
     /// The raw-stream cursor the Model was last told.
     model: u64,
+    /// Whether the next non-empty bytes follow a ring-eviction gap (`lost_bytes > 0`)
+    /// and may therefore start with the trailing suffix of a cut secret.
+    after_gap: bool,
 }
 
 /// The redaction rules one session started under.
@@ -119,13 +131,22 @@ struct EarlyEnd {
 /// the bound keeps a Computer that invents session ids from growing memory.
 const MAX_EARLY_ENDS: usize = 32;
 
+/// What one tracked Run holds in the session registry.
+#[derive(Default)]
+struct TrackedRun {
+    /// The Bot that owns this Run, once a session registered it.
+    bot: Option<Id>,
+    /// Every Computer this Run started (or began starting) a session on.
+    computers: BTreeSet<Id>,
+}
+
 /// The managed sessions one Space process knows about.
 #[derive(Default)]
 pub(crate) struct ProcessSessions {
     /// Sessions a Run started, by the Computer's own session id.
     sessions: Mutex<HashMap<String, Entry>>,
-    /// Every Computer a Run started a session on.
-    runs: Mutex<HashMap<Id, BTreeSet<Id>>>,
+    /// Every Computer (and owning Bot) a Run started a session on.
+    runs: Mutex<HashMap<Id, TrackedRun>>,
     /// The withheld output tail per session and stream.
     windows: Mutex<HashMap<(Id, String, Stream), Window>>,
     /// The managers of Computers this process runs itself.
@@ -228,12 +249,12 @@ impl ProcessSessions {
             );
             true
         };
-        self.runs
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entry(run)
-            .or_default()
-            .insert(computer);
+        {
+            let mut runs = self.runs.lock().unwrap_or_else(|error| error.into_inner());
+            let tracked = runs.entry(run).or_default();
+            tracked.bot = Some(bot);
+            tracked.computers.insert(computer);
+        }
         registered
     }
 
@@ -243,13 +264,11 @@ impl ProcessSessions {
     /// whose answer never arrives still leaves the Computer named at the Run's
     /// end. The notice then ends every session the Computer holds for that
     /// `(bot, run)`, even one the Space never learned a session id for.
-    pub(crate) fn opening(&self, computer: Id, run: Id) {
-        self.runs
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entry(run)
-            .or_default()
-            .insert(computer);
+    pub(crate) fn opening(&self, computer: Id, bot: Id, run: Id) {
+        let mut runs = self.runs.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = runs.entry(run).or_default();
+        entry.bot.get_or_insert(bot);
+        entry.computers.insert(computer);
     }
 
     /// Returns the redaction rules one session started under.
@@ -326,13 +345,24 @@ impl ProcessSessions {
         windows.remove(&(computer, session.to_owned(), Stream::Stderr));
     }
 
-    /// Returns the Runs that still hold a session record.
-    pub(crate) fn known_runs(&self) -> Vec<Id> {
-        self.runs
+    /// Returns the Runs that still hold a session record, along with their
+    /// owning Bot when known.
+    pub(crate) fn known_runs(&self) -> Vec<(Id, Option<Id>)> {
+        let sessions = self
+            .sessions
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .keys()
-            .copied()
+            .unwrap_or_else(|error| error.into_inner());
+        let runs = self.runs.lock().unwrap_or_else(|error| error.into_inner());
+        runs.iter()
+            .map(|(&run, tracked)| {
+                let bot = tracked.bot.or_else(|| {
+                    sessions
+                        .values()
+                        .find(|entry| entry.run == run)
+                        .map(|entry| entry.bot)
+                });
+                (run, bot)
+            })
             .collect()
     }
 
@@ -577,9 +607,45 @@ impl ProcessSessions {
                 window.raw.clear();
                 window.model += chunk.lost_bytes + dropped;
                 chunk.lost_bytes += dropped;
+                window.after_gap = true;
             }
             window.computer = chunk.next_cursor;
             window.raw.push_str(&chunk.text);
+            let mut waiting_post_gap = false;
+            if window.after_gap {
+                // The bytes immediately following an eviction gap may be the
+                // trailing suffix (or a short leading slice of that suffix) of
+                // a secret whose start was dropped. Hold output only while the
+                // buffer could still grow into a proper suffix (or a full match
+                // straddling it), so short ordinary output after a gap answers
+                // immediately while split or overlapping secret tails never leak.
+                let needs_more = !chunk.at_end && scrubber.needs_more_post_gap(&window.raw);
+                if needs_more && window.raw.len() < MAX_WITHHELD_BYTES {
+                    waiting_post_gap = true;
+                } else {
+                    let mut trimmed = false;
+                    // Repeat stripping if a cut severed the start of an
+                    // overlapping secret (e.g. `s...s` concatenated with itself).
+                    while !window.raw.is_empty() {
+                        let leading = scrubber.leading_partial_len(&window.raw);
+                        if leading == 0 {
+                            break;
+                        }
+                        let cut = scrubber.trim_point(&window.raw, leading);
+                        if cut == 0 {
+                            break;
+                        }
+                        window.raw.drain(..cut);
+                        window.model += cut as u64;
+                        chunk.lost_bytes += cut as u64;
+                        trimmed = true;
+                    }
+                    // If `MAX_WITHHELD_BYTES` forced a trim while a trailing
+                    // partial match still straddled the cut, keep `after_gap`
+                    // armed for the next chunk.
+                    window.after_gap = needs_more && trimmed;
+                }
+            }
             if window.raw.len() > MAX_WITHHELD_BYTES {
                 // A session whose reader stops asking must not grow the
                 // Space's memory without bound: keep the newest tail. The cut
@@ -595,13 +661,16 @@ impl ProcessSessions {
             // end marker proves no more output can arrive: an ended process
             // may still have pages unread, and flushing those early would let
             // a secret escape in halves.
-            let withheld = if chunk.at_end {
+            let safe = if waiting_post_gap {
                 0
             } else {
-                scrubber.partial_suffix_len(&window.raw)
+                let withheld = if chunk.at_end {
+                    0
+                } else {
+                    scrubber.partial_suffix_len(&window.raw)
+                };
+                floor_char_boundary(&window.raw, window.raw.len().saturating_sub(withheld))
             };
-            let safe = window.raw.len().saturating_sub(withheld);
-            let safe = floor_char_boundary(&window.raw, safe);
             let (text, covered) = scrubber.scrub_prefix(&window.raw, safe, budget);
             debug_assert!(
                 covered > 0
@@ -648,7 +717,7 @@ impl ProcessSessions {
             .unwrap_or_else(|error| error.into_inner())
             .remove(&run)
         {
-            computers.extend(known);
+            computers.extend(known.computers);
         }
         self.early_ends
             .lock()
@@ -735,20 +804,34 @@ pub(crate) fn spawn(
 /// Ends the sessions of every Run the record no longer calls active.
 fn sweep_finished(plane: &CommandPlane) {
     let runs = plane.process_sessions().known_runs();
-    let Ok(state) = plane.state.read() else {
+    if runs.is_empty() {
         return;
-    };
-    for run in runs {
-        let Some(view) = state.runs.get(&run) else {
-            continue;
+    }
+    let mut finished: Vec<(Option<Id>, Id)> = Vec::new();
+    {
+        let Ok(state) = plane.state.read() else {
+            return;
         };
-        if view.status.is_active() {
-            continue;
+        for (run, tracked_bot) in runs {
+            match state.runs.get(&run) {
+                Some(view) if view.status.is_active() => continue,
+                Some(view) => finished.push((Some(view.bot), run)),
+                // Absent from `state.runs`: the Run was evicted from the
+                // bounded run map or its Bot was deleted. End its sessions so
+                // neither the registry nor the Computer leaks them forever.
+                None => finished.push((tracked_bot, run)),
+            }
         }
-        let bot = view.bot;
-        drop(state);
-        end_run(plane, bot, run);
-        return;
+    }
+    for (bot, run) in finished {
+        match bot {
+            Some(bot) => end_run(plane, bot, run),
+            None => {
+                // Only `opening()` was called before the Run vanished from
+                // `state.runs`; drop its stale tracking entry.
+                let _ = plane.process_sessions().run_ended(run);
+            }
+        }
     }
 }
 
@@ -1144,5 +1227,409 @@ mod tests {
         // The Run still remembers the Computer: the Computer may hold a
         // session this process forgot, so its end still sends the notice.
         assert_eq!(sessions.run_ended(run), vec![computer]);
+    }
+
+    #[test]
+    fn ring_eviction_gap_strips_leading_secret_suffix_in_space_window() {
+        use neha_computer::{ProcessChunk, ProcessReply};
+
+        let secret = "vault-ring-wrap-secret-9876543210";
+        let scrubber = crate::bot::commands::runs::Scrubbed::new(None, &[secret.to_owned()]);
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+
+        // Simulate a 512 KiB ring wrap where the first byte of `secret` was
+        // evicted (`lost_bytes = 1`, `524_288 - L + 1` filler bytes followed),
+        // leaving the trailing `L - 1` bytes at the start of the delivered chunk.
+        let suffix = &secret[1..];
+        let filler_len = 524_288 - secret.len() + 1;
+        let page_filler = "x".repeat(1024);
+        let delivered = format!("{suffix}{page_filler}");
+        let reply = ProcessReply {
+            session: "session-evicted".to_owned(),
+            stdout: ProcessChunk {
+                cursor: 0,
+                next_cursor: 1 + delivered.len() as u64,
+                text: delivered,
+                lost_bytes: 1,
+                at_end: false,
+            },
+            stderr: ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            written: 0,
+            note: None,
+        };
+        let windowed = sessions
+            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .expect("windowed answers");
+        assert!(
+            !windowed.stdout.text.contains(suffix)
+                && !windowed.stdout.text.contains("ring-wrap-secret"),
+            "evicted secret suffix leaked through Space window: {:?}",
+            &windowed.stdout.text[..windowed.stdout.text.len().min(64)]
+        );
+        assert_eq!(windowed.stdout.text, page_filler);
+        assert_eq!(
+            windowed.stdout.lost_bytes,
+            secret.len() as u64,
+            "the 1 evicted byte plus the L-1 stripped suffix bytes both count as lost"
+        );
+        assert_eq!(windowed.stdout.cursor, secret.len() as u64);
+        assert_eq!(
+            windowed.stdout.next_cursor,
+            secret.len() as u64 + page_filler.len() as u64
+        );
+        // Sanity: the simulated ring size equals 512 KiB.
+        assert_eq!(suffix.len() + filler_len, 524_288);
+
+        // Also cover a zero-text gap chunk followed by the suffix on the next
+        // chunk (e.g. stderr got 0 budget on the first read after eviction).
+        let second_computer = Id::new();
+        let gap_empty = ProcessReply {
+            session: "session-evicted-2".to_owned(),
+            stdout: ProcessChunk {
+                cursor: 0,
+                next_cursor: 1,
+                text: String::new(),
+                lost_bytes: 1,
+                at_end: false,
+            },
+            stderr: ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            written: 0,
+            note: None,
+        };
+        let first = sessions
+            .windowed(second_computer, Some((0, 0)), gap_empty, &scrubber)
+            .expect("empty gap chunk answers");
+        assert_eq!(first.stdout.next_cursor, 1);
+        let follow = ProcessReply {
+            session: "session-evicted-2".to_owned(),
+            stdout: ProcessChunk {
+                cursor: 1,
+                next_cursor: 1 + suffix.len() as u64 + 4,
+                text: format!("{suffix}xxxx"),
+                lost_bytes: 0,
+                at_end: true,
+            },
+            stderr: ProcessChunk::default(),
+            exited: true,
+            exit_code: Some(0),
+            signal: None,
+            pty: false,
+            written: 0,
+            note: None,
+        };
+        let second = sessions
+            .windowed(
+                second_computer,
+                Some((first.stdout.next_cursor, 0)),
+                follow,
+                &scrubber,
+            )
+            .expect("post-gap chunk answers");
+        assert_eq!(second.stdout.text, "xxxx");
+        assert_eq!(second.stdout.lost_bytes, suffix.len() as u64);
+
+        // A short non-empty post-gap chunk (e.g. stderr getting a 10-byte
+        // remaining budget with a middle slice `secret[1..11]` and
+        // `at_end == false`) must withhold output rather than clearing
+        // `after_gap` prematurely and leaking all `L - 1` trailing bytes.
+        let third_computer = Id::new();
+        let split_at = 10;
+        let part1 = &suffix[..split_at];
+        let part2 = &suffix[split_at..];
+        let short_gap = ProcessReply {
+            session: "session-evicted-short".to_owned(),
+            stdout: ProcessChunk {
+                cursor: 0,
+                next_cursor: 1 + part1.len() as u64,
+                text: part1.to_owned(),
+                lost_bytes: 1,
+                at_end: false,
+            },
+            stderr: ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            written: 0,
+            note: None,
+        };
+        let first_short = sessions
+            .windowed(third_computer, Some((0, 0)), short_gap, &scrubber)
+            .expect("short post-gap chunk answers");
+        assert!(
+            first_short.stdout.text.is_empty(),
+            "short post-gap middle slice must be withheld, got {:?}",
+            first_short.stdout.text
+        );
+        assert_eq!(first_short.stdout.next_cursor, 1);
+
+        let rest_gap = ProcessReply {
+            session: "session-evicted-short".to_owned(),
+            stdout: ProcessChunk {
+                cursor: 1 + part1.len() as u64,
+                next_cursor: 1 + suffix.len() as u64 + 4,
+                text: format!("{part2}xxxx"),
+                lost_bytes: 0,
+                at_end: true,
+            },
+            stderr: ProcessChunk::default(),
+            exited: true,
+            exit_code: Some(0),
+            signal: None,
+            pty: false,
+            written: 0,
+            note: None,
+        };
+        let second_short = sessions
+            .windowed(
+                third_computer,
+                Some((first_short.stdout.next_cursor, 0)),
+                rest_gap,
+                &scrubber,
+            )
+            .expect("post-gap continuation answers");
+        assert_eq!(second_short.stdout.text, "xxxx");
+        assert!(
+            !second_short.stdout.text.contains(part1) && !second_short.stdout.text.contains(part2),
+            "no secret bytes may leak across short post-gap chunks"
+        );
+        assert_eq!(second_short.stdout.lost_bytes, suffix.len() as u64);
+
+        // Overlapping self-bordered secret (`s1234567890s`): chunk 1 holds
+        // `1234567890s1234567890s` (`lost_bytes: 1, at_end: false`), where
+        // `trim_point` advances past the overlapping full match `(10, 22)` and
+        // swallows byte 21 (`'s'`, the start of the next secret). The window
+        // must hold chunk 1 and strip the entire overlapping chain on chunk 2.
+        let overlap_secret = "s1234567890s";
+        let overlap_scrubber =
+            crate::bot::commands::runs::Scrubbed::new(None, &[overlap_secret.to_owned()]);
+        let fourth_computer = Id::new();
+        let overlap_chunk_1 = ProcessReply {
+            session: "session-evicted-overlap".to_owned(),
+            stdout: ProcessChunk {
+                cursor: 0,
+                next_cursor: 1 + 22,
+                text: "1234567890s1234567890s".to_owned(),
+                lost_bytes: 1,
+                at_end: false,
+            },
+            stderr: ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            written: 0,
+            note: None,
+        };
+        let overlap_first = sessions
+            .windowed(
+                fourth_computer,
+                Some((0, 0)),
+                overlap_chunk_1,
+                &overlap_scrubber,
+            )
+            .expect("overlapping post-gap chunk 1 answers");
+        assert!(
+            overlap_first.stdout.text.is_empty(),
+            "overlapping secret chunk 1 must be withheld, got {:?}",
+            overlap_first.stdout.text
+        );
+        let overlap_chunk_2 = ProcessReply {
+            session: "session-evicted-overlap".to_owned(),
+            stdout: ProcessChunk {
+                cursor: 23,
+                next_cursor: 23 + 11,
+                text: "1234567890s".to_owned(),
+                lost_bytes: 0,
+                at_end: true,
+            },
+            stderr: ProcessChunk::default(),
+            exited: true,
+            exit_code: Some(0),
+            signal: None,
+            pty: false,
+            written: 0,
+            note: None,
+        };
+        let overlap_second = sessions
+            .windowed(
+                fourth_computer,
+                Some((overlap_first.stdout.next_cursor, 0)),
+                overlap_chunk_2,
+                &overlap_scrubber,
+            )
+            .expect("overlapping post-gap chunk 2 answers");
+        assert!(
+            overlap_second.stdout.text.is_empty(),
+            "overlapping secret chain must emit zero secret bytes, got {:?}",
+            overlap_second.stdout.text
+        );
+        assert_eq!(overlap_second.stdout.lost_bytes, 33);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sweep_finished_cleans_evicted_deleted_and_multiple_finished_runs_in_one_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let home =
+            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
+                .unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let plane = std::sync::Arc::clone(&running.server.plane);
+        let sessions = plane.process_sessions();
+
+        let computer = Id::new();
+        let active_bot = Id::new();
+        let active_run = Id::new();
+        let finished_bot_1 = Id::new();
+        let finished_run_1 = Id::new();
+        let finished_bot_2 = Id::new();
+        let finished_run_2 = Id::new();
+        let evicted_bot = Id::new();
+        let evicted_run = Id::new();
+        let opening_only_run = Id::new();
+
+        // Populate `state.runs` with one active Run and two finished Runs;
+        // `evicted_run` and `opening_only_run` are deliberately absent (evicted
+        // or BotDeleted).
+        let make_run = |id: Id, bot: Id, status: crate::state::RunStatus| crate::state::RunView {
+            id,
+            chat: Id::new(),
+            bot,
+            acting: Id::new(),
+            command: Id::new(),
+            settles_command: true,
+            origin: neha::record::RunOrigin::User,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            allow_silent: false,
+            message: Id::new(),
+            thread_id: None,
+            seq: neha::seq::Seq::ZERO,
+            started: None,
+            started_at: None,
+            finished_at: None,
+            status,
+            reply: None,
+            usage: None,
+            usage_seq: neha::seq::Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            once_read_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+            result: None,
+            delivered: false,
+            tainted: None,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
+        };
+        {
+            let mut state = plane.state.write().unwrap();
+            state.runs.insert(
+                active_run,
+                make_run(active_run, active_bot, crate::state::RunStatus::Running),
+            );
+            state.runs.insert(
+                finished_run_1,
+                make_run(
+                    finished_run_1,
+                    finished_bot_1,
+                    crate::state::RunStatus::Succeeded,
+                ),
+            );
+            state.runs.insert(
+                finished_run_2,
+                make_run(
+                    finished_run_2,
+                    finished_bot_2,
+                    crate::state::RunStatus::Failed,
+                ),
+            );
+        }
+
+        sessions.opened(
+            computer,
+            active_bot,
+            active_run,
+            "s-active",
+            no_secrets(),
+            None,
+        );
+        sessions.opened(
+            computer,
+            finished_bot_1,
+            finished_run_1,
+            "s-fin-1",
+            no_secrets(),
+            None,
+        );
+        sessions.opened(
+            computer,
+            finished_bot_2,
+            finished_run_2,
+            "s-fin-2",
+            no_secrets(),
+            None,
+        );
+        sessions.opened(
+            computer,
+            evicted_bot,
+            evicted_run,
+            "s-evicted",
+            no_secrets(),
+            None,
+        );
+        sessions.opening(computer, evicted_bot, opening_only_run);
+        assert_eq!(sessions.active(computer), 4);
+        assert_eq!(sessions.known_runs().len(), 5);
+
+        // One single sweep must end BOTH finished Runs AND the evicted Run AND
+        // drop the opening-only Run, while keeping the active Run untouched.
+        super::sweep_finished(&plane);
+
+        assert_eq!(
+            sessions.active(computer),
+            1,
+            "only the still-active Run's session should remain"
+        );
+        let remaining: Vec<Id> = sessions
+            .known_runs()
+            .into_iter()
+            .map(|(run, _)| run)
+            .collect();
+        assert_eq!(
+            remaining,
+            vec![active_run],
+            "every finished and evicted/deleted Run must be swept in one pass"
+        );
+        running.shutdown().await;
     }
 }

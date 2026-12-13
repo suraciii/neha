@@ -220,11 +220,20 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         .get(&run.bot)
         .map(|bot| run.computer.unwrap_or(bot.computer));
     // A Subagent continuation turn replays the private history of the earlier
-    // turns in its prompt. A prior turn that was not proven clean makes this
-    // turn's input external even when it calls no new tool. A missing prior
-    // answer fails closed; a clean one adds no card.
-    if let Some(subagent) = view.subagent
-        && state.runs.values().any(|prior| {
+    // turns in its prompt, and every Subagent Run receives its delegated
+    // prompt from its parent Run. Either an unproven prior turn or a tainted
+    // parent makes this Run's input external even when it calls no new tool.
+    if let Some(subagent) = view.subagent {
+        if let Some(parent_id) = view.subagent_parent
+            && let Some(parent) = state.runs.get(&parent_id)
+            && parent.id != view.id
+            && parent.subagent.is_none()
+            && (crate::bot::run::auto_review::parent_hot_taint(state, parent_id).0
+                || tainted_outside_computer(state, parent, target))
+        {
+            return true;
+        }
+        if state.runs.values().any(|prior| {
             prior.id != view.id
                 && prior.subagent == Some(subagent)
                 && prior.chat == view.chat
@@ -232,9 +241,9 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
                 && prior.acting == view.acting
                 && prior.seq < view.seq
                 && prior.tainted != Some(false)
-        })
-    {
-        return true;
+        }) {
+            return true;
+        }
     }
     let action_tainted = view.actions.iter().any(|action| {
         if action.server.is_some() {
@@ -317,7 +326,8 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
     })
 }
 
-/// The earlier turns of one Subagent continuation whose evidence may be cold.
+/// The earlier turns and parent evidence of one Subagent whose history may be
+/// cold.
 pub(crate) struct SubagentHistory {
     chat: Id,
     bot: Id,
@@ -326,14 +336,22 @@ pub(crate) struct SubagentHistory {
     before: neha::seq::Seq,
     known: std::collections::HashMap<Id, Option<bool>>,
     hot_tainted: bool,
+    cold_flags: Vec<Id>,
 }
 
-/// Captures the identity and Hot evidence of a Subagent continuation's earlier
-/// turns without cloning the whole State.
+/// Captures the identity and Hot evidence of a Subagent's parent Run and
+/// earlier turns without cloning the whole State.
 pub(crate) fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory> {
     let subagent = run.subagent?;
     let mut known = std::collections::HashMap::new();
     let mut hot_tainted = false;
+    let mut cold_flags = Vec::new();
+    if let Some(parent_id) = run.subagent_parent {
+        let (parent_tainted, parent_cold) =
+            crate::bot::run::auto_review::parent_hot_taint(state, parent_id);
+        hot_tainted |= parent_tainted;
+        cold_flags.extend(parent_cold);
+    }
     for prior in state.runs.values().filter(|other| {
         other.id != run.id
             && other.subagent == Some(subagent)
@@ -353,18 +371,22 @@ pub(crate) fn subagent_history(state: &State, run: &RunView) -> Option<SubagentH
         before: run.seq,
         known,
         hot_tainted,
+        cold_flags,
     })
 }
 
-/// Resolves whether the continuation's earlier turns are proven clean.
+/// Resolves whether a Subagent's parent Run and earlier turns are proven clean.
 ///
-/// A prior turn the record no longer returns fails closed; a query failure is
-/// treated the same way. The Hot answer is already enough to ask.
+/// A parent or prior turn the record no longer returns fails closed; a query
+/// failure is treated the same way. The Hot answer is already enough to ask.
 pub(crate) async fn subagent_history_tainted(
     reader: &crate::store::StoreReader,
     history: &SubagentHistory,
 ) -> bool {
     if history.hot_tainted {
+        return true;
+    }
+    if crate::bot::run::auto_review::cold_flags_tainted(reader, &history.cold_flags).await {
         return true;
     }
     let query = crate::store::read::SubagentQuery {

@@ -11,7 +11,7 @@ import type { ChatState } from "@/pages/chat";
 import { COMPUTER_PANEL_MEDIA, requestGroupView } from "@/pages/chat";
 import type { PluginsTab } from "@/pages/library";
 import { normalizeSettingsSection, type SettingsSection } from "@/pages/settings";
-import type { Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
+import type { BoardView, Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import type { BoardFocus, BoardFocusRequest } from "@/shared/lib/domain";
@@ -73,6 +73,9 @@ export interface RouteChat {
 export interface RouteDeps {
   chat: () => RouteChat;
   chatState: ChatState;
+  // All readable standalone Boards (active and archived), so Search routes
+  // Board-name hits to Tasks and Canvas-document hits to the matching document.
+  boards?: () => BoardView[];
   // The Hosted Space's directory name, or null while its read is on its way
   // and for a Local Space. The window title names the Space this browser
   // serves, so it follows this as well as the desktop shell's label.
@@ -604,15 +607,31 @@ export function createRoute(deps: RouteDeps) {
       return true;
     }
     // A Board result names its Board in `place`, so it opens the Board
-    // container instead of borrowing a Chat or Group surface. The Board and a
-    // Canvas document share this kind, and the result has no field that says
-    // which one matched: open the Canvas and let it match the result's title
-    // against a document's exact display name once the list has loaded. A
-    // Board-name result matches no document and stops at the Canvas root
-    // rather than guessing a document from the title.
+    // container instead of borrowing a Chat or Group surface. The Space returns
+    // Board-name hits with no author/snippet (`title: "<board>"`) and Canvas-doc
+    // hits with an author/snippet (`title: "<board> / <doc>"`). Board-name hits
+    // land on Tasks; Canvas-doc hits land on Canvas with the extracted doc name.
     if (kind === "board") {
       const id = result.place ?? result.id;
-      leaveSearchForBoard(id, { tab: "canvas", doc: result.title ?? null });
+      const knownBoard = (deps.boards?.() ?? []).find((known) => known.board === id) ?? null;
+      const title = result.title ?? null;
+      const hasBoardPrefix =
+        knownBoard !== null && title !== null && title.startsWith(`${knownBoard.name} / `);
+      const isCanvasDoc = result.author != null || result.snippet != null || hasBoardPrefix;
+      if (!isCanvasDoc) {
+        leaveSearchForBoard(id, { tab: "tasks" });
+        return true;
+      }
+      let doc = title;
+      if (title !== null) {
+        if (hasBoardPrefix) {
+          doc = title.slice(knownBoard.name.length + 3);
+        } else {
+          const split = title.indexOf(" / ");
+          if (split >= 0) doc = title.slice(split + 3);
+        }
+      }
+      leaveSearchForBoard(id, { tab: "canvas", doc });
       return true;
     }
     const place = result.place ?? null;

@@ -201,6 +201,90 @@ async fn standalone_board_archive_stops_parent_and_child_and_restore_reclaims_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn standalone_board_archive_with_succeeded_parent_and_running_child_returns_task_to_ready() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    // Parent spawns child and finishes immediately (subagents_pending: true)
+    // while child is held running. Archiving must return task1 to Ready (NOT
+    // Completed) and keep dependent task2 Waiting.
+    let (base, provider, gates, _) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title":"Research", "prompt":"Find X"}),
+        ),
+        text("parent done waiting on child"),
+        hold("child still running"),
+        text("reclaimed task1 complete"),
+        text("downstream task2 complete"),
+    ])
+    .await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+    let (task1, _, parent) = create_task_claimed(&mut socket, board, None, "research X").await;
+    let task2_created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "publish X".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: vec![task1],
+        },
+    )
+    .await;
+    let task2 = id_of(&task2_created["task"]);
+    assert_eq!(task_show(&mut socket, task2).await["state"], "waiting");
+
+    let child = wait_for_subagents(&running, board, 1).await[0];
+    wait_status(&mut socket, parent, "succeeded").await;
+    wait_status(&mut socket, child, "running").await;
+    assert_eq!(task_show(&mut socket, task1).await["state"], "claimed");
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardArchive {
+            board,
+            archived: true,
+        },
+    )
+    .await;
+    wait_status(&mut socket, child, "cancelled").await;
+    assert_eq!(
+        task_show(&mut socket, task1).await["state"],
+        "ready",
+        "archiving with a succeeded parent and running child must return Task to ready, not completed"
+    );
+    assert_eq!(
+        task_show(&mut socket, task2).await["state"],
+        "waiting",
+        "downstream Task must stay waiting when upstream was archived mid-Subagent"
+    );
+    for gate in &gates {
+        gate.open();
+    }
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardArchive {
+            board,
+            archived: false,
+        },
+    )
+    .await;
+    wait_task_state(&mut socket, task1, "completed").await;
+    wait_task_state(&mut socket, task2, "completed").await;
+    assert_eq!(
+        task_states(&task_state_events(&running, task1).await),
+        ["claimed", "ready", "claimed", "completed"]
+    );
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn standalone_board_canvas_edit_tool_saves_overview_for_a_manager() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;

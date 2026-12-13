@@ -1,4 +1,4 @@
-import { createRoot, createStore, flush } from "solid-js";
+import { createRoot, createSignal, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRecordFeed } from "@/app/model/record";
 import type {
@@ -86,7 +86,15 @@ function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "
 }
 
 /// Builds one runtime over a fake command surface.
-function runtimeWith(command: ReturnType<typeof vi.fn>) {
+function runtimeWith(
+  command: ReturnType<typeof vi.fn>,
+  options: {
+    view?: () => "chats" | "board";
+    activeBoardId?: () => string | null;
+    isBoardConversation?: (id: string) => boolean;
+    setBoardContentEvents?: ReturnType<typeof vi.fn>;
+  } = {},
+) {
   let handlers = {} as SubscriptionHandlers;
   const commands = {
     command,
@@ -96,6 +104,7 @@ function runtimeWith(command: ReturnType<typeof vi.fn>) {
     supportsStandingWork: () => true,
   } as unknown as Commands;
   const [chatState, setChatState] = createStore(emptyChatState());
+  const setBoardContentEvents = options.setBoardContentEvents ?? vi.fn();
   let value!: ReturnType<typeof createChatRuntime>;
   let record!: ReturnType<typeof createRecordFeed>;
   const dispose = createRoot((end) => {
@@ -117,8 +126,11 @@ function runtimeWith(command: ReturnType<typeof vi.fn>) {
       setComputerEvents: vi.fn(),
       setTaskEvents: vi.fn(),
       setBoardEvents: vi.fn(),
-      setBoardContentEvents: vi.fn(),
-      isBoardConversation: () => false,
+      setBoardContentEvents: setBoardContentEvents as unknown as (
+        value: number | ((prev: number) => number),
+      ) => number,
+      isBoardConversation: options.isBoardConversation ?? (() => false),
+      activeBoardId: options.activeBoardId,
       setView: vi.fn(),
       settingsOpen: () => false,
       searchOpen: () => false,
@@ -128,7 +140,7 @@ function runtimeWith(command: ReturnType<typeof vi.fn>) {
         }),
       updateSettings: vi.fn(),
       updateShell: vi.fn(),
-      view: () => "chats",
+      view: options.view ?? (() => "chats"),
       record: () => record,
     });
     record = createRecordFeed(value.recordHooks);
@@ -138,7 +150,7 @@ function runtimeWith(command: ReturnType<typeof vi.fn>) {
     };
   });
   disposers.push(dispose);
-  return { value, chatState, setChatState, handlers: () => handlers };
+  return { value, chatState, setChatState, handlers: () => handlers, setBoardContentEvents };
 }
 
 /// The commands every runtime start reads before calibration.
@@ -1482,6 +1494,228 @@ describe("calibration", () => {
     );
     await vi.waitFor(() => expect(chatState.pending.a2?.summary).toBe("the second approval"));
     expect(chatState.attention.approvals.a2).toBe("c2");
+  });
+
+  it("calibrates and expires Board audience approvals and refreshes Board attention & content", async () => {
+    let attentionCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        attentionCalls += 1;
+        return {
+          items: [
+            {
+              kind: "approval",
+              conversation: "board1",
+              conversation_kind: "board",
+              bot: "b2",
+              run: "br1",
+              id: "ab1",
+              created_at: "2026-01-01T00:00:05.000Z",
+              waiting_on: "u2",
+              summary: "deploy board",
+              approval: {
+                approval: "ab1",
+                conversation: "board1",
+                bot: "b2",
+                tool: "shell",
+                summary: "deploy board",
+                reason: "rule",
+                cautions: [],
+                waiting_on: "u2",
+                decided: null,
+                can_answer: true,
+              },
+            },
+          ],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const setBoardContentEvents = vi.fn();
+    const { value, chatState, handlers } = runtimeWith(command, {
+      isBoardConversation: (id) => id === "board1",
+      setBoardContentEvents,
+    });
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(chatState.groupApprovals.board1).toHaveLength(1));
+    expect(value.attentionEntries()).toHaveLength(1);
+    expect(value.attentionEntries()[0]?.conversationId).toBe("board1");
+    expect(value.waitingBots()).toBe(1);
+
+    // Expiring the Board audience approval prunes it and bumps Board content events.
+    handlers().onEvent?.(
+      event("neha.approval.expired", { approval: "ab1", conversation: "board1" }, "2"),
+    );
+    flush();
+    expect(chatState.groupApprovals.board1).toBeUndefined();
+    expect(value.attentionEntries()).toEqual([]);
+    expect(setBoardContentEvents).toHaveBeenCalledTimes(1);
+
+    // Live Board approval/question/vault/run-waiting events bump Board content events.
+    handlers().onEvent?.(event("neha.run.started", { run: "br2", chat: "board1", bot: "b2" }, "3"));
+    handlers().onEvent?.(
+      event(
+        "neha.run.waiting",
+        { run: "br2", reason: "takeover", request: "tk1", text: "Sign in" },
+        "4",
+      ),
+    );
+    handlers().onEvent?.(
+      event(
+        "neha.vault.requested",
+        {
+          request: "vr1",
+          run: "br2",
+          chat: "board1",
+          bot: "b2",
+          acting: "u1",
+          kind: "secret",
+          name: "token",
+          label: "API token",
+          purpose: "Deploy",
+        },
+        "5",
+      ),
+    );
+    handlers().onEvent?.(
+      event(
+        "neha.question.requested",
+        {
+          question: "bq1",
+          message: "bm1",
+          run: "br2",
+          chat: "board1",
+          bot: "b2",
+          acting: "u1",
+          step: 1,
+          index: 0,
+          call: "c1",
+          input: { text: "Proceed?" },
+          expires_at: null,
+        },
+        "6",
+      ),
+    );
+    expect(setBoardContentEvents.mock.calls.length).toBeGreaterThanOrEqual(4);
+
+    // Board grant/archive/delete events trigger debounced attention calibration.
+    const before = attentionCalls;
+    handlers().onEvent?.(
+      event(
+        "neha.board.grant_revoked",
+        { board: "board1", principal: { kind: "user", id: "u1" } },
+        "7",
+      ),
+    );
+    await vi.waitFor(() => expect(attentionCalls).toBeGreaterThan(before), { timeout: 1000 });
+  });
+
+  it("reports Board active lease and respects Board mute for desktop notifications", async () => {
+    const presenceCalls: Array<{ conversation: string | null }> = [];
+    const notify = vi.fn();
+    const previousDesktop = window.nehaDesktop;
+    const previousHasFocus = document.hasFocus;
+    let focused = true;
+    Object.defineProperty(document, "hasFocus", { configurable: true, value: () => focused });
+    window.nehaDesktop = {
+      openSpaces: vi.fn(),
+      getSpaceLabel: async () => "Space",
+      hostedRoot: async () => null,
+      openYourSpaces: async () => ({ ok: true }),
+      onSpaceAttention: () => () => {},
+      notify,
+    };
+    try {
+      const [currentView, setCurrentView] = createSignal<"chats" | "board">("chats");
+      const [currentBoard, setCurrentBoard] = createSignal<string | null>(null);
+      const command = vi.fn(async (name: string, args?: unknown) => {
+        if (name === "notification_list") {
+          return { mutes: [{ scope: { kind: "board", board: "board-muted" }, muted: true }] };
+        }
+        if (name === "presence_report") {
+          presenceCalls.push(args as { conversation: string | null });
+          return {};
+        }
+        if (name === "chat_list") return [chat];
+        if (name === "group_list") return [];
+        if (name === "attention_list") return { items: [] };
+        throw new Error(`unexpected command ${name}`);
+      });
+      const { value, handlers } = runtimeWith(command, {
+        view: currentView,
+        activeBoardId: currentBoard,
+        isBoardConversation: (id) => id === "board1" || id === "board-muted",
+      });
+      await value.startFollowing();
+      await value.loadMutes();
+      value.recordHooks.startPresence();
+
+      // Opening a Board leases that Board conversation for push suppression.
+      flush(() => {
+        setCurrentBoard("board1");
+        setCurrentView("board");
+      });
+      await vi.waitFor(() =>
+        expect(presenceCalls.some((call) => call.conversation === "board1")).toBe(true),
+      );
+
+      // Background window: a waiting notification on a muted Board is suppressed,
+      // while an unmuted Board notifies.
+      focused = false;
+      handlers().onEvent?.(
+        event(
+          "neha.question.requested",
+          {
+            question: "qm1",
+            message: "mm1",
+            run: "rm1",
+            chat: "board-muted",
+            bot: "b1",
+            acting: "u1",
+            step: 1,
+            index: 0,
+            call: "c1",
+            input: { text: "Muted?" },
+            expires_at: null,
+          },
+          "2",
+        ),
+      );
+      expect(notify).not.toHaveBeenCalled();
+
+      handlers().onEvent?.(
+        event(
+          "neha.question.requested",
+          {
+            question: "qu1",
+            message: "mu1",
+            run: "ru1",
+            chat: "board1",
+            bot: "b1",
+            acting: "u1",
+            step: 1,
+            index: 0,
+            call: "c2",
+            input: { text: "Unmuted?" },
+            expires_at: null,
+          },
+          "3",
+        ),
+      );
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ chat: "board1" }));
+    } finally {
+      window.nehaDesktop = previousDesktop;
+      Object.defineProperty(document, "hasFocus", {
+        configurable: true,
+        value: previousHasFocus,
+      });
+    }
   });
 });
 

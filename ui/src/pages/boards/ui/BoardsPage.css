@@ -29,15 +29,7 @@
   }
 
   .boards-page__views {
-    display: flex;
-    gap: var(--sp-1);
     margin-bottom: var(--sp-4);
-  }
-
-  .boards-page__count {
-    margin-inline-start: 6px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
   }
 
   .boards-page__empty {
@@ -111,18 +103,48 @@
     padding-top: var(--sp-1);
   }
 
-  /* The open Board: a management head, its tabs, and the one body the chosen
-     tab owns. */
-  .board-view__head .page__head-inner {
-    padding-inline: 20px;
-  }
-
+  /* The open Board: a single-line management head, quiet metadata, tabs, and
+     the one body the chosen tab owns. */
   .board-view__actions {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: flex-end;
     gap: var(--sp-2);
+  }
+
+  .board-view__meta {
+    padding: var(--sp-2) 20px;
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--bg);
+  }
+
+  .board-view__meta-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    width: min(100%, var(--measure-wide));
+    min-width: 0;
+    margin-inline: auto;
+  }
+
+  .board-view__sub {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .board-view__confirm {
+    padding: var(--sp-3) 20px 0;
+  }
+
+  .board-view__confirm[hidden] {
+    display: none;
+  }
+
+  .board-view__confirm > * {
+    width: min(100%, var(--measure-wide));
+    margin-inline: auto;
   }
 
   .board-view__recover {
@@ -135,7 +157,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-1);
-    margin-top: var(--sp-1);
   }
 
   .board-view__archived {
@@ -157,9 +178,8 @@
   }
 
   .board-view__tabs {
-    display: flex;
-    gap: var(--sp-1);
-    padding: var(--sp-2) 20px 0;
+    width: 100%;
+    padding: var(--sp-2) 20px;
     border-bottom: 1px solid var(--line);
   }
 
@@ -326,9 +346,10 @@
       padding: var(--sp-4);
     }
 
-    .board-view__head .page__head-inner,
+    .board-view__meta,
+    .board-view__confirm,
     .board-view__tabs {
-      padding-inline: var(--sp-4);
+      padding-inline: var(--sp-3);
     }
 
     .board-view__body {

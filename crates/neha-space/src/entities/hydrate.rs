@@ -278,8 +278,13 @@ pub(crate) fn hydrate_hot_state_checked(
                 memories.push((ordinal, MemoryView::from(dto)));
             }
             EntityPayload::Board(dto) => {
+                let failed = dto.failed;
                 let view = crate::state::BoardView::from(dto);
-                state.boards.insert(view.board, view);
+                let id = view.board;
+                state.boards.insert(id, view);
+                if failed {
+                    state.chat_runs.entry(id).or_default().failed = true;
+                }
             }
             EntityPayload::BoardCanvas(dto) => {
                 state
@@ -1064,13 +1069,16 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
     );
     check_eq!("page_acls", hydrated.page_acls, replayed.page_acls);
 
-    // Non-empty / failed ChatRuns entries must match across live Chats and Groups.
+    // Non-empty / failed ChatRuns entries must match across live Chats, Groups,
+    // and standalone Boards.
     let active_chat_runs = |state: &State| {
         state
             .chat_runs
             .iter()
             .filter(|(id, runs)| {
-                (state.chats.contains_key(id) || state.groups.contains_key(id))
+                (state.chats.contains_key(id)
+                    || state.groups.contains_key(id)
+                    || state.boards.get(id).is_some_and(|board| board.standalone))
                     && (runs.failed || !runs.waiting.is_empty() || !runs.working.is_empty())
             })
             .map(|(id, runs)| (*id, runs.clone()))

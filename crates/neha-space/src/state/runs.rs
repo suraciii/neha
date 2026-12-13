@@ -402,7 +402,7 @@ where
         state.run(&data.run),
         "an action must belong to a started run",
     )?;
-    let group = state.group(&run.chat).is_some();
+    let group = state.is_threaded_container(run.chat);
     let bot = run.bot;
     // An action a record wrote before a Run could reach more than one
     // Computer has no target of its own; the Run's Computer answers for it.

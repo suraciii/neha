@@ -1085,10 +1085,24 @@ pub(crate) async fn bot_delete_inner(
             .map(|(group, _)| *group)
             .collect::<Vec<_>>();
         let member_groups = affected.clone();
+        affected.extend(
+            state
+                .boards
+                .values()
+                .filter(|board| {
+                    board.standalone
+                        && board.members.iter().any(|grant| {
+                            grant.member == neha::record::GroupMemberRef::Bot { id: bot }
+                        })
+                })
+                .map(|board| board.board),
+        );
         affected.extend(history_groups);
         affected.sort_unstable();
         affected.dedup();
-        affected.retain(|group| state.groups.contains_key(group));
+        affected.retain(|container| {
+            crate::state::StateAccess::is_threaded_container(&*state, *container)
+        });
         let archived_pages = state
             .page_acls
             .iter()

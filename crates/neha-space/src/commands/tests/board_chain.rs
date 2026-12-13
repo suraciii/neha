@@ -890,3 +890,217 @@ async fn canceling_a_task_ends_each_run_and_action_exactly_once() {
     let (hot, _, _) = scope.task_everywhere().await;
     assert_eq!(hot.state, neha::record::TaskState::Canceled);
 }
+
+#[tokio::test]
+async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
+    let space = TestSpace::open().await;
+    let (owner, bot, computer, chat, board, root, task, parent, child, subagent) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    let mut seq_step = 0usize;
+    let mut append_step = |drafts: Vec<EventDraft>, label: &str| {
+        seq_step += 1;
+        space.plane.store.append(crate::store::AppendRequest::new(
+            Id::new(),
+            format!("board-delivery:{seq_step}:{label}"),
+            drafts,
+        ))
+    };
+    append_step(
+        vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer, "owner": owner, "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot, "owner": owner, "name": "Scout",
+                    "computer": computer, "chat": chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BoardCreated,
+                Author::User(owner),
+                json!({
+                    "board": board, "owner": owner, "name": "Work",
+                    "standalone": true, "claimants": [bot], "tags": [],
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BoardGrantSet,
+                Author::User(owner),
+                json!({
+                    "board": board, "principal": {"kind": "bot", "id": bot}, "role": "post",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": root, "chat": board, "text": "task root"}),
+            ),
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": task, "group": board, "root_message": root,
+                    "owner": owner, "state": "ready", "tags": [], "needs": [],
+                }),
+            ),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": parent, "chat": board, "bot": bot, "command": parent,
+                    "message": root, "origin": "board_task",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": parent, "chat": board, "bot": bot, "command": parent, "message": root,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({
+                    "task": task, "state": "claimed", "run": parent, "bot": bot, "by": owner,
+                }),
+            )
+            .acting(owner),
+            // Child is spawned, finishes with a result, and parent finishes with
+            // subagents_pending: true while child remains undelivered.
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": child, "chat": board, "bot": bot, "command": child,
+                    "message": root, "origin": "subagent", "subagent": subagent,
+                    "subagent_title": "Worker", "subagent_parent": parent, "input": "dig",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": child, "chat": board, "bot": bot, "command": child,
+                    "message": root, "subagent": subagent,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                json!({"run": child, "step": 1, "content": "found it", "calls": []}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run": child, "status": "succeeded", "tainted": false}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({
+                    "run": parent, "status": "succeeded", "tainted": false,
+                    "subagents_pending": true,
+                }),
+            )
+            .acting(owner),
+        ],
+        "setup",
+    )
+    .await
+    .unwrap();
+
+    let child_view = space
+        .plane
+        .store
+        .reader()
+        .run_by_id(child)
+        .await
+        .unwrap()
+        .expect("child Run exists in projection");
+    assert!(matches!(
+        crate::commands::board::delivery_decision_locked(&space.plane, bot, &child_view)
+            .await
+            .unwrap(),
+        crate::commands::DeliveryDecision::Continue { .. }
+    ));
+
+    let owner_account = crate::identity::Account {
+        id: owner,
+        ..account(true)
+    };
+    crate::commands::board::board_archive(
+        crate::commands::CommandEnvelope {
+            context: &space.context(),
+            account: &owner_account,
+            command_id: Id::new(),
+            fingerprint: "archive-undelivered".to_owned(),
+        },
+        board,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space.state.read().unwrap().tasks[&task].state,
+        neha::record::TaskState::Ready,
+        "archiving with an undelivered child must release the Task to Ready, not Completed"
+    );
+    assert_eq!(
+        crate::commands::board::delivery_decision_locked(&space.plane, bot, &child_view)
+            .await
+            .unwrap(),
+        crate::commands::DeliveryDecision::Wait,
+        "an archived Board must not accept a deferred Subagent delivery"
+    );
+
+    crate::commands::board::board_delete(
+        &space.context(),
+        &owner_account,
+        Id::new(),
+        "delete-undelivered".to_owned(),
+        board,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !space.state.read().unwrap().tasks.contains_key(&task),
+        "deleting the Board cascade-removes its Tasks"
+    );
+    assert_eq!(
+        crate::commands::board::delivery_decision_locked(&space.plane, bot, &child_view)
+            .await
+            .unwrap(),
+        crate::commands::DeliveryDecision::Wait,
+        "a deleted Board must not accept a deferred Subagent delivery"
+    );
+}

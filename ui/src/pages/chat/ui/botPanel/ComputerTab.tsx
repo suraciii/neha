@@ -97,6 +97,151 @@ function sameBridges(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((bridge) => right.includes(bridge));
 }
 
+function CliBridgesSection(props: {
+  bot: () => Bot;
+  computer: () => Computer | null;
+  computerId: () => string;
+  isHome: () => boolean;
+  busy: () => boolean;
+  commands: Commands;
+}) {
+  // A daemon that cannot stage a login says so instead of offering a switch it
+  // would drop; the greeting is the authority for this capability.
+  const bridgesOpen = () => (props.computer()?.supports_cli_bridges ?? false) === true;
+  const bridgesOf = (): CliBridge[] => {
+    const access = props.bot().computer_access?.[props.computerId()];
+    return (access?.cli_bridges ?? []) as CliBridge[];
+  };
+  // The switch shows what the owner just asked for until the Space's answer
+  // names it, so a press never looks ignored while the write is on its way.
+  const [bridgeWanted, setBridgeWanted] = createSignal<CliBridge[] | null>(null);
+  const [bridgePending, setBridgePending] = createSignal(false);
+  const [bridgeError, setBridgeError] = createSignal<string | null>(null);
+  const bridgesShown = () => bridgeWanted() ?? bridgesOf();
+  createEffect(
+    () => `${props.bot().id}\u0000${props.computerId()}`,
+    () => {
+      setBridgeWanted(null);
+      setBridgeError(null);
+    },
+  );
+  createEffect(
+    () => ({ wanted: bridgeWanted(), record: bridgesOf() }),
+    ({ wanted, record }) => {
+      if (wanted && sameBridges(wanted, record)) setBridgeWanted(null);
+    },
+  );
+  async function setBridge(bridge: CliBridge, on: boolean) {
+    if (props.busy() || bridgePending()) return;
+    const botId = props.bot().id;
+    const targetComputer = props.computerId();
+    const home = props.isHome();
+    const current = bridgesShown();
+    const next: CliBridge[] = on
+      ? [...new Set([...current, bridge])]
+      : current.filter((known) => known !== bridge);
+    next.sort();
+    setBridgeError(null);
+    setBridgeWanted(next);
+    setBridgePending(true);
+    try {
+      await props.commands.command("bot_update", {
+        bot: botId,
+        ...(home ? {} : { computer: targetComputer }),
+        cli_bridges: next,
+      });
+    } catch {
+      if (props.bot().id === botId && props.computerId() === targetComputer) {
+        setBridgeWanted(null);
+        setBridgeError(t("bot.bridges.failed"));
+      }
+    } finally {
+      setBridgePending(false);
+    }
+  }
+
+  return (
+    <>
+      {/* A CLI login bridge lets the Bot drive a coding agent the owner
+          already signed in to on this Computer. Only the one auth file
+          is copied for one command; the login folder stays closed. */}
+      <h3 class="bot-section__sub">{t("bot.bridges.section")}</h3>
+      <Show
+        when={bridgesOpen()}
+        fallback={
+          <>
+            <p class="bot-section__note">
+              {props.computer()?.online === true
+                ? t("bot.bridges.unsupported")
+                : t("bot.bridges.offline")}
+            </p>
+            {/* A stored bridge stays revocable while the daemon's bridge
+                support is unknown: adding one waits for the update, but
+                turning one off never does. */}
+            <Show when={bridgesShown().length > 0}>
+              <p class="bot-section__note">{t("bot.bridges.revokeHint")}</p>
+              <div class="rows">
+                <For each={CLI_BRIDGES.filter((bridge) => bridgesShown().includes(bridge.id))}>
+                  {(bridge) => (
+                    <div class="row">
+                      <span class="row__text">
+                        <span class="row__name">{t(bridge.label)}</span>
+                      </span>
+                      <button
+                        class="row__remove"
+                        type="button"
+                        aria-label={t("bot.bridges.remove", {
+                          bridge: t(bridge.label),
+                        })}
+                        title={t("bot.bridges.remove", {
+                          bridge: t(bridge.label),
+                        })}
+                        disabled={props.busy() || bridgePending()}
+                        onClick={() => void setBridge(bridge.id, false)}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </>
+        }
+      >
+        <p class="bot-section__note">{t("bot.bridges.note")}</p>
+        <div class="detail-list">
+          <For each={CLI_BRIDGES}>
+            {(bridge) => (
+              <CheckRow
+                label={t(bridge.label)}
+                note={t(bridge.hint)}
+                name={
+                  props.isHome()
+                    ? `cli_bridge_${bridge.id}`
+                    : `cli_bridge_${props.computerId()}_${bridge.id}`
+                }
+                checked={bridgesShown().includes(bridge.id)}
+                status={
+                  bridgesShown().includes(bridge.id) ? t("bot.bridges.on") : t("bot.bridges.off")
+                }
+                showStatus
+                disabled={props.busy() || bridgePending()}
+                onChange={(checked) => void setBridge(bridge.id, checked)}
+              />
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={bridgeError() !== null}>
+        <p class="field__error" role="alert">
+          {bridgeError()}
+        </p>
+      </Show>
+    </>
+  );
+}
+
 export default function ComputerTab(props: ComputerTabProps) {
   const hosted = () => isHostedComputer(props.computer());
   const ssh = () => props.computer()?.kind === "ssh";
@@ -109,48 +254,6 @@ export default function ComputerTab(props: ComputerTabProps) {
   // that write is on its way: a switch that snapped back would say the press did
   // nothing. The Space's answer puts it back on what the Space holds.
   const fullOn = () => props.fullWanted() ?? props.bot().full_access ?? false;
-  // A daemon that cannot stage a login says so instead of offering a switch it
-  // would drop; the greeting is the authority for this capability.
-  const bridgesOpen = () => (props.computer()?.supports_cli_bridges ?? false) === true;
-  const bridgesOf = (): CliBridge[] => {
-    const computer = props.computer()?.id ?? "";
-    const access = props.bot().computer_access?.[computer];
-    return (access?.cli_bridges ?? []) as CliBridge[];
-  };
-  // The switch shows what the owner just asked for until the Space's answer
-  // names it, so a press never looks ignored while the write is on its way.
-  const [bridgeWanted, setBridgeWanted] = createSignal<CliBridge[] | null>(null);
-  const [bridgePending, setBridgePending] = createSignal(false);
-  const [bridgeError, setBridgeError] = createSignal<string | null>(null);
-  const bridgesShown = () => bridgeWanted() ?? bridgesOf();
-  createEffect(
-    () => ({ wanted: bridgeWanted(), record: bridgesOf() }),
-    ({ wanted, record }) => {
-      if (wanted && sameBridges(wanted, record)) setBridgeWanted(null);
-    },
-  );
-  async function setBridge(bridge: CliBridge, on: boolean) {
-    if (props.busy() || bridgePending()) return;
-    const current = bridgesShown();
-    const next: CliBridge[] = on
-      ? [...new Set([...current, bridge])]
-      : current.filter((known) => known !== bridge);
-    next.sort();
-    setBridgeError(null);
-    setBridgeWanted(next);
-    setBridgePending(true);
-    try {
-      await props.commands.command("bot_update", {
-        bot: props.bot().id,
-        cli_bridges: next,
-      });
-    } catch {
-      setBridgeWanted(null);
-      setBridgeError(t("bot.bridges.failed"));
-    } finally {
-      setBridgePending(false);
-    }
-  }
   const targets = () => moveTargets(props.computer(), props.computers());
   // The Computer Grants the Bot holds, as the Space answered them. A grant the
   // panel just added or removed shows at once, and the Space's own read
@@ -482,6 +585,14 @@ export default function ComputerTab(props: ComputerTabProps) {
                         </span>
                       </Row>
                     </div>
+                    <CliBridgesSection
+                      bot={props.bot}
+                      computer={() => granted.computer ?? null}
+                      computerId={() => granted.id}
+                      isHome={() => false}
+                      busy={() => props.busy() || grantBusy()}
+                      commands={props.commands}
+                    />
                   </Show>
                 </>
               );
@@ -718,82 +829,14 @@ export default function ComputerTab(props: ComputerTabProps) {
               </form>
             </Show>
 
-            {/* A CLI login bridge lets the Bot drive a coding agent the owner
-                already signed in to on this Computer. Only the one auth file
-                is copied for one command; the login folder stays closed. */}
-            <h3 class="bot-section__sub">{t("bot.bridges.section")}</h3>
-            <Show
-              when={bridgesOpen()}
-              fallback={
-                <>
-                  <p class="bot-section__note">
-                    {props.computer()?.online === true
-                      ? t("bot.bridges.unsupported")
-                      : t("bot.bridges.offline")}
-                  </p>
-                  {/* A stored bridge stays revocable while the daemon's bridge
-                      support is unknown: adding one waits for the update, but
-                      turning one off never does. */}
-                  <Show when={bridgesShown().length > 0}>
-                    <p class="bot-section__note">{t("bot.bridges.revokeHint")}</p>
-                    <div class="rows">
-                      <For
-                        each={CLI_BRIDGES.filter((bridge) => bridgesShown().includes(bridge.id))}
-                      >
-                        {(bridge) => (
-                          <div class="row">
-                            <span class="row__text">
-                              <span class="row__name">{t(bridge.label)}</span>
-                            </span>
-                            <button
-                              class="row__remove"
-                              type="button"
-                              aria-label={t("bot.bridges.remove", {
-                                bridge: t(bridge.label),
-                              })}
-                              title={t("bot.bridges.remove", {
-                                bridge: t(bridge.label),
-                              })}
-                              disabled={props.busy() || bridgePending()}
-                              onClick={() => void setBridge(bridge.id, false)}
-                            >
-                              <Icon name="x" size="sm" />
-                            </button>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </>
-              }
-            >
-              <p class="bot-section__note">{t("bot.bridges.note")}</p>
-              <div class="detail-list">
-                <For each={CLI_BRIDGES}>
-                  {(bridge) => (
-                    <CheckRow
-                      label={t(bridge.label)}
-                      note={t(bridge.hint)}
-                      name={`cli_bridge_${bridge.id}`}
-                      checked={bridgesShown().includes(bridge.id)}
-                      status={
-                        bridgesShown().includes(bridge.id)
-                          ? t("bot.bridges.on")
-                          : t("bot.bridges.off")
-                      }
-                      showStatus
-                      disabled={props.busy() || bridgePending()}
-                      onChange={(checked) => void setBridge(bridge.id, checked)}
-                    />
-                  )}
-                </For>
-              </div>
-            </Show>
-            <Show when={bridgeError() !== null}>
-              <p class="field__error" role="alert">
-                {bridgeError()}
-              </p>
-            </Show>
+            <CliBridgesSection
+              bot={props.bot}
+              computer={props.computer}
+              computerId={() => props.computer()?.id ?? ""}
+              isHome={() => true}
+              busy={props.busy}
+              commands={props.commands}
+            />
           </Show>
         </section>
       </Show>

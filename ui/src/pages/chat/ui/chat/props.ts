@@ -199,6 +199,10 @@ export interface ChatViewProps {
     subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
   onOpenThreads?: () => void;
+  // Opens the New Board form from Group promotion when the User has no active Board yet.
+  onCreateBoard?: () => void;
+  // Navigates to a Task promoted from a Group root onto a standalone Board.
+  onOpenBoardTask?: (board: string, task: string) => void;
   // Opens the app-level Run details reader over this mounted Chat.
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
   // Opens the Plugins page where an app Card's server signs in. An app that

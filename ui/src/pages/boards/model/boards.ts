@@ -1,8 +1,8 @@
 // The Boards the signed-in User may read. The shell holds one store so the
 // roster and the Boards surfaces name the same lists, and any Board event
 // reads them again.
-import { createEffect, createSignal } from "solid-js";
-import type { BoardView, Commands } from "@/shared/api";
+import { createEffect, createSignal, untrack } from "solid-js";
+import type { BoardView, Commands, TaskView } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 
 export type BoardsStatus = "loading" | "ready" | "error";
@@ -13,11 +13,14 @@ interface BoardsStoreDeps {
   ready: () => boolean;
   // Moves when a Board, Task, or Canvas event arrives.
   events: () => number;
+  // Moves when a Task event arrives without changing the Board list itself.
+  taskEvents?: () => number;
 }
 
 export interface BoardsStore {
   active: () => BoardView[];
   archived: () => BoardView[];
+  tasks: () => TaskView[];
   status: () => BoardsStatus;
   error: () => string | null;
   refresh: () => Promise<boolean>;
@@ -32,10 +35,23 @@ export interface BoardsStore {
 export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
   const [active, setActive] = createSignal<BoardView[]>([]);
   const [archived, setArchived] = createSignal<BoardView[]>([]);
+  const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [status, setStatus] = createSignal<BoardsStatus>("loading");
   const [error, setError] = createSignal<string | null>(null);
   let generation = 0;
+  let tasksGeneration = 0;
   let loaded = false;
+
+  async function refreshTasks(): Promise<void> {
+    const current = ++tasksGeneration;
+    try {
+      const answer = await deps.commands.command("task_list", {});
+      if (current !== tasksGeneration) return;
+      setTasks(Array.isArray(answer) ? answer : []);
+    } catch {
+      // Roster Task counts are secondary; keep the last known snapshot if a read fails.
+    }
+  }
 
   async function refresh(): Promise<boolean> {
     const current = ++generation;
@@ -50,11 +66,23 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
       if (current !== generation) return false;
       // A legacy Board attached to a Group is not a container this client
       // opens; its Group keeps the Tasks.
-      setActive((Array.isArray(live) ? live : []).filter((board) => board.standalone !== false));
-      setArchived((Array.isArray(gone) ? gone : []).filter((board) => board.standalone !== false));
+      const nextActive = (Array.isArray(live) ? live : []).filter(
+        (board) => board.standalone !== false,
+      );
+      const nextArchived = (Array.isArray(gone) ? gone : []).filter(
+        (board) => board.standalone !== false,
+      );
+      setActive(nextActive);
+      setArchived(nextArchived);
       setError(null);
       setStatus("ready");
       loaded = true;
+      if (nextActive.length > 0 || nextArchived.length > 0) {
+        void refreshTasks();
+      } else {
+        tasksGeneration += 1;
+        setTasks([]);
+      }
       return true;
     } catch (reason) {
       if (current !== generation) return false;
@@ -66,9 +94,11 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
 
   function reset(): void {
     generation += 1;
+    tasksGeneration += 1;
     loaded = false;
     setActive([]);
     setArchived([]);
+    setTasks([]);
     setStatus("loading");
     setError(null);
   }
@@ -81,5 +111,14 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
     },
   );
 
-  return { active, archived, status, error, refresh, reset };
+  createEffect(
+    () => [deps.ready(), deps.taskEvents?.() ?? 0] as const,
+    ([ready], previous) => {
+      if (!ready || previous === undefined) return;
+      if (untrack(active).length === 0 && untrack(archived).length === 0) return;
+      void refreshTasks();
+    },
+  );
+
+  return { active, archived, tasks, status, error, refresh, reset };
 }

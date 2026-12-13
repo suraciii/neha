@@ -132,6 +132,7 @@ mod tests {
             everyone: None,
             archived: false,
             canvas_present: Some(false),
+            deleted_bots: Vec::new(),
         }
     }
 

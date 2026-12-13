@@ -581,3 +581,323 @@ async fn a_board_reader_learns_a_page_left_the_board_live() {
     reader.close(None).await.unwrap();
     fixture.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_file_download_follows_board_grants_not_global_bot_access() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    // Keep the Bot OwnerOnly globally, but grant it Post on a shared Board
+    // where Member also holds Post.
+    command(
+        &mut fixture.owner,
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot,
+            access: neha::record::BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let board = id(&command(
+        &mut fixture.owner,
+        create(vec![fixture.member_id], vec![bot]),
+    )
+    .await["board"]);
+    let uploaded = delete_upload(
+        &fixture,
+        &fixture.owner_token,
+        board,
+        "spec.txt",
+        b"board attachment bytes",
+    )
+    .await;
+    let file_id = id(&uploaded["id"]);
+    let run = fixture
+        .running
+        .queue_run_for_test(bot, board, fixture.member_id);
+    let token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot,
+            chat: board,
+            run,
+            acting: fixture.member_id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/bot/files/{file_id}", fixture.running.url());
+    let ok = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(
+        ok.status(),
+        reqwest::StatusCode::OK,
+        "an OwnerOnly Bot on a shared Board must download Board Files for a non-owner acting User"
+    );
+    assert_eq!(ok.bytes().await.unwrap(), &b"board attachment bytes"[..]);
+
+    // Revoking the acting User's Board Grant mid-Run must refuse further downloads.
+    command(
+        &mut fixture.owner,
+        CommandCall::BoardGrantRevoke {
+            board,
+            principal: GroupPrincipal::User {
+                id: fixture.member_id,
+            },
+        },
+    )
+    .await;
+    let denied = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(
+        denied.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "revoking a User's Board Grant mid-Run must refuse bot_file_download"
+    );
+    fixture.running.finish_run_for_test(run);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_task_cancel_revoked_bot_claimant_promote_oracle_and_board_tombstone() {
+    let (mut fixture, mut outsider) = group_fixture(&["Scout", "Worker"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    let other_bot = fixture.bots[1];
+    let board = id(&command(
+        &mut fixture.owner,
+        CommandCall::BoardCreate {
+            name: "Audit".to_owned(),
+            users: Vec::new(),
+            bots: vec![bot],
+            claimants: vec![bot],
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await["board"]);
+
+    // 1. Revoking a Bot's Board Grant strips it from board.claimants too.
+    command(
+        &mut fixture.owner,
+        CommandCall::BoardGrantRevoke {
+            board,
+            principal: GroupPrincipal::Bot { id: bot },
+        },
+    )
+    .await;
+    let view = command(&mut fixture.owner, CommandCall::BoardShow { board }).await;
+    assert_eq!(
+        view["claimants"],
+        json!([]),
+        "revoking a Bot Grant must also clear the Bot from claimants"
+    );
+
+    // 2. Re-grant the Bot and verify BotDelete records a tombstone on the Board.
+    command(
+        &mut fixture.owner,
+        CommandCall::BoardGrantSet {
+            board,
+            principal: GroupPrincipal::Bot { id: bot },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    command(&mut fixture.owner, CommandCall::BotDelete { bot }).await;
+    let view = command(&mut fixture.owner, CommandCall::BoardShow { board }).await;
+    assert_eq!(
+        view["deleted_bots"],
+        json!([{"bot": bot, "name": "Scout"}]),
+        "deleting a Board Bot must leave a tombstone on the Board"
+    );
+
+    // 3. A Failed Task can be canceled into Canceled. With an empty scripted
+    // provider, assigning the Task to `other_bot` causes the real Run to fail
+    // naturally through the server and commit reactor.
+    command(
+        &mut fixture.owner,
+        CommandCall::BoardGrantSet {
+            board,
+            principal: GroupPrincipal::Bot { id: other_bot },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    let created = command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: board,
+            text: "broken task".to_owned(),
+            assignee: Some(other_bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id(&created["task"]);
+    for _ in 0..500 {
+        let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
+        if shown["state"] == json!("failed") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        command(&mut fixture.owner, CommandCall::TaskShow { task }).await["state"],
+        json!("failed")
+    );
+    command(&mut fixture.owner, CommandCall::TaskCancel { task }).await;
+    assert_eq!(
+        command(&mut fixture.owner, CommandCall::TaskShow { task }).await["state"],
+        json!("canceled")
+    );
+
+    // 4. task_promote checks Group read access BEFORE revealing reply/root status.
+    let group_root = id(&group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "secret root"),
+    )
+    .await["message"]);
+    let mut reply = group_message(fixture.group, "secret reply");
+    reply.reply_to = Some(group_root);
+    let group_reply = id(&group_send(&mut fixture.owner, reply).await["message"]);
+    let outsider_err = try_command(
+        &mut outsider,
+        CommandCall::TaskPromote {
+            message: group_reply,
+            board: None,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        outsider_err.0,
+        ErrorCode::NotFound,
+        "an unauthorized caller must receive NotFound before learning reply/root status: {outsider_err:?}"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leave_deletes_solo_board_and_its_pages_while_keeping_shared_board() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    // Member owns a private solo Board and a shared Board (shared with Space Owner).
+    let solo_board = id(&command(&mut fixture.member, create(vec![], vec![bot])).await["board"]);
+    let shared_board = id(&command(
+        &mut fixture.member,
+        create(vec![fixture.owner_id], vec![bot]),
+    )
+    .await["board"]);
+
+    // Create one PageAccess::Board Page on each Board owned by Member.
+    let save_page = |board: Id, title: &str| {
+        let running = &fixture.running;
+        let member_id = fixture.member_id;
+        let run = running.queue_run_for_test(bot, board, member_id);
+        let token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot,
+            chat: board,
+            run,
+            acting: member_id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+        let url = format!("{}/api/bot/pages", running.url());
+        let title = title.to_owned();
+        async move {
+            let saved: Value = reqwest::Client::new()
+                .post(url)
+                .query(&[("command", Id::new().to_string()), ("title", title)])
+                .bearer_auth(&token)
+                .body("<h1>Secret</h1>")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            (id(&saved["page"]), run)
+        }
+    };
+    let (solo_page, solo_run) = save_page(solo_board, "Private Solo Output").await;
+    fixture.running.finish_run_for_test(solo_run);
+    let (shared_page, shared_run) = save_page(shared_board, "Shared Team Output").await;
+    fixture.running.finish_run_for_test(shared_run);
+
+    // Check departure_impact_for_state counts before leaving.
+    {
+        let state = fixture.running.test_fields().state.read().unwrap();
+        let impact = neha_space::test_support::server::departure_impact(&state, fixture.member_id);
+        assert_eq!(
+            impact.private_pages_deleted, 1,
+            "solo Board Page must count as private_pages_deleted: {impact:?}"
+        );
+        assert_eq!(
+            impact.shared_pages_to_archive, 1,
+            "shared Board Page must count as shared_pages_to_archive: {impact:?}"
+        );
+        assert_eq!(
+            impact.groups_needing_successor, 1,
+            "shared standalone Board (and not solo Board) must count in groups_needing_successor: {impact:?}"
+        );
+    }
+
+    let leaving = neha_space::identity::Account {
+        id: fixture.member_id,
+        display_name: "Member".to_owned(),
+        role: neha::role::Role::Member,
+        is_admin: false,
+    };
+    neha_space::test_support::server::remove_account(&fixture.running, &leaving, 1)
+        .await
+        .unwrap();
+
+    // Solo Board and its Page must be deleted (never transferred to Space Owner).
+    assert_eq!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::BoardShow { board: solo_board }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::PageShow { page: solo_page }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+
+    // Shared Board transfers cleanly to Space Owner (with its Post row promoted
+    // to Manage), and its Page survives as a read-only archive owned by Owner.
+    let kept = command(
+        &mut fixture.owner,
+        CommandCall::BoardShow {
+            board: shared_board,
+        },
+    )
+    .await;
+    assert_eq!(kept["owner"], json!(fixture.owner_id));
+    let owner_rows: Vec<&Value> = kept["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["member"]["id"] == json!(fixture.owner_id))
+        .collect();
+    assert_eq!(owner_rows.len(), 1);
+    assert_eq!(owner_rows[0]["role"], json!("manage"));
+    let kept_page = command(
+        &mut fixture.owner,
+        CommandCall::PageShow { page: shared_page },
+    )
+    .await;
+    assert_eq!(kept_page["owner"], json!(fixture.owner_id));
+    assert_eq!(kept_page["read_only"], json!(true));
+
+    fixture.close().await;
+}
