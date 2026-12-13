@@ -989,3 +989,146 @@ describe("ComputerPanel SSH Computers", () => {
     );
   });
 });
+
+describe("ComputerPanel Hosted start failure", () => {
+  const failedHostedWithScreen: Computer = {
+    ...computer,
+    id: "h-screen",
+    name: "Space Computer",
+    kind: "hosted",
+    space: true,
+    online: false,
+    screen: true,
+    asleep: true,
+    starting: false,
+    start_failed: true,
+  };
+
+  it("shows Could not start and Retry wake on a screen-enabled Hosted Computer", () => {
+    const onWatch = vi.fn();
+    const panel = render(() => (
+      <ComputerPanel
+        bot={{ ...bot, computer: "h-screen" }}
+        computer={failedHostedWithScreen}
+        accountId="u1"
+        commands={{ command: vi.fn(async () => ({ subagents: [] })) } as unknown as Commands}
+        conversationId="c1"
+        localComputerId={null}
+        status="idle"
+        activity={null}
+        onWatch={onWatch}
+      />
+    ));
+    const card = panel.container.querySelector<HTMLButtonElement>(".computer__screen--button");
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain(t("computer.state.startFailed"));
+    expect(card?.textContent).toContain(t("computer.panel.retryWakeAction"));
+    expect(card?.querySelector(".computer__status-dot--danger")).not.toBeNull();
+    fireEvent.click(card as HTMLButtonElement);
+    expect(onWatch).toHaveBeenCalledOnce();
+  });
+
+  it("offers Retry wake via computer_wake when a headless Hosted Computer fails to start", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "computer_capabilities") {
+        return {
+          compute_supported: true,
+          compute_paused: false,
+          always_on: false,
+        };
+      }
+      return { subagents: [] };
+    });
+    const headlessFailed: Computer = {
+      ...failedHostedWithScreen,
+      id: "h-headless",
+      screen: false,
+    };
+    const panel = render(() => (
+      <ComputerPanel
+        bot={{ ...bot, computer: "h-headless" }}
+        computer={headlessFailed}
+        accountId="u1"
+        commands={{ command } as unknown as Commands}
+        conversationId="c1"
+        localComputerId={null}
+        status="idle"
+        activity={null}
+        onWatch={vi.fn()}
+      />
+    ));
+    expect(panel.container.textContent).toContain(t("computer.state.startFailed"));
+    expect(panel.container.textContent).toContain(t("computer.panel.desktopStartFailed"));
+    const retry = panel.getByRole("button", { name: t("computer.panel.retryWakeAction") });
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("computer_wake", { computer: "h-headless" }),
+    );
+  });
+
+  it("hides headless Retry wake for non-owners and clears wakeFailed once the Computer starts", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "computer_capabilities") {
+        return {
+          compute_supported: true,
+          compute_paused: false,
+          always_on: false,
+        };
+      }
+      if (name === "computer_wake") throw new Error("unavailable");
+      return { subagents: [] };
+    });
+    const headlessFailed: Computer = {
+      ...failedHostedWithScreen,
+      id: "h-headless-2",
+      owner: "u1",
+      screen: false,
+    };
+    // Non-owner chatting with a shared Bot sees the failed status without a
+    // Retry wake control that backend ownership would refuse.
+    const nonOwner = render(() => (
+      <ComputerPanel
+        bot={{ ...bot, computer: "h-headless-2" }}
+        computer={headlessFailed}
+        accountId="u2"
+        commands={{ command } as unknown as Commands}
+        conversationId="c1"
+        localComputerId={null}
+        status="idle"
+        activity={null}
+        onWatch={vi.fn()}
+      />
+    ));
+    expect(nonOwner.container.textContent).toContain(t("computer.state.startFailed"));
+    expect(
+      nonOwner.queryByRole("button", { name: t("computer.panel.retryWakeAction") }),
+    ).toBeNull();
+    cleanup();
+
+    // Owner sees Retry wake; a failed wake alert clears once the Computer starts.
+    const [current, setCurrent] = createSignal<Computer>(headlessFailed);
+    const ownerView = render(() => (
+      <ComputerPanel
+        bot={{ ...bot, computer: "h-headless-2" }}
+        computer={current()}
+        accountId="u1"
+        commands={{ command } as unknown as Commands}
+        conversationId="c1"
+        localComputerId={null}
+        status="idle"
+        activity={null}
+        onWatch={vi.fn()}
+      />
+    ));
+    fireEvent.click(ownerView.getByRole("button", { name: t("computer.panel.retryWakeAction") }));
+    await waitFor(() =>
+      expect(ownerView.container.textContent).toContain(t("computer.panel.wakeFailed")),
+    );
+    flush(() =>
+      setCurrent({ ...headlessFailed, starting: true, asleep: false, start_failed: undefined }),
+    );
+    await waitFor(() =>
+      expect(ownerView.container.textContent).not.toContain(t("computer.panel.wakeFailed")),
+    );
+  });
+});

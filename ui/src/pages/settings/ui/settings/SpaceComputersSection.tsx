@@ -1,6 +1,7 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { adminHostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import { formatHourlyRate } from "@/shared/lib/usage";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminComputer, DesktopCapability, SettingsReadStatus } from "../../model/store";
@@ -189,9 +190,7 @@ export default function SpaceComputersSection(props: {
   }
 
   function adminComputerState(computer: AdminComputer): string {
-    if (computer.starting) return t("computer.state.starting");
-    if (computer.asleep) return t("computer.state.asleep");
-    return t("computer.state.awake");
+    return hostedWorkerStateLabel(adminHostedWorkerState(computer));
   }
 
   // The rate a Hosted Computer's running time is billed at. A paused deployment

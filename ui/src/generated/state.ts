@@ -781,6 +781,11 @@ asleep: boolean,
  */
 starting: boolean,
 /**
+ * Whether the most recent Worker start attempt for this Hosted Computer
+ * failed; cleared when a new start begins or the Worker comes online.
+ */
+start_failed?: boolean,
+/**
  * When the current Hosted Compute billing session opened, while a
  * worker-backed Desktop is awake and billed.
  */

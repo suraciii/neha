@@ -1,8 +1,10 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/shared/api";
-import { space } from "@/test/fakeSpace";
+import { setRunDetailsEnabled } from "@/shared/lib/runDetails";
+import { runListItem, runTraceResult, space } from "@/test/fakeSpace";
 import { openChat, record, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -11,6 +13,7 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 useView();
+afterEach(() => setRunDetailsEnabled(false));
 
 function botMessage(overrides: Partial<Message> = {}): Message {
   return {
@@ -131,5 +134,73 @@ describe("the finished Run's folded line and Automation mark", () => {
     );
     // A Message with no recorded Automation carries no mark.
     expect(view.container.querySelectorAll(".chat__automation")).toHaveLength(1);
+  });
+
+  it("shows failure count, duration, command summary, status, and error on a finished Run", async () => {
+    space.messages.push(
+      botMessage({
+        id: "m-failed-actions",
+        seq: "4",
+        text: "I could not reach my Computer.",
+        run: "r-fail",
+        run_summary: {
+          run: "r-fail",
+          action_count: 3,
+          failed_count: 2,
+          duration_ms: 4_200,
+          has_reasoning: false,
+          has_details: true,
+          actions: [
+            {
+              tool: "shell",
+              status: "succeeded",
+              summary: "uname -a",
+            },
+            {
+              tool: "shell",
+              status: "failed",
+              summary: "curl -s https://example.com · exit 1",
+              error: "the Computer could not be started",
+            },
+            {
+              tool: "shell",
+              status: "timed_out",
+              summary: "sleep 60",
+              error: "command timed out",
+            },
+          ],
+          action_counts: [{ tool: "shell", count: 3 }],
+        },
+      }),
+    );
+    const view = await openChat();
+
+    const line = await view.findByRole("button", { name: /3 actions.*2 failed.*4 s/ });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(line.querySelector(".chat__run-summary-failed")?.textContent).toContain("2 failed");
+    expect(line.querySelector(".chat__run-summary-duration")?.textContent).toBe("4 s");
+
+    fireEvent.click(line);
+    await waitFor(() => expect(line.getAttribute("aria-expanded")).toBe("true"));
+    expect(view.container.textContent).toContain("uname -a");
+    expect(view.container.textContent).toContain("curl -s https://example.com · exit 1");
+    expect(view.container.textContent).toContain("the Computer could not be started");
+    expect(view.container.textContent).toContain("Timed out");
+    expect(view.container.textContent).toContain("command timed out");
+    // The default client keeps the Run details button hidden and sends no trace reads.
+    expect(view.container.querySelector(".chat__run-summary-details")).toBeNull();
+    expect(space.frames.some((frame) => frame.name === "run_trace")).toBe(false);
+
+    // When Run details is enabled, expanding the summary exposes View details
+    // and opens the full trace reader on demand.
+    space.runTraces["r-fail"] = runTraceResult(runListItem({ run: "r-fail" }));
+    flush(() => setRunDetailsEnabled(true));
+    const details = await waitFor(() => {
+      const button = view.container.querySelector<HTMLButtonElement>(".chat__run-summary-details");
+      expect(button).not.toBeNull();
+      return button as HTMLButtonElement;
+    });
+    flush(() => fireEvent.click(details));
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
   });
 });

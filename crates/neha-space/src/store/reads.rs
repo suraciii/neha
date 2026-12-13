@@ -41,7 +41,7 @@ use super::read::{
     StandingOccurrence, SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
     TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, WakeupHydration,
     WakeupHydrationRequest, WakeupQuietRun, bot_usages, optional_id, ordered_events,
-    push_bot_name_from_row, read_limit, run_status_count_from_row, search_like_pattern,
+    push_bot_name_from_row, read_limit, run_status_count_from_row, scalar, search_like_pattern,
     sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows, total,
 };
 use super::rows::event_from_row;
@@ -1517,11 +1517,15 @@ async fn load_run_actions(
     for chunk in batch_chunks(exec.dialect(), &ids) {
         let run_ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT run_id, tool, server_id, CASE WHEN tool IN (")
+        q.push("SELECT run_id, tool, server_id, status, CASE WHEN server_id IS NULL AND tool IN (")
             .push(FILE_PATH_ACTION_TOOLS)
             .push(") THEN ")
-            .json_text_field("arguments_json", "path")
-            .push(" ELSE NULL END AS action_path FROM proj_run_actions WHERE ")
+            .json_string_field("arguments_json", "path")
+            .push(" ELSE NULL END AS action_path, CASE WHEN server_id IS NULL AND tool = 'shell' THEN SUBSTR(")
+            .json_string_field("arguments_json", "command")
+            .push(", 1, 512) ELSE NULL END AS shell_command, CASE WHEN server_id IS NULL AND tool = 'shell' AND shell_json IS NOT NULL AND shell_json <> '' THEN CAST(")
+            .json_text_field("shell_json", "exit_code")
+            .push(" AS TEXT) ELSE NULL END AS shell_exit_code, CASE WHEN server_id IS NULL AND tool = 'run_skill_script' THEN script ELSE NULL END AS skill_script, CASE WHEN error IS NOT NULL THEN SUBSTR(error, 1, 512) ELSE NULL END AS action_error FROM proj_run_actions WHERE ")
             .where_space()
             .push("run_id ")
             .in_strings(&run_ids)
@@ -1531,10 +1535,19 @@ async fn load_run_actions(
                 .get_str("run_id")?
                 .parse::<Id>()
                 .map_err(|_| corrupt("projection action Run id"))?;
+            let status = scalar(row.get_str("status")?)?;
+            let exit_code = row
+                .get_opt_str("shell_exit_code")?
+                .and_then(|value| value.parse::<i32>().ok());
             actions.entry(run).or_default().push(RunActionTool {
                 tool: row.get_str("tool")?,
                 server: optional_id(row.get_opt_str("server_id")?)?,
                 path: row.get_opt_str("action_path")?,
+                status,
+                command: row.get_opt_str("shell_command")?,
+                exit_code,
+                script: row.get_opt_str("skill_script")?,
+                error: row.get_opt_str("action_error")?,
             });
         }
     }

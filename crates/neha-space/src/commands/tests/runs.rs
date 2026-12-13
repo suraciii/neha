@@ -1972,6 +1972,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         permissions: vec![],
         asleep: false,
         starting: false,
+        start_failed: None,
         awake_since: None,
         draining_reason: None,
         supports_grants: false,
@@ -7424,6 +7425,362 @@ mod read_details {
         );
         assert_eq!(summary["action_counts"][0]["tool"], json!("shell"));
         assert_eq!(summary["action_counts"][0]["count"], json!(30));
+    }
+
+    #[tokio::test]
+    async fn run_summary_carries_action_status_summary_error_failed_count_and_duration() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let mut run = details.run.clone();
+        run.reply = Some(reply);
+        details.record_run(&run, true).await;
+        let ok_shell = Id::new();
+        let bad_shell = Id::new();
+        let timeout_shell = Id::new();
+        let skill_action = Id::new();
+        let read_action = Id::new();
+        let mcp_shell = Id::new();
+        let skill_id = Id::new();
+        let mcp_server = Id::new();
+
+        let drafts = vec![
+            // 1. Succeeded multiline shell command -> first non-empty line, no exit code
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 1,
+                    "action": ok_shell,
+                    "tool": "shell",
+                    "arguments": {"command": "\n  curl -s https://example.com\necho done"},
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::ActionFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 1,
+                    "action": ok_shell,
+                    "tool": "shell",
+                    "status": "succeeded",
+                    "output": "ok",
+                    "shell": {
+                        "exit_code": 0,
+                        "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                        "stdout": "ok\n",
+                        "stdout_truncated": false,
+                        "stdout_complete": true,
+                    },
+                }),
+            )
+            .acting(details.owner.id),
+            // 2. Failed shell command with non-zero exit code + multiline error
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 1,
+                    "action": bad_shell,
+                    "tool": "shell",
+                    "arguments": {"command": "python3 fetch.py --city cangzhou"},
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::ActionFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 1,
+                    "action": bad_shell,
+                    "tool": "shell",
+                    "status": "failed",
+                    "output": "",
+                    "error": "the Computer could not be started\nsecond line",
+                    "shell": {
+                        "exit_code": 1,
+                        "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                        "stdout": "",
+                        "stdout_truncated": false,
+                        "stdout_complete": true,
+                    },
+                }),
+            )
+            .acting(details.owner.id),
+            // 3. Timed-out shell command
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "action": timeout_shell,
+                    "tool": "shell",
+                    "arguments": {"command": "sleep 999"},
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::ActionFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "action": timeout_shell,
+                    "tool": "shell",
+                    "status": "timed_out",
+                    "output": "",
+                    "error": "command timed out",
+                }),
+            )
+            .acting(details.owner.id),
+            // 4. Skill script action
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "action": skill_action,
+                    "tool": "run_skill_script",
+                    "skill": skill_id,
+                    "script": "scripts/check.sh",
+                    "arguments": {},
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::ActionFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "action": skill_action,
+                    "tool": "run_skill_script",
+                    "status": "succeeded",
+                    "output": "ok",
+                }),
+            )
+            .acting(details.owner.id),
+            // 5. File read keeps path without redundant summary
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "action": read_action,
+                    "tool": "read_file",
+                    "arguments": {"path": "notes/plan.md"},
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::ActionFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "action": read_action,
+                    "tool": "read_file",
+                    "status": "succeeded",
+                    "output": "plan",
+                }),
+            )
+            .acting(details.owner.id),
+            // 6. MCP tool named "shell" with structured command never leaks raw JSON into summary
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "action": mcp_shell,
+                    "tool": "shell",
+                    "server": mcp_server,
+                    "arguments": {"command": {"secret": "raw"}},
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::ActionFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "action": mcp_shell,
+                    "tool": "shell",
+                    "server": mcp_server,
+                    "status": "succeeded",
+                    "output": "ok",
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "status": "succeeded",
+                    "reply": reply,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(details.owner.id),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(details.bot),
+                json!({"message": reply, "chat": details.chat, "text": "done", "run": run.id}),
+            )
+            .acting(details.owner.id),
+        ];
+        details
+            .space
+            .record(Id::new(), "enriched-run-summary", drafts, json!({}))
+            .await;
+
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        let summary = &read[0]["run_summary"];
+        assert_eq!(summary["action_count"], json!(6));
+        assert_eq!(summary["failed_count"], json!(2));
+        assert!(
+            summary["duration_ms"].as_u64().is_some(),
+            "finished Run with started_at and finished_at reports duration_ms: {summary}"
+        );
+        let actions = summary["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 6);
+        assert_eq!(actions[0]["status"], json!("succeeded"));
+        assert_eq!(actions[0]["summary"], json!("curl -s https://example.com"));
+        assert!(actions[0].get("error").is_none());
+
+        assert_eq!(actions[1]["status"], json!("failed"));
+        assert_eq!(
+            actions[1]["summary"],
+            json!("python3 fetch.py --city cangzhou · exit 1")
+        );
+        assert_eq!(
+            actions[1]["error"],
+            json!("the Computer could not be started second line")
+        );
+
+        assert_eq!(actions[2]["status"], json!("timed_out"));
+        assert_eq!(actions[2]["summary"], json!("sleep 999"));
+        assert_eq!(actions[2]["error"], json!("command timed out"));
+
+        assert_eq!(actions[3]["status"], json!("succeeded"));
+        assert_eq!(actions[3]["summary"], json!("scripts/check.sh"));
+
+        assert_eq!(actions[4]["status"], json!("succeeded"));
+        assert_eq!(actions[4]["path"], json!("notes/plan.md"));
+        assert!(actions[4].get("summary").is_none());
+
+        assert_eq!(actions[5]["status"], json!("succeeded"));
+        assert_eq!(actions[5]["server"], json!(mcp_server));
+        assert!(
+            actions[5].get("summary").is_none(),
+            "MCP tool named shell must not extract raw command JSON: {actions:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_count_counts_failures_beyond_the_sample_cap() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let mut run = details.run.clone();
+        run.reply = Some(reply);
+        details.record_run(&run, true).await;
+        let mut drafts = Vec::new();
+        for index in 0..28 {
+            let action_id = Id::new();
+            let failed = index >= 25;
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(details.bot),
+                    json!({
+                        "run": run.id,
+                        "step": 1,
+                        "action": action_id,
+                        "tool": "shell",
+                        "arguments": {"command": format!("cmd {index}")},
+                    }),
+                )
+                .acting(details.owner.id),
+            );
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(details.bot),
+                    json!({
+                        "run": run.id,
+                        "step": 1,
+                        "action": action_id,
+                        "tool": "shell",
+                        "status": if failed { "failed" } else { "succeeded" },
+                        "output": "",
+                        "error": failed.then_some("boom"),
+                    }),
+                )
+                .acting(details.owner.id),
+            );
+        }
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "status": "succeeded",
+                    "reply": reply,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(details.owner.id),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(details.bot),
+                json!({"message": reply, "chat": details.chat, "text": "done", "run": run.id}),
+            )
+            .acting(details.owner.id),
+        );
+        details
+            .space
+            .record(Id::new(), "failed-beyond-cap", drafts, json!({}))
+            .await;
+
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        let summary = &read[0]["run_summary"];
+        assert_eq!(summary["action_count"], json!(28));
+        assert_eq!(summary["actions"].as_array().unwrap().len(), 24);
+        assert_eq!(summary["failed_count"], json!(3));
     }
 
     #[tokio::test]

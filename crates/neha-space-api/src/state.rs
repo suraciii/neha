@@ -384,6 +384,11 @@ pub struct ComputerView {
     /// Whether a worker-backed Desktop is starting.
     #[serde(default)]
     pub starting: bool,
+    /// Whether the most recent Worker start attempt for this Hosted Computer
+    /// failed; cleared when a new start begins or the Worker comes online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start_failed: Option<bool>,
     /// When the current Hosted Compute billing session opened, while a
     /// worker-backed Desktop is awake and billed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

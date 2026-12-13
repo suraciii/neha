@@ -1727,6 +1727,16 @@ pub(crate) struct RunActionTool {
     /// The path a file tool reached, read with the call so a finished Run's
     /// folded line can name the File without a detail read.
     pub(crate) path: Option<String>,
+    /// How the call ended.
+    pub(crate) status: neha::record::ActionStatus,
+    /// A bounded prefix of a `shell` call's command, when it is a shell call.
+    pub(crate) command: Option<String>,
+    /// The process exit code a `shell` call recorded, when it recorded one.
+    pub(crate) exit_code: Option<i32>,
+    /// The script name a `run_skill_script` call invoked, when it did.
+    pub(crate) script: Option<String>,
+    /// A bounded prefix of the failure message, when the call recorded one.
+    pub(crate) error: Option<String>,
 }
 
 /// One SQL snapshot of Run rows. `watermark` fences the Hot active overlay so
@@ -2524,7 +2534,7 @@ fn json<T: DeserializeOwned>(text: &str) -> Result<T, StoreError> {
         .map_err(|error| corrupt(format!("projection JSON is invalid: {error}")))
 }
 
-fn scalar<T: DeserializeOwned>(text: String) -> Result<T, StoreError> {
+pub(crate) fn scalar<T: DeserializeOwned>(text: String) -> Result<T, StoreError> {
     serde_json::from_value(Value::String(text))
         .map_err(|error| corrupt(format!("projection scalar is invalid: {error}")))
 }

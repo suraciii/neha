@@ -798,6 +798,11 @@ pub struct ComputerLinks {
     links: Mutex<HashMap<Id, Arc<ComputerLink>>>,
     /// Invalidates live views without writing runtime observations to the record.
     changes: tokio::sync::broadcast::Sender<Id>,
+    /// Channel-only lifecycle changes (register, disconnect, forget). The
+    /// worker manager subscribes here so view-only invalidations (`phase`,
+    /// `draining`, `start_failed`) reach clients without feeding back into the
+    /// manager's reconcile or backoff loop.
+    channel_changes: tokio::sync::broadcast::Sender<Id>,
     /// Whether Hosted Computers run in worker containers, so a Hosted
     /// Computer's channel is as necessary as a Local Computer's.
     hosted_workers: bool,
@@ -860,6 +865,7 @@ impl ComputerLinks {
         Self {
             links: Mutex::new(HashMap::new()),
             changes: tokio::sync::broadcast::Sender::new(128),
+            channel_changes: tokio::sync::broadcast::Sender::new(128),
             hosted_workers: false,
             public_host: Mutex::new(None),
             access: Mutex::new(HashMap::new()),
@@ -928,6 +934,13 @@ impl ComputerLinks {
         let _ = self.changes.send(computer);
     }
 
+    /// Tells both subscribed clients and the worker manager that one Computer's
+    /// channel connected or disconnected.
+    fn notify_channel_change(&self, computer: Id) {
+        let _ = self.channel_changes.send(computer);
+        let _ = self.changes.send(computer);
+    }
+
     pub(crate) fn local_viewer<'a>(&'a self, link: &'a ComputerLink) -> LocalViewer<'a> {
         link.local_viewers.fetch_add(1, Ordering::Relaxed);
         self.notify_change(link.computer);
@@ -954,6 +967,11 @@ impl ComputerLinks {
 
     pub(crate) fn changes(&self) -> tokio::sync::broadcast::Receiver<Id> {
         self.changes.subscribe()
+    }
+
+    /// Subscribes only to channel connect/disconnect notifications.
+    pub(crate) fn channel_changes(&self) -> tokio::sync::broadcast::Receiver<Id> {
+        self.channel_changes.subscribe()
     }
 
     pub(crate) fn update_permissions(
@@ -1188,7 +1206,7 @@ impl ComputerLinks {
         if let Some(replaced) = replaced {
             replaced.close();
         }
-        self.notify_change(computer);
+        self.notify_channel_change(computer);
         link
     }
 
@@ -1209,7 +1227,7 @@ impl ComputerLinks {
         };
         link.close();
         if current {
-            self.notify_change(link.computer);
+            self.notify_channel_change(link.computer);
         }
         current
     }
@@ -1262,7 +1280,7 @@ impl ComputerLinks {
         let Some(link) = link else {
             return true;
         };
-        self.notify_change(computer);
+        self.notify_channel_change(computer);
         let mut stopped = link.writer_stopped_signal();
         link.close();
         if tokio::time::timeout(FRAME_TIMEOUT, stopped.wait_for(|stopped| *stopped))

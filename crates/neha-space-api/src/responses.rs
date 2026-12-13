@@ -2054,6 +2054,11 @@ pub struct ComputerAdminRow {
     pub asleep: bool,
     /// Whether a worker-backed Desktop is starting.
     pub starting: bool,
+    /// Whether the most recent Worker start attempt for this Hosted Computer
+    /// failed; cleared when a new start begins or the Worker comes online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start_failed: Option<bool>,
     /// The Bots that work on it.
     pub bots: Vec<ComputerAdminBot>,
 }

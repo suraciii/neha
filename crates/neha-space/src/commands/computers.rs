@@ -197,6 +197,7 @@ pub(crate) async fn computer_add(
         permissions: vec![],
         asleep: false,
         starting: false,
+        start_failed: None,
         // A record does not bill time and does not drain; the view overlay
         // answers both from the Space's runtime.
         awake_since: None,
@@ -485,6 +486,7 @@ fn new_hosted(
         // The projection does not know a worker's phase; the view overlays it.
         asleep: false,
         starting: false,
+        start_failed: None,
         // The projection does not bill or drain either; the view overlay
         // answers both from the Space's runtime.
         awake_since: None,
@@ -760,6 +762,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         permissions: vec![],
         asleep: false,
         starting: false,
+        start_failed: None,
         awake_since: None,
         draining_reason: None,
         supports_grants: true,
@@ -2532,7 +2535,7 @@ pub(crate) fn computer_admin_inventory(
                     .cmp(&right.name)
                     .then_with(|| left.id.to_string().cmp(&right.id.to_string()))
             });
-            json!({
+            let mut row = json!({
                 "id": computer.id,
                 "owner": computer.owner,
                 "owner_name": owner_name(computer.owner),
@@ -2546,7 +2549,11 @@ pub(crate) fn computer_admin_inventory(
                     .into_iter()
                     .map(|bot| json!({"id": bot.id, "name": bot.name}))
                     .collect::<Vec<Value>>(),
-            })
+            });
+            if let Some(start_failed) = viewed.start_failed {
+                row["start_failed"] = json!(start_failed);
+            }
+            row
         })
         .collect::<Vec<Value>>();
 
@@ -3328,6 +3335,12 @@ pub(crate) fn viewed_computer(
             .unwrap_or(WorkerPhase::Asleep);
         computer.starting = !computer.online && phase == WorkerPhase::Starting;
         computer.asleep = !computer.online && phase != WorkerPhase::Starting;
+        if !computer.online
+            && !computer.starting
+            && worker.is_some_and(|worker| worker.has_start_failure(computer.id))
+        {
+            computer.start_failed = Some(true);
+        }
     }
     // A real Computer declares which access its machine can serve. The links
     // keep the last declaration after it disconnects, so an offline machine
@@ -3563,6 +3576,42 @@ mod tests {
             viewed_computer(&hosted, &runtime, &links, &ssh, None, None).workspace,
             "",
             "a missing hosted root fails closed instead of trusting Hot"
+        );
+    }
+
+    #[tokio::test]
+    async fn viewed_computer_exposes_start_failed_only_when_asleep_after_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let secrets = Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
+        let ssh = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
+        let hosted = computer("hosted", "/workspace");
+        let runtime = crate::state::SharedRuntime::default();
+        let links = ComputerLinks::with_hosted_workers();
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap();
+
+        let asleep = viewed_computer(&hosted, &runtime, &links, &ssh, Some(&worker), None);
+        assert!(asleep.asleep);
+        assert_eq!(asleep.start_failed, None);
+
+        worker.set_start_failure_for_test(hosted.id, "container create failed");
+        let failed = viewed_computer(&hosted, &runtime, &links, &ssh, Some(&worker), None);
+        assert!(failed.asleep);
+        assert!(!failed.starting);
+        assert_eq!(failed.start_failed, Some(true));
+
+        worker.set_phase(hosted.id, WorkerPhase::Starting);
+        let starting = viewed_computer(&hosted, &runtime, &links, &ssh, Some(&worker), None);
+        assert!(starting.starting);
+        assert_eq!(
+            starting.start_failed, None,
+            "an active retry hides the stale failure while starting"
         );
     }
 

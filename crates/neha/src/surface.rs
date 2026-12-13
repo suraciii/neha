@@ -3628,6 +3628,16 @@ pub struct RunSummary {
     /// line's counts describe all of them even when `actions` is a sample.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub action_counts: Vec<RunSummaryActionCount>,
+    /// How long a finished Run with visible calls took, in milliseconds, when
+    /// both endpoints are recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_ms: Option<u64>,
+    /// How many visible calls of a finished Run failed or timed out, when any
+    /// did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failed_count: Option<u32>,
 }
 
 /// One tool-and-path group of the calls a finished Run made.
@@ -3662,6 +3672,20 @@ pub struct RunSummaryAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,
+    /// How the call ended, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status: Option<ActionStatus>,
+    /// A concise one-line summary of the call (such as the first line of a
+    /// shell command and any non-zero exit code, or a skill script name),
+    /// never raw JSON arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    /// A concise one-line error message when the call failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
 }
 
 /// A frame the Space sends.

@@ -1039,6 +1039,11 @@ asleep: boolean,
  */
 starting: boolean,
 /**
+ * Whether the most recent Worker start attempt for this Hosted Computer
+ * failed; cleared when a new start begins or the Worker comes online.
+ */
+start_failed?: boolean,
+/**
  * The Bots that work on it.
  */
 bots: Array<ComputerAdminBot>, };

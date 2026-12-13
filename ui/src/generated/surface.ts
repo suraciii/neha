@@ -2680,7 +2680,17 @@ actions?: Array<RunSummaryAction>,
  * Every call of a finished Run, grouped by tool and path, so the folded
  * line's counts describe all of them even when `actions` is a sample.
  */
-action_counts?: Array<RunSummaryActionCount>, };
+action_counts?: Array<RunSummaryActionCount>,
+/**
+ * How long a finished Run with visible calls took, in milliseconds, when
+ * both endpoints are recorded.
+ */
+duration_ms?: number,
+/**
+ * How many visible calls of a finished Run failed or timed out, when any
+ * did.
+ */
+failed_count?: number, };
 
 /**
  * One external call a finished Run made, as the reply's folded line names it.
@@ -2697,7 +2707,21 @@ server?: string,
 /**
  * The path a file tool reached, when it named one.
  */
-path?: string, };
+path?: string,
+/**
+ * How the call ended, when recorded.
+ */
+status?: ActionStatus,
+/**
+ * A concise one-line summary of the call (such as the first line of a
+ * shell command and any non-zero exit code, or a skill script name),
+ * never raw JSON arguments.
+ */
+summary?: string,
+/**
+ * A concise one-line error message when the call failed.
+ */
+error?: string, };
 
 /**
  * One tool-and-path group of the calls a finished Run made.

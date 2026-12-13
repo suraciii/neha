@@ -340,6 +340,10 @@
     line-height: 1.4;
   }
 
+  .computer__screen-state--failed {
+    color: var(--danger);
+  }
+
   .computer__screen-action {
     color: var(--ink-2);
     font-size: var(--text-sm);
@@ -357,6 +361,10 @@
 
   .computer__status-dot--online {
     background: var(--success);
+  }
+
+  .computer__status-dot--danger {
+    background: var(--danger);
   }
 
   .computer__thumb {

@@ -31,6 +31,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             permissions: Vec::new(),
             asleep: false,
             starting: false,
+            start_failed: None,
             awake_since: None,
             draining_reason: None,
             supports_grants: true,
