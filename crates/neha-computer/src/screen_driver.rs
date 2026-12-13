@@ -81,7 +81,7 @@ pub enum Pointer {
 /// A Bot reads a picture, then names a coordinate in it; the Computer maps that
 /// coordinate to the display. Nothing here reaches the desktop without an
 /// action, which is what keeps every click recorded and approved.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScreenCommand {
     /// Lists targetable application windows on the Local Computer.
@@ -92,6 +92,9 @@ pub enum ScreenCommand {
     AppClick { target: String },
     /// Types into one control from the Bot's latest snapshot.
     AppType { target: String, text: String },
+    /// Types a Vault secret into one control from the Bot's latest snapshot
+    /// without echoing its text or length.
+    AppTypeSecret { target: String, text: String },
     /// Replaces the value of a target control.
     AppSetValue { target: String, value: String },
     /// Scrolls a target control in its own window.
@@ -112,6 +115,11 @@ pub enum ScreenCommand {
         /// The text to type.
         text: String,
     },
+    /// Types a Vault secret without echoing its text or length.
+    TypeSecret {
+        /// The unsealed text to type.
+        text: String,
+    },
     /// Presses a key chord, such as `ctrl+l` or `Enter`.
     Key {
         /// The chord: names joined by `+`, the last one tapped.
@@ -124,6 +132,58 @@ pub enum ScreenCommand {
         /// How long to wait.
         ms: u64,
     },
+}
+
+impl std::fmt::Debug for ScreenCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AppWindows => f.write_str("AppWindows"),
+            Self::AppSnapshot { window } => f
+                .debug_struct("AppSnapshot")
+                .field("window", window)
+                .finish(),
+            Self::AppClick { target } => {
+                f.debug_struct("AppClick").field("target", target).finish()
+            }
+            Self::AppType { target, text } => f
+                .debug_struct("AppType")
+                .field("target", target)
+                .field("text", text)
+                .finish(),
+            Self::AppTypeSecret { target, .. } => f
+                .debug_struct("AppTypeSecret")
+                .field("target", target)
+                .field("text", &"[redacted]")
+                .finish(),
+            Self::AppSetValue { target, value } => f
+                .debug_struct("AppSetValue")
+                .field("target", target)
+                .field("value", value)
+                .finish(),
+            Self::AppScroll {
+                target,
+                direction,
+                amount,
+            } => f
+                .debug_struct("AppScroll")
+                .field("target", target)
+                .field("direction", direction)
+                .field("amount", amount)
+                .finish(),
+            Self::Screenshot => f.write_str("Screenshot"),
+            Self::Pointer { pointer } => {
+                f.debug_struct("Pointer").field("pointer", pointer).finish()
+            }
+            Self::Type { text } => f.debug_struct("Type").field("text", text).finish(),
+            Self::TypeSecret { .. } => f
+                .debug_struct("TypeSecret")
+                .field("text", &"[redacted]")
+                .finish(),
+            Self::Key { keys } => f.debug_struct("Key").field("keys", keys).finish(),
+            Self::CursorPosition => f.write_str("CursorPosition"),
+            Self::Wait { ms } => f.debug_struct("Wait").field("ms", ms).finish(),
+        }
+    }
 }
 
 /// The accessibility scroll direction.
@@ -146,6 +206,7 @@ impl ScreenCommand {
                 | Self::AppSnapshot { .. }
                 | Self::AppClick { .. }
                 | Self::AppType { .. }
+                | Self::AppTypeSecret { .. }
                 | Self::AppSetValue { .. }
                 | Self::AppScroll { .. }
         )
@@ -162,9 +223,11 @@ impl ScreenCommand {
             self,
             Self::Pointer { .. }
                 | Self::Type { .. }
+                | Self::TypeSecret { .. }
                 | Self::Key { .. }
                 | Self::AppClick { .. }
                 | Self::AppType { .. }
+                | Self::AppTypeSecret { .. }
                 | Self::AppSetValue { .. }
                 | Self::AppScroll { .. }
         )

@@ -1,12 +1,18 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VaultEntry, VaultRequest } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { structuredRequest, VAULT_DATABASE_SCHEMA, VAULT_SSH_SCHEMA } from "@/test/fakeSpace/vault";
+import {
+  structuredRequest,
+  VAULT_DATABASE_SCHEMA,
+  VAULT_LOGIN_SCHEMA,
+  VAULT_SSH_SCHEMA,
+} from "@/test/fakeSpace/vault";
 import CredentialCard from "./CredentialCard";
 
 afterEach(() => {
+  cleanup();
   flush(() => setLocale("en-US"));
 });
 
@@ -42,7 +48,11 @@ function entry(overrides: Partial<VaultEntry> = {}): VaultEntry {
   };
 }
 
-function card(request: VaultRequest, entries: VaultEntry[] = []) {
+function card(
+  request: VaultRequest,
+  entries: VaultEntry[] = [],
+  options: { group?: boolean } = {},
+) {
   const onSave = vi.fn();
   const onGrant = vi.fn();
   const onDecline = vi.fn();
@@ -50,6 +60,7 @@ function card(request: VaultRequest, entries: VaultEntry[] = []) {
     <CredentialCard
       request={request}
       botName="Scout"
+      group={options.group}
       entries={entries}
       pending={false}
       onSave={onSave}
@@ -60,28 +71,47 @@ function card(request: VaultRequest, entries: VaultEntry[] = []) {
   return { ...view, onSave, onGrant, onDecline };
 }
 
-function control<T extends Element>(container: HTMLElement, selector: string): T {
-  const found = container.querySelector<T>(selector);
-  if (!found) throw new Error(`no ${selector} in the card`);
+function control<T extends Element>(root: HTMLElement, selector: string): T {
+  const found = root.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in root`);
   return found;
 }
 
-function button(container: HTMLElement, text: string): HTMLButtonElement {
-  const found = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+function button(root: HTMLElement, text: string): HTMLButtonElement {
+  const found = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
     (candidate) => candidate.textContent?.trim() === text,
   );
   if (!found) throw new Error(`no ${text} button`);
   return found;
 }
 
+function openDialog(screen: { container: HTMLElement; baseElement: HTMLElement }): HTMLElement {
+  flush(() => fireEvent.click(button(screen.container, "Open")));
+  return control<HTMLElement>(screen.baseElement, ".credential-dialog");
+}
+
 describe("CredentialCard", () => {
-  it("saves a legacy value and lets the User keep it out of the Vault", () => {
+  it("renders a compact card in the stream and opens a secure form modal for a legacy value", () => {
     const screen = card(legacy);
+    // Compact card stays closed until the User clicks Open.
+    expect(screen.container.textContent).toContain("Site API key");
+    expect(screen.container.textContent).toContain("Vault · Opens a secure form");
+    expect(screen.baseElement.querySelector(".credential-dialog")).toBeNull();
+
+    const dialog = openDialog(screen);
     // With no saved entry there is only the filling path.
-    expect(screen.container.querySelector(".credential__modes")).toBeNull();
-    const field = control<HTMLInputElement>(screen.container, 'input[name="vault_value"]');
+    expect(dialog.querySelector(".credential__modes")).toBeNull();
+    const field = control<HTMLInputElement>(dialog, 'input[name="vault_value"]');
+    expect(field.type).toBe("password");
+    // Eye toggle reveals and hides the current draft.
+    const toggle = control<HTMLButtonElement>(dialog, ".vault-secret .icon-btn");
+    flush(() => fireEvent.click(toggle));
+    expect(field.type).toBe("text");
+    flush(() => fireEvent.click(toggle));
+    expect(field.type).toBe("password");
+
     flush(() => fireEvent.input(field, { target: { value: "s3cret" } }));
-    flush(() => fireEvent.click(button(screen.container, "Save and continue")));
+    flush(() => fireEvent.click(button(dialog, "Save and continue")));
 
     expect(screen.onSave).toHaveBeenCalledWith(legacy, {
       value: "s3cret",
@@ -90,17 +120,18 @@ describe("CredentialCard", () => {
     // The field is cleared as the value leaves the page.
     expect(field.value).toBe("");
 
-    // Turning the save switch off makes the entry belong to this Run alone.
+    // Turning the save switch off makes the entry belong to this Run alone and
+    // updates the CTA to Submit.
     flush(() => fireEvent.input(field, { target: { value: "one-run" } }));
-    flush(() => fireEvent.click(control(screen.container, 'input[name="vault_save"]')));
-    flush(() => fireEvent.click(button(screen.container, "Save and continue")));
+    flush(() => fireEvent.click(control(dialog, 'input[name="vault_save"]')));
+    flush(() => fireEvent.click(button(dialog, "Submit")));
     expect(screen.onSave).toHaveBeenLastCalledWith(legacy, {
       value: "one-run",
       ephemeral: true,
     });
   });
 
-  it("grants a saved entry without asking for its value", () => {
+  it("defaults to Reuse on a strong name or host match and filters incompatible entries", () => {
     const request = structuredRequest({
       request: "v2",
       name: "prod-bastion",
@@ -112,20 +143,20 @@ describe("CredentialCard", () => {
       entry({ entry: "e3", name: "deploy", label: "Deploy login", template: "login" }),
     ]);
 
-    // The Card offers both ways in.
-    expect(button(screen.container, "New credential")).toBeTruthy();
-    flush(() => fireEvent.click(button(screen.container, "Use an existing entry")));
-    // The same name sorts first, and is chosen before the User acts.
-    const first = control<HTMLInputElement>(
-      screen.container,
-      'input[name="vault_entry"][value="e1"]',
-    );
+    const dialog = openDialog(screen);
+    // Exact name match opens directly on the existing entry tab.
+    expect(button(dialog, "New credential")).toBeTruthy();
+    expect(button(dialog, "Use an existing entry").getAttribute("aria-selected")).toBe("true");
+    // The same name sorts first, is chosen before the User acts, and the
+    // incompatible login entry is excluded.
+    const first = control<HTMLInputElement>(dialog, 'input[name="vault_entry"][value="e1"]');
     expect(first.checked).toBe(true);
-    expect(
-      control<HTMLInputElement>(screen.container, 'input[name="vault_entry"][value="e2"]').checked,
-    ).toBe(false);
+    expect(control<HTMLInputElement>(dialog, 'input[name="vault_entry"][value="e2"]').checked).toBe(
+      false,
+    );
+    expect(dialog.querySelector('input[name="vault_entry"][value="e3"]')).toBeNull();
 
-    flush(() => fireEvent.click(button(screen.container, "Grant and continue")));
+    flush(() => fireEvent.click(button(dialog, "Grant and continue")));
     expect(screen.onGrant).toHaveBeenCalledWith(request, "e1", false);
     expect(screen.onSave).not.toHaveBeenCalled();
   });
@@ -133,34 +164,37 @@ describe("CredentialCard", () => {
   it("persistently grants a chosen entry when the User asks", () => {
     const request = structuredRequest();
     const screen = card(request, [entry()]);
-    flush(() => fireEvent.click(button(screen.container, "Use an existing entry")));
+    const dialog = openDialog(screen);
     const persistent = Array.from(
-      screen.container.querySelectorAll<HTMLInputElement>('input[name="vault_grant"]'),
+      dialog.querySelectorAll<HTMLInputElement>('input[name="vault_grant"]'),
     ).find((input) => input.closest("label")?.textContent?.includes("Also allow Scout"));
     if (!persistent) throw new Error("no persistent grant choice");
     flush(() => fireEvent.click(persistent));
 
-    flush(() => fireEvent.click(button(screen.container, "Grant and continue")));
+    flush(() => fireEvent.click(button(dialog, "Grant and continue")));
     expect(screen.onGrant).toHaveBeenCalledWith(request, "e1", true);
   });
 
-  it("fills a structured entry and sends its values and secrets apart", () => {
+  it("fills a structured entry, sends values and secrets apart, and focuses the first empty field", async () => {
     const request = structuredRequest();
     const screen = card(request);
+    const dialog = openDialog(screen);
 
-    // The defaults prefill only the readable fields.
-    expect(control<HTMLInputElement>(screen.container, '[name="credential-v1-host"]').value).toBe(
-      "10.0.1.5",
+    // Defaults prefill host, port, and username, so focus lands on the first
+    // empty input (private_key).
+    await waitFor(() =>
+      expect(document.activeElement).toBe(control(dialog, '[name="credential-v1-private_key"]')),
     );
-    expect(
-      control<HTMLInputElement>(screen.container, '[name="credential-v1-username"]').value,
-    ).toBe("ubuntu");
+    expect(control<HTMLInputElement>(dialog, '[name="credential-v1-host"]').value).toBe("10.0.1.5");
+    expect(control<HTMLInputElement>(dialog, '[name="credential-v1-username"]').value).toBe(
+      "ubuntu",
+    );
     flush(() =>
-      fireEvent.input(control(screen.container, '[name="credential-v1-private_key"]'), {
+      fireEvent.input(control(dialog, '[name="credential-v1-private_key"]'), {
         target: { value: "-----BEGIN KEY-----" },
       }),
     );
-    flush(() => fireEvent.click(button(screen.container, "Save and continue")));
+    flush(() => fireEvent.click(button(dialog, "Save and continue")));
 
     expect(screen.onSave).toHaveBeenCalledWith(request, {
       secrets: { private_key: "-----BEGIN KEY-----" },
@@ -170,17 +204,12 @@ describe("CredentialCard", () => {
   });
 
   it("prefills a field's own schema default when the request names none", () => {
-    // A request may name no defaults at all while its schema still declares
-    // one, as SSH's port does.
     const request = structuredRequest({ defaults: {} });
     const screen = card(request);
+    const dialog = openDialog(screen);
 
-    expect(control<HTMLInputElement>(screen.container, '[name="credential-v1-port"]').value).toBe(
-      "22",
-    );
-    expect(control<HTMLInputElement>(screen.container, '[name="credential-v1-host"]').value).toBe(
-      "",
-    );
+    expect(control<HTMLInputElement>(dialog, '[name="credential-v1-port"]').value).toBe("22");
+    expect(control<HTMLInputElement>(dialog, '[name="credential-v1-host"]').value).toBe("");
   });
 
   it("omits an optional enum the User cleared instead of sending an empty value", () => {
@@ -190,25 +219,23 @@ describe("CredentialCard", () => {
       defaults: {},
     });
     const screen = card(request);
-    const engine = control<HTMLSelectElement>(screen.container, '[name="credential-v1-engine"]');
+    const dialog = openDialog(screen);
+    const engine = control<HTMLSelectElement>(dialog, '[name="credential-v1-engine"]');
 
-    // The User picks a choice and then clears it again, which leaves the
-    // select's placeholder value behind.
     flush(() => fireEvent.change(engine, { target: { value: "postgres" } }));
     flush(() => fireEvent.change(engine, { target: { value: "" } }));
     flush(() =>
-      fireEvent.input(control(screen.container, '[name="credential-v1-host"]'), {
+      fireEvent.input(control(dialog, '[name="credential-v1-host"]'), {
         target: { value: "db.example" },
       }),
     );
     flush(() =>
-      fireEvent.input(control(screen.container, '[name="credential-v1-password"]'), {
+      fireEvent.input(control(dialog, '[name="credential-v1-password"]'), {
         target: { value: "s3cret" },
       }),
     );
-    flush(() => fireEvent.click(button(screen.container, "Save and continue")));
+    flush(() => fireEvent.click(button(dialog, "Save and continue")));
 
-    // The cleared field is absent, so the Space never sees a value of "".
     expect(screen.onSave).toHaveBeenCalledWith(request, {
       secrets: { password: "s3cret" },
       values: { host: "db.example" },
@@ -219,20 +246,105 @@ describe("CredentialCard", () => {
   it("shows the required errors instead of sending an incomplete entry", () => {
     const request = structuredRequest({ defaults: {} });
     const screen = card(request);
-    flush(() => fireEvent.click(button(screen.container, "Save and continue")));
+    const dialog = openDialog(screen);
+    flush(() => fireEvent.click(button(dialog, "Save and continue")));
 
     expect(screen.onSave).not.toHaveBeenCalled();
-    expect(screen.container.textContent).toContain("This field is required.");
-    expect(screen.container.textContent).toContain("Fill in at least one secret field.");
+    expect(dialog.textContent).toContain("This field is required.");
+    expect(dialog.textContent).toContain("Fill in at least one secret field.");
   });
 
-  it("declines the request with the quiet action", () => {
+  it("declines the request from the dialog and clears drafts on close without declining", () => {
     const screen = card(legacy);
-    flush(() => fireEvent.click(button(screen.container, "Not now")));
+    let dialog = openDialog(screen);
+    flush(() =>
+      fireEvent.input(control(dialog, 'input[name="vault_value"]'), { target: { value: "draft" } }),
+    );
+    // Closing with X discards the secret draft without declining the request.
+    flush(() => fireEvent.click(control(dialog, ".dialog__close")));
+    expect(screen.baseElement.querySelector(".credential-dialog")).toBeNull();
+    expect(screen.onDecline).not.toHaveBeenCalled();
+
+    // Reopening starts with an empty secret field; Not now declines.
+    dialog = openDialog(screen);
+    expect(control<HTMLInputElement>(dialog, 'input[name="vault_value"]').value).toBe("");
+    flush(() => fireEvent.click(button(dialog, "Not now")));
     expect(screen.onDecline).toHaveBeenCalledWith(legacy);
   });
 
-  it("updates a named existing entry and keeps its Bots", () => {
+  it("hides Vault chrome, save switch, reuse tabs, and internal slug on ephemeral_only OTP forms", () => {
+    const otpRequest: VaultRequest = {
+      request: "v-otp",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "once-abcdef123456",
+      label: "Amazon verification code",
+      purpose: "Amazon sent a 6-digit code to your phone ending in 22.",
+      ephemeral_only: true,
+      template: "custom",
+      schema: {
+        type: "object",
+        fields: [
+          {
+            key: "code",
+            title: "Verification code",
+            type: "string",
+            format: "one_time_code",
+            "x-secret": true,
+          },
+        ],
+        required: ["code"],
+      },
+      saved: false,
+      declined: false,
+    };
+    const screen = card(otpRequest, [entry({ name: "once-abcdef123456" })]);
+    // Compact card shows no Vault branding.
+    expect(screen.container.textContent).toContain("Opens a secure form");
+    expect(screen.container.textContent).not.toContain("Vault");
+
+    const dialog = openDialog(screen);
+    expect(dialog.querySelector(".credential__modes")).toBeNull();
+    expect(dialog.querySelector('input[name="vault_save"]')).toBeNull();
+    expect(dialog.textContent).not.toContain("once-abcdef123456");
+    expect(dialog.textContent).not.toContain("Vault");
+
+    const input = control<HTMLInputElement>(dialog, '[name="credential-v-otp-code"]');
+    expect(input.type).toBe("text");
+    expect(input.getAttribute("autocomplete")).toBe("one-time-code");
+
+    flush(() => fireEvent.input(input, { target: { value: "654321" } }));
+    flush(() => fireEvent.click(button(dialog, "Submit")));
+    expect(screen.onSave).toHaveBeenCalledWith(otpRequest, {
+      secrets: { code: "654321" },
+      values: {},
+      ephemeral: true,
+    });
+  });
+
+  it("hides the internal slug on consumer login dialogs and reveals passwords on demand", () => {
+    const loginRequest = structuredRequest({
+      request: "v-login",
+      name: "amazon-login",
+      label: "Sign in to Amazon",
+      purpose: "Sign in to check your recent orders.",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: { url: "https://www.amazon.com", username: "ada@example.com" },
+    });
+    const screen = card(loginRequest);
+    const dialog = openDialog(screen);
+    expect(dialog.querySelector(".credential__entry")).toBeNull();
+    expect(dialog.textContent).not.toContain("amazon-login");
+    const password = control<HTMLInputElement>(dialog, '[name="credential-v-login-password"]');
+    expect(password.type).toBe("password");
+    flush(() => fireEvent.click(control(dialog, ".vault-secret .icon-btn")));
+    expect(password.type).toBe("text");
+  });
+
+  it("updates a named existing entry and keeps its Bots without auto-defaulting to Reuse", () => {
     const request = structuredRequest({
       request: "v2",
       name: "prod-bastion",
@@ -244,23 +356,22 @@ describe("CredentialCard", () => {
       entry({ entry: "e1", label: "Bastion key", name: "prod-bastion" }),
     ]);
 
-    // The Card names the entry it updates and the audience it keeps.
-    expect(screen.container.textContent).toContain("Bastion key");
-    expect(screen.container.textContent).toContain("prod-bastion");
-    expect(screen.container.textContent).toContain("Scout is added");
-    // A replacement cannot be a one-off, so the filling path hides the
-    // save-scope switch; the reuse path stays open beside it.
-    expect(screen.container.querySelector('input[name="vault_save"]')).toBeNull();
-    expect(button(screen.container, "New credential")).toBeTruthy();
-    expect(button(screen.container, "Use an existing entry")).toBeTruthy();
-    expect(button(screen.container, "Update and continue")).toBeTruthy();
+    const dialog = openDialog(screen);
+    // Replace opens on New/Update rather than re-granting the stale secret.
+    expect(button(dialog, "New credential").getAttribute("aria-selected")).toBe("true");
+    expect(dialog.textContent).toContain("Bastion key");
+    expect(dialog.textContent).toContain("prod-bastion");
+    expect(dialog.textContent).toContain("Scout is added");
+    expect(dialog.querySelector('input[name="vault_save"]')).toBeNull();
+    expect(button(dialog, "Use an existing entry")).toBeTruthy();
+    expect(button(dialog, "Update and continue")).toBeTruthy();
 
     flush(() =>
-      fireEvent.input(control(screen.container, '[name="credential-v2-private_key"]'), {
+      fireEvent.input(control(dialog, '[name="credential-v2-private_key"]'), {
         target: { value: "-----BEGIN KEY-----" },
       }),
     );
-    flush(() => fireEvent.click(button(screen.container, "Update and continue")));
+    flush(() => fireEvent.click(button(dialog, "Update and continue")));
     expect(screen.onSave).toHaveBeenCalledWith(request, {
       secrets: { private_key: "-----BEGIN KEY-----" },
       values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
@@ -279,29 +390,33 @@ describe("CredentialCard", () => {
       entry({ entry: "e1", label: "Bastion key", name: "prod-bastion" }),
     ]);
 
-    // The same-name entry the request would replace is a reuse candidate too:
-    // a User may answer it with one grant instead of filling a new value.
-    flush(() => fireEvent.click(button(screen.container, "Use an existing entry")));
-    expect(screen.container.querySelector(".credential__replace")).toBeNull();
-    expect(screen.container.querySelector('input[name="vault_save"]')).toBeNull();
-    flush(() => fireEvent.click(button(screen.container, "Grant and continue")));
+    const dialog = openDialog(screen);
+    flush(() => fireEvent.click(button(dialog, "Use an existing entry")));
+    expect(dialog.querySelector(".credential__replace")).toBeNull();
+    expect(dialog.querySelector('input[name="vault_save"]')).toBeNull();
+    flush(() => fireEvent.click(button(dialog, "Grant and continue")));
     expect(screen.onGrant).toHaveBeenCalledWith(request, "e1", false);
     expect(screen.onSave).not.toHaveBeenCalled();
   });
 
   it("offers no reuse for an entry whose value cannot be read", () => {
-    const screen = card(legacy, [entry({ readable: false })]);
-    expect(screen.container.querySelector(".credential__modes")).toBeNull();
-    expect(screen.container.textContent).toContain("Sign in to the site.");
+    const screen = card(legacy, [entry({ name: "site-api-key", readable: false })]);
+    const dialog = openDialog(screen);
+    expect(dialog.querySelector(".credential__modes")).toBeNull();
+    expect(dialog.textContent).toContain("Sign in to the site.");
   });
 
-  it("names the template and the Bot that asks", async () => {
-    const screen = card(structuredRequest());
-    expect(screen.container.textContent).toContain("Template: SSH key");
-    expect(screen.container.textContent).toContain("Scout needs a credential");
+  it("renders Chinese copy cleanly on the card and dialog", async () => {
+    const screen = card(structuredRequest(), [], { group: true });
+    expect(screen.container.textContent).toContain("Scout · Vault · Opens a secure form");
+    const dialog = openDialog(screen);
+    expect(dialog.textContent).toContain("SSH key");
+    expect(dialog.textContent).toContain("prod-bastion");
+
     flush(() => setLocale("zh-CN"));
-    await waitFor(() => expect(screen.container.textContent).toContain("模板：SSH 密钥"));
-    expect(screen.container.textContent).toContain("保存并继续");
-    expect(screen.container.textContent).toContain("暂不提供");
+    await waitFor(() => expect(dialog.textContent).toContain("SSH 密钥"));
+    expect(screen.container.textContent).toContain("Scout · 凭证库 · 打开安全表单");
+    expect(dialog.textContent).toContain("保存并继续");
+    expect(dialog.textContent).toContain("暂不提供");
   });
 });

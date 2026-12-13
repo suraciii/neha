@@ -647,6 +647,7 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".board-thread__requests .credential")).toBeTruthy(),
     );
+    flush(() => fireEvent.click(button(view, "Open")));
     flush(() => fireEvent.click(button(view, "Not now")));
     await waitFor(() => expect(space.vaultDeclines).toContain("vr1"));
   });

@@ -380,6 +380,7 @@ fn fixture() -> Fixture {
             template: None,
             schema: None,
             defaults: None,
+            ephemeral_only: false,
             granted_entry: None,
             granted_persistent: false,
             saved: false,
@@ -553,6 +554,7 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::STANDING_WORK_CAPABILITY,
         neha::surface::THINKING_CAPABILITY,
         neha::surface::VAULT_CAPABILITY,
+        neha::surface::VAULT_SECURE_FORMS_CAPABILITY,
         neha::surface::VAULT_STRUCTURED_CAPABILITY,
         neha::surface::VAULT_UPDATE_CAPABILITY,
     ]
@@ -2258,4 +2260,120 @@ fn a_group_management_card_is_answerable_only_by_its_actor_or_the_bot_owner() {
         "the actor reads the complete card without the can_answer hint"
     );
     assert_eq!(can_answer(fixture.owner), json!(true));
+}
+
+#[test]
+fn vault_secure_forms_projection_strips_ephemeral_only_and_degrades_one_time_code() {
+    let viewer = Id::new();
+    let structured_only: HashSet<String> = [
+        neha::surface::VAULT_CAPABILITY.to_owned(),
+        neha::surface::VAULT_STRUCTURED_CAPABILITY.to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let secure_forms: HashSet<String> = structured_only
+        .iter()
+        .cloned()
+        .chain([neha::surface::VAULT_SECURE_FORMS_CAPABILITY.to_owned()])
+        .collect();
+    let run = Id::new();
+    let chat = Id::new();
+    let mut view = empty_view();
+    view.readable_chats.insert(chat);
+    view.readable_runs.insert(run);
+
+    let requested = Event {
+        acting: Some(viewer),
+        version: 2,
+        ..event(
+            EventKind::VaultRequested,
+            Author::Bot(Id::new()),
+            json!({
+                "request": Id::new(),
+                "run": run,
+                "chat": chat,
+                "bot": Id::new(),
+                "acting": viewer,
+                "kind": "secret",
+                "name": "once-1234567890ab",
+                "label": "Amazon verification code",
+                "purpose": "Enter the SMS code.",
+                "ephemeral_only": true,
+                "schema": {
+                    "type": "object",
+                    "fields": [{
+                        "key": "code",
+                        "title": "Verification code",
+                        "type": "string",
+                        "format": "one_time_code",
+                        "x-secret": true
+                    }],
+                    "required": ["code"]
+                }
+            }),
+        )
+    };
+
+    let older = project_for_viewer(viewer, requested.clone(), &view, &structured_only)
+        .expect("vault_structured reader receives projected request");
+    assert!(
+        older.data.get("ephemeral_only").is_none(),
+        "ephemeral_only is stripped for callers without vault_secure_forms: {}",
+        older.data
+    );
+    assert!(
+        older.data["schema"]["fields"][0].get("format").is_none(),
+        "one_time_code is degraded to plain secret string for callers without vault_secure_forms: {}",
+        older.data
+    );
+    let newer = project_for_viewer(viewer, requested, &view, &secure_forms)
+        .expect("vault_secure_forms reader keeps full request");
+    assert_eq!(newer.data["ephemeral_only"], json!(true));
+    assert_eq!(
+        newer.data["schema"]["fields"][0]["format"],
+        json!("one_time_code")
+    );
+
+    let saved = Event {
+        acting: Some(viewer),
+        version: 2,
+        ..event(
+            EventKind::VaultSaved,
+            Author::User(viewer),
+            json!({
+                "entry": Id::new(),
+                "owner": viewer,
+                "kind": "secret",
+                "name": "once-1234567890ab",
+                "label": "Amazon verification code",
+                "hint": "",
+                "bots": {"chosen": [Id::new()]},
+                "ephemeral_run": Id::new(),
+                "schema": {
+                    "type": "object",
+                    "fields": [{
+                        "key": "code",
+                        "title": "Verification code",
+                        "type": "string",
+                        "format": "one_time_code",
+                        "x-secret": true
+                    }],
+                    "required": ["code"]
+                }
+            }),
+        )
+    };
+    let older_saved = project_for_viewer(viewer, saved.clone(), &view, &structured_only)
+        .expect("vault_structured reader receives projected save");
+    assert!(
+        older_saved.data["schema"]["fields"][0]
+            .get("format")
+            .is_none()
+    );
+    let newer_saved = project_for_viewer(viewer, saved, &view, &secure_forms)
+        .expect("vault_secure_forms reader keeps one_time_code on save");
+    assert_eq!(
+        newer_saved.data["schema"]["fields"][0]["format"],
+        json!("one_time_code")
+    );
 }

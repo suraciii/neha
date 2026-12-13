@@ -687,7 +687,7 @@ export default function BoardThread(props: BoardThreadProps) {
                   <CredentialCard
                     request={request}
                     botName={botName(request.bot)}
-                    botPicture={props.bots.find((bot) => bot.id === request.bot)?.picture}
+                    group={true}
                     entries={props.vaultEntries}
                     pending={busyCredential() === request.request}
                     onSave={(card, submission) => void saveCredential(card, submission)}

@@ -2806,11 +2806,12 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
     socket.close(None).await.unwrap();
 }
 
-/// A Computer that downgrades to a channel without CLI login bridges must not
-/// receive a stored bridge: the two strips in the writer run in order, so the
-/// stamp cannot put back a field the older daemon would silently ignore.
+/// An adjacent-version Computer (`CHANNEL_VERSION - 1`) that already supports
+/// CLI login bridges continues to receive its stored presets across the
+/// rolling-upgrade window. Stripping for older versions (`< CLI_BRIDGES_VERSION`)
+/// is unit-tested in `computer_socket::tests`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_version_fourteen_computer_never_receives_a_stored_cli_login_bridge() {
+async fn an_adjacent_version_computer_still_receives_a_stored_cli_login_bridge() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (computer, machine) =
@@ -2854,8 +2855,8 @@ async fn a_version_fourteen_computer_never_receives_a_stored_cli_login_bridge() 
         json!(["codex"])
     );
     current.close(None).await.unwrap();
-    // A version 14 daemon replaces the connection and knows nothing of the
-    // field. The stored bridge stays recorded, but no frame may carry it.
+    // An adjacent-version (v15) daemon replaces the connection; because v15
+    // already supports `CLI_BRIDGES_VERSION`, it keeps the stored preset.
     let mut device = raw_computer(&running, &machine).await;
     send_hello(
         &mut device,
@@ -2880,12 +2881,14 @@ async fn a_version_fourteen_computer_never_receives_a_stored_cli_login_bridge() 
     let id = match next_host_frame(&mut device).await {
         HostFrame::ProcessStart { id, access, .. } => {
             assert!(
-                access.cli_bridges.is_empty(),
-                "a v14 daemon received a bridge it cannot stage: {access:?}"
+                access
+                    .cli_bridges
+                    .contains(&neha::surface::CliBridge::Codex),
+                "a v15 daemon keeps its stored CLI bridge: {access:?}"
             );
             id
         }
-        other => panic!("a v14 Computer receives its process start, got {other:?}"),
+        other => panic!("a v15 Computer receives its process start, got {other:?}"),
     };
     reply_process(
         &mut device,

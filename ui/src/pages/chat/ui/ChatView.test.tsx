@@ -177,9 +177,10 @@ interface Overrides {
   onGroupAction?: ChatViewProps["onGroupAction"];
   computer?: Computer | null;
   localComputerId?: string | null;
-  messages?: Message[];
+  messages?: Message[] | Accessor<Message[]>;
   approvals?: Approval[] | Accessor<Approval[]>;
   approvalSeqs?: Record<string, string>;
+  credentialSeqs?: Record<string, string>;
   status?: ChatStatus | Accessor<ChatStatus>;
   inFlightMode?: "steer" | "queue";
   busy?: boolean;
@@ -227,10 +228,11 @@ function view(overrides: Overrides = {}) {
     bots: overrides.bots,
     computer: overrides.computer === undefined ? computer : overrides.computer,
     localComputerId: overrides.localComputerId,
-    messages: overrides.messages ?? [],
+    messages: [],
     files: {},
     approvals: overrides.approvals ?? [],
     approvalSeqs: overrides.approvalSeqs ?? {},
+    credentialSeqs: overrides.credentialSeqs ?? {},
     credentials: overrides.credentials ?? [],
     questions: overrides.questions ?? {},
     decidingQuestion: null,
@@ -279,6 +281,9 @@ function view(overrides: Overrides = {}) {
         typeof overrides.conversationLoaded === "function"
           ? overrides.conversationLoaded()
           : (overrides.conversationLoaded ?? true)
+      }
+      messages={
+        typeof overrides.messages === "function" ? overrides.messages() : (overrides.messages ?? [])
       }
       approvals={
         typeof overrides.approvals === "function"
@@ -1035,9 +1040,127 @@ describe("ChatView", () => {
     const screen = view({ group, bots: [bot, quill], credentials: [request] });
 
     // The Chat's own Bot is Scout, but the Card belongs to Quill and says so.
-    const source = element(screen.container, "[data-request] .approval__source").textContent;
-    expect(source).toContain("Quill");
-    expect(source).toContain("needs a credential");
+    const meta = element(screen.container, "[data-request] .credential__meta").textContent;
+    expect(meta).toContain("Quill");
+    expect(meta).toContain("Opens a secure form");
+  });
+
+  it("places credential Cards chronologically among Messages by request cursor", () => {
+    const first: VaultRequest = {
+      request: "v1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "amazon-login",
+      label: "Sign in to Amazon",
+      purpose: "Enter your email.",
+      saved: true,
+      declined: false,
+      seq: "12",
+    };
+    const second: VaultRequest = {
+      request: "v2",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "once-code",
+      label: "Amazon verification code",
+      purpose: "Enter the code sent to your phone.",
+      ephemeral_only: true,
+      saved: false,
+      declined: false,
+      seq: "15",
+    };
+    const screen = view({
+      messages: [
+        message("Sign in to Amazon", "user", "2026-01-01T09:00:00.000Z", "8"),
+        message("Got your email, now enter the code.", "bot", "2026-01-01T09:00:02.000Z", "14"),
+      ],
+      credentials: [first, second],
+      credentialSeqs: { v1: "10", v2: "15" },
+    });
+
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    const order = [...stream.children]
+      .filter(
+        (node) => node.classList.contains("chat-row") || node.classList.contains("credential"),
+      )
+      .map((node) =>
+        node.classList.contains("credential")
+          ? `credential:${node.getAttribute("data-request")}`
+          : "row",
+      );
+    expect(order).toEqual(["row", "credential:v1", "row", "credential:v2"]);
+  });
+
+  it("keeps an open Credential modal and typed draft when a new Message moves the Card chronologically", () => {
+    const waiting: VaultRequest = {
+      request: "v-open",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "once-1234567890ab",
+      label: "Amazon verification code",
+      purpose: "Enter the SMS code.",
+      ephemeral_only: true,
+      schema: {
+        type: "object",
+        fields: [
+          {
+            key: "code",
+            title: "Verification code",
+            type: "string",
+            format: "one_time_code",
+            "x-secret": true,
+          },
+        ],
+        required: ["code"],
+      },
+      saved: false,
+      declined: false,
+      seq: "10",
+    };
+    const [messages, setMessages] = createSignal<Message[]>([
+      message("Enter the code", "bot", "2026-01-01T09:00:00.000Z", "8"),
+    ]);
+    const screen = view({
+      messages,
+      credentials: [waiting],
+      credentialSeqs: { "v-open": "10" },
+    });
+
+    // Open the modal while the waiting Card sits in the trailing section.
+    const openBtn = element<HTMLButtonElement>(screen.container, '[data-request="v-open"] button');
+    flush(() => fireEvent.click(openBtn));
+
+    const input = document.querySelector<HTMLInputElement>(
+      '.credential-dialog input[name="credential-v-open-code"]',
+    );
+    expect(input).not.toBeNull();
+    flush(() => fireEvent.input(input as HTMLInputElement, { target: { value: "482" } }));
+    expect(input?.value).toBe("482");
+
+    // A newer Message arrives (seq 20 > card seq 10), moving the inline Card
+    // from cardsTrailing() into cardsBefore(at). The open modal must stay
+    // mounted with the User's partial draft untouched.
+    flush(() =>
+      setMessages((current) => [
+        ...current,
+        message("Still waiting on you.", "user", "2026-01-01T09:00:10.000Z", "20"),
+      ]),
+    );
+    const sameInput = document.querySelector<HTMLInputElement>(
+      '.credential-dialog input[name="credential-v-open-code"]',
+    );
+    expect(sameInput).toBe(input);
+    expect(sameInput?.value).toBe("482");
+
+    // Clean up the Portal dialog for subsequent tests.
+    const closeBtn = document.querySelector<HTMLButtonElement>(".credential-dialog .dialog__close");
+    if (closeBtn) flush(() => fireEvent.click(closeBtn));
   });
 
   it("keeps an answered card's outcome and shows an ended offer as expired", () => {

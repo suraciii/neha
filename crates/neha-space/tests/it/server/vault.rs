@@ -1,5 +1,7 @@
 //! Vault credentials, generations, replay, and action scrubbing.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3059,5 +3061,844 @@ async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ephemeral_only_otp_request_types_blindly_without_second_approval_and_cleans_up() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let otp = "482910";
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        // Run 1: omit both `kind` and `name` with `ephemeral_only: true`.
+        tool(
+            "request_credential",
+            json!({
+                "label": "Amazon verification code",
+                "purpose": "Enter the 6-digit code sent to your phone.",
+                "ephemeral_only": true,
+                "schema": {
+                    "type": "object",
+                    "fields": [
+                        {
+                            "key": "code",
+                            "title": "Verification code",
+                            "type": "string",
+                            "format": "one_time_code",
+                            "x-secret": true
+                        }
+                    ],
+                    "required": ["code"]
+                }
+            }),
+        ),
+        tool("list_credentials", json!({})),
+        text("Run 1 done."),
+        // Run 2: take a screenshot, ask for a named ephemeral_only OTP, then
+        // blind-type it via `screen_act` `type_secret` without a second Approval.
+        tool("screenshot", json!({})),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Amazon verification code",
+                "purpose": "Enter the 6-digit code.",
+                "name": "amazon-otp",
+                "ephemeral_only": true,
+                "schema": {
+                    "type": "object",
+                    "fields": [
+                        {
+                            "key": "code",
+                            "title": "Verification code",
+                            "type": "string",
+                            "format": "one_time_code",
+                            "x-secret": true
+                        }
+                    ],
+                    "required": ["code"]
+                }
+            }),
+        ),
+        tool(
+            "screen_act",
+            json!({
+                "actions": [
+                    {"kind": "type_secret", "entry": "amazon-otp", "field": "code"}
+                ],
+                "observe": false
+            }),
+        ),
+        text("Entered the code."),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let run = run_of(&submit(&mut socket, chat, "sign in to amazon", None).await);
+
+    let shown = wait_status(&mut socket, run, "waiting").await;
+    let request = id_of(&shown["vault_request"]);
+
+    // `vault_list` degrades `ephemeral_only` and `one_time_code` for an older
+    // socket lacking `vault_secure_forms`, while a capable socket reads both
+    // plus the chronological `seq`.
+    let older_listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: Some(chat) },
+    )
+    .await;
+    let older_card = older_listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["request"] == json!(request))
+        .expect("older client still lists the waiting request");
+    assert!(older_card.get("ephemeral_only").is_none(), "{older_card}");
+    assert!(
+        older_card["schema"]["fields"][0].get("format").is_none(),
+        "one_time_code degrades for older clients: {older_card}"
+    );
+
+    let mut capable = open_socket_with(
+        &running,
+        &token,
+        &[
+            neha::surface::VAULT_CAPABILITY,
+            neha::surface::VAULT_STRUCTURED_CAPABILITY,
+            neha::surface::VAULT_SECURE_FORMS_CAPABILITY,
+        ],
+    )
+    .await;
+    let listed = command(
+        &mut capable,
+        Id::new(),
+        CommandCall::VaultList { chat: Some(chat) },
+    )
+    .await;
+    capable.close(None).await.unwrap();
+    let card = listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["request"] == json!(request))
+        .expect("the waiting OTP request");
+    assert_eq!(card["ephemeral_only"], json!(true));
+    assert_eq!(
+        card["schema"]["fields"][0]["format"],
+        json!("one_time_code")
+    );
+    assert!(
+        card["seq"].is_string(),
+        "request projects its cursor: {card}"
+    );
+    let auto_name = card["name"]
+        .as_str()
+        .expect("auto-generated name")
+        .to_owned();
+    assert!(auto_name.starts_with("once-"), "{auto_name}");
+
+    // Granting a saved entry on an `ephemeral_only` request is refused.
+    let existing = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: "other-secret".to_owned(),
+            label: "Other".to_owned(),
+            hint: "Other secret".to_owned(),
+            value: Some("other-value".to_owned().into()),
+            template: None,
+            schema: None,
+            values: None,
+            secrets: None,
+            bots: Some(VaultBots::All),
+        }),
+    )
+    .await;
+    let existing_id = id_of(&existing["entry"]);
+    let grant_refusal = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request,
+            value: None,
+            secrets: None,
+            values: None,
+            grant: Some(neha::surface::VaultGrant {
+                entry: existing_id,
+                persistent: false,
+            }),
+            ephemeral: false,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(grant_refusal, Err((ErrorCode::InvalidArgument, _))),
+        "ephemeral_only refuses grant: {grant_refusal:?}"
+    );
+
+    // Submitting with `ephemeral: false` on an `ephemeral_only` request still
+    // forces ephemeral Run-scoped storage and never persists to the Vault list.
+    let submitted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request,
+            value: None,
+            secrets: Some(BTreeMap::from([("code".to_owned(), otp.to_owned().into())])),
+            values: Some(BTreeMap::new()),
+            grant: None,
+            ephemeral: false,
+        }),
+    )
+    .await;
+    assert_eq!(submitted["ephemeral"], json!(true), "{submitted}");
+
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    let after = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(
+        after["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["name"] != json!(auto_name)),
+        "ephemeral_only entry is never persisted to the Vault: {after}"
+    );
+
+    // Run 2 on the same Bot/Chat: screenshot, OTP request, blind `type_secret`.
+    let run2 = run_of(&submit(&mut socket, chat, "enter otp", None).await);
+    let _ = answer_screen_picture(&mut device).await;
+
+    let waiting2 = wait_status(&mut socket, run2, "waiting").await;
+    let req2 = id_of(&waiting2["vault_request"]);
+    let sub2 = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request: req2,
+            value: None,
+            secrets: Some(BTreeMap::from([("code".to_owned(), otp.to_owned().into())])),
+            values: Some(BTreeMap::new()),
+            grant: None,
+            ephemeral: true,
+        }),
+    )
+    .await;
+    let entry2 = id_of(&sub2["entry"]);
+
+    // No second Approval card appears; the Worker immediately receives
+    // `ScreenCommand::TypeSecret` with the plaintext OTP.
+    let action_id = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action {
+                id,
+                action:
+                    WireAction::Screen {
+                        command: neha_computer::screen_driver::ScreenCommand::TypeSecret { text },
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(text, otp);
+                break id;
+            }
+            _ => continue,
+        }
+    };
+    // Even if a buggy daemon echoed the secret back, the Space scrubs it.
+    reply_action(
+        &mut device,
+        action_id,
+        ActionStatus::Succeeded,
+        &format!("done {otp}"),
+    )
+    .await;
+
+    let finished2 = wait_run(&mut socket, run2).await;
+    assert_eq!(finished2["status"], "succeeded", "{finished2}");
+    assert!(
+        requested_approvals(&running, run2).await.is_empty(),
+        "typing a credential submitted in the current Run asks no second Approval"
+    );
+
+    let events = live_record(&running).await;
+    let used: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::VaultUsed
+                && event.data["entry"] == json!(entry2)
+                && event.data["bot"] == json!(bot)
+        })
+        .collect();
+    assert_eq!(used.len(), 1, "blind screen typing audits neha.vault.used");
+    let event_values: Vec<_> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the Record", otp, &event_values);
+    let context = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    assert!(
+        !context.contains(otp),
+        "OTP plaintext never enters Model context even if echoed"
+    );
+    assert!(
+        context.contains("[redacted]"),
+        "echoed secret in screen output is scrubbed before reaching the Model"
+    );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blind_screen_autofill_of_preexisting_entry_requires_one_time_approval_and_checks_guards() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let secret_pass = "Amz-Pass-987654!";
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        // 0. Observe the screen first (required before `screen_act`).
+        tool("screenshot", json!({})),
+        // 1. Unknown entry is refused BEFORE any Approval card is created.
+        tool(
+            "screen_act",
+            json!({"actions": [{"kind": "type_secret", "entry": "missing-entry"}], "observe": false}),
+        ),
+        // 2. Multiline secret field is refused BEFORE any Approval card.
+        tool(
+            "screen_act",
+            json!({"actions": [{"kind": "type_secret", "entry": "prod-ssh", "field": "private_key"}], "observe": false}),
+        ),
+        // 3. Pre-existing login entry requires a one-time Approval (`review`).
+        tool(
+            "screen_act",
+            json!({"actions": [{"kind": "type_secret", "entry": "amazon-login", "field": "password"}], "observe": false}),
+        ),
+        // 4. After Allow once on step 3, a second attempt that is Denied fails closed.
+        tool(
+            "screen_act",
+            json!({"actions": [{"kind": "type_secret", "entry": "amazon-login", "field": "password"}], "observe": false}),
+        ),
+        text("Done."),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    // Pre-save a login entry and an SSH entry owned by the User and granted to the Bot.
+    let login = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: "amazon-login".to_owned(),
+            label: "Amazon".to_owned(),
+            hint: "Amazon account".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Login),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("url".to_owned(), json!("https://amazon.com")),
+                ("username".to_owned(), json!("ada@example.com")),
+            ])),
+            secrets: Some(BTreeMap::from([(
+                "password".to_owned(),
+                secret_pass.to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(vec![bot])),
+        }),
+    )
+    .await;
+    let login_entry = id_of(&login["entry"]);
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: "prod-ssh".to_owned(),
+            label: "Prod SSH".to_owned(),
+            hint: "Prod host".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Ssh),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("host".to_owned(), json!("10.0.0.1")),
+                ("username".to_owned(), json!("ubuntu")),
+            ])),
+            secrets: Some(BTreeMap::from([(
+                "private_key".to_owned(),
+                "-----BEGIN KEY-----\nline2\n-----END KEY-----"
+                    .to_owned()
+                    .into(),
+            )])),
+            bots: Some(VaultBots::Chosen(vec![bot])),
+        }),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "sign in", None).await);
+    let _ = answer_screen_picture(&mut device).await;
+
+    // Steps 1 and 2 fail cleanly without creating any Approval cards; the first
+    // Approval we observe must be step 3's one-time review for `amazon-login`.
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    let approval_id = id_of(&waiting["approval"]);
+    let approvals = requested_approvals(&running, run).await;
+    assert_eq!(approvals.len(), 1, "invalid entries asked no Approval");
+    assert_eq!(approvals[0].data["reason"], json!("review"));
+    assert!(
+        approvals[0].data["scope"].is_null(),
+        "autofilling a saved entry is one-time only (never lasting): {}",
+        approvals[0].data
+    );
+    let summary = approvals[0].data["summary"].as_str().unwrap();
+    assert!(summary.contains("amazon-login"), "{summary}");
+    assert!(summary.contains("password"), "{summary}");
+    assert!(
+        !summary.contains(secret_pass),
+        "summary never leaks plaintext"
+    );
+
+    // Allow once → Worker receives `ScreenCommand::TypeSecret` with the password.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: true,
+            lasting: false,
+        },
+    )
+    .await;
+    let action_id = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action {
+                id,
+                action:
+                    WireAction::Screen {
+                        command: neha_computer::screen_driver::ScreenCommand::TypeSecret { text },
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(text, secret_pass);
+                break id;
+            }
+            _ => continue,
+        }
+    };
+    reply_action(&mut device, action_id, ActionStatus::Succeeded, "done").await;
+
+    // Step 4 asks a fresh one-time Approval (proving step 3 was not lasting);
+    // Deny fails closed without dispatching to the Worker.
+    let waiting_again = loop {
+        let state = wait_status(&mut socket, run, "waiting").await;
+        if state["approval"] != json!(approval_id) {
+            break state;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let second_approval = id_of(&waiting_again["approval"]);
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: second_approval,
+            allow: false,
+            lasting: false,
+        },
+    )
+    .await;
+
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    let events = live_record(&running).await;
+    let used: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::VaultUsed
+                && event.data["entry"] == json!(login_entry)
+                && event.data["bot"] == json!(bot)
+        })
+        .collect();
+    assert_eq!(
+        used.len(),
+        1,
+        "only the allowed fill audited neha.vault.used; denied fill did not run"
+    );
+    let event_values: Vec<_> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the Record", secret_pass, &event_values);
+    let context = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    assert!(
+        !context.contains(secret_pass),
+        "password never enters Model context"
+    );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+/// Blind typing into a Local desktop app (`app_type_secret`) requires a
+/// one-time `ApprovalReason::Review` confirmation for a pre-existing saved
+/// entry even after the User granted a lasting `FirstAppControl` rule on that
+/// Computer, dispatches `ScreenCommand::AppTypeSecret`, and audits
+/// `neha.vault.used` without leaking plaintext.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_control_and_audits() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let secret_pass = "AppSecret-9988-NoLeak!";
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(91)).await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": true,
+        "supports_app_control": true,
+        "permissions": [{"kind": "accessibility", "state": "granted"}],
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let created = command(&mut socket, Id::new(), add_bot("Desktop", Some(computer))).await;
+    let bot = id_of(&created["bot"]["id"]);
+    let chat = id_of(&created["chat"]["id"]);
+
+    let login = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: "desktop-login".to_owned(),
+            label: "Desktop Login".to_owned(),
+            hint: "Local app password".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Login),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("url".to_owned(), json!("https://example.com")),
+                ("username".to_owned(), json!("ada")),
+            ])),
+            secrets: Some(BTreeMap::from([(
+                "password".to_owned(),
+                secret_pass.to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(vec![bot])),
+        }),
+    )
+    .await;
+    let login_entry = id_of(&login["entry"]);
+
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        // Step 1: First app-control call → owner grants lasting `FirstAppControl`.
+        tool("app_windows", json!({})),
+        // Step 2: Blindly type saved secret into an app control → MUST STILL
+        // ask a one-time Review approval despite lasting app-control consent.
+        tool(
+            "app_type_secret",
+            json!({
+                "target": "ax-password-1",
+                "entry": "desktop-login",
+                "field": "password",
+            }),
+        ),
+        text("Typed into the app."),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+
+    let run = run_of(&submit(&mut socket, chat, "sign into the desktop app", None).await);
+
+    // Step 1: FirstAppControl → allow with lasting: true.
+    let first_wait = wait_status(&mut socket, run, "waiting").await;
+    let first_approval = id_of(&first_wait["approval"]);
+    let approvals = requested_approvals(&running, run).await;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].data["reason"], json!("first_app_control"));
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: first_approval,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    let app_list_id = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action {
+                id,
+                action:
+                    WireAction::Screen {
+                        command: neha_computer::screen_driver::ScreenCommand::AppWindows,
+                        ..
+                    },
+                ..
+            } => break id,
+            _ => continue,
+        }
+    };
+    reply_action(&mut device, app_list_id, ActionStatus::Succeeded, "[]").await;
+
+    // Step 2: `app_type_secret` must still pause with `ApprovalReason::Review`
+    // and `lasting_scope: null`.
+    let second_wait = loop {
+        let status = wait_status(&mut socket, run, "waiting").await;
+        if status["approval"] != json!(first_approval) {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let second_approval = id_of(&second_wait["approval"]);
+    let approvals = requested_approvals(&running, run).await;
+    assert_eq!(approvals.len(), 2);
+    assert_eq!(approvals[1].data["tool"], json!("app_type_secret"));
+    assert_eq!(approvals[1].data["reason"], json!("review"));
+    assert!(approvals[1].data["lasting_scope"].is_null());
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: second_approval,
+            allow: true,
+            lasting: false,
+        },
+    )
+    .await;
+    let type_id = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action {
+                id,
+                action:
+                    WireAction::Screen {
+                        command:
+                            neha_computer::screen_driver::ScreenCommand::AppTypeSecret { target, text },
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(target, "ax-password-1");
+                assert_eq!(text, secret_pass);
+                break id;
+            }
+            _ => continue,
+        }
+    };
+    reply_action(&mut device, type_id, ActionStatus::Succeeded, "done").await;
+
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    let events = live_record(&running).await;
+    let used: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::VaultUsed
+                && event.data["entry"] == json!(login_entry)
+                && event.data["bot"] == json!(bot)
+        })
+        .collect();
+    assert_eq!(used.len(), 1, "app_type_secret audits neha.vault.used once");
+    let event_values: Vec<_> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the Record", secret_pass, &event_values);
+    let context = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    assert!(
+        !context.contains(secret_pass),
+        "app_type_secret never leaks secret to Model context"
+    );
+
+    device.close(None).await.unwrap();
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A Computer speaking channel v15 (`SECRET_SCREEN_VERSION - 1`) refuses blind
+/// secret typing before writing any Approval card, dispatches no action frame,
+/// and audits no `neha.vault.used`.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_v15_computer_refuses_blind_secret_typing_before_approval_and_audits_nothing() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let secret_pass = "NeverSentOverV15!";
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(92)).await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": neha_computer::SECRET_SCREEN_VERSION - 1,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": true,
+        "supports_app_control": true,
+        "permissions": [{"kind": "accessibility", "state": "granted"}],
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let created = command(&mut socket, Id::new(), add_bot("Legacy", Some(computer))).await;
+    let bot = id_of(&created["bot"]["id"]);
+    let chat = id_of(&created["chat"]["id"]);
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: "desktop-login".to_owned(),
+            label: "Desktop Login".to_owned(),
+            hint: "Local app password".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Login),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("url".to_owned(), json!("https://example.com")),
+                ("username".to_owned(), json!("ada")),
+            ])),
+            secrets: Some(BTreeMap::from([(
+                "password".to_owned(),
+                secret_pass.to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(vec![bot])),
+        }),
+    )
+    .await;
+
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        tool(
+            "app_type_secret",
+            json!({
+                "target": "ax-password-1",
+                "entry": "desktop-login",
+                "field": "password",
+            }),
+        ),
+        text("Cannot type on old daemon."),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+
+    let run = run_of(&submit(&mut socket, chat, "type my password", None).await);
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "v15 channel refusal stops before writing an Approval Card"
+    );
+    let context = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    assert!(
+        context.contains("channel version 15"),
+        "Model reads the channel version refusal: {context}"
+    );
+    assert!(
+        !context.contains(secret_pass),
+        "secret value never leaks on refusal"
+    );
+    let events = live_record(&running).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::VaultUsed),
+        "refused v15 call never audits neha.vault.used"
+    );
+    let stray =
+        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut device)).await;
+    assert!(stray.is_err(), "no action frame was sent to the v15 daemon");
+
+    device.close(None).await.unwrap();
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Answering an `ephemeral_only` request through legacy `CommandCall::VaultSubmit`
+/// (which carries no `ephemeral` field) still forces `ephemeral_run: Some(run)`
+/// server-side and deletes the one-off entry when the Run ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_vault_submit_on_ephemeral_only_request_forces_ephemeral_and_cleans_up() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let otp = "739204";
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "One-time code",
+                "purpose": "Enter the verification code.",
+                "ephemeral_only": true,
+            }),
+        ),
+        text("Got the code."),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "verify login", None).await);
+
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    let request_id = id_of(&waiting["vault_request"]);
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request: request_id,
+            value: otp.to_owned().into(),
+        },
+    )
+    .await;
+
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    let events = live_record(&running).await;
+    let saved: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultSaved)
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].data["ephemeral_run"],
+        json!(run),
+        "legacy VaultSubmit still forces ephemeral_run on ephemeral_only requests"
+    );
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(
+        listed["entries"].as_array().unwrap().is_empty(),
+        "ephemeral entry is deleted once the Run finishes"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }

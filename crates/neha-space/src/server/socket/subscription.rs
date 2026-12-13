@@ -888,6 +888,7 @@ mod tests {
             neha::surface::STANDING_WORK_CAPABILITY,
             neha::surface::THINKING_CAPABILITY,
             neha::surface::VAULT_CAPABILITY,
+            neha::surface::VAULT_SECURE_FORMS_CAPABILITY,
             neha::surface::VAULT_STRUCTURED_CAPABILITY,
             neha::surface::VAULT_UPDATE_CAPABILITY,
         ]

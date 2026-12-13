@@ -975,6 +975,12 @@ async fn vault_submit(credential: &Credential, args: VaultSubmitArgs) -> Result<
     let secret_pairs = parse_pairs(&args.secret_file, "--secret-file")?;
 
     if let Some(entry) = args.grant_entry {
+        if card.ephemeral_only() {
+            bail!(
+                "the one-off request {} cannot be answered with `--grant-entry`",
+                args.request
+            );
+        }
         // A grant answers with an entry the User already holds, so it takes no
         // value. `--ephemeral` keeps the grant to this Run; it does not save a
         // one-off entry, so the scoped command carries no one-off marker.
@@ -1003,6 +1009,7 @@ async fn vault_submit(credential: &Credential, args: VaultSubmitArgs) -> Result<
         );
     }
 
+    let ephemeral = args.ephemeral || card.ephemeral_only();
     if card.is_legacy() {
         if !field_pairs.is_empty() {
             bail!(
@@ -1014,7 +1021,7 @@ async fn vault_submit(credential: &Credential, args: VaultSubmitArgs) -> Result<
         // The request a record written before templates existed holds: its one
         // value comes from a named file, the environment, or a hidden prompt.
         let value = vault_submit_value(&card.prompt(), &secret_pairs)?;
-        if args.ephemeral {
+        if ephemeral {
             return Ok(CommandCall::VaultSubmitScoped(VaultSubmission {
                 request: args.request,
                 value: Some(value.into()),
@@ -1057,7 +1064,7 @@ async fn vault_submit(credential: &Credential, args: VaultSubmitArgs) -> Result<
         ),
         values,
         grant: None,
-        ephemeral: args.ephemeral,
+        ephemeral,
     }))
 }
 
@@ -1253,6 +1260,9 @@ fn vault_request_row(request: &VaultRequest) -> String {
         }
         None if request.schema.is_some() => row.push_str("  template custom"),
         None => {}
+    }
+    if request.ephemeral_only == Some(true) {
+        row.push_str("  one-off");
     }
     if let Some(defaults) = &request.defaults
         && let Some(defaults) = vault_values_label(defaults)
@@ -2348,6 +2358,7 @@ mod tests {
             declined: false,
             expired: None,
             expires_at: None,
+            ephemeral_only: None,
             seq: None,
             template: None,
             schema: None,
@@ -2493,5 +2504,18 @@ mod tests {
         let row = vault_request_row(&structured);
         assert!(row.contains("template ssh"), "{row}");
         assert!(row.contains("defaults host=10.0.1.5"), "{row}");
+
+        // A one-off (`ephemeral_only`) request marks itself clearly in the row
+        // and card rendering without claiming to save to the Vault.
+        let mut otp = vault_request();
+        otp.label = "Amazon verification code".to_owned();
+        otp.purpose = "Enter the 6-digit code".to_owned();
+        otp.ephemeral_only = Some(true);
+        let otp_row = vault_request_row(&otp);
+        assert!(otp_row.contains("one-off"), "{otp_row}");
+        let card = crate::cli::CredentialCard::from_view(&otp);
+        assert!(card.ephemeral_only());
+        let rendered = card.render();
+        assert!(rendered.contains("never saved to the Vault"), "{rendered}");
     }
 }

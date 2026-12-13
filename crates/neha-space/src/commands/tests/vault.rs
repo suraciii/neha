@@ -3005,6 +3005,7 @@ fn a_credential_request_is_checked_against_the_vault() {
             "Deploy key",
             "Push the release",
             replace,
+            false,
             None,
             None,
             None,
@@ -3047,6 +3048,50 @@ fn a_credential_request_is_checked_against_the_vault() {
     assert!(
         request(&state, owner, bot, VaultKind::Login, "other-name", false).is_err(),
         "only a usable kind can be asked for"
+    );
+    // An ephemeral_only request never collides with a persistent entry of the
+    // same name, and cannot request replacement.
+    state
+        .vault
+        .iter_mut()
+        .find(|view| view.entry == entry)
+        .expect("the saved entry")
+        .bots = VaultBots::All;
+    assert_eq!(
+        super::super::plan_credential_request(
+            &state,
+            owner,
+            bot,
+            VaultKind::Secret,
+            "site-api-key",
+            "Verification code",
+            "Enter the code",
+            false,
+            true,
+            None,
+            None,
+            None,
+        ),
+        Ok(None),
+        "ephemeral_only skips persistent name collisions"
+    );
+    assert!(
+        super::super::plan_credential_request(
+            &state,
+            owner,
+            bot,
+            VaultKind::Secret,
+            "site-api-key",
+            "Verification code",
+            "Enter the code",
+            true,
+            true,
+            None,
+            None,
+            None,
+        )
+        .is_err(),
+        "ephemeral_only refuses replace"
     );
 }
 

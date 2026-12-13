@@ -1255,6 +1255,15 @@ fn summary(state: &State, action: &ActionView) -> String {
         }
         tools::SCREENSHOT => "Screenshot".to_owned(),
         tools::SCREEN_ACT => screen_act_summary(arguments),
+        tools::APP_TYPE_SECRET => {
+            let entry = argument(arguments, "entry");
+            let field = argument(arguments, "field");
+            if field.is_empty() {
+                format!("type secret {entry}")
+            } else {
+                format!("type secret {entry} ({field})")
+            }
+        }
         tools::RUN_SKILL_SCRIPT => {
             let skill = action
                 .skill
@@ -1350,6 +1359,15 @@ fn screen_action_summary(action: &Value) -> String {
                 "type \"{}\"",
                 clipped(text.lines().next().unwrap_or_default(), 60)
             )
+        }
+        "type_secret" => {
+            let entry = argument(action, "entry");
+            let field = argument(action, "field");
+            if field.is_empty() {
+                format!("type secret {entry}")
+            } else {
+                format!("type secret {entry} ({field})")
+            }
         }
         "key" => format!("key {}", argument(action, "keys")),
         "scroll" => {

@@ -1,5 +1,6 @@
-// What a Bot asks the User for in a Chat: a Vault entry's value, typed into a
-// card that hides it and never shows it again.
+// What a Bot asks the User for in a Chat: a compact secure-form Card in the
+// conversation stream that opens a focused dialog where secrets are entered,
+// sealed to the Space, and cleared immediately.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -26,7 +27,6 @@ useView();
 
 // The credential request the fake Space holds for the Chat on screen.
 function waitingFor(request = "v1", label = "Site API key", overrides: Partial<VaultRequest> = {}) {
-  // A Chat whose newest request waits for the entry.
   space.messages.push({
     id: "m1",
     chat: "h1",
@@ -62,9 +62,15 @@ function card(view: View): string {
   return element(view, ".credential").textContent ?? "";
 }
 
-// The field the card hides the value in.
+// Opens the secure form modal from the compact card.
+function openForm(view: View): HTMLElement {
+  flush(() => fireEvent.click(button(view, "Open")));
+  return element<HTMLElement>(view, ".credential-dialog");
+}
+
+// The field the modal hides the legacy value in.
 function field(view: View): HTMLInputElement {
-  return element<HTMLInputElement>(view, '.credential input[name="vault_value"]');
+  return element<HTMLInputElement>(view, '.credential-dialog input[name="vault_value"]');
 }
 
 describe("App with credential requests", () => {
@@ -72,15 +78,16 @@ describe("App with credential requests", () => {
     waitingFor();
     space.expiredCommands.push("vault_submit");
     const view = await openChat();
+    openForm(view);
     fireEvent.input(field(view), { target: { value: "secret" } });
     flush();
     fireEvent.click(button(view, "Save and continue"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
     await drain();
-    expect(card(view)).not.toContain("Saved in your Vault");
+    expect(card(view)).not.toContain("Saved");
     expect(view.container.querySelector(".chat__stop")).not.toBeNull();
     record("neha.credential.expired", { request: "v1", run: "r1" });
-    await waitFor(() => expect(card(view)).toContain("Request expired"));
+    await waitFor(() => expect(card(view)).toContain("Expired"));
   });
 
   it("keeps an expiry that arrives before a delayed pending credential list", async () => {
@@ -91,23 +98,20 @@ describe("App with credential requests", () => {
     await waitFor(() => expect(space.asked).toContain("vault_list"));
     record("neha.credential.expired", { request: "v1", run: "r1" });
     space.releaseVaultList();
-    await waitFor(() => expect(card(view)).toContain("Request expired"));
-    expect(view.container.querySelector(".credential form")).toBeNull();
+    await waitFor(() => expect(card(view)).toContain("Expired"));
+    expect(view.container.querySelector(".credential button")).toBeNull();
   });
 
   it("keeps a finished Run settled when the answer arrives late", async () => {
     waitingFor();
     const view = await openChat();
-    // The Space answers the save only when the test releases it, so the Run's
-    // own end can land first.
     space.holdVault();
+    openForm(view);
     fireEvent.input(field(view), { target: { value: "late-secret" } });
     flush();
     fireEvent.click(button(view, "Save and continue"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
 
-    // The Run finishes while the answer is still on its way. The Space names no
-    // active Run for the Chat any more, and the page settles to idle.
     space.statuses.h1 = "idle";
     space.activeRuns.h1 = null;
     space.runs.r1 = { status: "succeeded" };
@@ -118,10 +122,8 @@ describe("App with credential requests", () => {
       "Working",
     );
 
-    // The answer finally arrives. It still lands on the Card, but a finished
-    // Run is never put back into the Chat's active set or shown as running.
     space.releaseVault();
-    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
+    await waitFor(() => expect(card(view)).toContain("Saved"));
     await drain();
     expect(view.container.querySelector(".chat__state")).toBeNull();
     expect(view.container.querySelector(".activity")).toBeNull();
@@ -130,24 +132,25 @@ describe("App with credential requests", () => {
     );
   });
 
-  it("shows the request a Bot waits on when the Chat opens", async () => {
+  it("shows the compact request card when the Chat opens and details inside the modal", async () => {
     waitingFor();
     const view = await openChat();
 
-    // The card names the entry, why the Bot asks, and where the value goes.
     expect(card(view)).toContain("Site API key");
-    expect(card(view)).toContain("Sign in to the site.");
-    expect(card(view)).toContain("site-api-key");
-    expect(card(view)).toContain("Vault");
-    expect(card(view)).toContain("shell");
+    expect(card(view)).toContain("Vault · Opens a secure form");
+    expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
+
+    const dialog = openForm(view);
+    expect(dialog.textContent).toContain("Site API key");
+    expect(dialog.textContent).toContain("Sign in to the site.");
+    expect(dialog.textContent).toContain("site-api-key");
+    expect(dialog.textContent).toContain("Vault");
     // The field hides the value and asks the browser to remember nothing.
     const input = field(view);
     expect(input.type).toBe("password");
     expect(input.autocomplete).toBe("off");
     expect(input.value).toBe("");
 
-    // The Chat waits for the answer. The composer stays live: a Message sent
-    // now queues behind the active Runs instead of being refused.
     await waitFor(() =>
       expect(element(view, ".chat__attention-long").textContent).toBe("Waiting for your answer"),
     );
@@ -157,20 +160,17 @@ describe("App with credential requests", () => {
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
   });
 
-  it("sends the typed value once and then shows the verdict", async () => {
+  it("sends the typed value once, closes the modal, and shows the verdict", async () => {
     waitingFor();
     const view = await openChat();
+    openForm(view);
 
     fireEvent.input(field(view), { target: { value: "s3cret-value" } });
     flush();
-    // Nothing leaves the page before the User saves.
     expect(space.vaultSubmits).toHaveLength(0);
-    // The Space has not answered yet, so the page shows what it sent and waits.
     space.holdVault();
     fireEvent.click(button(view, "Save and continue"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
-    // The exact request and the value went to the Space, together, and the
-    // field is empty at once: the page keeps no copy to show again.
     expect(space.vaultSubmits[0]).toEqual({
       request: "v1",
       value: "s3cret-value",
@@ -178,13 +178,9 @@ describe("App with credential requests", () => {
     expect(field(view).value).toBe("");
     await waitFor(() => expect(button(view, "Not now").disabled).toBe(true));
     space.releaseVault();
-    // The answer came back as the record's own event, and the card says so.
-    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
-    // The field is gone, and the value is nowhere on the page.
-    expect(view.container.querySelector(".credential input")).toBeNull();
-    expect(view.container.innerHTML).not.toContain("s3cret-value");
-    // The request no longer waits for the User: the Run answers and works on,
-    // so no row names the request and the header loses its waiting pill.
+    await waitFor(() => expect(card(view)).toContain("Saved"));
+    expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
+    expect(view.baseElement.innerHTML).not.toContain("s3cret-value");
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent).not.toContain(
         "Waiting on you:",
@@ -196,23 +192,20 @@ describe("App with credential requests", () => {
   it("declines with Not now and the Run keeps going", async () => {
     waitingFor();
     const view = await openChat();
-    // A decline releases the Run: the Space resumes it rather than failing it,
-    // so the fixture moves the Chat back to running the way the record does.
     space.statuses.h1 = "working";
     space.runs.r1 = { status: "running" };
 
+    openForm(view);
     fireEvent.click(button(view, "Not now"));
     await waitFor(() => expect(space.vaultDeclines).toEqual(["v1"]));
     await waitFor(() => expect(card(view)).toContain("Declined"));
+    expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
     expect(space.vaultSubmits).toHaveLength(0);
-    // The answer does not fail the Run, and the request no longer waits: the
-    // header keeps following the Run and the Chat shows no failure.
     expect(view.container.querySelector(".chat__state--failed")).toBeNull();
     await waitFor(() => expect(view.container.querySelector(".roster__state--waiting")).toBeNull());
     expect(view.container.querySelector(".chat__attention")).toBeNull();
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
 
-    // The record goes on advancing the same Run, and the page still follows it.
     record("neha.run.step", { run: "r1", step: 1, tool_calls: [] });
     await waitFor(() =>
       expect(view.container.querySelector(".activity")?.textContent).toContain("Step 1"),
@@ -241,8 +234,6 @@ describe("App with credential requests", () => {
 
     await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(1));
     expect(card(view)).toContain("Site API key");
-    // The Chat waits on the answer, and the request is one item needing
-    // attention until the User gives it. The composer is live throughout.
     await waitFor(() =>
       expect(element(view, ".composer__pending").textContent).toBe(
         "Sending a Message queues another request for Scout.",
@@ -260,26 +251,23 @@ describe("App with credential requests", () => {
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
 
+    openForm(view);
     fireEvent.input(field(view), { target: { value: "s3cret-value" } });
     flush();
     fireEvent.click(button(view, "Save and continue"));
-    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
-    // The answer stays on the record, so a Chat's read can bring it back.
+    await waitFor(() => expect(card(view)).toContain("Saved"));
     expect(space.vaultRequests[0]?.saved).toBe(true);
 
-    // Another Chat takes the screen, and then this one comes back.
     flush(() => fireEvent.click(element(view, ".roster__item:nth-of-type(2) .roster__row")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     expect(view.container.querySelector(".credential")).toBeNull();
     flush(() => fireEvent.click(element(view, ".roster__item:nth-of-type(1) .roster__row")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
-    // The verdict is still in the stream, and the value is still nowhere.
     await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
-    expect(card(view)).toContain("Saved in your Vault");
-    expect(view.container.querySelector(".credential input")).toBeNull();
-    expect(view.container.innerHTML).not.toContain("s3cret-value");
-    // The answered request is not the reason a row names any more.
+    expect(card(view)).toContain("Saved");
+    expect(view.container.querySelector(".credential button")).toBeNull();
+    expect(view.baseElement.innerHTML).not.toContain("s3cret-value");
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
         "Site API key",
@@ -292,6 +280,7 @@ describe("App with credential requests", () => {
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
 
+    openForm(view);
     fireEvent.click(button(view, "Not now"));
     await waitFor(() => expect(card(view)).toContain("Declined"));
     expect(space.vaultRequests[0]?.declined).toBe(true);
@@ -303,13 +292,10 @@ describe("App with credential requests", () => {
 
     await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
     expect(card(view)).toContain("Declined");
-    expect(view.container.querySelector(".credential input")).toBeNull();
+    expect(view.container.querySelector(".credential button")).toBeNull();
   });
 
   it("opens a credential notification at the Card it names", async () => {
-    // The Chat holds two Cards: one still waiting, and one the User answered
-    // before. The notification names the answered one, so that is the Card the
-    // User must land on.
     waitingFor();
     space.vaultRequests.push({
       request: "v2",
@@ -335,14 +321,11 @@ describe("App with credential requests", () => {
       await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(2));
       const waiting = element<HTMLElement>(view, '[data-request="v1"]');
       const named = element<HTMLElement>(view, '[data-request="v2"]');
-      // The Chat brings the named Card into view and gives it focus, so the
-      // User lands on the answer the notification is about.
       await waitFor(() => expect(scrolled).toContain("v2"));
       expect(scrolled).not.toContain("v1");
       await waitFor(() => expect(document.activeElement).toBe(named));
       expect(document.activeElement).not.toBe(waiting);
       expect(named.getAttribute("tabindex")).toBe("-1");
-      // The parameters a notification added leave the URL.
       expect(location.search).toBe("");
     } finally {
       Element.prototype.scrollIntoView = hadScroll;
@@ -355,8 +338,6 @@ describe("App with credential requests", () => {
     history.replaceState(null, "", "/?chat=h1&credential=answered-long-ago");
     try {
       const view = await openChat();
-      // The Chat opens on the request it holds, and the stale id focuses
-      // nothing instead of breaking the open.
       expect(element(view, ".chat__name-text").textContent).toBe("Scout");
       await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
       expect(document.activeElement).not.toBe(view.container.querySelector('[data-request="v1"]'));
@@ -367,10 +348,6 @@ describe("App with credential requests", () => {
   });
 
   it("keeps a notification's Card focused when the Chat reads its Cards again", async () => {
-    // The Chat mounts before its Cards are delivered, the way a real load does:
-    // the focus the URL asked for is set first, and the Cards follow. A second
-    // Card proves the named one is the one that takes focus and the other does
-    // not.
     waitingFor();
     space.vaultRequests.push({
       request: "v2",
@@ -393,20 +370,14 @@ describe("App with credential requests", () => {
     try {
       const view = renderApp();
       await waitFor(() => expect(view.container.querySelector(".chat")).toBeTruthy());
-      // The Chat is on screen; the Cards it was asked to show are not delivered.
       expect(view.container.querySelector("[data-request]")).toBeNull();
 
       space.releaseVaultList();
       await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(2));
       const named = element<HTMLElement>(view, '[data-request="v1"]');
-      // The Card that follows takes the focus the URL asked for; the other Card
-      // does not.
       await waitFor(() => expect(document.activeElement).toBe(named));
       expect(document.activeElement).not.toBe(view.container.querySelector('[data-request="v2"]'));
 
-      // The record moves on, as it does after a reload resumes from a cursor,
-      // and the Chat reads its Cards again. The Cards did not change, so the
-      // User stays on the named one.
       const reads = vaultReads();
       record("neha.message.added", { chat: "h1", message: "m2", text: "next" });
       await waitFor(() => expect(vaultReads()).toBeGreaterThan(reads));
@@ -419,13 +390,12 @@ describe("App with credential requests", () => {
     }
   });
 
-  it("shows a saved verdict the record reports, even when another client answered", async () => {
+  it("closes an open modal and shows the verdict when another client answers", async () => {
     waitingFor();
     const view = await openChat();
-    expect(card(view)).toContain("Sign in to the site.");
+    const dialog = openForm(view);
+    expect(dialog.textContent).toContain("Sign in to the site.");
 
-    // Another client saved the entry, and the record says what became of the
-    // request: the page shows the verdict instead of the form.
     space.vaultRequests = [];
     record("neha.vault.saved", {
       entry: "e1",
@@ -439,8 +409,8 @@ describe("App with credential requests", () => {
       replaced: null,
     });
 
-    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
-    expect(view.container.querySelector(".credential input")).toBeNull();
+    await waitFor(() => expect(card(view)).toContain("Saved"));
+    expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
     expect(space.vaultSubmits).toHaveLength(0);
     flush();
   });
@@ -454,8 +424,8 @@ describe("App with credential requests", () => {
       defaults: { host: "10.0.1.5", port: 22, username: "ubuntu" },
     });
     const view = await openChat();
-    expect(card(view)).toContain("Template: SSH key");
-    // The readable defaults arrive filled in.
+    const dialog = openForm(view);
+    expect(dialog.textContent).toContain("SSH key");
     const host = element<HTMLInputElement>(view, '[name="credential-v1-host"]');
     expect(host.value).toBe("10.0.1.5");
 
@@ -474,11 +444,10 @@ describe("App with credential requests", () => {
       values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
       ephemeral: false,
     });
-    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
+    await waitFor(() => expect(card(view)).toContain("Saved"));
   });
 
   it("answers a structured request by granting a saved entry", async () => {
-    // A same-name entry the request would replace is still a reuse candidate.
     waitingFor("v1", "Bastion SSH key", {
       name: "prod-bastion",
       purpose: "Reach the production bastion.",
@@ -506,12 +475,10 @@ describe("App with credential requests", () => {
       },
     ];
     const view = await openChat();
-    // The filling path names the entry it would update, but the reuse path is
-    // still one click away. The Vault read lands with the waiting Card.
-    await waitFor(() => expect(card(view)).toContain("Bastion key"));
-    expect(view.container.querySelector('input[name="vault_save"]')).toBeNull();
+    const dialog = openForm(view);
+    await waitFor(() => expect(dialog.textContent).toContain("Bastion key"));
+    expect(dialog.querySelector('input[name="vault_save"]')).toBeNull();
     await waitFor(() => expect(button(view, "Use an existing entry")).toBeTruthy());
-    // The unanswered request is what the roster row reports until the grant.
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent ?? "").toContain(
         "Waiting on you:",
@@ -528,9 +495,7 @@ describe("App with credential requests", () => {
       grant: { entry: "e1", persistent: false },
       ephemeral: false,
     });
-    await waitFor(() => expect(card(view)).toContain("Existing credential granted"));
-    // The grant answers the request, so the Run works on and no row keeps
-    // naming the request as a wait on the User.
+    await waitFor(() => expect(card(view)).toContain("Granted"));
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
         "Waiting on you:",
@@ -539,14 +504,13 @@ describe("App with credential requests", () => {
     expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
-  it("uses the scoped command for a one-off single value", async () => {
+  it("uses the scoped command for a one-off single value and marks it Submitted", async () => {
     waitingFor();
     const view = await openChat();
+    openForm(view);
     flush(() => fireEvent.input(field(view), { target: { value: "one-run-secret" } }));
-    // Turning the save switch off makes the answer a one-off, which only the
-    // scoped shape carries.
     flush(() => fireEvent.click(element(view, 'input[name="vault_save"]')));
-    flush(() => fireEvent.click(button(view, "Save and continue")));
+    flush(() => fireEvent.click(button(view, "Submit")));
 
     await waitFor(() => expect(space.vaultScopedSubmits).toHaveLength(1));
     expect(space.vaultSubmits).toHaveLength(0);
@@ -555,9 +519,10 @@ describe("App with credential requests", () => {
       value: "one-run-secret",
       ephemeral: true,
     });
+    await waitFor(() => expect(card(view)).toContain("Submitted"));
   });
 
-  it("keeps the Card waiting when an older Space refuses the scoped command", async () => {
+  it("closes the modal to reveal the error banner and keeps the Card waiting on refusal", async () => {
     waitingFor("v1", "Bastion SSH key", {
       name: "prod-bastion",
       purpose: "Reach the production bastion.",
@@ -565,10 +530,9 @@ describe("App with credential requests", () => {
       schema: VAULT_SSH_SCHEMA,
       defaults: { host: "10.0.1.5", username: "ubuntu" },
     });
-    // A Space from before the scoped answer fails the command closed instead of
-    // saving it with the wrong scope.
     space.vaultScopedSupported = false;
     const view = await openChat();
+    openForm(view);
     flush(() =>
       fireEvent.input(element<HTMLTextAreaElement>(view, '[name="credential-v1-private_key"]'), {
         target: { value: "-----BEGIN KEY-----" },
@@ -577,10 +541,11 @@ describe("App with credential requests", () => {
     flush(() => fireEvent.click(button(view, "Save and continue")));
 
     await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".credential-dialog")).toBeNull());
     expect(space.vaultScopedSubmits).toHaveLength(0);
     expect(space.vaultSubmits).toHaveLength(0);
     // The request is still the User's to answer.
-    expect(view.container.querySelector(".credential form")).not.toBeNull();
-    expect(card(view)).not.toContain("Saved in your Vault");
+    expect(button(view, "Open")).toBeTruthy();
+    expect(card(view)).not.toContain("Saved");
   });
 });

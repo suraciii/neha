@@ -117,11 +117,38 @@ pub(super) async fn plan_approval_async(
     if log.pod_draining() {
         return Err(LoopError::Draining);
     }
-    let state = log
-        .state()
-        .read()
-        .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-    plan_approval_bound_with_taint(&state, log, call, None, Some(outside))
+    let plan = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        plan_approval_bound_with_taint(&state, log, call, None, Some(outside))?
+    };
+    // Verify every Vault secret referenced by a blind-typing action opens and
+    // fits within the typing limit before writing an Approval Card: the User
+    // should never approve a call destined to fail on an unreadable or empty
+    // entry. The unsealed value is dropped immediately and never retained here.
+    if matches!(&plan, ApprovalPlan::Wait(_)) {
+        for (entry_name, field) in screen_secret_fills(call) {
+            if let Err(reason) = crate::vault::resolve_secret_field(
+                &log.store().record(),
+                log.state(),
+                &log.plane.secrets,
+                crate::vault::SecretFieldTarget {
+                    owner: log.acting,
+                    bot: log.bot,
+                    run: log.run,
+                    entry_name: &entry_name,
+                    field: field.as_deref(),
+                },
+            )
+            .await
+            {
+                return Ok(ApprovalPlan::Refuse(reason));
+            }
+        }
+    }
+    Ok(plan)
 }
 
 /// Decides one ordinary Computer, script, or screen action against a bound SSH
@@ -141,6 +168,48 @@ pub(super) fn plan_approval_bound(
     bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
     plan_approval_bound_with_taint(state, log, call, bound, None)
+}
+
+/// Extracts every `(entry, field)` Vault secret reference that a screen or
+/// Local app call asks to blindly type.
+fn screen_secret_fills(call: &LoopCall) -> Vec<(String, Option<String>)> {
+    match call.tool.as_str() {
+        neha_loop::tools::SCREEN_ACT => call
+            .arguments
+            .get("actions")
+            .and_then(Value::as_array)
+            .map(|actions| {
+                actions
+                    .iter()
+                    .filter(|action| {
+                        action.get("kind").and_then(Value::as_str) == Some("type_secret")
+                    })
+                    .filter_map(|action| {
+                        let entry = action.get("entry").and_then(Value::as_str)?.to_owned();
+                        let field = action
+                            .get("field")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        Some((entry, field))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        neha_loop::tools::APP_TYPE_SECRET => call
+            .arguments
+            .get("entry")
+            .and_then(Value::as_str)
+            .map(|entry| {
+                let field = call
+                    .arguments
+                    .get("field")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                vec![(entry.to_owned(), field)]
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 /// The one approval policy, with optional evidence that the Run read outside
@@ -457,6 +526,49 @@ fn plan_approval_bound_with_taint(
     // A copy between two filesystems is a cross-boundary move whatever the
     // Run read before: the User confirms which machine receives the bytes.
     let forced_transfer = call.tool == neha_loop::tools::TRANSFER_FILE;
+    // Blind typing a secret into a screen or desktop app resolves every named
+    // entry before Approval. Current-Run submissions and grants were just
+    // authorized by the User for this Run; pre-existing saved entries ask a
+    // one-time confirmation so untrusted screen content cannot silently
+    // exfiltrate saved passwords.
+    let secret_fills = screen_secret_fills(call);
+    if !secret_fills.is_empty()
+        && let Some(version) = log.links().channel_version(computer)
+        && let Some(reason) = crate::remote::secret_screen_version_refusal(version)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
+    }
+    let mut forced_secret_fill = false;
+    for (entry_name, field) in &secret_fills {
+        let Some(entry) = state
+            .usable_vault_entries(log.acting, log.bot, Some(log.run))
+            .into_iter()
+            .rev()
+            .find(|entry| {
+                entry.kind == neha::vault::VaultKind::Secret && entry.name == *entry_name
+            })
+        else {
+            return Ok(ApprovalPlan::Refuse(format!(
+                "no Vault entry named \"{entry_name}\" is available to you"
+            )));
+        };
+        if let Err(reason) = crate::vault::resolve_secret_field_key(
+            entry_name,
+            entry.entry_schema().as_ref(),
+            field.as_deref(),
+        ) {
+            return Ok(ApprovalPlan::Refuse(reason));
+        }
+        let authorized_in_run = entry.ephemeral_run == Some(log.run)
+            || state.vault_requests.values().any(|request| {
+                request.run == log.run
+                    && ((request.saved && request.request == entry.entry)
+                        || request.granted_entry == Some(entry.entry))
+            });
+        if !authorized_in_run {
+            forced_secret_fill = true;
+        }
+    }
     // A local app action runs only on the consent this run recorded, or on a
     // lasting rule the answer to that consent wrote. A rule that merely shares
     // a screen tool's name is no consent.
@@ -466,7 +578,7 @@ fn plan_approval_bound_with_taint(
                 r.computer.or(r.app_computer) == Some(computer) && r.effect == RuleEffect::Allow
             }));
     let identity = script.as_ref().map(ScriptCall::identity);
-    if app_allowed && !explicit_ask && !ambiguous_form {
+    if app_allowed && !explicit_ask && !ambiguous_form && !forced_secret_fill {
         // An answer to this run's first app control covers the rest of the
         // run, and a lasting answer's rule covers later runs. A User's Ask
         // rule still wins over both.
@@ -476,7 +588,13 @@ fn plan_approval_bound_with_taint(
             computer: (computer != home).then_some(computer),
         }));
     }
-    if !local && !ssh_guard && !explicit_ask && !ambiguous_form && !forced_transfer && !unnamed_ask
+    if !local
+        && !ssh_guard
+        && !explicit_ask
+        && !ambiguous_form
+        && !forced_transfer
+        && !forced_secret_fill
+        && !unnamed_ask
     {
         // A Hosted Computer is an isolated sandbox, so its built-in actions
         // never ask by themselves. A User who wants to be asked writes an
@@ -627,6 +745,8 @@ fn plan_approval_bound_with_taint(
             .max_by_key(|rule| rule_specificity(rule))
             .map(|rule| rule.rule);
         (ApprovalReason::Rule, rule, false)
+    } else if forced_secret_fill {
+        (ApprovalReason::Review, None, false)
     } else if app_tool {
         (ApprovalReason::FirstAppControl, None, false)
     } else if first_use {
@@ -737,6 +857,11 @@ fn plan_approval_bound_with_taint(
         // The cross-boundary ask is a one-time confirmation for this Run and
         // never becomes a lasting rule.
         ApprovalReason::CrossComputerPivot => None,
+    };
+    let lasting_scope = if forced_secret_fill {
+        None
+    } else {
+        lasting_scope
     };
 
     // A card about an SSH Computer records the settings it asks for, so a

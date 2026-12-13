@@ -556,10 +556,12 @@ impl Runtime for FakeRuntime {
         // produced before the tool was consolidated.
         if let SpaceCall::ScreenAct(batch) = &call {
             let mut actions = self.actions.lock().unwrap();
-            for command in &batch.commands {
-                actions.push(Action::Screen {
-                    command: command.clone(),
-                });
+            for step in &batch.commands {
+                if let crate::ScreenStep::Command(command) = step {
+                    actions.push(Action::Screen {
+                        command: command.clone(),
+                    });
+                }
             }
             if batch.observe {
                 actions.push(Action::Screen {

@@ -203,7 +203,8 @@ impl LocalApps {
                     ScreenCommand::AppClick { target } => {
                         (target, vec!["click", target.as_str()], None)
                     }
-                    ScreenCommand::AppType { target, text } => {
+                    ScreenCommand::AppType { target, text }
+                    | ScreenCommand::AppTypeSecret { target, text } => {
                         (target, vec!["type", target, "--stdin"], Some(text.as_str()))
                     }
                     ScreenCommand::AppSetValue { target, value } => (
@@ -247,7 +248,12 @@ impl LocalApps {
                 if !snap.window.same(&self.window(&snap.window.id).await?) {
                     return Err(STALE.into());
                 }
-                cli::call(binary, snap.home.path(), &args, text).await
+                let output = cli::call(binary, snap.home.path(), &args, text).await?;
+                if matches!(command, ScreenCommand::AppTypeSecret { .. }) {
+                    Ok("done".into())
+                } else {
+                    Ok(output)
+                }
             }
         }
     }

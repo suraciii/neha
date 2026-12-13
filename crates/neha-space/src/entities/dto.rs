@@ -933,6 +933,7 @@ copy_dto!(VaultRequestDto, VaultRequestView {
     template: Option<VaultTemplate> = "Default::default",
     schema: Option<Box<VaultSchema>> = "Default::default",
     defaults: Option<std::collections::BTreeMap<String, Value>> = "Default::default",
+    ephemeral_only: bool = "Default::default",
     granted_entry: Option<Id> = "Default::default",
     granted_persistent: bool = "Default::default",
     saved: bool = "Default::default",

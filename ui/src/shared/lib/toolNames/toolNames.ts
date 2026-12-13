@@ -42,6 +42,7 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   app_snapshot: "tool.appSnapshot",
   app_click: "tool.appClick",
   app_type: "tool.appType",
+  app_type_secret: "tool.appTypeSecret",
   app_set_value: "tool.appSetValue",
   app_scroll: "tool.appScroll",
   skill: "tool.skill",

@@ -81,6 +81,10 @@ export interface ChatState {
   // The active Chat's credential request cards, oldest first: those still
   // waiting and the ones answered on this page.
   credentials: VaultRequest[];
+  // Each credential request's `neha.vault.requested` cursor, kept apart from
+  // the card's last event cursor so the stream places the card chronologically
+  // where it was asked.
+  credentialSeqs: Record<string, string>;
   activeBot: Bot | null;
   activeComputer: Computer | null;
   // A command (upload or send) is in flight; the composer waits for it.
@@ -161,6 +165,7 @@ export function emptyChatState(): ChatState {
     questions: {},
     groupApprovals: {},
     credentials: [],
+    credentialSeqs: {},
     activeBot: null,
     activeComputer: null,
     submitting: false,
@@ -475,6 +480,9 @@ export function expireRequest(setChat: ChatSetter, request: string, seq?: string
 // ones included, and the ones this page answered after the read was sent.
 export function adoptChatCredentials(setChat: ChatSetter, requests: VaultRequest[]) {
   setChat((draft) => {
+    for (const request of requests) {
+      if (request.seq) draft.credentialSeqs[request.request] ??= request.seq;
+    }
     draft.credentials = mergeCredentials(requests, draft.credentials);
   });
 }
@@ -483,6 +491,7 @@ export function adoptChatCredentials(setChat: ChatSetter, requests: VaultRequest
 // name it. Opening its Chat does not clear it: only the User's answer does.
 export function rememberRequest(setChat: ChatSetter, request: VaultRequest) {
   setChat((draft) => {
+    if (request.seq) draft.credentialSeqs[request.request] ??= request.seq;
     draft.requests[request.request] = request;
   });
 }
@@ -491,6 +500,7 @@ export function rememberRequest(setChat: ChatSetter, request: VaultRequest) {
 // arrived.
 export function showCredential(setChat: ChatSetter, request: VaultRequest) {
   setChat((draft) => {
+    if (request.seq) draft.credentialSeqs[request.request] ??= request.seq;
     if (draft.credentials.some((known) => known.request === request.request)) return;
     draft.credentials.push(request);
     draft.credentials.sort(byRequest);

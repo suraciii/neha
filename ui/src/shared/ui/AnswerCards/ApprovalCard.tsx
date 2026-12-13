@@ -9,6 +9,19 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import "./ApprovalCard.css";
 
+function isVaultFillApproval(approval: Approval): boolean {
+  if (approval.tool === "app_type_secret") return true;
+  if (approval.tool !== "screen_act") return false;
+  const actions = approval.arguments?.actions;
+  if (!Array.isArray(actions)) return false;
+  return actions.some(
+    (action) =>
+      typeof action === "object" &&
+      action !== null &&
+      (action as Record<string, unknown>).kind === "type_secret",
+  );
+}
+
 interface ApprovalCardProps {
   approval: Approval;
   botName: string;
@@ -236,7 +249,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                   : approval.reason === "space_management"
                     ? t("chat.approval.reason.spaceManagement")
                     : approval.reason === "review"
-                      ? t("chat.approval.reason.reviewHeading")
+                      ? isVaultFillApproval(approval)
+                        ? t("chat.approval.reason.vaultFill")
+                        : t("chat.approval.reason.reviewHeading")
                       : approval.ambiguous
                         ? t("chat.approval.reason.ambiguous")
                         : t("chat.approval.reason.rule");

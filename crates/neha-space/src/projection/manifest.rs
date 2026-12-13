@@ -55,12 +55,18 @@ use crate::schema;
 /// entities-only cold open keeps the owner's bridges instead of silently
 /// dropping them. A Space holding an earlier manifest rebuilds once.
 ///
+/// Version 21 adds `VaultRequestDto.ephemeral_only` and the
+/// `VaultFieldFormat::OneTimeCode` schema format, so an entities-only cold
+/// open preserves one-off secure-form constraints and older writers never read
+/// an unknown schema format from a newer snapshot. A Space holding an earlier
+/// manifest rebuilds once.
+///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 20 as soon as its schema expansion includes every additive
+/// version 21 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 20 refuses its own append and
+/// startup. An N-1 writer that meets version 21 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "20";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "21";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

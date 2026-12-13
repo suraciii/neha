@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { VaultFieldSpec, VaultSchema } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isMultilineField, isSecretField } from "@/shared/lib/vault";
+import { isMultilineField, isOneTimeCodeField, isSecretField } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -20,7 +20,7 @@ export interface VaultFieldFormProps {
   // The per-field messages a caller shows after a refused write, by field key.
   errors?: Record<string, string>;
   disabled?: boolean;
-  // Only the Vault editor offers a toggle for the current draft.
+  // Offer a visibility toggle for the current secret draft.
   canReveal?: boolean;
   // Namespaces the control ids when several forms share a page.
   idPrefix?: string;
@@ -56,7 +56,13 @@ export function VaultSecretInput(props: {
   const [shown, setShown] = createSignal(false);
   return (
     <div class="vault-secret">
-      <Input {...props} type={shown() ? "text" : "password"} autocomplete="off" />
+      <Input
+        {...props}
+        type={shown() ? "text" : "password"}
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck={false}
+      />
       <IconButton
         icon={shown() ? "eye-off" : "eye"}
         label={t("vault.field.showInput", { title: props.title })}
@@ -73,6 +79,7 @@ export function VaultSecretInput(props: {
 function VaultField(props: VaultFieldProps) {
   const secret = () => isSecretField(props.spec);
   const multiline = () => isMultilineField(props.spec);
+  const oneTimeCode = () => isOneTimeCodeField(props.spec);
   const hintId = () => `${props.id}-hint`;
   const errorId = () => `${props.id}-error`;
   const describedBy = () => {
@@ -141,18 +148,24 @@ function VaultField(props: VaultFieldProps) {
                 when={multiline()}
                 fallback={
                   <Show
-                    when={secret() && props.canReveal}
+                    when={secret() && !oneTimeCode() && props.canReveal}
                     fallback={
                       <Input
                         id={props.id}
                         name={props.id}
-                        type={secret() ? "password" : inputType(props.spec)}
+                        type={
+                          oneTimeCode() ? "text" : secret() ? "password" : inputType(props.spec)
+                        }
                         value={secret() ? props.secretValue : typedValue()}
                         disabled={props.disabled}
                         ariaLabel={ariaLabel()}
                         step={props.spec.type === "number" ? "any" : undefined}
                         ariaRequired={props.required}
-                        autocomplete={secret() ? "off" : undefined}
+                        autocomplete={
+                          oneTimeCode() ? "one-time-code" : secret() ? "off" : undefined
+                        }
+                        autocapitalize={oneTimeCode() || secret() ? "off" : undefined}
+                        spellcheck={oneTimeCode() || secret() ? false : undefined}
                         ariaInvalid={props.error !== null}
                         ariaDescribedBy={describedBy()}
                         onInput={(event) => (secret() ? onSecretInput(event) : onTextInput(event))}
@@ -337,7 +350,6 @@ export default function VaultFieldForm(props: VaultFieldFormProps) {
       <For each={fields()}>
         {(spec) => {
           const key = spec.key;
-          const id = `${prefix()}-${key}`;
           return (
             <VaultField
               spec={spec}
@@ -347,7 +359,7 @@ export default function VaultFieldForm(props: VaultFieldFormProps) {
               error={errorFor(key)}
               disabled={props.disabled === true}
               canReveal={props.canReveal === true}
-              id={id}
+              id={`${prefix()}-${key}`}
               onChange={(value) => changeValue(key, value)}
               onSecret={(value) => changeSecret(key, value)}
             />

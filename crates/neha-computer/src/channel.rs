@@ -45,7 +45,12 @@ use neha::folder::PathStyle;
 /// process session from its own machine's files without ever mounting a login
 /// directory. A Space accepts version 15 and version 14 during a rolling
 /// upgrade and sends no bridges to a version 14 Computer.
-pub const CHANNEL_VERSION: u32 = 15;
+/// Version 16 adds `ScreenCommand::TypeSecret` and `ScreenCommand::AppTypeSecret`
+/// so a Space can blindly type a sealed Vault value into a Hosted screen or
+/// Local application control without returning its text or length. A Space
+/// accepts version 16 and version 15 during a rolling upgrade and sends neither
+/// secret screen command to a version 15 Computer.
+pub const CHANNEL_VERSION: u32 = 16;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -76,6 +81,13 @@ pub const PROCESS_VERSION: u32 = 14;
 /// its own number so the next bump does not start stripping a bridge from a
 /// Computer that already understands it.
 pub const CLI_BRIDGES_VERSION: u32 = 15;
+
+/// The channel version that first carries `ScreenCommand::TypeSecret` and
+/// `ScreenCommand::AppTypeSecret`.
+///
+/// A Space sends neither to a Computer that speaks an older version: that
+/// daemon would reject the unknown screen command variant.
+pub const SECRET_SCREEN_VERSION: u32 = 16;
 
 pub use neha::record::PlatformPermission;
 
@@ -823,7 +835,8 @@ mod tests {
 
     use super::{
         CANCEL_VERSION, CHANNEL_VERSION, CLI_BRIDGES_VERSION, ControlEvent, DeviceFrame, HostFrame,
-        MAX_CHANNEL_FRAME_BYTES, PROCESS_VERSION, ProcessSignal, WireAction, WirePicture,
+        MAX_CHANNEL_FRAME_BYTES, PROCESS_VERSION, ProcessSignal, SECRET_SCREEN_VERSION, WireAction,
+        WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
 
@@ -832,14 +845,33 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_fifteen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 15);
+    fn the_channel_is_pinned_to_version_sixteen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 16);
         assert_eq!(CANCEL_VERSION, 12);
         assert_eq!(PROCESS_VERSION, 14);
         assert_eq!(CLI_BRIDGES_VERSION, 15);
+        assert_eq!(SECRET_SCREEN_VERSION, 16);
         const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
         const { assert!(PROCESS_VERSION <= CHANNEL_VERSION) };
+        const { assert!(SECRET_SCREEN_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn secret_screen_commands_redact_their_text_in_debug() {
+        let hosted = crate::screen_driver::ScreenCommand::TypeSecret {
+            text: "super-secret-password".to_owned(),
+        };
+        let local = crate::screen_driver::ScreenCommand::AppTypeSecret {
+            target: "w1:r2".to_owned(),
+            text: "another-secret-otp".to_owned(),
+        };
+        assert!(!format!("{hosted:?}").contains("super-secret-password"));
+        assert!(!format!("{local:?}").contains("another-secret-otp"));
+        assert!(hosted.is_input());
+        assert!(!hosted.is_app());
+        assert!(local.is_input());
+        assert!(local.is_app());
     }
 
     #[test]

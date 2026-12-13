@@ -3952,7 +3952,7 @@ user: string, };
 /**
  * A hint that gives one string field a shape a client renders.
  */
-export type VaultFieldFormat = "uri" | "email" | "multiline";
+export type VaultFieldFormat = "uri" | "email" | "multiline" | "one_time_code";
 
 /**
  * One field of a Vault schema.
@@ -4127,7 +4127,12 @@ schema?: VaultSchema | null,
 /**
  * The non-secret values a form starts with; absent for none.
  */
-defaults?: Record<string, unknown> | null, };
+defaults?: Record<string, unknown> | null,
+/**
+ * Whether this request collects a one-off answer that must never be saved
+ * to the Vault or reuse an existing Vault entry (e.g., an OTP code).
+ */
+ephemeral_only?: boolean, };
 
 /**
  * The data of `neha.vault.saved`.

@@ -294,6 +294,7 @@ fn vault_request(view: &VaultRequestView) -> VaultRequest {
         declined: view.declined,
         expired: Some(view.expired),
         expires_at: view.expires_at,
+        ephemeral_only: view.ephemeral_only.then_some(true),
         seq: Some(view.seq),
     }
 }

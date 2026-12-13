@@ -623,6 +623,7 @@ struct CredentialCard {
     template: Option<VaultTemplate>,
     schema: Option<VaultSchema>,
     defaults: Option<BTreeMap<String, serde_json::Value>>,
+    ephemeral_only: bool,
 }
 
 impl CredentialCard {
@@ -640,7 +641,13 @@ impl CredentialCard {
             template: view.template,
             schema: view.schema.clone(),
             defaults: view.defaults.clone(),
+            ephemeral_only: view.ephemeral_only.unwrap_or(false),
         }
+    }
+
+    /// Whether the request accepts only a one-off answer for the asking Run.
+    fn ephemeral_only(&self) -> bool {
+        self.ephemeral_only
     }
 
     /// The schema the request's entry takes, when it is a structured one.
@@ -716,10 +723,12 @@ impl CredentialCard {
                 shown.push_str(&format!("\n  required: {}", schema.required.join(", ")));
             }
         }
-        shown.push_str(&format!(
-            "\n  purpose: {}\n  The value goes to the Vault and never enters the Chat.",
-            self.purpose
-        ));
+        let footer = if self.ephemeral_only {
+            "This value is used for this Run only and is never saved to the Vault."
+        } else {
+            "The value goes to the Vault and never enters the Chat."
+        };
+        shown.push_str(&format!("\n  purpose: {}\n  {footer}", self.purpose));
 
         shown
     }
@@ -975,6 +984,33 @@ impl ApprovalCard {
         }
     }
 
+    /// Whether this Review approval asks to blindly fill a saved Vault secret
+    /// into a Screen or desktop app (rather than an Auto review escalation).
+    fn is_vault_fill(&self) -> bool {
+        #[derive(serde::Deserialize)]
+        struct ScreenActionKind {
+            #[serde(default)]
+            kind: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct ScreenActArgs {
+            #[serde(default)]
+            actions: Vec<ScreenActionKind>,
+        }
+        if self.tool == "app_type_secret" {
+            return true;
+        }
+        if self.tool != "screen_act" {
+            return false;
+        }
+        serde_json::from_value::<ScreenActArgs>(self.arguments.clone()).is_ok_and(|parsed| {
+            parsed
+                .actions
+                .iter()
+                .any(|action| action.kind.as_deref() == Some("type_secret"))
+        })
+    }
+
     /// Returns the reason as the card reads it.
     fn reason_text(&self) -> String {
         // The first use of a Local Computer is the reason even if something
@@ -995,7 +1031,11 @@ impl ApprovalCard {
         } else if self.reason == neha::record::ApprovalReason::FirstMcpCall {
             "an MCP tool that writes and you have not allowed for good".to_owned()
         } else if self.reason == neha::record::ApprovalReason::Review {
-            "Auto review asks before this call runs".to_owned()
+            if self.is_vault_fill() {
+                "confirm before filling a saved Vault secret into the screen".to_owned()
+            } else {
+                "Auto review asks before this call runs".to_owned()
+            }
         } else if self.reason == neha::record::ApprovalReason::FirstScreenUse {
             "the Bot asks to use the screen".to_owned()
         } else if self.reason == neha::record::ApprovalReason::SshAction {

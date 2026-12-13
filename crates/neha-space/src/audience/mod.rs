@@ -29,8 +29,8 @@ use neha::record::{
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
     BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MODEL_METADATA_CAPABILITY,
-    MODEL_METADATA_FIELDS_CAPABILITY, THINKING_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY,
+    MODEL_METADATA_FIELDS_CAPABILITY, THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use neha::vault::VaultTemplate;
 use serde_json::Value;
@@ -1818,12 +1818,13 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
     // published: an older `VaultRequested`/`VaultSaved`/`VaultUpdated` has no
     // template, schema, values, defaults, or one-off run, and never receives
     // the grant event at all.
-    if !capabilities.contains(neha::surface::VAULT_STRUCTURED_CAPABILITY) {
+    if !capabilities.contains(VAULT_STRUCTURED_CAPABILITY) {
         match kind {
             EventKind::VaultRequested => {
                 data.remove("template");
                 data.remove("schema");
                 data.remove("defaults");
+                data.remove("ephemeral_only");
             }
             EventKind::VaultSaved => {
                 data.remove("template");
@@ -1844,6 +1845,28 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
             EventKind::VaultRequested | EventKind::VaultSaved | EventKind::VaultUpdated
         ) {
             event.version = neha::record::KIND_VERSION;
+        }
+    }
+    // One-off secure forms (`ephemeral_only`) and the `one_time_code` field
+    // format arrived after `vault_structured`. A client that names
+    // `vault_structured` without `vault_secure_forms` has a strict decoder on
+    // `VaultRequested` and a closed `VaultFieldFormat` enum, so remove
+    // `ephemeral_only` and degrade `one_time_code` to an unformatted secret
+    // string for that reader alone.
+    if !capabilities.contains(VAULT_SECURE_FORMS_CAPABILITY) {
+        match kind {
+            EventKind::VaultRequested => {
+                data.remove("ephemeral_only");
+                if let Some(schema) = data.get_mut("schema") {
+                    degrade_vault_secure_forms_schema(schema);
+                }
+            }
+            EventKind::VaultSaved => {
+                if let Some(schema) = data.get_mut("schema") {
+                    degrade_vault_secure_forms_schema(schema);
+                }
+            }
+            _ => {}
         }
     }
     // The picture was added to the create event after the base vocabulary. A
@@ -2189,6 +2212,23 @@ fn approval_audience_data(
             "can_answer": false,
         }),
         _ => data.clone(),
+    }
+}
+
+/// Strips `format: "one_time_code"` from a serialized `VaultSchema` so a client
+/// without [`VAULT_SECURE_FORMS_CAPABILITY`] still decodes the closed
+/// `VaultFieldFormat` enum as an unformatted single-line secret string.
+pub(crate) fn degrade_vault_secure_forms_schema(schema: &mut Value) {
+    let Some(fields) = schema.get_mut("fields").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for field in fields {
+        let Some(object) = field.as_object_mut() else {
+            continue;
+        };
+        if object.get("format").and_then(Value::as_str) == Some("one_time_code") {
+            object.remove("format");
+        }
     }
 }
 

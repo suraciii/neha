@@ -49,8 +49,8 @@ const MAX_PATH_BYTES: usize = 4 * 1024;
 /// The longest a `wait` tool call may wait.
 const MAX_WAIT_MS: u64 = MAX_WAIT.as_millis() as u64;
 
-/// The most characters one `type` tool call types.
-const MAX_TYPE_CHARS: usize = 2000;
+/// The most characters one `type` or `type_secret` tool call types.
+pub const MAX_TYPE_CHARS: usize = 2000;
 
 /// The most actions one `screen_act` call runs.
 const MAX_SCREEN_ACTIONS: usize = 16;
@@ -191,6 +191,7 @@ pub const AUTOMATION_RUN: &str = "automation_run";
 
 mod apps;
 pub use apps::NAMES as APP_NAMES;
+pub use apps::TYPE_SECRET as APP_TYPE_SECRET;
 
 /// The semantic tools for an owner acting on their Local Computer.
 #[must_use]
@@ -206,7 +207,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 66] = [
+pub const NAMES: [&str; 67] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -270,6 +271,7 @@ pub const NAMES: [&str; 66] = [
     APP_NAMES[3],
     APP_NAMES[4],
     APP_NAMES[5],
+    APP_NAMES[6],
     LOAD_MCP_TOOLS,
     LIST_COMPUTERS,
     TRANSFER_FILE,
@@ -935,11 +937,10 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: REQUEST_CREDENTIAL.to_owned(),
-            description: "Ask the acting User for a credential. They save it to the Vault; \
-                          secret values never enter this conversation. Name a built-in \
-                          `template` or a custom `schema` (not both); `defaults` pre-fills \
-                          non-secret fields. The entry's name derives the variables its secret \
-                          values arrive under."
+            description: "Ask the acting User for a credential or one-off secure input (password, \
+                          token, or OTP). Secrets never enter this conversation. Use a built-in \
+                          `template` or custom `schema` (not both); `defaults` pre-fills public \
+                          fields; set `ephemeral_only: true` for one-time codes."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -954,16 +955,20 @@ pub fn specs() -> Vec<ToolSpec> {
                     },
                     "kind": {
                         "type": "string",
-                        "enum": ["key", "login", "card", "contact", "secret"],
-                        "description": "The entry's kind; this build stores every entry as a secret."
+                        "enum": ["secret"],
+                        "description": "Optional entry kind; defaults to `secret`."
                     },
                     "name": {
                         "type": "string",
-                        "description": "The entry's name, which derives its shell variables: lower-case letters, digits, and dashes."
+                        "description": "The entry's name (lower-case letters, digits, and dashes). Required unless `ephemeral_only` is true."
                     },
                     "replace": {
                         "type": "boolean",
                         "description": "Replace an entry of this name instead of refusing the request."
+                    },
+                    "ephemeral_only": {
+                        "type": "boolean",
+                        "description": "Collect a one-off answer for this Run only (such as an OTP code). Never saved to the Vault and never reuses an existing entry."
                     },
                     "template": {
                         "type": "string",
@@ -999,7 +1004,7 @@ pub fn specs() -> Vec<ToolSpec> {
                                         },
                                         "format": {
                                             "type": "string",
-                                            "enum": ["uri", "email", "multiline"]
+                                            "enum": ["uri", "email", "multiline", "one_time_code"]
                                         },
                                         "x-secret": {"type": "boolean"}
                                     },
@@ -1020,7 +1025,7 @@ pub fn specs() -> Vec<ToolSpec> {
                         "description": "Prefilled values for non-secret fields, keyed by property name."
                     }
                 },
-                "required": ["label", "purpose", "kind", "name"],
+                "required": ["label", "purpose"],
                 "additionalProperties": false
             }),
         },
@@ -1405,7 +1410,7 @@ pub fn screen_specs() -> Vec<ToolSpec> {
                                     "enum": [
                                         "left_click", "double_click", "triple_click", "right_click",
                                         "mouse_move", "left_click_drag", "left_mouse_down",
-                                        "left_mouse_up", "type", "key", "scroll",
+                                        "left_mouse_up", "type", "type_secret", "key", "scroll",
                                         "cursor_position", "wait"
                                     ]
                                 },
@@ -1416,6 +1421,18 @@ pub fn screen_specs() -> Vec<ToolSpec> {
                                 "end_x": {"type": "integer", "minimum": 0},
                                 "end_y": {"type": "integer", "minimum": 0},
                                 "text": {"type": "string", "maxLength": MAX_TYPE_CHARS},
+                                "entry": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": neha::vault::MAX_NAME_BYTES,
+                                    "description": "Vault entry name for `type_secret`."
+                                },
+                                "field": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": neha::vault::MAX_FIELD_KEY_BYTES,
+                                    "description": "Optional secret field key for `type_secret`; defaults to the entry's sole secret field."
+                                },
                                 "keys": {
                                     "type": "string",
                                     "minLength": 1,
@@ -1645,10 +1662,14 @@ pub enum VaultCall {
         purpose: String,
         /// The kind of entry.
         kind: VaultKind,
-        /// The name the entry takes.
-        name: String,
+        /// The name the entry takes; absent when `ephemeral_only` lets the
+        /// Space derive a one-off identifier.
+        name: Option<String>,
         /// Whether the request may replace an entry of this name.
         replace: bool,
+        /// Whether the request collects a one-off value that must never be
+        /// saved to the Vault or reuse an existing entry.
+        ephemeral_only: bool,
         /// The built-in shape the request starts from, when it names one.
         ///
         /// `None` is the single-value `secret` entry every earlier request
@@ -2045,6 +2066,15 @@ pub enum SpaceCall {
     },
     /// Runs an ordered batch of screen actions on the Computer.
     ScreenAct(ScreenBatch),
+    /// Blindly types a Vault secret field into a Local Computer app control.
+    AppTypeSecret {
+        /// The control ref from the latest `app_snapshot`.
+        target: String,
+        /// The Vault entry name.
+        entry: String,
+        /// The optional secret field key; defaults to the entry's sole secret.
+        field: Option<String>,
+    },
     /// Asks the User to take control of the Bot's screen, for a sign-in or a
     /// decision only they can make.
     Takeover {
@@ -2065,6 +2095,35 @@ pub enum SpaceCall {
     SpaceManagement(SpaceManagementCall),
 }
 
+/// One step inside a `screen_act` batch.
+///
+/// Ordinary actions map straight to a [`ScreenCommand`]; `TypeSecret` names a
+/// Vault entry and optional field key so the Space resolves and types the
+/// unsealed secret without ever recording plaintext.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScreenStep {
+    /// A plain screen command.
+    Command(ScreenCommand),
+    /// Blindly type one secret field of a permitted Vault entry.
+    TypeSecret {
+        /// The Vault entry name.
+        entry: String,
+        /// The optional secret field key; defaults to the entry's sole secret.
+        field: Option<String>,
+    },
+}
+
+impl ScreenStep {
+    /// Whether this step sends keyboard or pointer input.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        match self {
+            Self::Command(command) => command.is_input(),
+            Self::TypeSecret { .. } => true,
+        }
+    }
+}
+
 /// The screen actions one `screen_act` call runs, in order.
 ///
 /// The Space runs them one at a time against the Bot's screen and records the
@@ -2073,7 +2132,7 @@ pub enum SpaceCall {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenBatch {
     /// The actions, in the order the Model wrote them.
-    pub commands: Vec<ScreenCommand>,
+    pub commands: Vec<ScreenStep>,
     /// Whether the Space takes a fresh picture after the last action.
     pub observe: bool,
 }
@@ -2577,6 +2636,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         CANVAS_EDIT => Ok(Call::Memory(canvas_edit(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
         SCREEN_ACT => Ok(Call::Space(SpaceCall::ScreenAct(screen_batch(arguments)?))),
+        APP_TYPE_SECRET => Ok(Call::Space(apps::secret_call(arguments)?)),
         REQUEST_CREDENTIAL | LIST_CREDENTIALS | DELETE_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
         }
@@ -2667,12 +2727,18 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
         REQUEST_CREDENTIAL => {
             let arguments: RequestCredentialArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            if arguments.name.is_none() && !arguments.ephemeral_only {
+                return Err(
+                    "request_credential needs a name unless ephemeral_only is true".to_owned(),
+                );
+            }
             Ok(VaultCall::Request {
                 label: arguments.label,
                 purpose: arguments.purpose,
                 kind: arguments.kind,
                 name: arguments.name,
                 replace: arguments.replace,
+                ephemeral_only: arguments.ephemeral_only,
                 template: arguments.template,
                 schema: arguments.schema,
                 defaults: arguments.defaults,
@@ -2892,7 +2958,7 @@ fn screen_batch(arguments: &str) -> Result<ScreenBatch, String> {
     for (index, action) in arguments.actions.iter().enumerate() {
         let action: ScreenActionArguments = serde_json::from_value(action.clone())
             .map_err(|error| format!("actions[{index}]: {error}"))?;
-        commands.push(screen_command(index, action)?);
+        commands.push(screen_step(index, action)?);
     }
 
     Ok(ScreenBatch {
@@ -2901,8 +2967,8 @@ fn screen_batch(arguments: &str) -> Result<ScreenBatch, String> {
     })
 }
 
-/// Turns one action of a `screen_act` batch into the command it runs.
-fn screen_command(index: usize, action: ScreenActionArguments) -> Result<ScreenCommand, String> {
+/// Turns one action of a `screen_act` batch into the step it runs.
+fn screen_step(index: usize, action: ScreenActionArguments) -> Result<ScreenStep, String> {
     let ScreenActionArguments {
         kind,
         x,
@@ -2912,12 +2978,28 @@ fn screen_command(index: usize, action: ScreenActionArguments) -> Result<ScreenC
         end_x,
         end_y,
         text,
+        entry,
+        field,
         keys,
         direction,
         amount,
         ms,
     } = action;
     let name = kind.name();
+    if matches!(kind, ScreenKind::TypeSecret) {
+        let Some(entry) = entry else {
+            return Err(format!("actions[{index}]: kind {name:?} needs entry"));
+        };
+        if entry.trim().is_empty() || entry.len() > neha::vault::MAX_NAME_BYTES {
+            return Err(format!("actions[{index}]: invalid entry"));
+        }
+        if let Some(field) = &field
+            && (field.trim().is_empty() || field.len() > neha::vault::MAX_FIELD_KEY_BYTES)
+        {
+            return Err(format!("actions[{index}]: invalid field"));
+        }
+        return Ok(ScreenStep::TypeSecret { entry, field });
+    }
     let command = match kind {
         ScreenKind::LeftClick
         | ScreenKind::DoubleClick
@@ -3034,6 +3116,7 @@ fn screen_command(index: usize, action: ScreenActionArguments) -> Result<ScreenC
             }
         }
         ScreenKind::CursorPosition => ScreenCommand::CursorPosition,
+        ScreenKind::TypeSecret => unreachable!("handled before command match"),
         ScreenKind::Wait => {
             let Some(ms) = ms else {
                 return Err(format!("actions[{index}]: kind {name:?} needs ms"));
@@ -3047,7 +3130,7 @@ fn screen_command(index: usize, action: ScreenActionArguments) -> Result<ScreenC
         }
     };
 
-    Ok(command)
+    Ok(ScreenStep::Command(command))
 }
 
 /// Turns one raw `remember` call into what it asks for.
@@ -3512,15 +3595,22 @@ struct PlanArgumentsEntry {
 #[serde(deny_unknown_fields)]
 struct EmptyArguments {}
 
+fn default_vault_kind() -> VaultKind {
+    VaultKind::Secret
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestCredentialArguments {
     label: String,
     purpose: String,
+    #[serde(default = "default_vault_kind")]
     kind: VaultKind,
-    name: String,
+    name: Option<String>,
     #[serde(default)]
     replace: bool,
+    #[serde(default)]
+    ephemeral_only: bool,
     template: Option<VaultTemplate>,
     schema: Option<VaultSchema>,
     defaults: Option<BTreeMap<String, serde_json::Value>>,
@@ -3550,6 +3640,8 @@ struct ScreenActionArguments {
     end_x: Option<u32>,
     end_y: Option<u32>,
     text: Option<String>,
+    entry: Option<String>,
+    field: Option<String>,
     keys: Option<String>,
     direction: Option<ScrollDirection>,
     amount: Option<u32>,
@@ -3569,6 +3661,7 @@ enum ScreenKind {
     LeftMouseDown,
     LeftMouseUp,
     Type,
+    TypeSecret,
     Key,
     Scroll,
     CursorPosition,
@@ -3588,6 +3681,7 @@ impl ScreenKind {
             Self::LeftMouseDown => "left_mouse_down",
             Self::LeftMouseUp => "left_mouse_up",
             Self::Type => "type",
+            Self::TypeSecret => "type_secret",
             Self::Key => "key",
             Self::Scroll => "scroll",
             Self::CursorPosition => "cursor_position",
@@ -4063,6 +4157,9 @@ mod tests {
                 ScreenCommand::CursorPosition,
                 ScreenCommand::Wait { ms: 1500 },
             ]
+            .into_iter()
+            .map(super::ScreenStep::Command)
+            .collect::<Vec<_>>()
         );
 
         // `observe: false` keeps the batch from taking a trailing picture.
@@ -4083,21 +4180,55 @@ mod tests {
         assert_eq!(
             batch.commands,
             [
-                ScreenCommand::Pointer {
+                super::ScreenStep::Command(ScreenCommand::Pointer {
                     pointer: Pointer::Scroll {
                         x: 1,
                         y: 2,
                         delta: -1,
                     },
-                },
-                ScreenCommand::Pointer {
+                }),
+                super::ScreenStep::Command(ScreenCommand::Pointer {
                     pointer: Pointer::Scroll {
                         x: 1,
                         y: 2,
                         delta: 4,
                     },
-                },
+                }),
             ]
+        );
+
+        let secret_batch = screen_batch(serde_json::json!({"actions": [
+            {"kind": "type_secret", "entry": "amazon-login", "field": "password"},
+            {"kind": "type_secret", "entry": "amazon-otp"},
+            {"kind": "key", "keys": "Return"},
+        ]}));
+        assert_eq!(
+            secret_batch.commands,
+            [
+                super::ScreenStep::TypeSecret {
+                    entry: "amazon-login".to_owned(),
+                    field: Some("password".to_owned()),
+                },
+                super::ScreenStep::TypeSecret {
+                    entry: "amazon-otp".to_owned(),
+                    field: None,
+                },
+                super::ScreenStep::Command(ScreenCommand::Key {
+                    keys: "Return".to_owned(),
+                }),
+            ]
+        );
+        assert_eq!(
+            parse(
+                super::APP_TYPE_SECRET,
+                r#"{"target":"w1:r2","entry":"amazon-login","field":"password"}"#
+            )
+            .unwrap(),
+            Call::Space(SpaceCall::AppTypeSecret {
+                target: "w1:r2".to_owned(),
+                entry: "amazon-login".to_owned(),
+                field: Some("password".to_owned()),
+            })
         );
     }
 
@@ -4212,6 +4343,7 @@ mod tests {
                 "left_mouse_down",
                 "left_mouse_up",
                 "type",
+                "type_secret",
                 "key",
                 "scroll",
                 "cursor_position",
@@ -4419,8 +4551,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            66,
-            "a rename keeps every built-in slot; the loader and screen_act differ from the plan's count"
+            67,
+            "a rename keeps every built-in slot; the loader, screen_act, and app_type_secret differ from the plan's count"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {
@@ -5283,8 +5415,9 @@ mod tests {
             label: "Deploy key".to_owned(),
             purpose: "Push the release".to_owned(),
             kind: VaultKind::Secret,
-            name: "site-api-key".to_owned(),
+            name: Some("site-api-key".to_owned()),
             replace: false,
+            ephemeral_only: false,
             template: None,
             schema: None,
             defaults: None,
@@ -5312,13 +5445,36 @@ mod tests {
                 label: "Deploy key".to_owned(),
                 purpose: "Push the release".to_owned(),
                 kind: VaultKind::Secret,
-                name: "site-api-key".to_owned(),
+                name: Some("site-api-key".to_owned()),
                 replace: true,
+                ephemeral_only: false,
                 template: None,
                 schema: None,
                 defaults: None,
             })
         );
+
+        let otp = serde_json::json!({
+            "label": "Amazon verification code",
+            "purpose": "Finish signing in to Amazon",
+            "ephemeral_only": true,
+            "schema": {
+                "type": "object",
+                "fields": [
+                    {"key": "code", "type": "string", "title": "Code", "format": "one_time_code", "x-secret": true},
+                ],
+                "required": ["code"],
+            },
+        });
+        assert!(matches!(
+            parse(REQUEST_CREDENTIAL, &otp.to_string()).unwrap(),
+            Call::Vault(VaultCall::Request {
+                kind: VaultKind::Secret,
+                name: None,
+                ephemeral_only: true,
+                ..
+            })
+        ));
 
         assert_eq!(
             parse(LIST_CREDENTIALS, "{}").unwrap(),
@@ -5358,8 +5514,9 @@ mod tests {
             label: "Bastion".to_owned(),
             purpose: "Reach the staging host".to_owned(),
             kind: VaultKind::Secret,
-            name: "prod-bastion".to_owned(),
+            name: Some("prod-bastion".to_owned()),
             replace: false,
+            ephemeral_only: false,
             template: Some(VaultTemplate::Ssh),
             schema: None,
             defaults: Some(BTreeMap::from([
@@ -5408,8 +5565,9 @@ mod tests {
                 label: "Registry".to_owned(),
                 purpose: "Pull the release".to_owned(),
                 kind: VaultKind::Secret,
-                name: "registry".to_owned(),
+                name: Some("registry".to_owned()),
                 replace: false,
+                ephemeral_only: false,
                 template: Some(VaultTemplate::Custom),
                 schema: Some(schema),
                 defaults: None,
@@ -5473,11 +5631,92 @@ mod tests {
             "a custom field names its key"
         );
         assert_eq!(properties["defaults"]["type"], "object");
+        assert_eq!(properties["ephemeral_only"]["type"], "boolean");
+        assert_eq!(
+            field["properties"]["format"]["enum"],
+            serde_json::json!(["uri", "email", "multiline", "one_time_code"])
+        );
         assert_eq!(
             spec.parameters["required"],
-            serde_json::json!(["label", "purpose", "kind", "name"]),
-            "kind stays required"
+            serde_json::json!(["label", "purpose"]),
+            "kind defaults to secret and name is optional for ephemeral_only requests"
         );
+    }
+
+    #[test]
+    fn ephemeral_only_and_blind_secret_typing_calls_parse_strictly() {
+        let otp = serde_json::json!({
+            "label": "Amazon verification code",
+            "purpose": "Enter the 6-digit code sent to your phone.",
+            "ephemeral_only": true,
+            "schema": {
+                "type": "object",
+                "fields": [
+                    {
+                        "key": "code",
+                        "title": "Verification code",
+                        "type": "string",
+                        "format": "one_time_code",
+                        "x-secret": true
+                    }
+                ],
+                "required": ["code"]
+            }
+        });
+        assert!(matches!(
+            parse(REQUEST_CREDENTIAL, &otp.to_string()).unwrap(),
+            Call::Vault(VaultCall::Request {
+                kind: VaultKind::Secret,
+                name: None,
+                ephemeral_only: true,
+                schema: Some(_),
+                ..
+            })
+        ));
+        // Non-ephemeral requests still require `name`.
+        assert!(
+            parse(
+                REQUEST_CREDENTIAL,
+                r#"{"label":"API key","purpose":"Call API"}"#
+            )
+            .is_err()
+        );
+        // `screen_act` parses `type_secret` into a Space-resolved ScreenStep.
+        let batch = parse(
+            SCREEN_ACT,
+            r#"{"actions":[{"kind":"left_click","x":120,"y":240},{"kind":"type_secret","entry":"amazon-login","field":"password"}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            batch,
+            Call::Space(SpaceCall::ScreenAct(ScreenBatch { commands, .. }))
+                if commands.len() == 2
+                    && matches!(
+                        &commands[1],
+                        super::ScreenStep::TypeSecret { entry, field }
+                            if entry == "amazon-login" && field.as_deref() == Some("password")
+                    )
+        ));
+        // `app_type_secret` parses target, entry, and optional field.
+        let app = parse(
+            super::APP_TYPE_SECRET,
+            r#"{"target":"e42","entry":"amazon-login","field":"password"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            app,
+            Call::Space(SpaceCall::AppTypeSecret { target, entry, field })
+                if target == "e42" && entry == "amazon-login" && field.as_deref() == Some("password")
+        ));
+        // Reject missing or empty entry on secret typing tools.
+        assert!(
+            parse(
+                SCREEN_ACT,
+                r#"{"actions":[{"kind":"type_secret","entry":"  "}]}"#
+            )
+            .is_err()
+        );
+        assert!(parse(super::APP_TYPE_SECRET, r#"{"target":"e42","entry":""}"#).is_err());
     }
 
     #[test]

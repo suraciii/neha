@@ -168,6 +168,46 @@ describe("VaultFieldForm", () => {
     expect(titles).toHaveLength(1);
   });
 
+  it("renders a one_time_code secret visibly with OS OTP autocomplete and no mask toggle", () => {
+    const otpSchema: VaultSchema = {
+      type: "object",
+      fields: [
+        {
+          key: "code",
+          title: "Verification code",
+          type: "string",
+          format: "one_time_code",
+          "x-secret": true,
+        },
+      ],
+      required: ["code"],
+    };
+    const [values, setValues] = createSignal<Record<string, unknown>>({});
+    const [secrets, setSecrets] = createSignal<Record<string, string>>({});
+    const screen = render(() => (
+      <VaultFieldForm
+        schema={otpSchema}
+        values={values()}
+        secrets={secrets()}
+        canReveal={true}
+        onChange={(nextValues, nextSecrets) => {
+          setValues(nextValues);
+          setSecrets(nextSecrets);
+        }}
+      />
+    ));
+    const input = control<HTMLInputElement>(screen.container, "vault-field-code");
+    expect(input.type).toBe("text");
+    expect(input.getAttribute("autocomplete")).toBe("one-time-code");
+    expect(input.getAttribute("spellcheck")).toBe("false");
+    // No eye toggle is rendered because one-time codes are already visible.
+    expect(screen.container.querySelector(".vault-secret")).toBeNull();
+
+    flush(() => fireEvent.input(input, { target: { value: "482910" } }));
+    expect(values()).toEqual({});
+    expect(secrets()).toEqual({ code: "482910" });
+  });
+
   it("says the controls and the file action in the reader's language", async () => {
     const screen = form(ssh);
     flush(() => setLocale("zh-CN"));

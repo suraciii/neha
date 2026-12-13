@@ -1,5 +1,5 @@
 import type { Accessor } from "solid-js";
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
@@ -12,6 +12,7 @@ import type {
   RunSummaryActionCount,
   TaskView,
   ThreadSummary,
+  VaultRequest,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/approvals";
@@ -24,6 +25,7 @@ import { actionLabel, toolDisplayName } from "@/shared/lib/toolNames";
 import {
   ApprovalCard,
   CredentialCard,
+  CredentialDialog,
   GroupApprovalCard,
   QuestionCard,
   TakeoverCard,
@@ -66,6 +68,7 @@ type MessageTimelineProps = Pick<
   | "files"
   | "approvalSeqs"
   | "credentials"
+  | "credentialSeqs"
   | "vaultEntries"
   | "questions"
   | "messages"
@@ -281,42 +284,105 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     );
   }
 
-  // An answered Card keeps its place in the conversation. Each one is placed
-  // before the first Message that arrived after it, so later work renders
-  // below the Card instead of the Card sinking to the foot of the stream.
-  const endedPlacement = createMemo(() => {
+  const [openCredentialId, setOpenCredentialId] = createSignal<string | null>(null);
+  const [ephemeralSubmitted, setEphemeralSubmitted] = createSignal<Record<string, boolean>>({});
+  let streamEl: HTMLDivElement | undefined;
+  let credentialTrigger: HTMLButtonElement | undefined;
+
+  createEffect(
+    () => [openCredentialId(), props.credentials] as const,
+    ([id, list]) => {
+      if (id !== null && !list.some((item) => item.request === id)) {
+        setOpenCredentialId(null);
+      }
+    },
+  );
+
+  function credentialCard(request: VaultRequest) {
+    // A Group request may come from any member Bot, so the Card names
+    // the Bot the request belongs to rather than the Chat's own.
+    const bot = () => identity.botOf(request.bot);
+    return (
+      <CredentialCard
+        request={request}
+        botName={bot()?.name ?? identity.botNameOf(request.bot)}
+        group={!!props.group}
+        entries={props.vaultEntries}
+        pending={props.answering === request.request}
+        readOnly={unavailable() || props.retiring === true}
+        submittedEphemeral={ephemeralSubmitted()[request.request] === true}
+        onOpen={(trigger) => {
+          credentialTrigger = trigger;
+          setOpenCredentialId(request.request);
+        }}
+        onSave={props.onSaveCredential}
+        onGrant={props.onGrantCredential}
+        onDecline={props.onDeclineCredential}
+      />
+    );
+  }
+
+  type TimelineCard = GroupApproval | VaultRequest;
+
+  function isCredentialRequest(item: TimelineCard): item is VaultRequest {
+    return "request" in item;
+  }
+
+  function renderTimelineCard(item: TimelineCard) {
+    return isCredentialRequest(item) ? credentialCard(item) : endedApproval(item);
+  }
+
+  // Answered Approval Cards and Credential Cards keep their chronological
+  // place in the conversation. Each one is placed before the first Message
+  // that arrived after it, so later Messages render below the Card instead of
+  // the Card sinking to the foot of the stream. Cards are stored by their own
+  // object reference (never wrapped) so `<For>` keeps mounted DOM nodes and
+  // focus intact across refreshes.
+  const cardPlacement = createMemo(() => {
     const rows = timeline.rows();
-    const before = new Map<number, GroupApproval[]>();
-    const trailing: GroupApproval[] = [];
-    const seqOf = (card: GroupApproval) =>
+    const before = new Map<number, TimelineCard[]>();
+    const trailingApprovals: TimelineCard[] = [];
+    const trailingCredentials: TimelineCard[] = [];
+    const ordered: { item: TimelineCard; seq: string }[] = [];
+
+    const approvalSeqOf = (card: GroupApproval) =>
       isAudienceApproval(card) ? undefined : (props.approvalSeqs?.[card.approval] ?? card.seq);
-    const ordered: { card: GroupApproval; seq: string }[] = [];
     for (const card of status.ended()) {
-      const seq = seqOf(card);
+      const seq = approvalSeqOf(card);
       if (seq === undefined || seq === "") {
-        trailing.push(card);
+        trailingApprovals.push(card);
         continue;
       }
-      ordered.push({ card, seq });
+      ordered.push({ item: card, seq });
+    }
+    for (const card of props.credentials) {
+      const seq = props.credentialSeqs?.[card.request] ?? card.seq;
+      if (seq === undefined || seq === "") {
+        trailingCredentials.push(card);
+        continue;
+      }
+      ordered.push({ item: card, seq });
     }
     ordered.sort((left, right) => compareSeq(left.seq, right.seq));
-    for (const { card, seq } of ordered) {
+    const trailing: TimelineCard[] = [...trailingApprovals];
+    for (const { item, seq } of ordered) {
       const at = rows.findIndex((row) => {
         const rowSeq = row.message.seq;
         return rowSeq !== undefined && rowSeq !== "" && compareSeq(rowSeq, seq) > 0;
       });
       if (at < 0) {
-        trailing.push(card);
+        trailing.push(item);
         continue;
       }
       const known = before.get(at);
-      if (known) known.push(card);
-      else before.set(at, [card]);
+      if (known) known.push(item);
+      else before.set(at, [item]);
     }
+    trailing.push(...trailingCredentials);
     return { before, trailing };
   });
-  const endedBefore = (index: number) => endedPlacement().before.get(index) ?? [];
-  const endedTrailing = () => endedPlacement().trailing;
+  const cardsBefore = (index: number) => cardPlacement().before.get(index) ?? [];
+  const cardsTrailing = () => cardPlacement().trailing;
 
   function currentApproval(approval: Accessor<GroupApproval>) {
     const bot = () => identity.botOf(approval().bot);
@@ -381,7 +447,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   return (
     <div
       class={`chat__stream${props.conversationLoaded ? "" : " chat__stream--loading"}`}
-      ref={timeline.setStream}
+      ref={(element) => {
+        streamEl = element;
+        timeline.setStream(element);
+      }}
       onScroll={timeline.onScroll}
     >
       <Show when={!props.conversationLoaded}>
@@ -571,7 +640,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             };
             return (
               <>
-                <For each={endedBefore(index())}>{endedApproval}</For>
+                <For each={cardsBefore(index())}>{renderTimelineCard}</For>
                 <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
                   <Show when={newDay()}>
                     <div class="chat__day">
@@ -905,10 +974,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           }}
         </For>
 
-        {/* A Card with no recorded cursor has no place among the Messages, so
-            it finishes the stream with the cards that arrived after the last
-            Message. */}
-        <For each={endedTrailing()}>{endedApproval}</For>
+        {/* Cards with no recorded cursor or arriving after the latest Message
+            finish the stream in order. */}
+        <For each={cardsTrailing()}>{renderTimelineCard}</For>
 
         <Show when={status.takeover()}>
           {(card) => (
@@ -924,30 +992,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             />
           )}
         </Show>
-
-        <For each={props.credentials}>
-          {(request) => {
-            // A Group request may come from any member Bot, so the Card names
-            // the Bot the request belongs to rather than the Chat's own.
-            const bot = () => identity.botOf(request.bot);
-            const own = () => request.bot === props.bot?.id;
-            return (
-              <CredentialCard
-                request={request}
-                botName={bot()?.name ?? identity.botNameOf(request.bot)}
-                botPicture={
-                  bot()?.picture ?? (own() ? (props.bot?.picture ?? undefined) : undefined)
-                }
-                entries={props.vaultEntries}
-                pending={props.answering === request.request}
-                readOnly={unavailable()}
-                onSave={props.onSaveCredential}
-                onGrant={props.onGrantCredential}
-                onDecline={props.onDeclineCredential}
-              />
-            );
-          }}
-        </For>
 
         {/* One waiting card at a time: the first that waits, with its place
             among the others and the way to them. */}
@@ -1065,6 +1109,64 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             {t("chat.onboarding.readyContinue")}
           </p>
         </Show>
+      </Show>
+
+      {/* Rendered once outside the split chronological `<For>` lists so a new
+          Message moving a waiting Card from trailing into before-Message never
+          unmounts an open secure-form dialog mid-typing. */}
+      <Show when={openCredentialId()} keyed>
+        {(requestId) => {
+          const currentRequest = () =>
+            props.credentials.find((item) => item.request === requestId) ?? null;
+          return (
+            <Show when={currentRequest()}>
+              {(request) => {
+                const bot = () => identity.botOf(request().bot);
+                return (
+                  <CredentialDialog
+                    request={request()}
+                    botName={bot()?.name ?? identity.botNameOf(request().bot)}
+                    entries={props.vaultEntries}
+                    pending={props.answering === requestId}
+                    readOnly={unavailable() || props.retiring === true}
+                    restoreFocus={() => {
+                      if (credentialTrigger?.isConnected) return credentialTrigger;
+                      return (
+                        streamEl?.querySelector<HTMLElement>(
+                          `article[data-request="${requestId}"] button`,
+                        ) ??
+                        streamEl?.querySelector<HTMLElement>(
+                          `article[data-request="${requestId}"]`,
+                        ) ??
+                        undefined
+                      );
+                    }}
+                    onClose={() => setOpenCredentialId(null)}
+                    onSave={(req, submission) => {
+                      if (submission.ephemeral) {
+                        setEphemeralSubmitted((current) => ({
+                          ...current,
+                          [req.request]: true,
+                        }));
+                      }
+                      props.onSaveCredential(req, submission);
+                    }}
+                    onSubmitReset={(id) => {
+                      setEphemeralSubmitted((current) => {
+                        if (!current[id]) return current;
+                        const next = { ...current };
+                        delete next[id];
+                        return next;
+                      });
+                    }}
+                    onGrant={props.onGrantCredential}
+                    onDecline={props.onDeclineCredential}
+                  />
+                );
+              }}
+            </Show>
+          );
+        }}
       </Show>
     </div>
   );

@@ -132,7 +132,9 @@ pub fn call_id(id: &str, step: u32, index: usize) -> String {
 pub(super) fn refuses_before_observation(parsed: &Result<tools::Call, String>) -> bool {
     match parsed {
         Ok(tools::Call::Computer(neha_computer::Action::Screen { command })) => command.is_input(),
-        Ok(tools::Call::Space(tools::SpaceCall::ScreenAct(_))) => true,
+        Ok(tools::Call::Space(
+            tools::SpaceCall::ScreenAct(_) | tools::SpaceCall::AppTypeSecret { .. },
+        )) => true,
         _ => false,
     }
 }
@@ -151,6 +153,7 @@ pub(super) fn screen_input(parsed: &Result<tools::Call, String>) -> bool {
         Ok(tools::Call::Space(tools::SpaceCall::ScreenAct(batch))) => {
             batch.commands.iter().any(|command| command.is_input())
         }
+        Ok(tools::Call::Space(tools::SpaceCall::AppTypeSecret { .. })) => true,
         _ => false,
     }
 }

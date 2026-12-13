@@ -482,6 +482,10 @@ pub struct VaultRequestView {
     pub schema: Option<Box<VaultSchema>>,
     /// The non-secret values a form starts with; absent for none.
     pub defaults: Option<BTreeMap<String, serde_json::Value>>,
+    /// Whether this request collects a one-off answer that cannot be saved to
+    /// the Vault or reuse an existing entry.
+    #[serde(default)]
+    pub ephemeral_only: bool,
     /// The existing entry the User granted instead of saving a new value.
     pub granted_entry: Option<Id>,
     /// Whether that grant shares the entry with the Bot beyond the Run.

@@ -3815,6 +3815,7 @@ impl RunRecorder<'_> {
             kind,
             name,
             replace,
+            ephemeral_only,
             template,
             schema,
             defaults,
@@ -3824,8 +3825,27 @@ impl RunRecorder<'_> {
                 "a credential request is not a request".to_owned(),
             ));
         };
-        let (label, purpose, name) = (label.as_str(), purpose.as_str(), name.as_str());
-        let (kind, replace) = (*kind, *replace);
+        let request_id = Id::new();
+        let derived_name = match name {
+            Some(name) => name.clone(),
+            None if *ephemeral_only => {
+                let suffix: String = request_id
+                    .to_string()
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .take(12)
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                format!("once-{suffix}")
+            }
+            None => {
+                return Ok(Some(
+                    "request_credential needs a name unless ephemeral_only is true".to_owned(),
+                ));
+            }
+        };
+        let (label, purpose, name) = (label.as_str(), purpose.as_str(), derived_name.as_str());
+        let (kind, replace, ephemeral_only) = (*kind, *replace, *ephemeral_only);
         let replaced = {
             let state = self
                 .log
@@ -3841,6 +3861,7 @@ impl RunRecorder<'_> {
                 label,
                 purpose,
                 replace,
+                ephemeral_only,
                 *template,
                 schema.as_ref(),
                 defaults.as_ref(),
@@ -3850,7 +3871,7 @@ impl RunRecorder<'_> {
             }
         };
         let index = self.call_index(step, call)?;
-        let request = Id::new();
+        let request = request_id;
         // The request names the call it answers and the entry it replaces; the
         // projection records the run as waiting for the User.
         // A schema without a template is the custom one; the event names both
@@ -3860,7 +3881,8 @@ impl RunRecorder<'_> {
             (None, Some(schema)) => (Some(VaultTemplate::Custom), Some((*schema).clone())),
             (None, None) => (None, None),
         };
-        let structured = template.is_some() || schema.is_some() || defaults.is_some();
+        let structured =
+            template.is_some() || schema.is_some() || defaults.is_some() || ephemeral_only;
         let mut data = json!({
             "request": request,
             "run": self.log.run,
@@ -3881,6 +3903,9 @@ impl RunRecorder<'_> {
             data["template"] = json!(template);
             data["schema"] = json!(schema);
             data["defaults"] = json!(defaults);
+            if ephemeral_only {
+                data["ephemeral_only"] = json!(true);
+            }
         }
         let mut draft = self.log.bot_draft(EventKind::VaultRequested, data);
         if structured {
@@ -4541,6 +4566,7 @@ pub(crate) fn plan_credential_request(
     label: &str,
     purpose: &str,
     replace: bool,
+    ephemeral_only: bool,
     template: Option<VaultTemplate>,
     schema: Option<&VaultSchema>,
     defaults: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
@@ -4549,6 +4575,9 @@ pub(crate) fn plan_credential_request(
     check_name(name).map_err(|error| error.to_string())?;
     check_label(label).map_err(|error| error.to_string())?;
     check_hint(purpose).map_err(|error| error.to_string())?;
+    if ephemeral_only && replace {
+        return Err("a one-off credential request cannot replace a saved entry".to_owned());
+    }
     // A built-in template is its own schema; a custom one carries the schema
     // the caller declares. Neither names the other's fields.
     let (_template, _schema, resolved) = match (template, schema) {
@@ -4595,6 +4624,11 @@ pub(crate) fn plan_credential_request(
         return Err(format!(
             "a credential request for \"{name}\" is already pending"
         ));
+    }
+    if ephemeral_only {
+        // A one-off-only request lives only for this Run and never persists to
+        // the Vault, so it does not collide with an existing persistent entry.
+        return Ok(None);
     }
     // A name the User already holds is not a refusal: the card offers the
     // existing entry to authorize, or a one-off entry beside it, and a replace
@@ -4651,6 +4685,49 @@ pub(super) fn approval_summary(
                         .or_else(|| crate::bot::approval::action_path_for(path, style))
                         .unwrap_or_else(|| path.trim().to_owned())
                 })
+        }
+        neha_loop::tools::SCREEN_ACT => call
+            .arguments
+            .get("actions")
+            .and_then(Value::as_array)
+            .and_then(|actions| {
+                let secrets: Vec<String> = actions
+                    .iter()
+                    .filter(|action| {
+                        action.get("kind").and_then(Value::as_str) == Some("type_secret")
+                    })
+                    .filter_map(|action| {
+                        let entry = action.get("entry").and_then(Value::as_str)?;
+                        let field = action.get("field").and_then(Value::as_str);
+                        Some(match field {
+                            Some(field) => format!("type secret \"{entry}\" ({field})"),
+                            None => format!("type secret \"{entry}\""),
+                        })
+                    })
+                    .collect();
+                (!secrets.is_empty()).then(|| secrets.join(", "))
+            }),
+        neha_loop::tools::APP_TYPE_SECRET => {
+            let entry = call
+                .arguments
+                .get("entry")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let field = call.arguments.get("field").and_then(Value::as_str);
+            let target = call
+                .arguments
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let secret = match field {
+                Some(field) => format!("type secret \"{entry}\" ({field})"),
+                None => format!("type secret \"{entry}\""),
+            };
+            Some(if target.is_empty() {
+                secret
+            } else {
+                format!("{secret} into {target}")
+            })
         }
         _ => None,
     };

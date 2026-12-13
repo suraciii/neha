@@ -180,11 +180,13 @@ struct VaultListRequest {
     template: Option<VaultTemplate>,
     schema: Option<VaultSchema>,
     defaults: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    ephemeral_only: bool,
     granted_entry: Option<Id>,
     saved: bool,
     declined: bool,
     expired: bool,
     expires_at: Option<neha::time::Timestamp>,
+    seq: neha::seq::Seq,
 }
 
 /// The record-backed part of one Vault listing.
@@ -257,11 +259,13 @@ pub(super) fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> Vaul
             template: request.template,
             schema: request.entry_schema(),
             defaults: request.defaults.clone(),
+            ephemeral_only: request.ephemeral_only,
             granted_entry: request.granted_entry,
             saved: request.saved,
             declined: request.declined,
             expired: request.expired,
             expires_at: request.expires_at,
+            seq: request.seq,
         })
         .collect();
 
@@ -331,7 +335,7 @@ pub(super) async fn vault_list_json(
         .requests
         .into_iter()
         .map(|request| {
-            json!({
+            let mut value = json!({
                 "request": request.request,
                 "run": request.run,
                 "chat": request.chat,
@@ -349,7 +353,12 @@ pub(super) async fn vault_list_json(
                 "declined": request.declined,
                 "expired": request.expired,
                 "expires_at": request.expires_at,
-            })
+                "seq": request.seq,
+            });
+            if request.ephemeral_only {
+                value["ephemeral_only"] = json!(true);
+            }
+            value
         })
         .collect();
 
@@ -540,6 +549,190 @@ pub(super) async fn read_selected_vault_value_bounded(
     }
 
     Ok(VaultRead::Unreadable(attempted))
+}
+
+/// One Vault secret field resolved for blind Screen or Local app typing.
+///
+/// The plaintext value lives only long enough to populate the outbound screen
+/// command and the Run's scrubber, and is redacted in [`std::fmt::Debug`].
+pub(crate) struct ResolvedSecretField {
+    /// The Vault entry identifier, for `neha.vault.used` audit.
+    pub(crate) entry: Id,
+    /// The resolved secret field key.
+    pub(crate) field: String,
+    /// The unsealed secret value.
+    pub(crate) value: String,
+}
+
+impl std::fmt::Debug for ResolvedSecretField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResolvedSecretField")
+            .field("entry", &self.entry)
+            .field("field", &self.field)
+            .field("value", &REDACTED)
+            .finish()
+    }
+}
+
+/// Resolves which single-line secret field key one entry exposes for blind
+/// typing, without opening its ciphertext.
+pub(crate) fn resolve_secret_field_key(
+    entry_name: &str,
+    schema: Option<&VaultSchema>,
+    field: Option<&str>,
+) -> Result<String, String> {
+    let Some(schema) = schema else {
+        return match field {
+            None | Some("value") => Ok("value".to_owned()),
+            Some(other) => Err(format!(
+                "the Vault entry \"{entry_name}\" has no secret field \"{other}\""
+            )),
+        };
+    };
+    if let Some(key) = field {
+        let Some(spec) = schema.field(key) else {
+            return Err(format!(
+                "the Vault entry \"{entry_name}\" has no field \"{key}\""
+            ));
+        };
+        if !spec.secret {
+            return Err(format!(
+                "the Vault field \"{key}\" on \"{entry_name}\" is not secret; type it directly instead"
+            ));
+        }
+        if spec.is_file() {
+            return Err(format!(
+                "the multiline secret field \"{key}\" on \"{entry_name}\" cannot be typed into a screen"
+            ));
+        }
+        return Ok(key.to_owned());
+    }
+    let single_line: Vec<&str> = schema
+        .secret_fields()
+        .filter(|(_, spec)| !spec.is_file())
+        .map(|(key, _)| key)
+        .collect();
+    match single_line.as_slice() {
+        [only] => Ok((*only).to_owned()),
+        [] => Err(format!(
+            "the Vault entry \"{entry_name}\" has no single-line secret field"
+        )),
+        many => Err(format!(
+            "name which secret field of \"{entry_name}\" to type: {}",
+            many.join(", ")
+        )),
+    }
+}
+
+/// Identifies one permitted secret field to open for blind Screen/app typing.
+pub(crate) struct SecretFieldTarget<'a> {
+    pub(crate) owner: Id,
+    pub(crate) bot: Id,
+    pub(crate) run: Id,
+    pub(crate) entry_name: &'a str,
+    pub(crate) field: Option<&'a str>,
+}
+
+/// Opens one permitted Vault entry's single-line secret field for blind typing.
+///
+/// Picks the newest usable entry under `target.entry_name` for
+/// `(owner, bot, run)` so a Run-scoped one-off credential shadows an older
+/// entry cleanly. Fails closed with a value-free error if the entry is
+/// unavailable, unreadable, or lacks the requested secret field.
+pub(crate) async fn resolve_secret_field(
+    store: &Store,
+    state: crate::state::StateRef<'_>,
+    secrets: &Secrets,
+    target: SecretFieldTarget<'_>,
+) -> Result<ResolvedSecretField, String> {
+    let SecretFieldTarget {
+        owner,
+        bot,
+        run,
+        entry_name,
+        field,
+    } = target;
+    let (selected, schema, field_key) = {
+        let guard = state
+            .read()
+            .map_err(|_| "the Space state is locked".to_owned())?;
+        let Some(view) = guard
+            .usable_vault_entries(owner, bot, Some(run))
+            .into_iter()
+            .rev()
+            .find(|entry| entry.kind == VaultKind::Secret && entry.name == entry_name)
+        else {
+            return Err(format!(
+                "no Vault entry named \"{entry_name}\" is available to you"
+            ));
+        };
+        let schema = view.entry_schema();
+        let field_key = resolve_secret_field_key(entry_name, schema.as_ref(), field)?;
+        (
+            VaultValueRef {
+                entry: view.entry,
+                owner: view.owner,
+                sealed: view.sealed,
+                strict: None,
+            },
+            schema,
+            field_key,
+        )
+    };
+    let mut values = store
+        .vault_values_for(&[selected.entry])
+        .await
+        .map_err(|_| format!("the Vault entry \"{entry_name}\" cannot be read right now"))?;
+    let plaintext = match read_selected_vault_value(
+        store,
+        state,
+        secrets,
+        owner,
+        bot,
+        Some(run),
+        selected,
+        &mut values,
+    )
+    .await?
+    {
+        VaultRead::Value(plaintext) => plaintext,
+        VaultRead::Unavailable => {
+            return Err(format!(
+                "no Vault entry named \"{entry_name}\" is available to you"
+            ));
+        }
+        VaultRead::Unreadable(_) => {
+            return Err(format!(
+                "the Vault entry \"{entry_name}\" needs attention and cannot be typed"
+            ));
+        }
+    };
+    let Some(mut decoded) = decode_secret_values(schema.as_ref(), &plaintext) else {
+        return Err(format!(
+            "the Vault entry \"{entry_name}\" needs attention and cannot be typed"
+        ));
+    };
+    let Some(value) = decoded.remove(&field_key).filter(|value| !value.is_empty()) else {
+        return Err(format!(
+            "the Vault entry \"{entry_name}\" has no value for secret field \"{field_key}\""
+        ));
+    };
+    if value.contains(['\n', '\r']) {
+        return Err(format!(
+            "the multiline secret field \"{field_key}\" on \"{entry_name}\" cannot be typed into a screen"
+        ));
+    }
+    if value.chars().count() > neha_loop::tools::MAX_TYPE_CHARS {
+        return Err(format!(
+            "the Vault secret field \"{field_key}\" on \"{entry_name}\" is too long to type into a screen"
+        ));
+    }
+    Ok(ResolvedSecretField {
+        entry: selected.entry,
+        field: field_key,
+        value,
+    })
 }
 
 /// Reads the Vault entries one Bot may use for one User into its actions' env.

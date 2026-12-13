@@ -45,6 +45,12 @@ export function isMultilineField(spec: VaultFieldSpec): boolean {
   return spec.type === "string" && spec.format === "multiline";
 }
 
+/** Whether a field collects a one-time code: sealed to the Bot and Record, but
+ * visible while the User types so they can verify digits and use OS OTP autofill. */
+export function isOneTimeCodeField(spec: VaultFieldSpec): boolean {
+  return spec.type === "string" && spec.format === "one_time_code";
+}
+
 // The readable values one schema-shaped write records, by schema key. An
 // untouched optional field is absent; a false switch and a zero stay because
 // they are values.
@@ -149,19 +155,131 @@ export function vaultValidationErrors(
   return errors;
 }
 
-// The saved entries a request may reuse, best match first: the same name, then
-// the same template, then the rest. An unreadable entry cannot answer anything,
-// so it is not offered.
+const COMMON_TWO_LABEL_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "gov.uk",
+  "ac.uk",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "com.cn",
+  "net.cn",
+  "org.cn",
+  "gov.cn",
+  "com.au",
+  "net.au",
+  "org.au",
+  "com.br",
+  "com.hk",
+  "com.tw",
+  "com.sg",
+  "co.kr",
+  "co.in",
+]);
+
+function extractHost(values: Record<string, unknown> | null | undefined): string | null {
+  if (!values) return null;
+  for (const key of ["url", "host"]) {
+    const raw = values[key];
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (trimmed === "") continue;
+    try {
+      const parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+      if (host !== "") return host;
+    } catch {
+      const host = trimmed.toLowerCase().replace(/^www\./, "");
+      if (host !== "") return host;
+    }
+  }
+  return null;
+}
+
+function isIpLiteral(host: string): boolean {
+  return host.includes(":") || /^\d+(?:\.\d+)*$/.test(host);
+}
+
+function registrableDomain(host: string): string | null {
+  if (isIpLiteral(host)) return null;
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length < 2) return null;
+  const tailTwo = parts.slice(-2).join(".");
+  if (COMMON_TWO_LABEL_SUFFIXES.has(tailTwo)) {
+    return parts.length >= 3 ? parts.slice(-3).join(".") : null;
+  }
+  return tailTwo;
+}
+
+function hostsMatch(left: string | null, right: string | null): boolean {
+  if (left === null || right === null) return false;
+  if (left === right) return true;
+  if (isIpLiteral(left) || isIpLiteral(right)) return false;
+  const leftDomain = registrableDomain(left);
+  const rightDomain = registrableDomain(right);
+  return leftDomain !== null && leftDomain === rightDomain;
+}
+
+function isCompatibleEntry(entry: VaultEntry, request: VaultRequest): boolean {
+  if (entry.readable === false) return false;
+  if (request.replace != null && entry.entry === request.replace) return true;
+  if (entry.name === request.name) return true;
+  const requested = request.template ?? null;
+  if (requested === null || requested === "secret") {
+    return entry.template == null || entry.template === "secret";
+  }
+  return entry.template === requested;
+}
+
+function reuseRank(entry: VaultEntry, request: VaultRequest, requestHost: string | null): number {
+  if (entry.name === request.name || (request.replace != null && entry.entry === request.replace)) {
+    return 0;
+  }
+  if (hostsMatch(extractHost(entry.values), requestHost)) return 1;
+  return 2;
+}
+
+// The saved entries a request may reuse, compatible entries only, best match
+// first: exact name match, then matching site/host, then matching template.
+// One-off requests (`ephemeral_only`) and unreadable entries never reuse.
 export function vaultReuseCandidates(entries: VaultEntry[], request: VaultRequest): VaultEntry[] {
-  const rank = (entry: VaultEntry): number => {
-    if (entry.name === request.name) return 0;
-    if (request.template != null && entry.template === request.template) return 1;
-    return 2;
-  };
+  if (request.ephemeral_only === true) return [];
+  const requestHost = extractHost(request.defaults);
   return entries
-    .filter((entry) => entry.readable !== false)
+    .filter((entry) => isCompatibleEntry(entry, request))
     .slice()
-    .sort((left, right) => rank(left) - rank(right) || left.label.localeCompare(right.label));
+    .sort(
+      (left, right) =>
+        reuseRank(left, request, requestHost) - reuseRank(right, request, requestHost) ||
+        left.label.localeCompare(right.label),
+    );
+}
+
+// Whether the best reuse candidate is a strong match (exact name or matching
+// site/host) so the dialog opens directly on Reuse. A replacing request still
+// opens on Update so the User does not accidentally re-grant a stale secret.
+export function hasStrongReuseMatch(entries: VaultEntry[], request: VaultRequest): boolean {
+  if (request.ephemeral_only === true || request.replace != null) return false;
+  const requestHost = extractHost(request.defaults);
+  return entries.some(
+    (entry) => isCompatibleEntry(entry, request) && reuseRank(entry, request, requestHost) <= 1,
+  );
+}
+
+// Short readable preview shown under a saved entry's label in the reuse picker
+// (e.g. username and site for a login) without surfacing internal slugs first.
+export function vaultEntryPreview(entry: VaultEntry): string | null {
+  const values = entry.values ?? {};
+  const host = extractHost(values);
+  const username =
+    typeof values.username === "string" && values.username.trim() !== ""
+      ? values.username.trim()
+      : null;
+  const email =
+    typeof values.email === "string" && values.email.trim() !== "" ? values.email.trim() : null;
+  const parts = [username ?? email, host].filter((part): part is string => part !== null);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /** The template's name in the reader's language, or null for a legacy entry. */
