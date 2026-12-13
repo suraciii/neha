@@ -4,6 +4,7 @@ import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 import { connectRateLimited, connectRequestGone } from "@/shared/lib/connect";
 import DialogShell from "@/shared/ui/DialogShell";
+import Icon from "@/shared/ui/Icon";
 import QrCode from "./QrCode";
 
 type PairState = "opening" | "idle" | "waiting" | "approved" | "denied" | "expired" | "failed";
@@ -48,23 +49,34 @@ export default function PhoneConnectSection(props: {
       <Show
         when={available()}
         fallback={
-          <p class="panel__note">
-            {t("settings.account.phone.off", { command: "neha serve --domain <host>" })}
-          </p>
+          <details class="settings-account__device">
+            <summary class="settings-account__more">
+              {t("settings.account.phone.title")}
+              <span>{t("settings.account.phone.disabled")}</span>
+              <Icon name="chevron-down" size="sm" />
+            </summary>
+            <p class="panel__note">
+              {t("settings.account.phone.off", { command: "neha serve --domain <host>" })}
+            </p>
+          </details>
         }
       >
-        <section class="panel__form">
-          <h3 class="panel__subtitle">{t("settings.account.phone.title")}</h3>
-          <p class="panel__note">{t("settings.account.phone.note")}</p>
-          <div class="panel__foot panel__foot--end">
-            <button class="btn btn--quiet" type="button" onClick={() => setOpen(true)}>
-              {t("settings.account.phone.open")}
-            </button>
+        <div class="settings-account__device">
+          <div class="row">
+            <span class="row__text">
+              <span class="row__name">{t("settings.account.phone.title")}</span>
+              <span class="row__meta">{t("settings.account.phone.note")}</span>
+            </span>
+            <div class="row__actions">
+              <button class="btn btn--quiet" type="button" onClick={() => setOpen(true)}>
+                {t("settings.account.phone.open")}
+              </button>
+            </div>
           </div>
           <Show when={open()}>
             <PhoneConnectDialog onClose={() => setOpen(false)} />
           </Show>
-        </section>
+        </div>
       </Show>
     </Show>
   );

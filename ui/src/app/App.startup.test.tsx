@@ -363,6 +363,12 @@ describe("App startup", () => {
 
     await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await openSettingsSection(view, "Account");
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Change password" }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Change password" })));
     expect(view.baseElement.querySelector('[name="current_password"]')).toBeTruthy();
     expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
     expect(hostConfig).toHaveBeenCalled();

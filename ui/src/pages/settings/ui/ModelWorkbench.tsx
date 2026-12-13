@@ -2,10 +2,26 @@
 // personal access keeps the two lists apart with a scope switch; every other
 // Space sees the Space workbench alone.
 import { createEffect, createSignal, Show } from "solid-js";
+import type { Provider } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
 import PersonalModelsSection from "./settings/PersonalModelsSection";
+
+// Whether a Member has a Personal Models scope to manage: they already hold
+// Personal Providers, or the Space lets Members connect their own. The usage
+// page asks the same question before it offers a soft link here, so both read
+// one rule rather than duplicating it.
+export function personalModelsAvailable(
+  providers: Provider[],
+  allowPersonalProviders: boolean,
+  memberCount: number,
+): boolean {
+  return (
+    providers.some((provider) => provider.scope === "personal") ||
+    (allowPersonalProviders && memberCount > 1)
+  );
+}
 
 export default function ModelWorkbench(props: {
   model: ModelSectionProps;
@@ -21,10 +37,9 @@ export default function ModelWorkbench(props: {
 }) {
   const hasPersonal = () => props.model.providers.some((provider) => provider.scope === "personal");
   const personalAvailable = () =>
-    hasPersonal() || (props.allowPersonalProviders && props.memberCount > 1);
+    personalModelsAvailable(props.model.providers, props.allowPersonalProviders, props.memberCount);
   const [scope, setScope] = createSignal<"space" | "personal">(
-    props.initialScope === "personal" &&
-      (hasPersonal() || (props.allowPersonalProviders && props.memberCount > 1))
+    props.initialScope === "personal" && personalAvailable()
       ? "personal"
       : hasPersonal() && !props.model.providers.some((provider) => provider.scope !== "personal")
         ? "personal"
@@ -67,6 +82,11 @@ export default function ModelWorkbench(props: {
             { value: "personal", label: t("settings.models.scope.personal") },
           ]}
         />
+        {/* Personal Providers carry a privacy promise the label cannot state;
+            the Space scope is self-explanatory. */}
+        <Show when={shownScope() === "personal"}>
+          <p class="settings-section__meta">{t("settings.personalModels.hint")}</p>
+        </Show>
       </Show>
 
       <Show when={shownScope() === "space"}>
@@ -83,7 +103,6 @@ export default function ModelWorkbench(props: {
           lastProviderDefault={props.lastProviderDefault}
           failure={props.failure}
           admin={props.model.admin}
-          multiMember={props.memberCount > 1}
           busy={props.model.busy}
           onCatalog={props.model.onCatalog}
           onRefreshCatalog={props.model.onRefreshCatalog}

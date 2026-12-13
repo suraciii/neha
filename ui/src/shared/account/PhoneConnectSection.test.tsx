@@ -207,7 +207,7 @@ describe("PhoneConnectSection", () => {
     expect(screen.getByText("Phone connected")).toBeTruthy();
     // The approval points at the Sessions list the reader can manage below.
     expect(
-      screen.getByText("The phone is signed in. It is listed in the Sessions list below."),
+      screen.getByText("The phone is signed in and listed under Signed-in devices."),
     ).toBeTruthy();
   });
 

@@ -167,9 +167,9 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
         <div class="settings-account__block">
           <div class="detail-row detail-row--inline">
             <div class="detail-row__head">
-              <h3 class="detail-row__label panel__subtitle">
+              <h4 class="detail-row__label panel__subtitle">
                 {t("settings.account.authenticator.title")}
-              </h3>
+              </h4>
             </div>
             <div class="detail-row__value">
               <Show when={known()} fallback={<p class="rows__empty">{t("common.loading")}</p>}>

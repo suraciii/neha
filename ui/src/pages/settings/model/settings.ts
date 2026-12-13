@@ -158,6 +158,25 @@ export function createSettings(deps: SettingsDeps) {
     setState((draft) => Object.assign(draft, values));
   }
 
+  // A late failure still releases the busy state, but is not an error on the
+  // page the reader has moved to. Reads keep their own independent statuses.
+  const pane = () => (deps.open() ? (deps.section() ?? "preferences") : null);
+  function capturePane() {
+    const origin = untrack(pane);
+    return () => untrack(pane) === origin;
+  }
+  function beginWrite() {
+    const current = capturePane();
+    patch({ managing: true, manageError: null });
+    return (reason: unknown) => {
+      patch({ managing: false, ...(current() ? { manageError: reason } : {}) });
+    };
+  }
+
+  createEffect(pane, (next, previous) => {
+    if (previous !== undefined && next !== previous) patch({ manageError: null });
+  });
+
   // Each Settings read owns a request number. A retry or a record event can
   // start another read before the first answer lands; only the newest answer
   // may replace that read's data or status.
@@ -456,6 +475,8 @@ export function createSettings(deps: SettingsDeps) {
   const preferences = createPreferencesSection({
     commands,
     patch,
+    capturePane,
+    beginWrite,
     state,
     // Read through deps at call time, as the closures here always did, so a
     // caller that replaces either function after this model was built is heard.
@@ -467,6 +488,8 @@ export function createSettings(deps: SettingsDeps) {
   const session = createSessionSection({
     commands,
     patch,
+    accountOpen: () => untrack(pane) === "account",
+    beginWrite,
     state,
     setState,
     account,
@@ -513,27 +536,27 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function connectVendor(input: ProviderConnectInput): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const added = await commands.command("provider_connect", vendorConnectArguments(input));
       await refreshProviders();
       patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
       return true;
     } catch (reason) {
-      patch({ manageError: providerWriteError(reason), managing: false });
+      fail(providerWriteError(reason));
       return false;
     }
   }
 
   async function connectProvider(input: CustomProviderInput): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const added = await commands.command("provider_add", customProviderArguments(input));
       await refreshProviders();
       patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
       return true;
     } catch (reason) {
-      patch({ manageError: providerWriteError(reason), managing: false });
+      fail(providerWriteError(reason));
       return false;
     }
   }
@@ -549,14 +572,14 @@ export function createSettings(deps: SettingsDeps) {
       api_key?: string;
     },
   ): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("provider_edit", { provider, ...changes });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: providerWriteError(reason), managing: false });
+      fail(providerWriteError(reason));
       return false;
     }
   }
@@ -599,28 +622,28 @@ export function createSettings(deps: SettingsDeps) {
       .filter((name, index, all) => name !== "" && all.indexOf(name) === index)
       .map((name) => ({ name }));
     if (declarations.length === 0) return false;
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("provider_edit", { provider, add_models: declarations });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: providerWriteError(reason), managing: false });
+      fail(providerWriteError(reason));
       return false;
     }
   }
 
   // Removes one Model from a custom Provider.
   async function removeProviderModel(provider: string, model: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("provider_edit", { provider, remove_models: [model] });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: providerWriteError(reason), managing: false });
+      fail(providerWriteError(reason));
       return false;
     }
   }
@@ -632,33 +655,33 @@ export function createSettings(deps: SettingsDeps) {
     models: string[],
     enabled: boolean,
   ): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("model_set_enabled", { provider, models, enabled });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: providerWriteError(reason), managing: false });
+      fail(providerWriteError(reason));
       return false;
     }
   }
 
   async function removeProvider(provider: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("provider_remove", { provider });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function refreshProviderModels(provider: string): Promise<"endpoint" | "metadata" | false> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const answer = await commands.command("provider_refresh", {
         provider,
@@ -667,46 +690,46 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return answer?.refreshed_from === "endpoint" ? "endpoint" : "metadata";
     } catch (reason) {
-      patch({ manageError: providerWriteError(reason), managing: false });
+      fail(providerWriteError(reason));
       return false;
     }
   }
 
   async function makeDefaultModel(model: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("model_default", { model });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function setModelOverrides(model: string, overrides: ModelOverrides): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("model_set", { model, overrides });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function resetModelFields(model: string, fields: ModelOverrideField[]): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("model_reset", { model, fields });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
@@ -737,7 +760,7 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshCatalog(): Promise<boolean> {
     const current = ++catalogRefreshRequest;
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("catalog_refresh");
       if (current !== catalogRefreshRequest) return false;
@@ -747,7 +770,7 @@ export function createSettings(deps: SettingsDeps) {
       return read;
     } catch (reason) {
       if (current !== catalogRefreshRequest) return false;
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
@@ -771,7 +794,7 @@ export function createSettings(deps: SettingsDeps) {
     maxUses = 1,
   ): Promise<CreatedSpaceInvitation | null> {
     const write = ++invitationWriteRequest;
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       if (invitationRequest?.label !== label || invitationRequest.maxUses !== maxUses) {
         invitationRequest = {
@@ -810,14 +833,14 @@ export function createSettings(deps: SettingsDeps) {
         patch({ managing: false });
         return null;
       }
-      patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
+      fail(peopleRefusal(reason, "invitation"));
       return null;
     }
   }
 
   async function revokeInvitation(invitation: string): Promise<boolean> {
     const write = ++invitationWriteRequest;
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await api.revokeSpaceInvitation(invitation);
       void refreshInvitations();
@@ -841,13 +864,13 @@ export function createSettings(deps: SettingsDeps) {
         patch({ managing: false });
         return false;
       }
-      patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
+      fail(peopleRefusal(reason, "invitation"));
       return false;
     }
   }
 
   async function setUserRole(user: string, role: "admin" | "member"): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const answer = await commands.command("user_set_role", {
         user,
@@ -858,13 +881,13 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: peopleRefusal(reason, "role"), managing: false });
+      fail(peopleRefusal(reason, "role"));
       return false;
     }
   }
 
   async function transferSpace(user: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const answer = await commands.command("user_transfer", {
         user,
@@ -874,7 +897,7 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: peopleRefusal(reason, "role"), managing: false });
+      fail(peopleRefusal(reason, "role"));
       return false;
     }
   }
@@ -882,7 +905,7 @@ export function createSettings(deps: SettingsDeps) {
   async function renameSpace(name: string): Promise<boolean> {
     const trimmed = name.trim();
     if (trimmed === "") return false;
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const answer = await api.renameSpace(trimmed);
       setState((draft) => {
@@ -892,17 +915,17 @@ export function createSettings(deps: SettingsDeps) {
       deps.onSpaceRenamed?.(answer.name);
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function memberRemoveImpact(localUserId: string): Promise<DepartureImpact | null> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       return await api.memberRemoveImpact(localUserId);
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return null;
     } finally {
       patch({ managing: false });
@@ -910,7 +933,7 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function removeMember(localUserId: string): Promise<"removed" | "cleanup_pending" | false> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await api.removeMember(localUserId);
       await refreshUsers();
@@ -926,17 +949,17 @@ export function createSettings(deps: SettingsDeps) {
         patch({ managing: false });
         return "cleanup_pending";
       }
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function leaveImpact(): Promise<DepartureImpact | null> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       return await api.leaveImpact();
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return null;
     } finally {
       patch({ managing: false });
@@ -944,7 +967,7 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function leaveSpace(): Promise<"left" | "cleanup_pending" | false> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await api.leaveSpace();
       patch({ managing: false });
@@ -958,13 +981,13 @@ export function createSettings(deps: SettingsDeps) {
         patch({ managing: false });
         return "cleanup_pending";
       }
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function setWelcomeBot(value: boolean): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const answer = await commands.command("space_update", {
         welcome_bot: value,
@@ -978,7 +1001,7 @@ export function createSettings(deps: SettingsDeps) {
       });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
@@ -996,7 +1019,16 @@ export function createSettings(deps: SettingsDeps) {
     const request = ++myUsageRequest;
     const activePeriod = period ?? state.usagePeriod;
     const activeKind = kind ?? state.myUsageKind;
-    patch({ usagePeriod: activePeriod, myUsageKind: activeKind, myUsageStatus: "loading" });
+    // The selection and its results are one snapshot. A failed request must
+    // never leave the previous bill under a different period or family.
+    patch({
+      usagePeriod: activePeriod,
+      myUsageKind: activeKind,
+      ...(activePeriod !== state.usagePeriod || activeKind !== state.myUsageKind
+        ? { myUsage: null }
+        : {}),
+      myUsageStatus: "loading",
+    });
     try {
       const summary = await commands.command("usage_summary", {
         scope: "me",
@@ -1019,7 +1051,7 @@ export function createSettings(deps: SettingsDeps) {
       return;
     }
     const activePeriod = period ?? state.spaceUsagePeriod;
-    patch({ spaceUsagePeriod: activePeriod, spaceUsageStatus: "loading" });
+    patch({ spaceUsagePeriod: activePeriod, spaceUsage: null, spaceUsageStatus: "loading" });
     try {
       const summary = await commands.command("usage_summary", {
         scope: "space",
@@ -1051,7 +1083,7 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function setSpaceQuotaDefault(limitMicroUsd: number | null): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const quota = await commands.command("space_quota_default_set", {
         monthly_limit_micro_usd: limitMicroUsd ?? undefined,
@@ -1060,7 +1092,7 @@ export function createSettings(deps: SettingsDeps) {
       void refreshSpaceUsage();
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
@@ -1070,7 +1102,7 @@ export function createSettings(deps: SettingsDeps) {
     mode: MemberQuotaMode,
     limitMicroUsd: number | null,
   ): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       const quota = await commands.command("space_quota_member_set", {
         user,
@@ -1081,7 +1113,7 @@ export function createSettings(deps: SettingsDeps) {
       void refreshSpaceUsage();
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
@@ -1130,14 +1162,14 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function resetComputer(computer: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_reset", { computer });
       await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
@@ -1146,7 +1178,7 @@ export function createSettings(deps: SettingsDeps) {
     name: string;
     sharing: Computer["sharing"];
   }): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_create", input);
       await refreshComputerLists();
@@ -1154,7 +1186,7 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
@@ -1167,69 +1199,70 @@ export function createSettings(deps: SettingsDeps) {
   // place. A refused command answers null so the dialog banners it, while the
   // probe's own `error` stays on the answer for the form to show inline.
   async function probeSshComputer(input: ComputerSshProbe): Promise<SshProbeResult | null> {
+    const current = capturePane();
     patch({ manageError: null });
     try {
       return await commands.command("computer_ssh_probe", input, SSH_COMMAND_TIMEOUT_MS);
     } catch (reason) {
-      patch({ manageError: reason });
+      if (current()) patch({ manageError: reason });
       return null;
     }
   }
 
   async function createSshComputer(input: ComputerSshCreate): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_ssh_create", input, SSH_COMMAND_TIMEOUT_MS);
       await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function updateSshComputer(input: ComputerSshUpdate): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_ssh_update", input, SSH_COMMAND_TIMEOUT_MS);
       await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function wakeComputer(computer: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_wake", { computer });
       await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function renameComputer(computer: string, name: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_rename", { computer, name });
       await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function setDesktopQuotas(perUser: number, perSpace: number): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("space_quotas_update", {
         desktops_per_user: perUser,
@@ -1239,39 +1272,39 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function stopComputer(computer: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_stop", { computer });
       await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function stopAdminComputer(computer: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_admin_stop", { computer });
       await Promise.all([refreshAdminComputers(), refreshDesktopCapability()]);
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function deleteComputer(computer: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_delete", { computer });
       await refreshComputerLists();
@@ -1279,13 +1312,13 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function shareComputer(computer: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_update", {
         computer,
@@ -1295,33 +1328,33 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function addComputer(code: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_add", { code });
       await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function revokeComputer(computer: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await commands.command("computer_revoke", { computer });
       await refreshComputers();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
@@ -1331,14 +1364,14 @@ export function createSettings(deps: SettingsDeps) {
   // Computers list belongs to the shell, so the open rows read it again rather
   // than keeping their own copy.
   async function writeComputerGrant(write: () => Promise<unknown>): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = beginWrite();
     try {
       await write();
       await refreshComputers();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }

@@ -107,6 +107,121 @@
     border-top: 1px solid var(--line);
   }
 
+  /* The Account pane is three named groups. A row holds the current state, and
+     a form opens only under the row that asked for it. */
+
+  .settings-account__group {
+    display: grid;
+    gap: var(--sp-4);
+    min-width: 0;
+  }
+
+  .settings-account__group + .settings-account__group {
+    margin-top: var(--sp-7);
+    padding-top: var(--sp-6);
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-account__group-title {
+    font-size: var(--text-lg);
+    line-height: 1.25;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .settings-account__factors {
+    display: grid;
+    min-width: 0;
+  }
+
+  .settings-account__factor {
+    display: grid;
+    min-width: 0;
+  }
+
+  .settings-account__factor + .settings-account__factor {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .settings-account__factor-body {
+    display: grid;
+    gap: var(--sp-3);
+    padding: 0 0 var(--sp-3);
+    min-width: 0;
+  }
+
+  /* The other Sessions share one line: their count is the current state, and
+     the list itself opens on request. */
+
+  .settings-account__more {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: start;
+    transition: color 140ms var(--ease-soft);
+  }
+
+  .settings-account__more:hover {
+    color: var(--ink);
+  }
+
+  .settings-account__more > .icon {
+    margin-inline-start: auto;
+    flex: none;
+  }
+
+  /* A device enters the Space one way: a phone's QR code or a terminal's
+     one-time code. Both are rows with their action beside them, so neither
+     command nor setup form occupies the pane before the User asks. */
+
+  .settings-account__device {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .settings-account__device > summary {
+    border-top: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .settings-account__device > summary > span {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    margin-inline-start: auto;
+    text-align: end;
+  }
+
+  .settings-account__device > summary .icon {
+    margin-inline-start: 0;
+  }
+
+  .settings-account__device[open] > summary .icon {
+    transform: rotate(180deg);
+  }
+
+  .settings-account__device + .settings-account__device {
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .settings-account__device-body {
+    display: grid;
+    min-width: 0;
+    padding-bottom: var(--sp-2);
+  }
+
   /* The code a waiting phone shows: one large mono group the reader compares
      against the phone's screen. */
   .phone-connect__code {

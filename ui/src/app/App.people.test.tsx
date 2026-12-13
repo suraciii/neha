@@ -1,4 +1,4 @@
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import qrcode from "qrcode-generator";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -81,12 +81,24 @@ function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
   return found;
 }
 
+function chooseRole(view: View, name: string, action: string) {
+  const page = within(view.baseElement);
+  flush(() => fireEvent.click(page.getByRole("button", { name: `Manage ${name}` })));
+  flush(() => fireEvent.click(page.getByRole("menuitem", { name: `${action} ${name}` })));
+}
+
+function startTransfer(view: View) {
+  flush(() => fireEvent.click(element(view, ".settings-members__transfer summary")));
+  press(view, "Transfer Space");
+}
+
 // Opens the Settings surface on the section the test names: Providers, Models,
 // Computers, Members (which holds Invitations for Admins), General, or the catalog.
 async function openSettings(section = "Providers"): Promise<View> {
   const view = renderApp();
   await openSettingsSection(view, section === "Invitations" ? "Members" : section);
   await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+  if (section === "Invitations") flush(() => press(view, "Invite member"));
   return view;
 }
 
@@ -111,7 +123,7 @@ describe("Settings Members and Invitations", () => {
     // Every Admin reads the setting with the Space's answer, and it starts on.
     expect(space.asked).toContain("space_settings");
     expect(firstBot(view).checked).toBe(true);
-    expect(panelText(view, "General")).toContain("First Bot");
+    expect(panelText(view, "General")).toContain("Create a Bot for new Members");
 
     fireEvent.click(firstBot(view));
     await waitFor(() =>
@@ -128,7 +140,9 @@ describe("Settings Members and Invitations", () => {
     // The record stores a pause flag; the row reads the positive choice.
     expect(standingWorkPaused(view).checked).toBe(true);
 
-    fireEvent.click(standingWorkPaused(view));
+    flush(() => fireEvent.click(standingWorkPaused(view)));
+    expect(space.frames.some(({ name }) => name === "space_update")).toBe(false);
+    press(view, "Pause Automations");
     await waitFor(() =>
       expect(space.frames).toContainEqual({
         name: "space_update",
@@ -229,10 +243,10 @@ describe("Settings Members and Invitations", () => {
     const qr = view.baseElement.querySelector('svg[role="img"]');
     expect(qr?.getAttribute("aria-label")).toBe("Invitation QR code");
     expect(qr?.querySelector("path")?.getAttribute("d")).not.toBe("");
-    // The answer says the link is one-time and admits a Member.
+    // The link appears once; its usage belongs to the pending invitation.
     const panel = panelText(view, "Members");
     expect(panel).toContain("shown only once");
-    expect(panel).toContain("admits any number of Users as Members");
+    expect(userRow(view, "Pending invitation").textContent).toContain("0 used · Unlimited");
     // The invitation now pending is listed with its expiry and the way back.
     expect(panel).toContain("Pending invitation");
     expect(panel).toMatch(/Expires .+ · 12:00/);
@@ -344,17 +358,6 @@ describe("Settings Members and Invitations", () => {
     expect(panelText(view, "Members")).toContain("Pending invitation");
   });
 
-  it("drops the one-time panel when another Admin revokes the invitation", async () => {
-    const view = await openSettings("Invitations");
-    press(view, "Create invitation");
-    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
-
-    space.invitations = [];
-    record("neha.invitation.changed", {});
-    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeNull());
-    await waitFor(() => expect(view.baseElement.textContent).not.toContain("Pending invitation"));
-  });
-
   it("warns that a Local Space's link reaches only nearby devices", async () => {
     const view = await openSettings("Invitations");
 
@@ -378,7 +381,7 @@ describe("Settings Members and Invitations", () => {
 
   it("shows each pending invitation's expiry and revokes only the named one", async () => {
     space.invitations = [pendingInvitation("inv7", "Alice"), pendingInvitation("inv8")];
-    const view = await openSettings("Invitations");
+    const view = await openSettings("Members");
 
     await waitFor(() => expect(panelText(view, "Members")).toContain("Pending invitation"));
     expect(panelText(view, "Members")).toMatch(/Expires .+ · 12:00/);
@@ -404,21 +407,25 @@ describe("Settings Members and Invitations", () => {
   it("changes a Member's role and lists the answer", async () => {
     const view = await openSettings("Members");
 
-    press(view, "Make Admin");
+    chooseRole(view, "Linus", "Make Admin");
+    expect(space.roleChanges).toHaveLength(0);
+    press(view, "Confirm change");
     await waitFor(() => expect(space.roleChanges).toEqual([{ user: "u3", role: "admin" }]));
     // The answer's list moves the row to its new role, with the way back.
     await waitFor(() => expect(userRow(view, "Linus").textContent).toContain("Admin"));
-    expect(rowButton(userRow(view, "Linus"), "Make Member")).toBeTruthy();
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Role saved"));
+    chooseRole(view, "Linus", "Make Member");
+    press(view, "Cancel");
+    expect(space.roleChanges).toHaveLength(1);
   });
 
   it("transfers the Space after a confirmation that names the User", async () => {
     const view = await openSettings("Members");
 
-    press(view, "Transfer Space");
+    startTransfer(view);
     // The footer names the User the Space would move to; nothing happens yet.
     await waitFor(() => expect(button(view, "Transfer to Grace?")).toBeTruthy());
-    expect(element(view, ".panel__foot").textContent).toContain(
+    expect(element(view, ".settings-members__transfer .inline-confirm").textContent).toContain(
       "This makes Grace the Space Owner. You become an Admin and keep access.",
     );
     expect(space.transfers).toHaveLength(0);
@@ -437,7 +444,7 @@ describe("Settings Members and Invitations", () => {
     );
     // The Admins still invite right inside Members; switching sections clears
     // the previous section's note.
-    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Invite member")).toBeTruthy());
     flush(() => fireEvent.click(settingsSection(view, "General")));
     await waitFor(() => expect(view.baseElement.querySelector(".dialog__note")).toBeNull());
   });
@@ -445,9 +452,10 @@ describe("Settings Members and Invitations", () => {
   it("keeps the last note while a transfer is armed and cancelled", async () => {
     const view = await openSettings("Members");
 
-    press(view, "Make Admin");
+    chooseRole(view, "Linus", "Make Admin");
+    press(view, "Confirm change");
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Role saved"));
-    press(view, "Transfer Space");
+    startTransfer(view);
     await waitFor(() => expect(button(view, "Transfer to Grace?")).toBeTruthy());
     expect(element(view, ".dialog__note").textContent).toBe("Role saved");
 
@@ -469,12 +477,14 @@ describe("Settings Members and Invitations", () => {
 
     expect(userRow(view, "Ada").textContent).toContain("Admin");
     // The Owner's row carries its role, and the Admin changes no role.
-    expect(() => button(view, "Make Admin")).toThrow();
-    expect(() => button(view, "Make Member")).toThrow();
+    flush(() =>
+      fireEvent.click(within(view.baseElement).getByRole("button", { name: "Manage Linus" })),
+    );
+    expect(within(view.baseElement).queryByRole("menuitem", { name: /^Make / })).toBeNull();
     expect(() => button(view, "Transfer Space")).toThrow();
     // The Admin may invite and revoke right inside Members.
     await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());
-    expect(button(view, "Create invitation")).toBeTruthy();
+    expect(button(view, "Invite member")).toBeTruthy();
   });
 
   it("shows a Member the list alone", async () => {
@@ -493,13 +503,16 @@ describe("Settings Members and Invitations", () => {
     // A Member neither sees nor asks for the invitation controls: their
     // Settings lists no Invitations section at all.
     expect(() => settingsSection(view, "Invitations")).toThrow();
+    expect(() => button(view, "Invite member")).toThrow();
     expect(() => button(view, "Create invitation")).toThrow();
     expect(() => button(view, "Revoke")).toThrow();
     expect(space.asked).toContain("user_list");
     // A Member reads the setting but is offered no control for it.
     expect(space.asked).toContain("space_settings");
     flush(() => fireEvent.click(settingsSection(view, "General")));
-    await waitFor(() => expect(panelText(view, "General")).toContain("First Bot"));
+    await waitFor(() =>
+      expect(panelText(view, "General")).toContain("Create a Bot for new Members"),
+    );
     expect(view.baseElement.querySelector('input[name="welcome_bot"]')).toBeNull();
     expect(view.baseElement.querySelector('input[name="standing_work_paused"]')).toBeNull();
     expect(space.invitationReads).toBe(0);
@@ -539,7 +552,7 @@ describe("Settings Members and Invitations", () => {
     record("neha.user.updated", { user: "u1", role: "admin" });
 
     // The reader may now invite right inside Members without switching tabs.
-    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Invite member")).toBeTruthy());
   });
 
   it("says which role a refused role change needs", async () => {
@@ -548,7 +561,8 @@ describe("Settings Members and Invitations", () => {
       "forbidden",
       "only the Space Owner changes a role",
     );
-    press(view, "Make Admin");
+    chooseRole(view, "Linus", "Make Admin");
+    press(view, "Confirm change");
 
     await waitFor(() =>
       expect(element(view, ".dialog__error").textContent).toContain(

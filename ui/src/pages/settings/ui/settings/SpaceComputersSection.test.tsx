@@ -17,8 +17,8 @@ const capability: DesktopCapability = {
   always_on: false,
 };
 
-const rangeMessage = "Enter a whole number from 1 to 4294967295.";
-const relationMessage = "Per User cannot exceed Per Space.";
+const rangeMessage = "Enter a whole number of computers from 1 to 4,294,967,295.";
+const relationMessage = "Per member cannot exceed the entire Space.";
 
 function makeAdminComputer(overrides: Partial<AdminComputer> = {}): AdminComputer {
   return {
@@ -72,8 +72,8 @@ function deferred<T>() {
 
 function quotaInputs(view: ReturnType<typeof renderSection>) {
   return {
-    perUser: view.getByRole("spinbutton", { name: "Per User" }) as HTMLInputElement,
-    perSpace: view.getByRole("spinbutton", { name: "Per Space" }) as HTMLInputElement,
+    perUser: view.getByRole("spinbutton", { name: "Per member" }) as HTMLInputElement,
+    perSpace: view.getByRole("spinbutton", { name: "Entire Space" }) as HTMLInputElement,
   };
 }
 
@@ -85,7 +85,7 @@ afterEach(() => {
 });
 
 describe("SpaceComputersSection quotas", () => {
-  it("names the Hosted Compute hourly rate in the page header", () => {
+  it("names the Hosted Compute hourly rate as money, apart from the device limits", () => {
     const view = renderSection({
       capability: {
         ...capability,
@@ -93,7 +93,11 @@ describe("SpaceComputersSection quotas", () => {
         compute_rate_micro_usd_per_hour: 60_000,
       },
     });
-    expect(view.getByText("Hosted Compute: $0.06/hr")).toBeTruthy();
+    expect(view.getByText("Hosted compute")).toBeTruthy();
+    expect(view.getByText("Hourly rate")).toBeTruthy();
+    expect(view.getByText("$0.06/hr")).toBeTruthy();
+    expect(view.getByText("3 computers")).toBeTruthy();
+    expect(view.getByText("5 computers")).toBeTruthy();
   });
 
   it("says Free when Hosted Compute bills nothing", () => {
@@ -104,7 +108,8 @@ describe("SpaceComputersSection quotas", () => {
         compute_rate_micro_usd_per_hour: 0,
       },
     });
-    expect(view.getByText("Hosted Compute: Free ($0/hr)")).toBeTruthy();
+    expect(view.getByText("Hourly rate")).toBeTruthy();
+    expect(view.getByText("Free")).toBeTruthy();
   });
 
   it("says Paused when the Operator paused Hosted Compute", () => {
@@ -116,7 +121,7 @@ describe("SpaceComputersSection quotas", () => {
         compute_paused: true,
       },
     });
-    expect(view.getByText("Hosted Compute: Paused")).toBeTruthy();
+    expect(view.getByText("Paused")).toBeTruthy();
   });
 
   it("initializes drafts from the capability and saves valid quotas", async () => {
@@ -124,8 +129,9 @@ describe("SpaceComputersSection quotas", () => {
     const onNote = vi.fn();
     const view = renderSection({ onSetDesktopQuotas, onNote });
 
-    expect(view.getByText("3 per User · 5 per Space")).toBeTruthy();
-    press(view.getByRole("button", { name: "Change quotas" }));
+    expect(view.getByText("3 computers")).toBeTruthy();
+    expect(view.getByText("5 computers")).toBeTruthy();
+    press(view.getByRole("button", { name: "Change limits" }));
     const { perUser, perSpace } = quotaInputs(view);
     expect(perUser.value).toBe("3");
     expect(perSpace.value).toBe("5");
@@ -139,29 +145,29 @@ describe("SpaceComputersSection quotas", () => {
     await waitFor(() => expect(onSetDesktopQuotas).toHaveBeenCalledWith(2, 4));
     expect(onNote).toHaveBeenNthCalledWith(1, null);
     expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.quotas.done");
-    await waitFor(() => expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull());
+    await waitFor(() => expect(view.queryByRole("spinbutton", { name: "Per member" })).toBeNull());
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change quotas" })),
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change limits" })),
     );
   });
 
   it("focuses the first quota field and returns focus on Cancel and Escape", async () => {
     const view = renderSection();
-    const trigger = view.getByRole("button", { name: "Change quotas" });
+    const trigger = view.getByRole("button", { name: "Change limits" });
 
     press(trigger);
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("spinbutton", { name: "Per User" })),
+      expect(document.activeElement).toBe(view.getByRole("spinbutton", { name: "Per member" })),
     );
     press(view.getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change quotas" })),
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change limits" })),
     );
 
-    press(view.getByRole("button", { name: "Change quotas" }));
-    fireEvent.keyDown(view.getByRole("spinbutton", { name: "Per Space" }), { key: "Escape" });
+    press(view.getByRole("button", { name: "Change limits" }));
+    fireEvent.keyDown(view.getByRole("spinbutton", { name: "Entire Space" }), { key: "Escape" });
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change quotas" })),
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change limits" })),
     );
   });
 
@@ -170,7 +176,7 @@ describe("SpaceComputersSection quotas", () => {
     (name) => {
       const onSetDesktopQuotas = vi.fn(async () => true);
       const view = renderSection({ onSetDesktopQuotas });
-      press(view.getByRole("button", { name: "Change quotas" }));
+      press(view.getByRole("button", { name: "Change limits" }));
       const control = view.getByRole("button", { name });
       control.focus();
       const parent = vi.fn();
@@ -180,8 +186,8 @@ describe("SpaceComputersSection quotas", () => {
       document.removeEventListener("keydown", parent);
       flush();
       expect(parent).not.toHaveBeenCalled();
-      expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull();
-      expect(view.getByRole("button", { name: "Change quotas" })).toBeTruthy();
+      expect(view.queryByRole("spinbutton", { name: "Per member" })).toBeNull();
+      expect(view.getByRole("button", { name: "Change limits" })).toBeTruthy();
       expect(onSetDesktopQuotas).not.toHaveBeenCalled();
     },
   );
@@ -190,7 +196,7 @@ describe("SpaceComputersSection quotas", () => {
     const pending = deferred<boolean>();
     const onSetDesktopQuotas = vi.fn(() => pending.promise);
     const view = renderSection({ onSetDesktopQuotas });
-    press(view.getByRole("button", { name: "Change quotas" }));
+    press(view.getByRole("button", { name: "Change limits" }));
     const { perUser } = quotaInputs(view);
     press(view.getByRole("button", { name: "Save" }));
     const parent = vi.fn();
@@ -216,7 +222,7 @@ describe("SpaceComputersSection quotas", () => {
       const pending = deferred<boolean>();
       const onSetDesktopQuotas = vi.fn(() => pending.promise);
       const view = renderSection({ onSetDesktopQuotas });
-      press(view.getByRole("button", { name: "Change quotas" }));
+      press(view.getByRole("button", { name: "Change limits" }));
       const { perUser, perSpace } = quotaInputs(view);
       flush(() => fireEvent.input(perUser, { target: { value: "2" } }));
       press(view.getByRole("button", { name: "Save" }));
@@ -254,7 +260,7 @@ describe("SpaceComputersSection quotas", () => {
   ])("rejects out-of-range quotas $perUser / $perSpace", ({ perUser, perSpace, invalid }) => {
     const onSetDesktopQuotas = vi.fn(async () => true);
     const view = renderSection({ onSetDesktopQuotas });
-    press(view.getByRole("button", { name: "Change quotas" }));
+    press(view.getByRole("button", { name: "Change limits" }));
     const inputs = quotaInputs(view);
 
     flush(() => fireEvent.input(inputs.perUser, { target: { value: perUser } }));
@@ -277,7 +283,7 @@ describe("SpaceComputersSection quotas", () => {
   it("rejects a per-User quota above the per-Space quota with a relation error", () => {
     const onSetDesktopQuotas = vi.fn(async () => true);
     const view = renderSection({ onSetDesktopQuotas });
-    press(view.getByRole("button", { name: "Change quotas" }));
+    press(view.getByRole("button", { name: "Change limits" }));
     const inputs = quotaInputs(view);
 
     flush(() => fireEvent.input(inputs.perUser, { target: { value: "6" } }));
@@ -300,7 +306,7 @@ describe("SpaceComputersSection quotas", () => {
   ])("accepts the quota boundaries $perUser / $perSpace", async ({ perUser, perSpace }) => {
     const onSetDesktopQuotas = vi.fn(async () => true);
     const view = renderSection({ onSetDesktopQuotas });
-    press(view.getByRole("button", { name: "Change quotas" }));
+    press(view.getByRole("button", { name: "Change limits" }));
     const inputs = quotaInputs(view);
 
     flush(() => fireEvent.input(inputs.perUser, { target: { value: perUser } }));
@@ -317,21 +323,21 @@ describe("SpaceComputersSection quotas", () => {
   it("saves on Enter and cancels on Escape without writing", async () => {
     const onSetDesktopQuotas = vi.fn(async () => true);
     const view = renderSection({ onSetDesktopQuotas });
-    press(view.getByRole("button", { name: "Change quotas" }));
+    press(view.getByRole("button", { name: "Change limits" }));
     const entered = quotaInputs(view);
     flush(() => fireEvent.input(entered.perUser, { target: { value: "2" } }));
     fireEvent.keyDown(entered.perUser, { key: "Enter" });
     await waitFor(() => expect(onSetDesktopQuotas).toHaveBeenCalledWith(2, 5));
-    await waitFor(() => expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull());
+    await waitFor(() => expect(view.queryByRole("spinbutton", { name: "Per member" })).toBeNull());
 
-    press(view.getByRole("button", { name: "Change quotas" }));
+    press(view.getByRole("button", { name: "Change limits" }));
     const escaped = quotaInputs(view);
     flush(() => fireEvent.input(escaped.perSpace, { target: { value: "4" } }));
     const notCancelled = fireEvent.keyDown(escaped.perSpace, { key: "Escape" });
     flush();
 
     expect(notCancelled).toBe(false);
-    expect(view.queryByRole("spinbutton", { name: "Per Space" })).toBeNull();
+    expect(view.queryByRole("spinbutton", { name: "Entire Space" })).toBeNull();
     expect(onSetDesktopQuotas).toHaveBeenCalledTimes(1);
   });
 
@@ -339,7 +345,7 @@ describe("SpaceComputersSection quotas", () => {
     const onSetDesktopQuotas = vi.fn(async () => false);
     const onNote = vi.fn();
     const view = renderSection({ onSetDesktopQuotas, onNote });
-    press(view.getByRole("button", { name: "Change quotas" }));
+    press(view.getByRole("button", { name: "Change limits" }));
     const { perUser } = quotaInputs(view);
     flush(() => fireEvent.input(perUser, { target: { value: "2" } }));
     press(view.getByRole("button", { name: "Save" }));
@@ -357,7 +363,7 @@ describe("SpaceComputersSection quotas", () => {
   it("does not save while another write is busy", () => {
     const onSetDesktopQuotas = vi.fn(async () => true);
     const view = renderSection({ busy: true, onSetDesktopQuotas });
-    press(view.getByRole("button", { name: "Change quotas" }));
+    press(view.getByRole("button", { name: "Change limits" }));
 
     expect(view.getByRole("button", { name: "Working…" }).hasAttribute("disabled")).toBe(true);
     fireEvent.keyDown(quotaInputs(view).perUser, { key: "Enter" });
@@ -371,7 +377,7 @@ describe("SpaceComputersSection quotas", () => {
       adminComputers: [makeAdminComputer()],
     });
 
-    expect(view.queryByText("Hosted Computer quotas")).toBeNull();
+    expect(view.queryByText("Hosted Computer limits")).toBeNull();
     expect(view.queryByText("Managed Computers")).toBeNull();
     expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
     expect(view.getByText(t("settings.computers.desktop.unavailable"))).toBeTruthy();

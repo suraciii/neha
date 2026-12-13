@@ -1,4 +1,4 @@
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
@@ -45,6 +45,24 @@ function menuButton(text: string) {
   return found;
 }
 
+// Adding a Computer starts at the header's one action, then the choice of how
+// to connect. A test opens the exact form it needs instead of assuming a form
+// is already on the page.
+function openAdd(view: Awaited<ReturnType<typeof openSettings>>) {
+  flush(() =>
+    fireEvent.click(within(view.baseElement).getByRole("button", { name: "Add a computer" })),
+  );
+}
+
+function openAddChoice(view: Awaited<ReturnType<typeof openSettings>>, name: string) {
+  openAdd(view);
+  flush(() => fireEvent.click(within(view.baseElement).getByRole("button", { name })));
+}
+
+function openHostedCreate(view: Awaited<ReturnType<typeof openSettings>>) {
+  openAddChoice(view, "Create a Hosted Computer");
+}
+
 describe("App computer management", () => {
   useView();
 
@@ -60,9 +78,7 @@ describe("App computer management", () => {
     expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Default Computer");
     expect(rows[0]?.textContent).toContain("Default");
     expect(rows[0]?.textContent).toContain("Awake");
-    expect(view.baseElement.textContent).toContain(
-      "Bots run on your Default Computer unless you choose another.",
-    );
+    openHostedCreate(view);
     expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
   });
 
@@ -73,9 +89,7 @@ describe("App computer management", () => {
     space.computer.sandboxed = null;
     const view = await openSettings("Personal Computers", "computers");
 
-    expect(anyPanelText(view, "Personal Computers")).toContain(
-      "Waiting for this Computer to say what it allows",
-    );
+    expect(anyPanelText(view, "Personal Computers")).toContain("Not yet confirmed");
     expect(anyPanelText(view, "Personal Computers")).not.toContain(
       "Shell runs as the machine user",
     );
@@ -112,14 +126,15 @@ describe("App computer management", () => {
     const view = await openSettings("Personal Computers", "computers");
 
     // The form asks for a name and who may use it, and waits for the name.
+    openHostedCreate(view);
     await waitFor(() => expect(button(view, "Create Hosted Computer").disabled).toBe(true));
 
     type(view, "computer_name", "Build Box");
     const sharing = element(view, 'fieldset[aria-label="Sharing"]');
     const sharedBtn = Array.from(sharing.querySelectorAll<HTMLButtonElement>("button")).find(
-      (item) => item.textContent?.trim() === "Shared",
+      (item) => item.textContent?.trim() === "My Bots share it",
     );
-    if (!sharedBtn) throw new Error("missing Shared button");
+    if (!sharedBtn) throw new Error("missing shared button");
     flush(() => fireEvent.click(sharedBtn));
     await waitFor(() => expect(button(view, "Create Hosted Computer").disabled).toBe(false));
 
@@ -133,12 +148,14 @@ describe("App computer management", () => {
       const created = rows[rows.length - 1];
       expect(created?.querySelector(".row__name")?.textContent).toBe("Build Box");
       expect(created?.textContent).toContain("Hosted Computer");
-      expect(created?.textContent).toContain("Shared");
+      expect(created?.textContent).toContain("My Bots share it");
     });
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer created"),
     );
-    // The form starts over, so a second Computer needs a name of its own.
+    // Adding closed the form; a second Computer starts from the header again
+    // with a name of its own.
+    openHostedCreate(view);
     expect(field<HTMLInputElement>(view, "computer_name").value).toBe("");
   });
 
@@ -146,20 +163,16 @@ describe("App computer management", () => {
     space.computers = [space.hostedComputer];
     const view = await openSettings("Personal Computers", "computers");
 
-    await waitFor(() =>
-      expect(view.baseElement.textContent).toContain(
-        "This Space does not run managed Hosted Computers",
-      ),
-    );
-    expect(view.baseElement.textContent).toContain(
-      "Pair a Computer when a Bot needs its own machine.",
-    );
-    expect(view.baseElement.textContent).not.toContain(
-      "Create a Hosted Computer when a Bot needs its own.",
-    );
-    expect(view.baseElement.textContent).not.toContain("Create Hosted Computer");
-    expect(view.baseElement.textContent).not.toContain("Hosted Computers used");
-    expect(view.baseElement.textContent).not.toContain("Hosted Computer quotas");
+    expect(view.baseElement.textContent).toContain("No Computer added yet");
+    expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
+    // The choice of how to connect simply has no Hosted option at all.
+    openAdd(view);
+    expect(
+      within(view.baseElement).getByRole("button", { name: "Pair another computer" }),
+    ).toBeTruthy();
+    expect(
+      within(view.baseElement).queryByRole("button", { name: "Create a Hosted Computer" }),
+    ).toBeNull();
   });
 
   it("lets an Admin set the Space's Hosted Computer quotas", async () => {
@@ -188,10 +201,13 @@ describe("App computer management", () => {
     const view = await openSettings("Space Computers", "space-computers");
 
     await waitFor(() =>
-      expect(anyPanelText(view, "Space Computers")).toContain("Hosted Computer quotas"),
+      expect(anyPanelText(view, "Space Computers")).toContain("Hosted Computer limits"),
     );
-    expect(anyPanelText(view, "Space Computers")).toContain("3 per User · 10 per Space");
-    press(view, "Change quotas");
+    expect(anyPanelText(view, "Space Computers")).toContain("Per member");
+    expect(anyPanelText(view, "Space Computers")).toContain("3 computers");
+    expect(anyPanelText(view, "Space Computers")).toContain("Entire Space");
+    expect(anyPanelText(view, "Space Computers")).toContain("10 computers");
+    press(view, "Change limits");
     await waitFor(() =>
       expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeTruthy(),
     );
@@ -213,13 +229,12 @@ describe("App computer management", () => {
     await waitFor(() =>
       expect(space.spaceQuotasUpdates).toEqual([{ desktops_per_user: 1, desktops_per_space: 2 }]),
     );
+    await waitFor(() => expect(anyPanelText(view, "Space Computers")).toContain("1 computer"));
+    await waitFor(() => expect(anyPanelText(view, "Space Computers")).toContain("2 computers"));
     await waitFor(() =>
-      expect(anyPanelText(view, "Space Computers")).toContain("1 per User · 2 per Space"),
+      expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer limits saved"),
     );
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer quotas saved"),
-    );
-    await waitFor(() => expect(document.activeElement).toBe(button(view, "Change quotas")));
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Change limits")));
   });
 
   it("does not show Hosted Computer quotas to a Member", async () => {
@@ -238,11 +253,12 @@ describe("App computer management", () => {
     };
     const view = await openSettings("Personal Computers", "computers");
 
+    openHostedCreate(view);
     await waitFor(() =>
       expect(anyPanelText(view, "Personal Computers")).toContain("0 of 3 Hosted Computers used"),
     );
-    expect(view.baseElement.textContent).not.toContain("Hosted Computer quotas");
-    expect(view.baseElement.textContent).not.toContain("Change quotas");
+    expect(view.baseElement.textContent).not.toContain("Hosted Computer limits");
+    expect(view.baseElement.textContent).not.toContain("Change limits");
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     // A Member reads Personal Computers, not Space Computers or its inventory.
     expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
@@ -265,17 +281,15 @@ describe("App computer management", () => {
       always_on: false,
     };
     const view = await openSettings("Space Computers", "space-computers");
-    await waitFor(() =>
-      expect(anyPanelText(view, "Space Computers")).toContain("3 per User · 10 per Space"),
-    );
+    await waitFor(() => expect(anyPanelText(view, "Space Computers")).toContain("3 computers"));
+    expect(anyPanelText(view, "Space Computers")).toContain("10 computers");
 
     space.computersCapability.limit = 1;
     space.computersCapability.space_limit = 2;
     record("neha.space.quotas_updated", { desktops_per_user: 1, desktops_per_space: 2 });
 
-    await waitFor(() =>
-      expect(anyPanelText(view, "Space Computers")).toContain("1 per User · 2 per Space"),
-    );
+    await waitFor(() => expect(anyPanelText(view, "Space Computers")).toContain("1 computer"));
+    await waitFor(() => expect(anyPanelText(view, "Space Computers")).toContain("2 computers"));
   });
 
   it("force-stops a managed Computer after a second press", async () => {
@@ -340,6 +354,7 @@ describe("App computer management", () => {
     const view = await openSettings("Personal Computers", "computers");
 
     expect(space.asked).not.toContain("computer_admin_inventory");
+    openHostedCreate(view);
     type(view, "computer_name", "Work");
     const inventoryReads = () =>
       space.asked.filter((name) => name === "computer_admin_inventory").length;
@@ -479,7 +494,6 @@ describe("App computer management", () => {
     const view = await openSettings("Personal Computers", "computers");
 
     await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Asleep"));
-    expect(anyPanelText(view, "Personal Computers")).toContain("1 of 3 Hosted Computers used");
 
     await openComputerMenu(view, "Build Box");
     fireEvent.click(menuButton("Wake"));
@@ -547,8 +561,8 @@ describe("App computer management", () => {
     };
     const view = await openSettings("Personal Computers", "computers");
 
-    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
-    press(view, "Rename");
+    await openComputerMenu(view, "Work");
+    flush(() => fireEvent.click(menuButton("Rename")));
     await waitFor(() =>
       expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
     );
@@ -569,8 +583,14 @@ describe("App computer management", () => {
       expect(space.computerRenames).toEqual([{ computer: "d4", name: "Work 2" }]),
     );
     await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Work 2"));
-    expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(button(view, "Rename")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.baseElement.querySelector('.computer-rows [aria-haspopup="menu"]'),
+      ),
+    );
   });
 
   it("cancels a Desktop rename with Escape and keeps Settings open", async () => {
@@ -595,8 +615,8 @@ describe("App computer management", () => {
     };
     const view = await openSettings("Personal Computers", "computers");
 
-    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
-    press(view, "Rename");
+    const trigger = await openComputerMenu(view, "Work");
+    flush(() => fireEvent.click(menuButton("Rename")));
     await waitFor(() =>
       expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
     );
@@ -609,7 +629,7 @@ describe("App computer management", () => {
     );
     expect(element(view, ".settings")).toBeTruthy();
     expect(space.computerRenames).toEqual([]);
-    await waitFor(() => expect(document.activeElement).toBe(button(view, "Rename")));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("opens a Bot's Chat and Screen from its Desktop row", async () => {
@@ -627,14 +647,16 @@ describe("App computer management", () => {
 
     await waitFor(() =>
       expect(
-        view.baseElement.querySelector('button[aria-label="Open Hosted Computer Scout"]'),
+        within(view.baseElement).getByRole("button", { name: "Show what Scout can access" }),
       ).toBeTruthy(),
     );
-    const chip = view.baseElement.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open Hosted Computer Scout"]',
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("button", { name: "Show what Scout can access" }),
+      ),
     );
-    if (chip === null) throw new Error("no Open Hosted Computer Scout button");
-    fireEvent.click(chip);
+    const open = within(view.baseElement).getByRole("button", { name: "Open Scout's screen" });
+    fireEvent.click(open);
 
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
@@ -649,24 +671,26 @@ describe("App computer management", () => {
     const row = () => view.baseElement.querySelectorAll(".rows .row")[2];
     expect(row()?.querySelector(".row__name")?.textContent).toBe("Space Computer");
     expect(row()?.textContent).toContain("Hosted Computer");
-    expect(row()?.textContent).toContain("Exclusive");
+    expect(row()?.textContent).toContain("One Bot only");
     // Only an exclusive Hosted Computer offers the change.
     await openComputerMenu(view, "Space Computer");
-    fireEvent.click(menuButton("Make shared"));
+    fireEvent.click(menuButton("Share with my Bots"));
     await waitFor(() =>
       expect(space.computerUpdates).toEqual([{ computer: "p5", sharing: "shared" }]),
     );
     await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Computer is shared"),
+      expect(element(view, ".dialog__note").textContent).toBe(
+        "This Computer now takes any of your Bots",
+      ),
     );
     // The row and the action follow the sharing the Space now holds.
     await waitFor(() => {
-      expect(row()?.textContent).toContain("Shared");
-      expect(row()?.textContent).not.toContain("Exclusive");
+      expect(row()?.textContent).toContain("My Bots share it");
+      expect(row()?.textContent).not.toContain("One Bot only");
     });
     expect(
       Array.from(view.baseElement.querySelectorAll("button")).some(
-        (button) => button.textContent?.trim() === "Make shared",
+        (button) => button.textContent?.trim() === "Share with my Bots",
       ),
     ).toBe(false);
   });
@@ -687,7 +711,7 @@ describe("App computer management", () => {
     // With no Workspace to say it either, the row still says what the Computer
     // is and whether it is here.
     expect(rows[0]?.textContent).toContain("Local Computer");
-    expect(rows[0]?.textContent).toContain("Shared");
+    expect(rows[0]?.textContent).toContain("My Bots share it");
     expect(rows[0]?.textContent).toContain("Online");
     expect(rows[1]?.textContent).toContain("Offline");
   });
@@ -757,6 +781,7 @@ describe("App computer management", () => {
     expect(element(view, ".settings-section__title").textContent).toBe("Account");
     expect(view.baseElement.querySelector('input[name="device_code"]')).toBeNull();
     expect(() => button(view, "Approve sign-in")).toThrow();
+    flush(() => fireEvent.click(button(view, "Show sign-in command")));
     expect(view.baseElement.textContent).toContain(
       "Run this command in a terminal that is not signed in.",
     );

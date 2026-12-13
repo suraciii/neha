@@ -37,11 +37,11 @@ A custom schema is a flat JSON Schema object that declares one to twelve fields 
 
 Open **Settings → Personal → Vault**. The Vault is a section inside the Settings panel. Its list, each entry page, and each form open in that panel.
 
-On a phone, the Settings header names the page that is open, and its **Back** returns to the entry list or to the Settings list. On a wide screen, the list keeps its own title row, and each entry or form page has its own title row and **Back**.
+On a phone, the Settings header names the page that is open, and its **Back** returns to the entry list or to the Settings list. On a wide screen the section list stays visible as you browse entries and forms.
 
-The list header holds **Search** and **Add credential** on a wide screen; on a phone, the same actions sit in the Settings header. Search starts collapsed.
+Use **Add credential** to create a personal entry. Search starts collapsed.
 
-**MCP credentials** appears below the list when an MCP server holds a credential.
+Plugin-managed MCP credentials appear separately below your personal entries. A blank personal list does not mean that no plugin has a credential.
 
 ## Browse the list
 

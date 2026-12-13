@@ -460,6 +460,18 @@ describe("connected Providers", () => {
     await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p2", { name: "" }));
   });
 
+  it("distinguishes a catalog gateway before testing or replacing its key", () => {
+    const url = "https://gateway.example/v1";
+    const view = renderSection({
+      providers: [
+        ...providers,
+        { id: "p3", vendor: "openai", protocol: "openai_responses", base_url: url },
+      ],
+    });
+    expect(view.getByText(url)).toBeTruthy();
+    expect(view.queryByText("https://api.openai.com/v1")).toBeNull();
+  });
+
   it("keeps the key inside the one edit form and saves only changed fields", async () => {
     const onProviderEdit = vi.fn(async () => true);
     const onTestProvider = vi.fn(async () => ({
@@ -481,6 +493,7 @@ describe("connected Providers", () => {
     expect(card.querySelector('input[name="provider_name"]')).not.toBeNull();
     expect(card.querySelector('input[name="replace_api_key"]')).not.toBeNull();
     expect(card.querySelector('input[name="provider_base_url"]')).toBeNull();
+    expect(card.textContent).toContain("https://api.anthropic.com");
     const input = card.querySelector<HTMLInputElement>('input[name="provider_name"]');
     if (!input) throw new Error("no name field");
     flush(() => fireEvent.input(input, { target: { value: "Renamed" } }));
@@ -1061,14 +1074,41 @@ describe("Model pricing", () => {
   });
 });
 
-describe("quick add", () => {
-  it("offers the catalog's Providers as cards and a custom endpoint", () => {
+describe("adding a Provider", () => {
+  it("opens the add form only when asked and returns to the action on Cancel", async () => {
     const view = renderSection();
-    const grid = view.container.querySelector<HTMLElement>(".model-quick");
-    if (!grid) throw new Error("no quick add grid");
-    expect(within(grid).getByText("OpenAI")).toBeTruthy();
-    expect(within(grid).getByText("Anthropic")).toBeTruthy();
-    expect(within(grid).getByText("Custom endpoint")).toBeTruthy();
+    // The everyday list states what is connected; the form is not sitting open
+    // under it, and no directory competes with the cards.
+    expect(view.container.querySelector(".provider-connect")).toBeNull();
+    expect(view.container.querySelector(".provider-catalog")).toBeNull();
+
+    fireEvent.click(view.getByRole("button", { name: "Add Provider" }));
+    flush();
+    const form = view.container.querySelector<HTMLElement>(".provider-connect");
+    if (!form) throw new Error("no add form");
+    expect(form.querySelector(".provider-catalog__card")).not.toBeNull();
+    expect(within(form).getByRole("button", { name: "Custom endpoint" })).toBeTruthy();
+    // The form takes focus so a phone has scrolled it into view and the reader
+    // is inside the controls they just asked for.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".model-add")),
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    flush();
+    expect(view.container.querySelector(".provider-connect")).toBeNull();
+    // Cancel returns the reader to the action that opened the form.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Add Provider" })),
+    );
+  });
+
+  it("offers the first connect before anything is configured", () => {
+    const view = renderSection({ providers: [], providersStatus: "ready" });
+    expect(view.getByText("No Provider yet")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Add Provider" }));
+    flush();
+    expect(view.container.querySelector(".provider-connect")).not.toBeNull();
   });
 
   it("never claims a default when the connect kept the existing one", async () => {
@@ -1082,6 +1122,7 @@ describe("quick add", () => {
       lastProviderDefault: null,
     });
     const view = renderSection(props);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add Provider" })));
     flush(() => fireEvent.click(view.getByRole("button", { name: "OpenAI" })));
     const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
     if (!key) throw new Error("no API key field");
@@ -1135,6 +1176,7 @@ describe("quick add", () => {
         lastProviderDefault={currentDefault()}
       />
     ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add Provider" })));
     flush(() => fireEvent.click(view.getByRole("button", { name: /Acme/ })));
     const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
     if (!key) throw new Error("no API key field");
@@ -1179,11 +1221,36 @@ describe("ModelSection read states", () => {
       onRefreshCatalog,
       onCatalog,
     });
+    // The catalog stays readable in the everyday view; only its refresh is a
+    // deliberate action inside the disclosure.
     fireEvent.click(view.getByRole("button", { name: /Model catalog/ }));
     flush();
 
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(onRefreshCatalog).toHaveBeenCalledOnce());
     expect(onCatalog).not.toHaveBeenCalled();
+  });
+
+  it("keeps catalog information readable to a reader who cannot add Providers", () => {
+    const view = renderSection({
+      admin: false,
+      catalog: {
+        source: "https://catalog.example/v1.json",
+        builtin: false,
+        etag: null,
+        fetched_at: 1_700_000_000,
+        checked_at: 1_700_000_100,
+        age_seconds: 60,
+        stale: false,
+        provider_count: 2,
+        model_count: 4,
+        cache_path: "/tmp/catalog.json",
+      },
+    });
+    expect(view.queryByRole("button", { name: "Add Provider" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: /Model catalog/ }));
+    flush();
+    expect(view.baseElement.textContent).toContain("https://catalog.example/v1.json");
+    expect(view.queryByRole("button", { name: "Refresh catalog" })).toBeNull();
   });
 });

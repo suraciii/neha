@@ -314,13 +314,20 @@ export async function openSettingsSurface(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
 }
 
-// The section the Settings dialog lists under the name the test gives.
+// Callers name the section by its heading. The navigation also names the
+// additional work available there (invitations only for an administrator).
 export function settingsSection(view: View, name: string, id?: string): HTMLButtonElement {
+  const label =
+    name === "Account"
+      ? "Account & security"
+      : name === "Members" && space.account.is_admin
+        ? "Members & invites"
+        : name;
   const found = Array.from(
     view.baseElement.querySelectorAll<HTMLButtonElement>(".settings__item"),
   ).find(
     (known) =>
-      (id === undefined || known.dataset.section === id) && known.textContent?.trim() === name,
+      (id === undefined || known.dataset.section === id) && known.textContent?.trim() === label,
   );
   if (!found) throw new Error(`no ${name} section in the Settings dialog`);
   return found;

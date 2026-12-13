@@ -1,0 +1,14 @@
+@layer pages {
+  /* The device row follows the Space switch as the next hairline row: the two
+     notes name which control applies where, with no summary repeating them. */
+
+  .settings-notifications__device {
+    display: grid;
+    gap: var(--sp-1);
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-notifications__device .detail-row {
+    padding-block: var(--sp-3);
+  }
+}

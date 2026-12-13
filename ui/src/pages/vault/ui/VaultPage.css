@@ -16,20 +16,28 @@
     padding-bottom: 0;
   }
 
-  /* A wide pane names the section itself; a phone's Settings head already
-     names the open page, so this row stays out of the way there. */
+  /* The dialog head names the section, so on a wide pane this row is only the
+     tool line (search and Add). A phone's Settings head carries those actions
+     instead, so the row stays out of the way there. The heading stays in the
+     markup for the page's own accessible name. */
   .vault__head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-4);
-    padding: var(--sp-5) var(--sp-6) 0;
+    padding: var(--sp-4) var(--sp-6) 0;
   }
 
   .vault__title {
     font-size: var(--text-title);
     font-weight: 600;
     line-height: 1.35;
+  }
+
+  /* The shell's head names the open page, so the list needs only a small
+     inset between that head and its first row. */
+  .vault-list-pane {
+    padding-top: var(--sp-2);
   }
 
   .vault__tools {
@@ -40,12 +48,6 @@
 
   .vault__add {
     gap: 6px;
-  }
-
-  .vault__subtitle {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.5;
   }
 
   .vault__note,
@@ -283,13 +285,11 @@
   .vault-empty {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
+    align-items: center;
     gap: var(--sp-2);
     margin: 0 var(--sp-6);
-    padding: var(--sp-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
+    padding: var(--sp-7) var(--sp-4);
+    text-align: center;
   }
 
   .vault-empty__line {
@@ -303,18 +303,15 @@
     margin: 0;
   }
 
-  .vault-empty__text {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  /* The read-only MCP servers a call can find a credential for. */
+  /* Server credentials that belong to Plugins, set apart from the personal
+     list above so a zero count above cannot read as "nothing is configured". */
   .vault-mcp {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: var(--sp-6) var(--sp-6) 0;
+    margin: var(--sp-6) var(--sp-6) 0;
+    padding: var(--sp-5) 0 0;
+    border-top: 1px solid var(--line);
   }
 
   .vault-mcp h3 {
@@ -502,9 +499,13 @@
       margin: 0 var(--sp-4) var(--sp-3);
     }
 
-    .vault-rows,
+    .vault-rows {
+      margin: 0 var(--sp-4);
+    }
+
     .vault-empty {
       margin: 0 var(--sp-4);
+      padding-block: var(--sp-6);
     }
 
     .vault-empty__line {
@@ -516,7 +517,8 @@
     }
 
     .vault-mcp {
-      padding: var(--sp-5) var(--sp-4) 0;
+      margin: var(--sp-5) var(--sp-4) 0;
+      padding: var(--sp-4) 0 0;
     }
 
     .vault-entry__button {

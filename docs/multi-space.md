@@ -560,7 +560,7 @@ Account invitation does not make its holder an Operator.
 ## Space invitations
 
 A Space Owner or Admin may invite another Account to a Space from the Space's
-Settings → Space → Members, or with `neha invitation create` for the selected Space.
+Settings → Space → Members & invites, or with `neha invitation create` for the selected Space.
 The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
 

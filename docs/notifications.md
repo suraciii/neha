@@ -36,7 +36,9 @@ The Android app from [Use Neha on Android](android.md) runs the client in the sy
 
 ## Enable Web Push
 
-Notifications need the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host, so Settings → Personal → Notifications says that notifications need the Space's public HTTPS address.
+In **Settings → Personal → Notifications**, check both the Space and the device. Muting the Space silences it on all your devices. Enabling push in this browser does not override that mute.
+
+Browser push needs the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host, so the device section explains when you need the Space's public HTTPS address.
 
 ### Android and desktop browsers
 

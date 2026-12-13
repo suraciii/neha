@@ -1,6 +1,6 @@
 // The Settings dialog's own behavior: it is modal, it holds the keyboard while
 // it is open, Escape closes it, and the account menu gets the focus back.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -192,7 +192,7 @@ describe("the Settings dialog", () => {
     const head = element<HTMLElement>(view, ".settings .dialog__head");
     expect(head.contains(element(view, ".settings__back"))).toBe(true);
     expect(element(view, ".settings__body").contains(element(view, ".settings__back"))).toBe(false);
-    expect(element(view, ".dialog__title").textContent).toBe("Members");
+    expect(element(view, ".dialog__title").textContent).toBe("Members & invites");
     // Back holds the keyboard as the pane opens.
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".settings__back")));
 
@@ -274,12 +274,12 @@ describe("the Settings dialog", () => {
           "Channels",
           "Vault",
           "Personal Computers",
-          "Account",
+          "Account & security",
         ],
       },
       {
         title: "Space",
-        sections: ["General", "Models", "Usage & Limits", "Space Computers", "Members"],
+        sections: ["General", "Models", "Usage & Limits", "Space Computers", "Members & invites"],
       },
     ]);
     // The first group is the one the wide pane opens on.
@@ -366,6 +366,11 @@ describe("the Settings dialog", () => {
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
 
+    const settings = within(element<HTMLElement>(view, ".settings"));
+    flush(() => fireEvent.click(settings.getByRole("button", { name: "Add a computer" })));
+    flush(() =>
+      fireEvent.click(settings.getByRole("button", { name: "Create a Hosted Computer" })),
+    );
     fireEvent.input(element<HTMLInputElement>(view, '[name="computer_name"]'), {
       target: { value: "Personal Desktop" },
     });

@@ -7,14 +7,15 @@ import {
   type ChannelSummary,
   type ChannelSyncMode,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import SegmentedControl from "@/shared/ui/SegmentedControl";
+import Radio from "@/shared/ui/Radio";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
 import QrCode from "../QrCode";
 import "./ChannelsSection.css";
+import "./SettingsGroup.css";
 
 // The browser polls the login every two seconds. The Space names the code's own
 // lifetime in seconds; a missing or zero answer falls back to the five minutes a
@@ -49,6 +50,21 @@ function pillOf(connection: ChannelSummary): { label: string; state: PillState }
 function syncModeOf(connection: ChannelSummary): ChannelSyncMode {
   return connection.sync_mode === "wechat_only" ? "wechat_only" : "smart";
 }
+
+// Both modes answer messages the User starts in WeChat; they differ in what
+// else may leave Neha for the phone. The consequences are shown before the
+// switch is made, not after the save.
+const SYNC_CHOICES: Record<ChannelSyncMode, { label: MessageKey; hint: MessageKey }> = {
+  smart: {
+    label: "settings.channels.sync.smart",
+    hint: "settings.channels.sync.smart.note",
+  },
+  wechat_only: {
+    label: "settings.channels.sync.wechat",
+    hint: "settings.channels.sync.wechat.note",
+  },
+};
+const SYNC_ORDER: ChannelSyncMode[] = ["smart", "wechat_only"];
 
 // The QR lifetime is a duration in seconds. A non-positive or non-finite answer
 // keeps the documented five-minute fallback instead of expiring the code at once.
@@ -403,135 +419,143 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
               }
             >
               {(current) => (
-                <div class="rows">
-                  <div class="row">
-                    <span class="channels-section__icon">
-                      <Icon name="message" size="sm" />
-                    </span>
-                    <div class="row__text">
-                      <span class="row__name">{t("settings.channels.weixin.name")}</span>
-                    </div>
-                    <StatePill state={pillOf(current()).state} label={pillOf(current()).label} />
-                  </div>
-
-                  <Show when={windowNoticeOf(current())}>
-                    {(notice) => (
-                      <div class="row channels-section__notice" role="status">
-                        <Icon name={notice() === "first" ? "message" : "bell"} size="sm" />
-                        <span class="row__meta">
-                          {notice() === "first"
-                            ? t("settings.channels.proactive.firstStep")
-                            : t("settings.channels.proactive.dormant")}
-                        </span>
+                <>
+                  <div class="rows">
+                    <div class="row">
+                      <span class="channels-section__icon">
+                        <Icon name="message" size="sm" />
+                      </span>
+                      <div class="row__text">
+                        <span class="row__name">{t("settings.channels.weixin.name")}</span>
                       </div>
-                    )}
-                  </Show>
-
-                  <Show when={current().last_error}>
-                    {(message) => (
-                      <div class="row">
-                        <span class="row__meta">
-                          {t("settings.channels.lastError", { message: message() })}
-                        </span>
-                      </div>
-                    )}
-                  </Show>
-
-                  <div class="row">
-                    <div class="row__text">
-                      <span class="row__name">{t("settings.channels.target.label")}</span>
-                      <span class="row__meta">{t("settings.channels.target.note")}</span>
+                      <StatePill state={pillOf(current()).state} label={pillOf(current()).label} />
                     </div>
-                    <Show
-                      when={props.bots.length > 0}
-                      fallback={<span class="channels-section__value">{targetName()}</span>}
-                    >
-                      <select
-                        class="input channels-section__target"
-                        name="channel_target_bot"
-                        aria-label={t("settings.channels.target.label")}
-                        value={targetId() ?? ""}
-                        disabled={busy() || connecting()}
-                        onChange={(event) => {
-                          const chosen = event.currentTarget.value;
-                          if (chosen !== "" && chosen !== targetId()) {
-                            void patchChannel({ target_bot_id: chosen });
-                          }
-                        }}
-                      >
-                        <Show when={targetId() === null}>
-                          <option value="">{t("settings.channels.target.placeholder")}</option>
-                        </Show>
-                        <Show when={targetId() !== null && !targetInList()}>
-                          <option value={targetId() ?? ""}>{targetName()}</option>
-                        </Show>
-                        <For each={props.bots}>
-                          {(bot) => <option value={bot.id}>{bot.name}</option>}
-                        </For>
-                      </select>
+
+                    <Show when={windowNoticeOf(current())}>
+                      {(notice) => (
+                        <div class="row channels-section__notice" role="status">
+                          <Icon name={notice() === "first" ? "message" : "bell"} size="sm" />
+                          <span class="row__meta">
+                            {notice() === "first"
+                              ? t("settings.channels.proactive.firstStep")
+                              : t("settings.channels.proactive.dormant")}
+                          </span>
+                        </div>
+                      )}
                     </Show>
-                  </div>
 
-                  <div class="row">
-                    <div class="row__text">
-                      <span class="row__name">{t("settings.channels.sync.label")}</span>
-                      <span class="row__meta">{t("settings.channels.sync.note")}</span>
-                    </div>
-                    <SegmentedControl
-                      items={[
-                        { value: "smart", label: t("settings.channels.sync.smart") },
-                        { value: "wechat_only", label: t("settings.channels.sync.wechat") },
-                      ]}
-                      value={syncModeOf(current())}
-                      label={t("settings.channels.sync.label")}
-                      disabled={busy() || connecting()}
-                      onChange={(value) => {
-                        if (value !== syncModeOf(current())) {
-                          void patchChannel({ sync_mode: value });
-                        }
-                      }}
-                    />
-                    <p class="row__meta channels-section__sync-hint">
-                      {syncModeOf(current()) === "smart"
-                        ? t("settings.channels.sync.smart.note")
-                        : t("settings.channels.sync.wechat.note")}
-                    </p>
-                  </div>
+                    <Show when={current().last_error}>
+                      {(message) => (
+                        <div class="row">
+                          <span class="row__meta">
+                            {t("settings.channels.lastError", { message: message() })}
+                          </span>
+                        </div>
+                      )}
+                    </Show>
 
-                  <div class="row">
-                    <div class="row__actions">
-                      <button
-                        class={`btn ${
-                          current().status === "reauth_required" ? "btn--primary" : "btn--quiet"
-                        }`}
-                        type="button"
-                        disabled={busy() || connecting()}
-                        onClick={() => void beginAuth(current().target_bot_id ?? null)}
+                    <div class="row">
+                      <div class="row__text">
+                        <span class="row__name">{t("settings.channels.target.label")}</span>
+                        <span class="row__meta">{t("settings.channels.target.note")}</span>
+                      </div>
+                      <Show
+                        when={props.bots.length > 0}
+                        fallback={<span class="channels-section__value">{targetName()}</span>}
                       >
-                        {connecting()
-                          ? t("settings.channels.scan.connecting")
-                          : t("settings.channels.rescan")}
-                      </button>
-                      <InlineConfirm
-                        armed={armedDisconnect()}
-                        label={t("settings.channels.disconnect")}
-                        confirmLabel={t("settings.channels.disconnect.confirm")}
-                        hint={t("settings.channels.disconnect.hint")}
-                        disabled={busy() || connecting()}
-                        working={busy()}
-                        onArm={() => {
-                          setActionError(null);
-                          setArmedDisconnect(true);
-                        }}
-                        onCancel={() => {
-                          setActionError(null);
-                          setArmedDisconnect(false);
-                        }}
-                        onConfirm={disconnect}
-                      />
+                        <select
+                          class="input channels-section__target"
+                          name="channel_target_bot"
+                          aria-label={t("settings.channels.target.label")}
+                          value={targetId() ?? ""}
+                          disabled={busy() || connecting()}
+                          onChange={(event) => {
+                            const chosen = event.currentTarget.value;
+                            if (chosen !== "" && chosen !== targetId()) {
+                              void patchChannel({ target_bot_id: chosen });
+                            }
+                          }}
+                        >
+                          <Show when={targetId() === null}>
+                            <option value="">{t("settings.channels.target.placeholder")}</option>
+                          </Show>
+                          <Show when={targetId() !== null && !targetInList()}>
+                            <option value={targetId() ?? ""}>{targetName()}</option>
+                          </Show>
+                          <For each={props.bots}>
+                            {(bot) => <option value={bot.id}>{bot.name}</option>}
+                          </For>
+                        </select>
+                      </Show>
+                    </div>
+
+                    <div class="row">
+                      <div class="row__actions">
+                        <button
+                          class={`btn ${
+                            current().status === "reauth_required" ? "btn--primary" : "btn--quiet"
+                          }`}
+                          type="button"
+                          disabled={busy() || connecting()}
+                          onClick={() => void beginAuth(current().target_bot_id ?? null)}
+                        >
+                          {connecting()
+                            ? t("settings.channels.scan.connecting")
+                            : t("settings.channels.rescan")}
+                        </button>
+                        <InlineConfirm
+                          armed={armedDisconnect()}
+                          label={t("settings.channels.disconnect")}
+                          confirmLabel={t("settings.channels.disconnect.confirm")}
+                          hint={t("settings.channels.disconnect.hint")}
+                          disabled={busy() || connecting()}
+                          working={busy()}
+                          onArm={() => {
+                            setActionError(null);
+                            setArmedDisconnect(true);
+                          }}
+                          onCancel={() => {
+                            setActionError(null);
+                            setArmedDisconnect(false);
+                          }}
+                          onConfirm={disconnect}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
+
+                  <div class="settings-group">
+                    <h3 class="settings-group__title">{t("settings.channels.sync.title")}</h3>
+                    <p class="settings-group__note">{t("settings.channels.sync.privacy")}</p>
+                    <div
+                      class="rows"
+                      role="radiogroup"
+                      aria-label={t("settings.channels.sync.label")}
+                    >
+                      <For each={SYNC_ORDER}>
+                        {(mode) => (
+                          <Radio
+                            class="row"
+                            name="channel_sync_mode"
+                            value={mode}
+                            checked={syncModeOf(current()) === mode}
+                            disabled={busy() || connecting()}
+                            onChange={() => {
+                              if (mode !== syncModeOf(current())) {
+                                void patchChannel({ sync_mode: mode });
+                              }
+                            }}
+                          >
+                            <span class="row__text">
+                              <span class="row__name">{t(SYNC_CHOICES[mode].label)}</span>
+                              <span class="row__meta">{t(SYNC_CHOICES[mode].hint)}</span>
+                            </span>
+                          </Radio>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </>
               )}
             </Show>
           </Show>

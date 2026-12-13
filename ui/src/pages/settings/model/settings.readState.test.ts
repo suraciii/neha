@@ -1,4 +1,4 @@
-import { createRoot, createSignal, createStore } from "solid-js";
+import { createRoot, createSignal, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRecordFeed } from "@/app/model/record";
 import type {
@@ -430,6 +430,23 @@ describe("Settings read state", () => {
 
     expect(await settings.refreshCatalogRead()).toBe(true);
     expect(state.catalogLoadStatus).toBe("ready");
+  });
+
+  it("releases a failed write without publishing it on the next section", async () => {
+    const { settings, state, command, route } = harness();
+    flush();
+    route.open = true;
+    route.section = "models";
+    const pending = deferred<never>();
+    command.mockReturnValueOnce(pending.promise);
+    const refresh = settings.refreshCatalog();
+    flush();
+    expect(state.managing).toBe(true);
+    route.section = "account";
+    pending.reject(new Error("catalog offline"));
+    expect(await refresh).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
   });
 
   it("keeps a catalog write failure separate from its last read status", async () => {

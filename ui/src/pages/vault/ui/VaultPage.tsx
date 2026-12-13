@@ -16,6 +16,7 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { vaultTemplateLabel } from "@/shared/lib/vault";
+import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { effectiveTemplate } from "../model/templates";
@@ -91,6 +92,8 @@ export default function VaultPage(props: VaultPageProps) {
   const [view, setView] = createSignal<VaultView>({ kind: "list" });
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [latest, setLatest] = createSignal<VaultEntry | null>(null);
+  // A phone's header has room for marks; a wide head has room for the words.
+  const narrow = createNarrowViewport();
   // The entry a form opened for. A live read may replace the listing object
   // after a conflict; the form keeps the snapshot it started from so the User's
   // draft is never rebuilt under them.
@@ -164,7 +167,11 @@ export default function VaultPage(props: VaultPageProps) {
                 label={t("vault.search")}
                 onClick={() => setSearchOpen(true)}
               />
-              <VaultAddMenu onPick={startCreate} compact buttonClass="icon-btn" />
+              <VaultAddMenu
+                onPick={startCreate}
+                compact={narrow()}
+                buttonClass={narrow() ? "icon-btn" : "btn btn--quiet vault__add"}
+              />
             </>
           ),
         };
@@ -234,17 +241,25 @@ export default function VaultPage(props: VaultPageProps) {
   return (
     <section class="settings-section vault" data-settings-vault>
       <Show when={view().kind === "list"}>
-        <header class="vault__head">
-          <h2 class="settings-section__title">{t("vault.title")}</h2>
-          <div class="vault__tools">
-            <IconButton
-              icon="search"
-              label={t("vault.search")}
-              onClick={() => setSearchOpen(true)}
-            />
-            <VaultAddMenu onPick={startCreate} buttonClass="btn btn--quiet vault__add" />
-          </div>
-        </header>
+        {/* The Settings head names the section and carries the list's actions
+            when the shell provides it. Standalone, the pane keeps its own row;
+            either way the heading stays for the section's accessible name. */}
+        <Show when={!props.onHead}>
+          <header class="vault__head">
+            <h2 class="settings-section__title">{t("vault.title")}</h2>
+            <div class="vault__tools">
+              <IconButton
+                icon="search"
+                label={t("vault.search")}
+                onClick={() => setSearchOpen(true)}
+              />
+              <VaultAddMenu onPick={startCreate} buttonClass="btn btn--quiet vault__add" />
+            </div>
+          </header>
+        </Show>
+        <Show when={props.onHead}>
+          <h2 class="settings-section__title vault__section-title">{t("vault.title")}</h2>
+        </Show>
         <Show when={workspace.note()}>
           {(note) => (
             <p class="vault__note" role="status">
@@ -282,7 +297,6 @@ export default function VaultPage(props: VaultPageProps) {
         <Show when={workspace.mcpServers().length > 0 || workspace.mcpStatus() === "error"}>
           <section class="vault-mcp" aria-label={t("vault.mcp.title")}>
             <h3>{t("vault.mcp.title")}</h3>
-            <p class="vault__subtitle">{t("vault.mcp.hint")}</p>
             <Show when={workspace.mcpStatus() === "error"}>
               <div class="vault__status" role="alert">
                 <span>{t("vault.mcp.error")}</span>
@@ -295,9 +309,11 @@ export default function VaultPage(props: VaultPageProps) {
                 </button>
               </div>
             </Show>
-            <ul class="vault-rows">
-              <ForMcp servers={workspace.mcpServers()} onOpenPlugins={props.onOpenPlugins} />
-            </ul>
+            <Show when={workspace.mcpServers().length > 0}>
+              <ul class="vault-rows">
+                <ForMcp servers={workspace.mcpServers()} onOpenPlugins={props.onOpenPlugins} />
+              </ul>
+            </Show>
           </section>
         </Show>
       </Show>

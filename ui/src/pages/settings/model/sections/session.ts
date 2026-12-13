@@ -7,6 +7,8 @@ import type { SettingsState } from "../store";
 export interface SessionSectionDeps {
   commands: Commands;
   patch: (values: Partial<SettingsState>) => void;
+  beginWrite: () => (reason: unknown) => void;
+  accountOpen: () => boolean;
   state: SettingsState;
   setState: StoreSetter<SettingsState>;
   account: Accessor<Account | null>;
@@ -43,20 +45,20 @@ export function createSessionSection(deps: SessionSectionDeps) {
       // A failed read keeps the list the page already shows. A refused session
       // leaves the workspace through the page's own check.
       sessionsFailure = reason;
-      patch({ sessionsStatus: "error", manageError: reason });
+      patch({ sessionsStatus: "error", ...(deps.accountOpen() ? { manageError: reason } : {}) });
     }
   }
 
   // Authenticator writes change the caller's flag in the directory. The command
   // answers first; the read that follows keeps every other row current too.
   async function startAuthenticator(): Promise<AuthenticatorSetup | null> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       const answer = await api.authenticatorStart();
       patch({ managing: false });
       return answer;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return null;
     }
   }
@@ -78,7 +80,7 @@ export function createSessionSection(deps: SessionSectionDeps) {
   }
 
   async function confirmAuthenticator(code: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       await api.authenticatorConfirm(code);
       setState((draft) => {
@@ -90,13 +92,13 @@ export function createSessionSection(deps: SessionSectionDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: authenticatorRefusal(reason), managing: false });
+      fail(authenticatorRefusal(reason));
       return false;
     }
   }
 
   async function removeAuthenticator(code: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       await api.authenticatorRemove(code);
       setState((draft) => {
@@ -108,33 +110,33 @@ export function createSessionSection(deps: SessionSectionDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: authenticatorRefusal(reason), managing: false });
+      fail(authenticatorRefusal(reason));
       return false;
     }
   }
 
   async function revokeSession(session: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       await api.revokeSession(session);
       await refreshSessions();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }
 
   async function changePassword(current: string, next: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
+    const fail = deps.beginWrite();
     try {
       await api.changePassword(current, next);
       await refreshSessions();
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      fail(reason);
       return false;
     }
   }

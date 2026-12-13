@@ -9,7 +9,7 @@ import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { vaultBotsLabel } from "../model/display";
-import { effectiveTemplate, type VaultCategory, vaultCategoryOf } from "../model/templates";
+import { effectiveTemplate, type VaultCategory } from "../model/templates";
 import type { createVaultWorkspace } from "../model/workspace";
 
 import { templateIcon } from "./VaultAddMenu";
@@ -68,22 +68,27 @@ export default function VaultList(props: {
 
   return (
     <div class="vault-list-pane">
-      <div class="vault-groups">
-        <For each={groups()}>
-          {(group) => (
-            <button
-              type="button"
-              class="vault-group"
-              data-group={group}
-              aria-pressed={w.category() === group ? "true" : "false"}
-              onClick={() => w.setCategory(group)}
-            >
-              {t(CATEGORY_LABEL[group])}
-              <span class="vault-group__count">{w.counts()[group]}</span>
-            </button>
-          )}
-        </For>
-      </div>
+      {/* Groups count personal credentials only. With none to count, a row of
+          zeroes would describe filters rather than the Vault, so it stays out
+          until there is something to narrow. */}
+      <Show when={w.entries().length > 0}>
+        <div class="vault-groups">
+          <For each={groups()}>
+            {(group) => (
+              <button
+                type="button"
+                class="vault-group"
+                data-group={group}
+                aria-pressed={w.category() === group ? "true" : "false"}
+                onClick={() => w.setCategory(group)}
+              >
+                {t(CATEGORY_LABEL[group])}
+                <span class="vault-group__count">{w.counts()[group]}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
 
       <Show when={searching()}>
         <div class="vault-search">
@@ -167,14 +172,12 @@ export default function VaultList(props: {
           fallback={
             <EmptyState
               class="vault-empty"
-              align="start"
               title={w.entries().length > 0 ? t("vault.empty.group") : t("vault.empty.list")}
             />
           }
         >
           <EmptyState
             class="vault-empty"
-            align="start"
             live
             title={t("vault.noMatch.title")}
             description={t("vault.noMatch.text")}

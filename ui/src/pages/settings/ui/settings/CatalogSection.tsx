@@ -35,7 +35,8 @@ function freshnessLabel(stale: boolean | undefined): string | null {
 
 // The catalog supports the Model list, so its details stay folded behind one
 // quiet line at the foot of the section. The line already states freshness and
-// size; opening it reveals where the snapshot came from.
+// size and is readable by every Member; opening it reveals where the snapshot
+// came from. Refresh stays beside the line for the roles that may run it.
 export default function CatalogSection(props: {
   catalog: CatalogStatus | null;
   status: SettingsReadStatus;
@@ -49,7 +50,9 @@ export default function CatalogSection(props: {
 
   const summary = () => {
     const catalog = props.catalog;
-    if (!catalog) return t("common.loading");
+    if (!catalog) {
+      return props.status === "error" ? t("settings.read.error") : t("common.loading");
+    }
     const state = freshnessLabel(catalog.stale) ?? NOT_STATED;
     const fetched = stamp(catalog.fetched_at);
     const withDate =

@@ -1,4 +1,4 @@
-import type { ModelPricing, Usage, UsageKindFilter } from "@/shared/api";
+import type { ModelPricing, Usage, UsageKindFilter, UsageSummaryResult } from "@/shared/api";
 import { type Locale, locale, t } from "@/shared/i18n";
 
 export const MICRO_USD_PER_USD = 1_000_000;
@@ -65,6 +65,21 @@ export function formatCostCoverage(microUsd: number, unpricedCalls: number, call
   }
   if (unpricedCalls > 0) return `${formatMicroUsd(microUsd)}+`;
   return formatMicroUsd(microUsd);
+}
+
+// A missing price belongs to one provider scope, not to every line of the bill.
+export function scopeCoverage(
+  summary: UsageSummaryResult,
+  scope: UsageSummaryResult["by_model"][number]["provider_scope"],
+) {
+  let calls = 0;
+  let unpriced = 0;
+  for (const row of summary.by_model) {
+    if (row.provider_scope !== scope) continue;
+    calls += row.calls;
+    unpriced += row.unpriced_calls;
+  }
+  return { calls, unpriced };
 }
 
 /** Formats a Run's recorded cost; a Run has no call count beside it. */

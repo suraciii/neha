@@ -59,7 +59,19 @@ function fakeSubscription(endpoint = "https://push.example.com/device") {
   } as unknown as PushSubscription;
 }
 
-function action(view: ReturnType<typeof render>): HTMLButtonElement {
+function deviceSwitch(view: ReturnType<typeof render>): HTMLInputElement {
+  const found = view.container.querySelector<HTMLInputElement>(
+    '.settings-notifications__device input[role="switch"]',
+  );
+  if (!found) throw new Error("no device push switch in the view");
+  return found;
+}
+
+async function waitForSwitch(view: ReturnType<typeof render>, checked: boolean) {
+  await waitFor(() => expect(deviceSwitch(view).checked).toBe(checked));
+}
+
+function deviceButton(view: ReturnType<typeof render>): HTMLButtonElement {
   const found = view.container.querySelector<HTMLButtonElement>(
     ".settings-notifications__device .btn",
   );
@@ -101,7 +113,10 @@ describe("device push settings", () => {
     await waitFor(() =>
       expect(view.container.textContent).toContain("This browser cannot receive notifications."),
     );
-    expect(view.container.textContent).toContain("This device");
+    expect(view.container.textContent).toContain("Push on this device");
+    expect(
+      view.container.querySelector('.settings-notifications__device input[role="switch"]'),
+    ).toBeNull();
     expect(view.container.querySelector(".settings-notifications__device .btn")).toBeNull();
     expect(status).not.toHaveBeenCalled();
   });
@@ -137,8 +152,8 @@ describe("device push settings", () => {
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("Get a notification"));
-    fireEvent.click(action(view));
+    await waitForSwitch(view, false);
+    fireEvent.click(deviceSwitch(view));
 
     await waitFor(() => expect(subscribe).toHaveBeenCalled());
     expect(requestPermission).toHaveBeenCalled();
@@ -146,9 +161,8 @@ describe("device push settings", () => {
       endpoint: subscription.endpoint,
       keys: { p256dh: "p256dh", auth: "auth" },
     });
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Notifications are on for this device."),
-    );
+    await waitForSwitch(view, true);
+    expect(view.container.textContent).toContain("Only this browser.");
   });
 
   it("subscribes the browser for the first time", async () => {
@@ -158,8 +172,8 @@ describe("device push settings", () => {
     const stored = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("Get a notification"));
-    fireEvent.click(action(view));
+    await waitForSwitch(view, false);
+    fireEvent.click(deviceSwitch(view));
 
     await waitFor(() => expect(stored).toHaveBeenCalled());
     expect(registration.pushManager.subscribe).toHaveBeenCalledWith(
@@ -169,9 +183,7 @@ describe("device push settings", () => {
       endpoint: created.endpoint,
       keys: { p256dh: "p256dh", auth: "auth" },
     });
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Notifications are on for this device."),
-    );
+    await waitForSwitch(view, true);
   });
 
   it("re-posts an existing subscription when the section initialises", async () => {
@@ -181,9 +193,7 @@ describe("device push settings", () => {
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting />);
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Notifications are on for this device."),
-    );
+    await waitForSwitch(view, true);
     expect(subscribe).toHaveBeenCalledWith({
       endpoint: subscription.endpoint,
       keys: { p256dh: "p256dh", auth: "auth" },
@@ -198,12 +208,12 @@ describe("device push settings", () => {
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("Get a notification"));
-    fireEvent.click(action(view));
+    await waitForSwitch(view, false);
+    fireEvent.click(deviceSwitch(view));
 
     await waitFor(() => expect(requestPermission).toHaveBeenCalled());
     expect(subscribe).not.toHaveBeenCalled();
-    expect(view.container.textContent).toContain("Get a notification");
+    await waitForSwitch(view, false);
   });
 
   it("reports a failed service worker and offers a retry", async () => {
@@ -226,7 +236,7 @@ describe("device push settings", () => {
     await waitFor(() => expect(view.container.textContent).toContain("Try again"));
 
     const before = status.mock.calls.length;
-    fireEvent.click(action(view));
+    fireEvent.click(deviceButton(view));
 
     await waitFor(() => expect(status.mock.calls.length).toBeGreaterThan(before));
     await waitFor(() =>
@@ -242,10 +252,8 @@ describe("device push settings", () => {
     vi.spyOn(api, "unsubscribePush").mockRejectedValue(new Error("offline"));
     const view = render(() => <DevicePushSetting />);
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Notifications are on for this device."),
-    );
-    fireEvent.click(action(view));
+    await waitForSwitch(view, true);
+    fireEvent.click(deviceSwitch(view));
 
     await waitFor(() =>
       expect(view.container.textContent).toContain(
@@ -253,7 +261,7 @@ describe("device push settings", () => {
       ),
     );
     expect(subscription.unsubscribe).not.toHaveBeenCalled();
-    expect(view.container.textContent).toContain("Notifications are on for this device.");
+    expect(deviceSwitch(view).checked).toBe(true);
   });
 
   it("reports a browser that cannot forget the device", async () => {
@@ -267,10 +275,8 @@ describe("device push settings", () => {
     const forget = vi.spyOn(api, "unsubscribePush").mockResolvedValue({ subscribed: false });
     const view = render(() => <DevicePushSetting />);
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Notifications are on for this device."),
-    );
-    fireEvent.click(action(view));
+    await waitForSwitch(view, true);
+    fireEvent.click(deviceSwitch(view));
 
     await waitFor(() => expect(forget).toHaveBeenCalled());
     await waitFor(() =>
@@ -278,21 +284,20 @@ describe("device push settings", () => {
         "The notification setting could not be changed.",
       ),
     );
-    expect(view.container.textContent).toContain("Notifications are on for this device.");
+    expect(deviceSwitch(view).checked).toBe(true);
   });
 
-  it("keeps the device switch separate from the Space mute", async () => {
+  it("names the Space mute over the device subscription", async () => {
     const subscription = fakeSubscription();
     browser({ permission: "granted", subscription });
     vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: true });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
-    const view = render(() => <DevicePushSetting />);
+    const view = render(() => <DevicePushSetting spaceMuted />);
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Notifications are on for this device."),
+    await waitForSwitch(view, true);
+    expect(view.container.textContent).toContain(
+      "This Space is muted; nothing arrives until you unmute it.",
     );
-    expect(view.container.textContent).toContain("This controls this device only.");
-    expect(action(view).textContent).toContain("Turn off on this device");
   });
 
   it("turns off notifications on this device", async () => {
@@ -303,14 +308,13 @@ describe("device push settings", () => {
     const unsubscribe = vi.spyOn(api, "unsubscribePush").mockResolvedValue({ subscribed: false });
     const view = render(() => <DevicePushSetting />);
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Notifications are on for this device."),
-    );
-    fireEvent.click(action(view));
+    await waitForSwitch(view, true);
+    fireEvent.click(deviceSwitch(view));
 
     await waitFor(() => expect(unsubscribe).toHaveBeenCalledWith(subscription.endpoint));
     expect(subscription.unsubscribe).toHaveBeenCalled();
-    await waitFor(() => expect(view.container.textContent).toContain("Get a notification"));
+    await waitForSwitch(view, false);
+    expect(view.container.textContent).toContain("Only this browser.");
   });
 
   it("reports a blocked permission", async () => {
@@ -335,6 +339,6 @@ describe("device push settings", () => {
         "Notifications are not available in this browser.",
       ),
     );
-    expect(action(view).textContent).toContain("Try again");
+    expect(deviceButton(view).textContent).toContain("Try again");
   });
 });

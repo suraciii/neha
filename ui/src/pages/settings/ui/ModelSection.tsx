@@ -1,6 +1,7 @@
-// The Model section: the Space's default Model as one summary card, the
-// Providers the Space connected as cards that open in place, the Providers a
-// reader can add as a quick grid, and the catalog as one quiet line. Every
+// The Model section: the Space's default Model as one summary card, then the
+// Providers the Space connected as cards that open in place. Adding a Provider
+// is one deliberate action that opens the shared form (catalog or custom
+// endpoint), and the catalog's own status stays one quiet footer line. Every
 // decision a reader makes here is a Model they can use, not a protocol field.
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
@@ -32,25 +33,19 @@ import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
 import ProviderConnectForm, {
   type CustomProviderInput,
-  POPULAR_VENDOR_ORDER,
   type ProviderConnectInput,
   type ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
-import ProviderMark from "@/shared/ui/ProviderMark";
 import SearchInput from "@/shared/ui/SearchInput";
 import type { SettingsReadStatus } from "../model/store";
 import CatalogSection from "./settings/CatalogSection";
 import ConnectedProviderCards from "./settings/ConnectedProviderCards";
 import ModelRow from "./settings/ModelRow";
+import SettingsAction from "./settings/SettingsAction";
 import type { createModelSectionState } from "./settings/sectionState";
 
 const USAGE_GUIDE =
   "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits";
-
-// The Providers a reader is most likely to connect, in the order the quick
-// grid shows them. A vendor the catalog no longer offers is skipped; a space
-// with fewer than six popular vendors fills the grid from the catalog's order.
-const POPULAR_VENDORS = POPULAR_VENDOR_ORDER;
 
 // The section's own frame: a full section when it stands alone, a plain block
 // inside the Models workbench so the page never nests two "Models" sections.
@@ -79,7 +74,6 @@ export interface ModelSectionProps {
   // one. Null means the connect kept the existing default.
   lastProviderDefault?: string | null;
   admin: boolean;
-  multiMember?: boolean;
   busy: boolean;
   // The Space's words for a failed Provider write, shown by the add form.
   failure?: string | null;
@@ -125,8 +119,10 @@ export interface ModelSectionProps {
 export default function ModelSection(props: ModelSectionProps) {
   const { armedRemove, setArmedRemove } = props.state;
   const editProvider = props.onProviderEdit ?? (async () => false);
-  // Where a new Provider comes from: null shows the quick grid, "catalog" and
-  // "custom" open the shared form with that choice already made.
+  // Adding is a deliberate act: the shared form (which owns the catalog search
+  // and the custom endpoint) stays closed until the reader asks for it, so the
+  // connected list stays the everyday content.
+  const [adding, setAdding] = createSignal(false);
   const [enabledOnly, setEnabledOnly] = createSignal<Map<string, boolean>>(new Map());
   const toggleEnabledOnly = (provider: string, enabled: boolean) =>
     setEnabledOnly((current) => {
@@ -135,7 +131,6 @@ export default function ModelSection(props: ModelSectionProps) {
       return next;
     });
   const isOnlyEnabled = (provider: string) => enabledOnly().get(provider) === true;
-  const [adding, setAdding] = createSignal<"catalog" | "custom" | null>(null);
   // Which connected Provider is open, kept here so a Provider write that
   // replaces the record object does not collapse the card under the reader.
   const [openProvider, setOpenProvider] = createSignal<string | null>(null);
@@ -147,8 +142,6 @@ export default function ModelSection(props: ModelSectionProps) {
     }
     setOpenProvider(provider);
   };
-  const [initialVendor, setInitialVendor] = createSignal("");
-  const [quickQuery, setQuickQuery] = createSignal("");
   const [picking, setPicking] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [restoreFocus, setRestoreFocus] = createSignal(false);
@@ -157,6 +150,8 @@ export default function ModelSection(props: ModelSectionProps) {
   let trigger: HTMLButtonElement | undefined;
   let picker: HTMLDivElement | undefined;
   let search: HTMLInputElement | undefined;
+  let addTrigger: HTMLButtonElement | undefined;
+  let addForm: HTMLDivElement | undefined;
 
   const deploymentProviders = createMemo(() =>
     props.providers.filter((provider) => provider.scope === "deployment"),
@@ -196,33 +191,6 @@ export default function ModelSection(props: ModelSectionProps) {
   const modelsOf = (provider: string) =>
     props.models.filter((model) => model.provider === provider);
 
-  const connectable = createMemo(() => props.vendors.filter((vendor) => vendor.selectable));
-  const vendorsByName = (left: CatalogVendor, right: CatalogVendor) =>
-    left.name.localeCompare(right.name);
-  const popular = createMemo(() => {
-    const entries = connectable();
-    // A small directory is its own shortlist; a real one gets the familiar six
-    // and leaves the rest to search.
-    if (entries.length <= 12) return [...entries].sort(vendorsByName);
-    const byId = new Map(entries.map((vendor) => [vendor.id, vendor]));
-    return POPULAR_VENDORS.map((id) => byId.get(id)).filter(
-      (vendor): vendor is CatalogVendor => vendor !== undefined,
-    );
-  });
-  const quickVendors = createMemo(() => {
-    const needle = quickQuery().trim().toLowerCase();
-    const popularIds = new Set(popular().map((vendor) => vendor.id));
-    return connectable()
-      .filter(
-        (vendor) =>
-          needle === "" ||
-          vendor.name.toLowerCase().includes(needle) ||
-          vendor.id.toLowerCase().includes(needle),
-      )
-      .filter((vendor) => needle !== "" || !popularIds.has(vendor.id))
-      .sort(vendorsByName);
-  });
-
   function showPicker(open: boolean, restore = false) {
     if (open === picking()) return;
     setRestoreFocus(false);
@@ -243,6 +211,20 @@ export default function ModelSection(props: ModelSectionProps) {
         if (!restoreFocus() || picking() || props.busy) return;
         setRestoreFocus(false);
         if (trigger?.isConnected) trigger.focus();
+      });
+    },
+  );
+
+  // The Add action sits in the dialog head on a phone, so opening the form must
+  // bring it into the pane's viewport; Cancel must give the keyboard back to
+  // the action that opened it.
+  createEffect(
+    () => adding(),
+    (open) => {
+      if (!open) return;
+      queueMicrotask(() => {
+        addForm?.scrollIntoView?.({ block: "nearest" });
+        addForm?.focus({ preventScroll: true });
       });
     },
   );
@@ -347,8 +329,7 @@ export default function ModelSection(props: ModelSectionProps) {
     setNote(null);
     const done = await props.onConnect(input);
     if (done) {
-      setAdding(null);
-      setInitialVendor("");
+      setAdding(false);
       setNote(addedNote(input.vendor, input.baseUrl));
     }
     return done;
@@ -358,11 +339,15 @@ export default function ModelSection(props: ModelSectionProps) {
     setNote(null);
     const done = await props.onProvider(input);
     if (done) {
-      setAdding(null);
-      setInitialVendor("");
+      setAdding(false);
       setNote(addedNote(null, input.baseUrl));
     }
     return done;
+  }
+
+  function closeAdd() {
+    setAdding(false);
+    queueMicrotask(() => addTrigger?.focus());
   }
 
   // A connect that makes its Model the Space default says both names, so the
@@ -434,17 +419,20 @@ export default function ModelSection(props: ModelSectionProps) {
             </span>
             <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
           </button>
-          <p class="model-default-card__hint">
-            {defaultModel()
-              ? t("settings.models.default.summary.hint")
-              : t("settings.models.default.none.text")}
-            <Show when={defaultModel() && props.defaultThinking}>
-              {" "}
-              {t("settings.models.default.thinking", {
-                level: t(`level.${props.defaultThinking as ThinkingLevel}`),
-              })}
+          <Show
+            when={defaultModel()}
+            fallback={
+              <p class="model-default-card__hint">{t("settings.models.default.none.text")}</p>
+            }
+          >
+            <Show when={props.defaultThinking}>
+              <p class="model-default-card__hint">
+                {t("settings.models.default.thinking", {
+                  level: t(`level.${props.defaultThinking as ThinkingLevel}`),
+                })}
+              </p>
             </Show>
-          </p>
+          </Show>
           <Show when={props.deploymentCredit}>
             {(credit) => (
               <div class="model-credit">
@@ -559,23 +547,8 @@ export default function ModelSection(props: ModelSectionProps) {
         </div>
       </Popover>
 
-      <p class="panel__note settings-models__usage">
-        {t(
-          props.multiMember === false
-            ? "settings.models.usage.note.single"
-            : "settings.models.usage.note",
-        )}{" "}
-        <a href={USAGE_GUIDE} target="_blank" rel="noopener noreferrer">
-          {t("settings.models.usage.link")}
-        </a>
-      </p>
-
-      <Show when={note()}>
-        <p class="panel__note settings-models__note" role="status">
-          {note()}
-        </p>
-      </Show>
-
+      {/* Read state first: a failed or unfinished read never presents itself as
+          an empty Space, and the retry stays next to the failure. */}
       <Show when={props.providersStatus === "error"}>
         <div class="settings-error-bar">
           <p class="panel__note">{t("settings.read.error")}</p>
@@ -595,57 +568,42 @@ export default function ModelSection(props: ModelSectionProps) {
         </p>
       </Show>
 
-      <Show when={deploymentProviders().length > 0}>
-        <div class="model-list-head">
-          <h3 class="model-list-head__title">{t("settings.models.deployment.title")}</h3>
-        </div>
-        <p class="field__hint">{t("settings.models.deployment.hint")}</p>
-        <div class="model-list">
-          <For each={deploymentProviders()}>
-            {(provider) => (
-              <For each={modelsOf(provider.id)}>
-                {(model) => (
-                  <ModelRow
-                    model={model}
-                    vendor={provider.vendor}
-                    protocol={provider.protocol}
-                    admin={props.admin}
-                    configurable={false}
-                    busy={props.busy}
-                    providerEnabled={providerEnabled(provider)}
-                    showPausedMark
-                    onSet={props.onSet}
-                    onReset={props.onReset}
-                    onDefault={props.admin ? props.onDefault : undefined}
-                  />
-                )}
-              </For>
-            )}
-          </For>
-        </div>
+      <Show when={note()}>
+        <p class="panel__note settings-models__note" role="status">
+          {note()}
+        </p>
       </Show>
 
-      <div class="model-list-head">
-        <h3 class="model-list-head__title">
-          {spaceProviders().length > 0
-            ? t("settings.models.connected.count", { count: spaceProviders().length })
-            : t("settings.models.connected")}
-        </h3>
-        <Show when={props.admin}>
-          <Button
-            variant="quiet"
-            disabled={props.busy || props.providersStatus === "loading"}
-            onClick={() => {
-              setNote(null);
-              setAdding("catalog");
-              setInitialVendor("");
-            }}
-          >
-            <Icon name="plus" size="sm" />
-            {t("settings.providers.add")}
-          </Button>
-        </Show>
-      </div>
+      {/* The Providers this Space can use come first. Adding is one deliberate
+          action in the same row as the count; in the dialog it moves beside the
+          pane title, so the list itself stays quiet. */}
+      <Show when={spaceProviders().length > 0 || (props.admin && !adding())}>
+        <div class="model-list-head">
+          <Show when={spaceProviders().length > 0}>
+            <h3 class="model-list-head__title">
+              {t("settings.models.connected.count", { count: spaceProviders().length })}
+            </h3>
+          </Show>
+          <Show when={props.admin && !adding()}>
+            <SettingsAction>
+              <Button
+                ref={(element) => {
+                  addTrigger = element;
+                }}
+                variant="quiet"
+                disabled={props.busy || props.providersStatus === "loading"}
+                onClick={() => {
+                  setNote(null);
+                  setAdding(true);
+                }}
+              >
+                <Icon name="plus" size="sm" />
+                {t("settings.providers.add")}
+              </Button>
+            </SettingsAction>
+          </Show>
+        </div>
+      </Show>
 
       <Show when={spaceProviders().length > 0}>
         <ConnectedProviderCards
@@ -680,6 +638,7 @@ export default function ModelSection(props: ModelSectionProps) {
 
       <Show
         when={
+          !adding() &&
           props.providersStatus === "ready" &&
           spaceProviders().length === 0 &&
           deploymentProviders().length === 0
@@ -691,91 +650,76 @@ export default function ModelSection(props: ModelSectionProps) {
         </div>
       </Show>
 
-      {/* Adding a Provider starts from what a reader has: a familiar name or an
-          endpoint they run themselves. The form only opens once that choice is
-          made, so it never asks a protocol question before a key. */}
-
+      {/* The shared form asks its own first question: a Provider from the
+          catalog or a custom endpoint. It owns Cancel, so it exists only while
+          the reader is adding. */}
       <Show when={props.admin}>
-        <Show when={adding() === null}>
-          <section class="model-quick" aria-label={t("settings.models.quick.title")}>
-            <h3 class="model-list-head__title">{t("settings.models.quick.title")}</h3>
-            <SearchInput
-              size="sm"
-              name="provider_search"
-              ariaLabel={t("settings.models.quick.search")}
-              placeholder={t("settings.models.quick.search")}
-              value={quickQuery()}
-              onInput={setQuickQuery}
-            />
-            <Show when={quickQuery().trim() === ""}>
-              <Show when={popular().length > 0}>
-                <p class="model-quick__label">{t("settings.models.quick.popular")}</p>
-              </Show>
-              <div class="model-quick__grid">
-                <For each={popular()}>
-                  {(vendor) => <VendorCard vendor={vendor} onPick={pickVendor} />}
-                </For>
-                <button
-                  class="vendor-card vendor-card--custom"
-                  type="button"
-                  onClick={() => setAdding("custom")}
-                >
-                  <span class="vendor-card__mark" aria-hidden="true">
-                    <Icon name="plus" size="sm" />
-                  </span>
-                  <span class="vendor-card__name">{t("settings.models.quick.custom")}</span>
-                  <span class="vendor-card__meta">{t("settings.models.quick.custom.hint")}</span>
-                </button>
-              </div>
-            </Show>
-            <Show when={quickQuery().trim() !== ""}>
-              <Show
-                when={quickVendors().length > 0}
-                fallback={
-                  <p class="rows__empty" role="status">
-                    {t("settings.models.quick.empty", { query: quickQuery().trim() })}
-                  </p>
-                }
-              >
-                <p class="model-quick__label">{t("settings.models.quick.all")}</p>
-                <div class="model-quick__grid">
-                  <For each={quickVendors()}>
-                    {(vendor) => <VendorCard vendor={vendor} onPick={pickVendor} />}
-                  </For>
-                </div>
-              </Show>
-            </Show>
-          </section>
-        </Show>
-
-        <Show when={adding() !== null}>
-          <div class="model-add">
+        <Show when={adding()}>
+          <div
+            class="model-add"
+            ref={(element) => {
+              addForm = element;
+            }}
+            tabindex={-1}
+          >
             <span class="model-add__title">{t("settings.providers.add")}</span>
             <ProviderConnectForm
               vendors={props.vendors}
               busy={props.busy}
               cancelInCustom
               failure={props.failure}
-              initialVendor={initialVendor() === "" ? undefined : initialVendor()}
-              initialMode={adding() ?? undefined}
+              initialMode="catalog"
               onConnect={connect}
               onProvider={connectCustom}
               onPreviewCatalog={props.onPreviewCatalog}
               onPreviewProvider={props.onPreviewProvider}
               onTestProvider={props.onTestProvider}
-              onCancel={() => {
-                setAdding(null);
-                setInitialVendor("");
-              }}
+              onCancel={closeAdd}
               submitLabel={t("setup.connect")}
             />
           </div>
         </Show>
       </Show>
 
+      <Show when={deploymentProviders().length > 0}>
+        <div class="model-list-head">
+          <h3 class="model-list-head__title">{t("settings.models.deployment.title")}</h3>
+        </div>
+        <p class="field__hint">{t("settings.models.deployment.hint")}</p>
+        <div class="model-list">
+          <For each={deploymentProviders()}>
+            {(provider) => (
+              <For each={modelsOf(provider.id)}>
+                {(model) => (
+                  <ModelRow
+                    model={model}
+                    vendor={provider.vendor}
+                    protocol={provider.protocol}
+                    admin={props.admin}
+                    configurable={false}
+                    busy={props.busy}
+                    providerEnabled={providerEnabled(provider)}
+                    showPausedMark
+                    onSet={props.onSet}
+                    onReset={props.onReset}
+                    onDefault={props.admin ? props.onDefault : undefined}
+                  />
+                )}
+              </For>
+            )}
+          </For>
+        </div>
+      </Show>
+
       <Show when={!props.admin}>
         <p class="panel__note">{t("settings.providers.adminOnly")}</p>
       </Show>
+
+      <p class="panel__note settings-models__usage">
+        <a href={USAGE_GUIDE} target="_blank" rel="noopener noreferrer">
+          {t("settings.models.usage.link")}
+        </a>
+      </p>
 
       <CatalogSection
         catalog={props.catalog}
@@ -790,20 +734,5 @@ export default function ModelSection(props: ModelSectionProps) {
         }}
       />
     </SectionShell>
-  );
-
-  function pickVendor(vendor: CatalogVendor) {
-    setInitialVendor(vendor.id);
-    setAdding("catalog");
-  }
-}
-
-// One Provider a reader can connect, as a card in the quick grid.
-function VendorCard(props: { vendor: CatalogVendor; onPick: (vendor: CatalogVendor) => void }) {
-  return (
-    <button class="vendor-card" type="button" onClick={() => props.onPick(props.vendor)}>
-      <ProviderMark name={props.vendor.name} vendor={props.vendor.id} size="md" />
-      <span class="vendor-card__name">{props.vendor.name}</span>
-    </button>
   );
 }

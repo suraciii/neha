@@ -389,6 +389,7 @@ describe("the Settings split", () => {
     // An Admin sees both Members and the embedded Invitations block.
     flush(() => fireEvent.click(settingsSection(view, "Members")));
     await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
+    flush(() => fireEvent.click(button(view, "Invite member")));
     await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
 
     // The Owner makes the reader a Member: the Invitations block disappears
@@ -399,6 +400,7 @@ describe("the Settings split", () => {
     ];
     record("neha.user.updated", { user: "u1", role: "member" });
     await waitFor(() => expect(() => button(view, "Create invitation")).toThrow());
+    expect(() => button(view, "Invite member")).toThrow();
     expect(panelText(view, "Members")).toContain("Grace");
     expect(() => button(view, "Make Admin")).toThrow();
     expect(() => button(view, "Transfer Space")).toThrow();

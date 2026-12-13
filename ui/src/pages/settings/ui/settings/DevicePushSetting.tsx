@@ -8,11 +8,12 @@ import {
   subscriptionBody,
   urlBase64ToUint8Array,
 } from "@/shared/lib/push";
+import Switch from "@/shared/ui/Switch";
 
 // What the inline control has to say right now. The unavailable kinds name
 // why this client cannot receive a Web Push notification, so the panel never
 // offers an enable control that would be refused.
-type State =
+export type DevicePushState =
   | "loading"
   | "desktop-shell"
   | "insecure-origin"
@@ -25,7 +26,7 @@ type State =
   | "denied";
 
 export interface DevicePushSettingController {
-  state: Accessor<State>;
+  state: Accessor<DevicePushState>;
   busy: Accessor<boolean>;
   error: Accessor<string | null>;
   initialise: () => Promise<void>;
@@ -34,7 +35,7 @@ export interface DevicePushSettingController {
   retry: () => void;
 }
 
-const STATE_MESSAGE: Record<State, MessageKey> = {
+const STATE_MESSAGE: Record<DevicePushState, MessageKey> = {
   loading: "notify.loading",
   "desktop-shell": "notify.desktopShell",
   "insecure-origin": "notify.insecureOrigin",
@@ -52,7 +53,7 @@ const STATE_MESSAGE: Record<State, MessageKey> = {
 // The Space holds the subscriptions and the one VAPID key; this only asks the
 // browser and stores what it answered.
 export function createDevicePushSetting(): DevicePushSettingController {
-  const [state, setState] = createSignal<State>("loading");
+  const [state, setState] = createSignal<DevicePushState>("loading");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const support = () => pushCapability(currentPushEnvironment());
@@ -163,63 +164,58 @@ export function createDevicePushSetting(): DevicePushSettingController {
 
 // The Settings section's inline control that turns a browser into a
 // notification device. A standalone mount initialises itself; the signed-in
-// page passes its long-lived controller instead.
-export default function DevicePushSetting(props: { controller?: DevicePushSettingController }) {
+// page passes its long-lived controller instead. The switch appears only in
+// the two states it can change: every other state names the reason and, where
+// a request can be retried, offers that one action.
+export default function DevicePushSetting(props: {
+  controller?: DevicePushSettingController;
+  spaceMuted?: boolean;
+}) {
   const controller = props.controller ?? createDevicePushSetting();
   const { state, busy, error } = controller;
+  const switchable = () => state() === "on" || state() === "off";
+  // A switch already shows whether it is on. Its note names the scope instead,
+  // or the one reason delivery is currently stopped.
+  const note = () => {
+    if (!switchable()) return t(STATE_MESSAGE[state()]);
+    if (props.spaceMuted) return t("settings.notifications.device.muted");
+    return t("settings.notifications.device.scope");
+  };
 
   onSettled(() => {
     if (!props.controller) void controller.initialise();
   });
 
   return (
-    <section
-      class="settings-section settings-notifications__device"
-      aria-label={t("settings.notifications.device.title")}
-    >
-      <div class="rows">
-        <div class="row">
-          <span class="row__text">
-            <span class="row__name">{t("settings.notifications.device.title")}</span>
-            <span class="row__meta" role="status">
-              {t(STATE_MESSAGE[state()])}
-            </span>
+    <div class="settings-notifications__device">
+      <div class="detail-row detail-row--inline check-row">
+        <div class="detail-row__head">
+          <span class="detail-row__label">{t("settings.notifications.device.title")}</span>
+          <span class="detail-row__note" role="status">
+            {note()}
           </span>
+        </div>
+        <div class="detail-row__value">
+          <Show when={switchable()}>
+            <Switch
+              checked={state() === "on"}
+              disabled={busy()}
+              ariaLabel={t("settings.notifications.device.switch")}
+              onChange={(enabled) => {
+                if (enabled) void controller.enable();
+                else void controller.turnOff();
+              }}
+            />
+          </Show>
           <Show when={state() === "unavailable"}>
-            <div class="row__actions">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={busy()}
-                onClick={() => controller.retry()}
-              >
-                {t("notify.retry")}
-              </button>
-            </div>
-          </Show>
-          <Show when={state() === "off"}>
-            <div class="row__actions">
-              <button
-                class="btn btn--primary"
-                type="button"
-                disabled={busy()}
-                onClick={() => void controller.enable()}
-              >
-                {t("notify.enable")}
-              </button>
-            </div>
-          </Show>
-          <Show when={state() === "on"}>
-            <div class="row__actions">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={busy()}
-                onClick={() => void controller.turnOff()}
-              >
-                {t("notify.turnOff")}
-              </button>
-            </div>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={busy()}
+              onClick={() => controller.retry()}
+            >
+              {t("notify.retry")}
+            </button>
           </Show>
         </div>
       </div>
@@ -228,7 +224,6 @@ export default function DevicePushSetting(props: { controller?: DevicePushSettin
           {error()}
         </p>
       </Show>
-      <p class="panel__note">{t("notify.device.hint")}</p>
-    </section>
+    </div>
   );
 }

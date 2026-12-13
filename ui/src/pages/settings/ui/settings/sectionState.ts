@@ -53,6 +53,12 @@ export function createComputersSectionState() {
   const [sshTested, setSshTested] = createSignal(false);
   const [sshError, setSshError] = createSignal<string | null>(null);
   const [armedSshDelete, setArmedSshDelete] = createSignal<string | null>(null);
+  // Adding a Computer is its own quiet page inside the section: one choice of
+  // how to connect, then only the form that choice needs. The choice and the
+  // form drafts live here so a section switch never throws them away.
+  const [addOpen, setAddOpen] = createSignal(false);
+  const [addStage, setAddStage] = createSignal<"choose" | "pair" | "ssh" | "hosted">("choose");
+  const [addOrigin, setAddOrigin] = createSignal<"add" | "edit">("add");
   return {
     armedReset,
     setArmedReset,
@@ -110,6 +116,12 @@ export function createComputersSectionState() {
     setSshError,
     armedSshDelete,
     setArmedSshDelete,
+    addOpen,
+    setAddOpen,
+    addStage,
+    setAddStage,
+    addOrigin,
+    setAddOrigin,
   };
 }
 
@@ -132,12 +144,18 @@ export function createSpaceComputersSectionState() {
 
 export function createInvitationsSectionState() {
   const [created, setCreated] = createSignal<CreatedSpaceInvitation | null>(null);
+  // The creation form opens from the section's header action. Allowing it to
+  // stay closed keeps a long list of invitations readable, while the draft
+  // signals keep what the User typed when they move to another section.
+  const [composing, setComposing] = createSignal(false);
   const [inviteLabel, setInviteLabel] = createSignal("");
   const [maxUses, setMaxUses] = createSignal<number>(1);
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
   return {
     created,
     setCreated,
+    composing,
+    setComposing,
     inviteLabel,
     setInviteLabel,
     maxUses,
@@ -149,6 +167,9 @@ export function createInvitationsSectionState() {
 
 export function createMembersSectionState() {
   const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
+  // A promotion changes what the Member may do across the Space, so it asks
+  // exactly like a demotion does.
+  const [armedPromote, setArmedPromote] = createSignal<string | null>(null);
   const [armedDemote, setArmedDemote] = createSignal<string | null>(null);
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   const [removeImpact, setRemoveImpact] = createSignal<DepartureImpact | null>(null);
@@ -158,6 +179,8 @@ export function createMembersSectionState() {
   return {
     armedTransfer,
     setArmedTransfer,
+    armedPromote,
+    setArmedPromote,
     armedDemote,
     setArmedDemote,
     armedRemove,
@@ -204,6 +227,7 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.spaceComputers.setArmedAdminStop(null);
   state.invitations.setArmedRevoke(null);
   state.members.setArmedTransfer(null);
+  state.members.setArmedPromote(null);
   state.members.setArmedDemote(null);
   state.members.setArmedRemove(null);
   state.members.setRemoveImpact(null);
