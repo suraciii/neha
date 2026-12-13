@@ -505,7 +505,7 @@ pub fn space_volume_filters(space_id: &str) -> serde_json::Value {
     ]})
 }
 
-/// Validates a `public_host` value according to `specs/computer/design.md`.
+/// Validates a `public_host` value via `neha::cluster::validate_public_host`.
 ///
 /// Rejects empty hosts, ASCII control or whitespace characters (including CRLF
 /// and trailing newlines), non-ASCII characters (including Unicode digits such

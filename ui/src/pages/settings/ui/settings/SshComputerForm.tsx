@@ -14,9 +14,9 @@ import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { createComputersSectionState } from "./sectionState";
 
-// The Space refuses an SSH Computer past this per-User limit
-// (specs/computer/product.md). The Computer capability counts Hosted Computers
-// only, so the form states the number the command enforces.
+// The Space refuses an SSH Computer past this per-User limit (enforced by
+// neha-space computer commands). The Computer capability counts Hosted
+// Computers only, so the form states the number the command enforces.
 const SSH_COMPUTER_LIMIT = 20;
 
 export type SshSectionState = ReturnType<typeof createComputersSectionState>;

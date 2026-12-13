@@ -1,6 +1,6 @@
 # Storage
 
-This guide shows where a Space keeps the bytes of its Files and installed Plugins, and how to keep them in an S3-compatible bucket instead of the Space home. The record stays in the Space's database in both cases. `neha serve` prints where the Space stores its Files when it starts. The [Space design](../specs/space/design.md#storage) owns the contract, and [Send and receive Files](files.md) covers the File flow itself.
+This guide shows where a Space keeps the bytes of its Files and installed Plugins, and how to keep them in an S3-compatible bucket instead of the Space home. The record stays in the Space's database in both cases. `neha serve` prints where the Space stores its Files when it starts. See [Space](../specs/space/README.md) for the storage principles, and [Send and receive Files](files.md) for the File flow itself.
 
 ## Local storage
 

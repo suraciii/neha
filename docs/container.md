@@ -451,7 +451,7 @@ Start the channel in the foreground, or under your process supervisor:
 neha computer run
 ```
 
-Without `--space`, `neha computer run` serves every saved pairing; with `--space <url>` it serves only that one. In the Space, choose a Bot's Computer when the Bot needs this machine's files, GPU, screen, or Mac applications; keep untrusted work on Worker-backed Hosted Computers. Moving a Bot keeps its record and its Computer choice changes, but its working files do not migrate: the old Computer keeps them, and the new one gives the Bot a fresh directory in its own Workspace ([Computer design](../specs/computer/design.md#moving-a-bot)).
+Without `--space`, `neha computer run` serves every saved pairing; with `--space <url>` it serves only that one. In the Space, choose a Bot's Computer when the Bot needs this machine's files, GPU, screen, or Mac applications; keep untrusted work on Worker-backed Hosted Computers. Moving a Bot keeps its record and its Computer choice changes, but its working files do not migrate: the old Computer keeps them, and the new one gives the Bot a fresh directory in its own Workspace ([Computer](../specs/computer/README.md)).
 
 Three practical notes:
 

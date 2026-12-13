@@ -31,7 +31,7 @@ A `contact` entry has no secret field. Its values are public details a Bot may r
 
 An `ssh` entry in the Vault stores a credential a Bot's shell or skill script uses; the secret reaches the command that needs it and never the Chat. An [SSH Computer](computer.md#add-an-ssh-computer) is a machine the Space signs in to on its own with a credential it seals, not a Vault entry.
 
-A custom schema is a flat JSON Schema object that declares one to twelve fields. [Vault design](../specs/vault/design.md#schema) lists the allowed field types, formats, limits, and the `x-secret` rule. The browser's field builder requires at least one secret field; a custom schema file can declare public fields alone.
+A custom schema is a flat JSON Schema object that declares one to twelve fields (see [CONTEXT.md](../CONTEXT.md) for the schema model and [Vault](../specs/vault.md) for the product boundary). The browser's field builder requires at least one secret field; a custom schema file can declare public fields alone.
 
 ## Open the Vault
 
@@ -83,7 +83,7 @@ Choose **Custom** in the add menu. Add a row for each field, and name its key, t
 
 The form requires at least one secret field. A secret field is write-only: it is never shown again. A multiline secret string, for a private key or a certificate, can load its value from a file instead of typing it.
 
-A readable field may offer a list of choices or a default value. The key is lower case with underscores, unique in the entry. [Vault design](../specs/vault/design.md#schema) lists the field types, limits, and the `x-secret` rule.
+A readable field may offer a list of choices or a default value. The key is lower case with underscores, unique in the entry (see [Vault](../specs/vault.md) for template and schema boundaries).
 
 The form checks the schema before it saves. A refused field says what to fix, and nothing is created.
 
@@ -167,7 +167,7 @@ The Space puts the values in the environment of a run's shell and skill-script a
 
 Saving an entry, or granting, changing, or replacing it, is your approval for delivery: each later shell and skill-script action that may use the entry gets the values, with no separate card for each use.
 
-Neha refuses a name whose variable would replace the environment the Space sets, such as `PATH` or a name starting with `NEHA_`. [Vault design](../specs/vault/design.md#names-and-limits) lists the reserved names.
+Neha refuses a name whose variable would replace the environment the Space sets, such as `PATH` or a name starting with `NEHA_` (enforced by Vault name validation; see [Vault](../specs/vault.md)).
 
 A secret is a convenience for a Bot, not a boundary against it: the Bot's shell can use the value, and redaction keeps it out of the Bot's context only. Save only values you would let that Bot use unattended.
 

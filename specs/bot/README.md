@@ -1,0 +1,39 @@
+# Bot
+
+## Why
+
+On a Friday the User creates a writer, gives it one job and two Guidelines, and by the next launch it still knows the Guidelines, voice, and draft locations.
+
+A Bot is an intimate teammate close to the human. It remembers how the User works across Chats, Groups, and Boards, runs continuously in the background, and delegates to Subagents. Through Skills, it commands Computers, software, browsers, and specialist coding agents.
+
+## Why this way
+
+- **Bot-scoped Memory**: Memory belongs to the Bot rather than a single Chat so preferences and context carry across conversations. Behavior evolves through conversation rather than heavy configuration forms.
+- **Fixed Kernel, extensible Skills**: Neha's built-in tool Kernel stays small and intentional (Run state, Computer primitives, Record operations). Flexible workflows and specialist tools such as `pi` or Codex live in Skills and MCP Plugins rather than bloating built-in tools.
+- **Primary Bot as router**: Every User has one Primary Bot spanning their Bots and Boards. It routes stray ideas to the right Board and coordinates work while specialist tools run.
+- **Shared authority for Subagents and Automations**: Subagents handle parallel delegation inside a Run, while Schedules and Watchers run on their own cadence. Both stay strictly bounded by their Acting User's authority and [Approvals](approvals.md).
+
+## Principles
+
+- **In-process loop, isolated execution**: The Bot loop runs inside the Space and acts on the world only through Computers, MCP servers, and the Record; it never reads Space host secrets.
+- **Acting User authority**: New Bots default to their owner's Default Computer and MAY start on or move to another Computer. When shared, every Action runs strictly under the Acting User's authority.
+- **Calm, verified output**: Tool noise stays collapsed by default. The Bot returns verified outcomes (Files, Pages, or clear answers) and pauses for a Question or Approval when human judgment matters.
+- **Natural Automations, no visual workflow maze**: Users describe Schedules and Watchers in plain language; Watchers stay lightweight and alert the User only when something matters.
+
+## Non-goals
+
+- Visual node-graph workflow editors, raw cron/RRULE authoring, or external webhook/email triggers for Automations.
+
+## Gaps
+
+- Sharing a Bot template across Spaces and uploading or generating custom Bot pictures are not yet specified.
+- A Watcher that invokes the Bot's Model to judge command output is not yet available.
+- The Model cannot initiate a standalone Approval on its own; only built-in gates and Ask rules trigger Approvals.
+
+## User stories
+
+- [S1 · Tell the Bot, and it gets done](../USER-STORIES.md#s1--tell-the-bot-and-it-gets-done)
+- [S2 · Runs on its own schedule](../USER-STORIES.md#s2--runs-on-its-own-schedule)
+- [S3 · A team in the open](../USER-STORIES.md#s3--a-team-in-the-open)
+- [S5 · Open a Board when work grows](../USER-STORIES.md#s5--open-a-board-when-work-grows)
+- [S7 · Build a product through your Bot](../USER-STORIES.md#s7--build-a-product-through-your-bot)

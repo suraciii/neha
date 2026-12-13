@@ -533,9 +533,9 @@ start the new image before the expand Job commits.
    kubectl -n neha-system delete job neha-schema-expand neha-schema-contract --ignore-not-found
    ```
 
-Let N be the new Space schema version and H be the new Host schema version. The
-[CLI specification](../specs/cli/product.md#database-migration) defines the
-independent gates and their errors.
+Let N be the new Space schema version and H be the new Host schema version. See
+[Cluster](../specs/space/cluster.md) for expand-and-contract rollout principles
+and run `neha migrate-schema --help` for CLI options.
 
 The expand phase adds only backward-compatible objects. It leaves each physical
 schema version unchanged. It also preserves every global and per-Space minimum

@@ -123,7 +123,8 @@ pub(crate) fn budget_reason(limit: u32) -> String {
 
 /// Decides the steps one bound Task takes.
 ///
-/// The order is the contract of `specs/board/design.md#subagent-settlement`:
+/// Authoritative settlement order (checked by `formal_models.rs`; see
+/// `specs/messaging/board.md` for the top-level settlement principle):
 ///
 /// 1. A claim that cannot be read completely settles nothing: every answer
 ///    below would rest on a guess.

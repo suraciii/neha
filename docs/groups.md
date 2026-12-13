@@ -2,7 +2,7 @@
 
 A Group is a shared stream for several Users and Bots. Every member reads the same complete history and can use every Bot member. A Bot acts for the User whose request it is working on.
 
-This guide follows [Share a Space with other people](users.md), so the Space, its Users, and its Bots already exist. The product contracts are [Group](../specs/messaging/group/product.md), [CLI](../specs/cli/product.md#chat), and [Client](../specs/client/product.md#groups).
+This guide follows [Share a Space with other people](users.md), so the Space, its Users, and its Bots already exist. The domain specs are [Messaging](../specs/messaging/README.md), [CLI](../specs/client/cli.md), and [Client](../specs/client/README.md).
 
 ## Create a Group
 

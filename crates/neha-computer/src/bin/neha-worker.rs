@@ -1,10 +1,10 @@
 //! `neha-worker` runs one Hosted Computer and its Bots' CLI commands.
 //!
 //! The Worker image installs this binary as `/usr/local/bin/neha-worker` and
-//! links `/usr/local/bin/neha` to it, so a Bot's shell keeps the three commands
-//! `specs/cli/product.md` promises: `neha file get <id>`,
-//! `neha chat send --file <path>`, and
-//! `neha page save --file <path> --title <title>`. The same binary with no
+//! links `/usr/local/bin/neha` to it, so a Bot's scoped shell provides
+//! `neha file get <id>`, `neha chat send --file <path>`, and
+//! `neha page save --file <path> --title <title>` (see `specs/client/cli.md`
+//! for the scoped Bot shell boundary). The same binary with no
 //! command, or with `worker` / `computer worker`, runs the Computer channel
 //! daemon the Supervisor starts.
 //!

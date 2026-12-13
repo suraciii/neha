@@ -1,0 +1,29 @@
+# Hosted Worker
+
+## Why
+
+In Hosted Deployments, Bots need real Linux environments with files, browsers, and toolchains without sharing a host filesystem with the Space or other tenants. Hosted Workers run each Hosted Computer inside an isolated container or Kubernetes Pod managed by a dedicated Supervisor.
+
+## Why this way
+
+- **Supervisor separation**: Splitting Worker lifecycle into a narrow Supervisor (`Docker` for Standalone, `Kubernetes` for Cluster) keeps container and cluster privileges strictly out of the Space process.
+- **Scale to zero with durable Workspaces**: Idle Workers sleep automatically while preserving their persistent Workspace volume, waking on demand when the next Run needs the Computer.
+- **Admission before waking**: Hosted Compute checks Deployment credit and Member quotas before starting a Worker and drains running Workers cleanly without destroying Workspace files if budget runs out.
+
+## Principles
+
+- **Hardened isolation by default**: Workers run non-root with dropped capabilities, isolated namespaces, no direct access to Space databases or secrets, and strictly fenced outbound access.
+- **Epoch-fenced lifecycle**: Every Supervisor mutation checks the Space's monotonic fencing epoch so stale owners cannot stop or resurrect newer Workers. Purging a Space leaves a durable tombstone blocking delayed recreation.
+- **Space never touches Worker disks directly**: All file exchange crosses the authenticated Computer channel or Bot CLI rather than mounting Worker storage into the Space.
+- **Graceful upgrades and resets**: Running Workers finish live work before picking up new Worker images on cold start; Workspace reset runs only when no Run is active or queued.
+
+## Gaps
+
+- Purged-Space epoch tombstones in Kubernetes are retained indefinitely until safe cross-store reclamation is implemented.
+- Removing the last Bot from a Hosted Computer does not yet automatically delete its Worker or Workspace volume.
+
+## User stories
+
+- [S1 · Tell the Bot, and it gets done](../USER-STORIES.md#s1--tell-the-bot-and-it-gets-done)
+- [S4 · A Bot on every machine I own](../USER-STORIES.md#s4--a-bot-on-every-machine-i-own)
+- [S7 · Build a product through your Bot](../USER-STORIES.md#s7--build-a-product-through-your-bot)

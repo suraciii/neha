@@ -125,9 +125,10 @@ The first Account becomes Space Owner and Operator, and setup creates the
 default Space in one step. The old flat Space home is refused; archive it and
 start with an empty data root.
 
-The Space image must implement the Supervisor contract in
-[`specs/computer/design.md`](../../specs/computer/design.md), including
-`X-Neha-Epoch`, reset polling, and `keep_data`.
+The Space image must implement the Supervisor protocol in
+`crates/neha-supervisor-k8s` (including `X-Neha-Epoch`, reset polling, and
+`keep_data`; see [`specs/computer/worker.md`](../../specs/computer/worker.md)
+for the Worker lifecycle boundaries).
 
 ## Kind
 

@@ -2,7 +2,7 @@
 
 The concrete moments Neha exists for: the start of concrete → abstract → concrete. Each story names what it exercises and opens with prompts the User can paste. These are analysis context, not work items: they carry no status or priority.
 
-A topic's `VISION.md` links to the stories it serves.
+Each topic specification links back to the stories it serves.
 
 ## Everyday work in Chat
 

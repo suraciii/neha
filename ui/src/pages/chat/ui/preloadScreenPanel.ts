@@ -95,9 +95,7 @@ export function preloadScreenPanelWhenIdle(warm: () => void = preloadScreenPanel
 // Whether this client may open a screen for this Chat: a Hosted Computer's
 // screen, or a remote Local Computer this browser may watch. The Local Computer
 // paired to this device is excluded: its screen stays on this device, and its
-// Chat neither connects a viewer nor loads the frame buffer client
-// (specs/computer/design.md, "A match shows its own Screen status without
-// connecting a viewer or loading noVNC").
+// Chat neither connects a viewer nor loads the frame buffer client.
 export function screenAvailable(
   computer: Computer | null | undefined,
   bot: Bot | null | undefined,

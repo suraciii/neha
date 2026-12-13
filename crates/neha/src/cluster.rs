@@ -237,7 +237,7 @@ pub enum PublicHostError {
     NotASpaceAddress,
 }
 
-/// Validates a `public_host` value according to `specs/computer/design.md`.
+/// Validates a `public_host` value for Hosted Worker and Space routing.
 ///
 /// Rejects empty hosts, ASCII control or whitespace characters (including CRLF
 /// and trailing newlines), non-ASCII characters (including Unicode digits such

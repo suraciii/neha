@@ -1,0 +1,29 @@
+# Plugin
+
+## Why
+
+Users want their Bots to reach external services, follow reusable workflows, and drive specialist tools without scattered setup screens or modifying Neha's core. Grouping MCP servers and companion Skills into one Plugin gives every Space one place to browse, install, and govern extensions—while Library gathers the verified Pages and Files Bots produce.
+
+## Why this way
+
+- **Fixed Kernel, data-only Plugins**: Neha's Kernel stays closed and static. Installing a Plugin adds MCP servers and Skills as data without running install hooks or loading dynamic code into the Space.
+- **Aligned tools and instructions**: Bundling MCP servers with companion Skills in one Plugin keeps tool schemas paired with the workflow guidance Bots need to use them well.
+- **Zero-setup official catalog plus local Skills**: An embedded read-only official Plugin index gives every Space first-party capabilities immediately. Users and Admins can also author Space Skills or connect custom MCP servers.
+- **Library as a projection**: A Bot's Library and Board Outputs project authored Pages and delivered Files directly from the Record. They never create a second file store or leak Workspace internals.
+
+## Principles
+
+- **Owner-scoped credentials and enablement**: MCP credentials live in each User's Vault and never reach Bots or Computers. Plugins install at the Space level, while their MCP servers and Skills enable per Bot by its owner.
+- **Pages are versioned deliverables**: Only the authoring Bot appends Page versions, while the owner controls title, sharing, and deletion; deleting the authoring Bot archives the Page as immutable. Page Cards reference a Page and version without duplicating HTML.
+- **Sandboxed execution**: Companion Skill scripts execute inside the Computer boundary under Approval rules, and rendered Pages execute inside strict no-network, no-Space sandboxes.
+
+## Gaps
+
+- Selecting or restoring Group or Board sharing directly from the Page viewer and syncing Library pins across devices are not yet available.
+
+## User stories
+
+- [S1 · Tell the Bot, and it gets done](USER-STORIES.md#s1--tell-the-bot-and-it-gets-done)
+- [S2 · Runs on its own schedule](USER-STORIES.md#s2--runs-on-its-own-schedule)
+- [S3 · A team in the open](USER-STORIES.md#s3--a-team-in-the-open)
+- [S7 · Build a product through your Bot](USER-STORIES.md#s7--build-a-product-through-your-bot)

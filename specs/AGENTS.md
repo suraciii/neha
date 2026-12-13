@@ -1,106 +1,62 @@
-# Specification Instructions
+# Specification rules
 
-## Structure
+`specs/` holds Neha's **human-ratified, slow-variable context**: product vision, user stories, domain positioning, key design trade-offs, design taste, and enduring principles that code cannot derive on its own.
 
-```text
-specs/
-├── VISION.md              # Product vision (optional)
-├── USER-STORIES.md        # User stories
-├── AGENTS.md              # This file and topic index
-└── {topic}/
-    ├── VISION.md          # Topic vision (optional)
-    ├── product.md         # Required — observable product behavior
-    ├── design.md          # Optional — boundaries, invariants, trade-offs
-    ├── design-system.md   # Optional — UI/UX design language and floors
-    └── {sub-topic}/       # Same shape, nested for progressive disclosure
-```
+The domain model and ubiquitous language live in [CONTEXT.md](../CONTEXT.md); engineering practices live in [eng/](../eng/).
 
-Create a topic directory with the capability it describes. Split into `{sub-topic}/` when orthogonal subsystems earn separate loading or a file approaches the size cap; avoid micro-files that scatter one concept across hops.
+## What belongs here (slow variables vs fast variables)
 
-`design-system.md` owns UI/UX design language, visual taste, control semantics, cross-cutting patterns, and accessibility principles. It MUST link to `product.md` for behavior and `design.md` for technical boundaries, and MUST NOT cache token values, pixel tables, or component catalogs.
+Apply one test before writing anything in `specs/`:
 
-## Vision template
+> If the code were rewritten six months from now, would this human-confirmed decision still hold?
 
-Vision headings come from an optional vocabulary: **Why**, **What**, **Why this way**, **Principles**, **What this enables**, and **User stories**.
-
-Root `VISION.md` uses **Why**, **What**, and **Principles**. A topic `VISION.md` MUST include only headings that add non-redundant rationale — typically **Why**, **Why this way**, and optional **Principles** or **User stories**. Never repeat `VISION.md`, [CONTEXT.md](../CONTEXT.md), or `product.md`.
-
-State everything positively: what a capability is not follows from what it is, and **Why this way** states reasons rather than rejected alternatives. Link to [USER-STORIES.md](USER-STORIES.md) for user stories.
-
-## Rules
-
-- Follow [documentation language rules](../eng/documentation-language.md).
-- **Push checks up the pyramid.** If a rule can be enforced deterministically by types, lint, `scripts/check_arch.py`, generated wire contracts, or property/contract tests, enforce it in code and delete the duplicated prose, table, or pseudocode. Never delete a security or runtime invariant before its enforcer passes CI.
-- **Value gate.** Keep only high-signal contracts an implementer or agent could otherwise get wrong: security and trust boundaries, non-obvious behavioral invariants, state precedence, cross-module ownership, product limits, and genuine `## Gaps`. Cut UI widget narration, obvious defaults, and generic sentences that could apply to any project.
-- **Environment is a source of truth.** Never cache `/api/...` route tables, preload IPC method lists, `clap` flag/env tables, raw pixel values, `tokens.css` values, source file inventories, Event/SQL/struct field catalogs, built-in tool/server inventories, hardcoded `PROTOCOL_VERSION`/`SCHEMA_VERSION` digits, or verbatim prompt strings.
-- **No mirroring.** `design.md` MUST NOT restate `product.md` behavior or repeat its `## Laws`. Delivery specs (`client/`, `cli/`) MUST link to owning topics instead of restating their rules.
-- **Durable target state only.** Layers constrain downward: `VISION.md` -> [CONTEXT.md](../CONTEXT.md) -> `specs/` -> code. Rewrites MUST preserve target contracts; treat requirement changes as separate product decisions.
-- **Single term authority.** Define shared terms once in [CONTEXT.md](../CONTEXT.md) and capability-specific terms in the owning spec; never use `_Avoid_` aliases from `CONTEXT.md`.
-- **Enforced presentation limits.** `scripts/check_specs.py --strict` enforces file size, sentence/paragraph/bullet/table-cell length, modal casing, link/anchor validity, domain terms, and anti-code-cache rules. Trim caching and mirroring before splitting a file.
-- Keep transient material outside the repository and do not use `docs/` as a competing product or design authority.
-
-## What lives where
-
-Write each rule once in its owning document and link from dependent specs.
-
-| Material | Owner |
+| Keep in `specs/` (slow, human-ratified) | Keep out of `specs/` (fast, code-owned) |
 | --- | --- |
-| Observable product behavior and user-facing invariants | `product.md` |
-| Technical boundaries, invariants, and trade-offs | `design.md` |
-| UI/UX design language, taste, control semantics, accessibility principles | `design-system.md` |
-| Genuine unimplemented target-contract gaps (single-line bullets only) | `## Gaps` in the owning spec |
-| Routes, preload bridges, token values, wire/Event/SQL schemas, CLI help | code, `tokens.css`, `--help`, schemas |
-| Concrete test cases, property/contract assertions, failure injection | tests (`just ci`) |
-| Migration runbooks, non-goals, wishlists, counts, dates, rejected alternatives | Issues and pull requests |
+| User stories, target audiences, and product positioning | Micro-UX details (button placement, shortcuts, debounce timers, copy) |
+| Key design trade-offs ("why A instead of B") and explicit non-goals | HTTP routes, IPC tables, CLI flags, SQL columns, struct/field names |
+| Enduring domain principles, boundaries, and Neha-specific taste | Protocol/channel/schema version numbers, byte limits, timeouts, host file paths |
+| Honest top-level unimplemented `## Gaps` | Implementation behavior already proven by code, types, and tests |
 
-Optional sections of a spec document:
+- **Default PRs do not touch `specs/`.** Ordinary feature work, bug fixes, UI tweaks, threshold adjustments, and edge cases belong in code, tests (Enforcers), and [.agents/skills/verify-neha/](../.agents/skills/verify-neha/SKILL.md).
+- **Edit `specs/` only when a human decision changes**—a shift in user stories, domain positioning, major trade-offs, enduring principles, taste, or top-level `## Gaps`—and highlight the spec diff explicitly in the PR for human confirmation.
+- **Push repeatable checks up the pyramid.** If a rule can be enforced by types, `scripts/check_arch.py`, `just ui-check`, `just wire-types`, `proptest`, or `formal_models.rs`, enforce it in code and do not duplicate it here (see [AGENTS.md](../AGENTS.md#rule-to-enforcer)).
 
-- `## Authority` — name the owning capability and link to its dependencies.
-- `## Laws` — 3–8 numbered, cross-cutting, directly testable invariants that always hold. Omit definitions, slogans, configurable defaults, and copies of `product.md` Laws inside `design.md`.
-- `## Gaps` — single-line bullets (`- ...`) naming only genuine unimplemented target-contract gaps; delete the section when empty.
+## Hierarchy and structure
 
-## Presentation
+- **L0 (system-wide anchors)**: [CONTEXT.md](../CONTEXT.md) (domain model and shared terms), [VISION.md](VISION.md) (product vision and global principles), [USER-STORIES.md](USER-STORIES.md) (concrete user moments).
+- **L1 (domain charters)**: One concise file per bounded context (`<domain>.md` or `<domain>/README.md`).
+- **L2 (isolated sub-domains)**: Separate single file ONLY when a sub-domain has its own trust boundary, shell, or distinct product shape (`approvals`, `cluster`, `worker`, `board`, `design-system`, `desktop`, `android`, `cli`). Never split one topic into parallel `product.md` and `design.md` files.
 
-Choose the smallest form that makes the contract clear:
+Each L1/L2 charter uses the same compact skeleton (length limits, file budgets, code-cache checks, and `## Gaps` formatting are enforced by `scripts/check_specs.py --strict`):
 
-| Content | Form |
-| --- | --- |
-| Branching behavior or decision order | Compact rule list or non-executable contract pseudocode |
-| States and transitions | Mermaid state diagram |
-| Interactions or data flow | Mermaid sequence or flow diagram |
-| Ownership or hierarchy | Shallow text tree or Mermaid |
-| Independent conditions, rules, or comparisons | Markdown table |
-| Simple requirement or exception | Short sentence |
-
-- Prefer keyed bullets (`- **Key**: rule`), compact tables, or diagrams over long prose walls.
-- Diagrams, tables, and pseudocode state the contract; do not repeat them in prose.
-- Make conditions, outcomes, scope, and failure effects explicit.
+1. `## Why` — why the domain exists and what problem it solves.
+2. `## Why this way` — key product and architectural trade-offs.
+3. `## Principles` — enduring, Neha-specific principles and boundaries (cut any sentence that could be copied unchanged into another project).
+4. Optional `## Non-goals` and `## Gaps` (single-line bullets; omit when empty).
+5. `## User stories` — links to the stories in [USER-STORIES.md](USER-STORIES.md) this domain serves.
 
 ## Topic index
 
-Read only the owning topic or sub-topic for the task; follow links only when crossing a boundary.
+Read only the owning domain (and its L2 child if applicable); follow links only when crossing a boundary.
 
-| Topic | Behavior | Boundaries and design |
+| Level | Topic | File |
 | --- | --- | --- |
-| Space | [product](space/product.md) | [design](space/design.md), [cluster](space/cluster/design.md) |
-| Bot | [product](bot/product.md) | [design](bot/design.md) |
-| Bot · Approvals | [product](bot/approvals/product.md) | [design](bot/approvals/design.md) |
-| Bot · Memory | [product](bot/memory/product.md) | [design](bot/memory/design.md) |
-| Bot · Subagent | [product](bot/subagent/product.md) | [design](bot/subagent/design.md) |
-| Bot · Automation | [product](bot/automation/product.md) | [design](bot/automation/design.md) |
-| Computer | [product](computer/product.md) | [design](computer/design.md), [worker](computer/worker/design.md) |
-| Messaging | [product](messaging/product.md) | |
-| Messaging · Group | [product](messaging/group/product.md) | [design](messaging/group/design.md) |
-| Messaging · Notification | [product](messaging/notification/product.md) | |
-| Channel | [product](channel/product.md) | [design](channel/design.md) |
-| Board | [product](board/product.md) | [design](board/design.md) |
-| Library | [product](library/product.md) | |
-| Identity | [product](identity/product.md) | [design](identity/design.md) |
-| Vault | [product](vault/product.md) | [design](vault/design.md) |
-| Plugin | [product](plugin/product.md) | [design](plugin/design.md) |
-| Model | [product](model/product.md) | [design](model/design.md) |
-| Billing | [product](billing/product.md) | [design](billing/design.md) |
-| CLI | [product](cli/product.md) | [design](cli/design.md) |
-| Client · Web | [product](client/product.md) | [design](client/design.md), [design system](client/design-system.md) |
-| Client · Desktop | [product](client/desktop/product.md) | [design](client/desktop/design.md) |
-| Client · Android | [product](client/android/product.md) | [design](client/android/design.md) |
+| L0 | Product vision and global principles | [VISION.md](VISION.md) |
+| L0 | Concrete user stories | [USER-STORIES.md](USER-STORIES.md) |
+| L1 | Space and Control Plane | [space/README.md](space/README.md) |
+| L2 | Space · Cluster topology | [space/cluster.md](space/cluster.md) |
+| L1 | Identity and access | [identity.md](identity.md) |
+| L1 | Vault credentials | [vault.md](vault.md) |
+| L1 | Bot (Memory, Subagent, Automation) | [bot/README.md](bot/README.md) |
+| L2 | Bot · Approvals and tainting | [bot/approvals.md](bot/approvals.md) |
+| L1 | Computer (Local, Hosted, SSH, Screen) | [computer/README.md](computer/README.md) |
+| L2 | Computer · Hosted Worker | [computer/worker.md](computer/worker.md) |
+| L1 | Messaging (Chat, Group, Notification, Channel) | [messaging/README.md](messaging/README.md) |
+| L2 | Messaging · Board and Tasks | [messaging/board.md](messaging/board.md) |
+| L1 | Plugin (MCP, Skills, Library) | [plugin.md](plugin.md) |
+| L1 | Model and Billing | [model-billing.md](model-billing.md) |
+| L1 | Client · Web | [client/README.md](client/README.md) |
+| L2 | Client · Design system | [client/design-system.md](client/design-system.md) |
+| L2 | Client · Desktop (Electron) | [client/desktop.md](client/desktop.md) |
+| L2 | Client · Android | [client/android.md](client/android.md) |
+| L2 | Client · CLI | [client/cli.md](client/cli.md) |

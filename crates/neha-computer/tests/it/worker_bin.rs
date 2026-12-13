@@ -1,9 +1,10 @@
 //! The Worker binary: the multicall entry point and a Bot's three CLI commands.
 //!
 //! The test runs the real `neha-worker` executable against a local HTTP server
-//! that records what the Bot's shell sends. It covers the three commands
-//! `specs/cli/product.md` promises a Hosted Worker's Bot — `file get`,
-//! `chat send --file`, and `page save` — and the worker daemon entry, which
+//! that records what the Bot's shell sends. It covers the three commands a
+//! Hosted Worker's scoped Bot shell provides — `file get`,
+//! `chat send --file`, and `page save` (see `specs/client/cli.md`) — and the
+//! worker daemon entry, which
 //! must ask for the container's environment before it connects anywhere.
 
 use std::collections::HashMap;
