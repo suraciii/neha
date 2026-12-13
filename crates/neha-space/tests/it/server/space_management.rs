@@ -1702,7 +1702,7 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
             SPACE_CREATE_BOARD,
             json!({
                 "name": "Launch",
-                "canvas": [{"doc": "Spec", "content": "# Launch spec"}],
+                "canvas": "# Launch spec",
                 "tasks": [{"text": "Ship it", "tags": ["build"]}],
             }),
         ),
@@ -1732,19 +1732,15 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
     let created = action_output(&events, run, SPACE_CREATE_BOARD);
     let created: Value = serde_json::from_str(&created).unwrap();
     let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
-    assert_eq!(created["canvas"][0]["doc"], "Spec");
-    assert_eq!(created["canvas"][0]["revision"], 1);
+    assert_eq!(created["canvas"]["revision"], 1);
     assert_eq!(created["tasks"].as_array().unwrap().len(), 1);
-    let canvas = command(
+    let shown = command(
         &mut fixture.socket,
         Id::new(),
-        CommandCall::BoardCanvasRead {
-            board,
-            doc: Some("Spec".to_owned()),
-        },
+        CommandCall::BoardShow { board },
     )
     .await;
-    assert_eq!(canvas["content"], "# Launch spec");
+    assert_eq!(shown["canvas"]["content"], "# Launch spec");
     let tasks = command(
         &mut fixture.socket,
         Id::new(),
@@ -1842,31 +1838,31 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
     assert_eq!(row["tasks"]["by_state"]["ready"], 1);
     assert_eq!(row["tasks"]["by_state"]["waiting"], 1);
     assert_eq!(row["tasks"]["by_state"]["blocked"], 1);
-    assert_eq!(row["canvas_documents"], 1);
+    assert_eq!(row["canvas_present"], true);
     assert!(row["claimants"].as_array().unwrap().is_empty());
     let read: Value = serde_json::from_str(&read).unwrap();
     assert_eq!(read["board"]["name"], "Launch");
-    assert_eq!(read["canvas"][0]["doc"], "Spec");
-    assert_eq!(read["canvas"][0]["revision"], 1);
+    assert_eq!(read["canvas"]["revision"], 1);
+    assert_eq!(read["canvas"]["content"], "# Launch spec");
     assert_eq!(read["tasks_total"], 3);
     assert!(
         read["tasks"].as_array().unwrap().iter().any(|task| {
             task["task"] == json!(blocked_task) && task["state"] == json!("blocked")
         })
     );
-    assert!(read["outputs"]["pages"].as_array().unwrap().is_empty());
-    assert!(read["outputs"]["files"].as_array().unwrap().is_empty());
+    assert!(read["library"]["pages"].as_array().unwrap().is_empty());
+    assert!(read["library"]["files"].as_array().unwrap().is_empty());
 
     // Routing appends a note twice and creates a Task, all without a card.
     fixture
         .reprovide(vec![
             tool(
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": board, "canvas": {"doc": "Notes", "content": "first", "mode": "append"}}),
+                json!({"board": board, "canvas": {"content": "first", "mode": "append"}}),
             ),
             tool(
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": board, "canvas": {"doc": "Notes", "content": "second", "mode": "append"}}),
+                json!({"board": board, "canvas": {"content": "second", "mode": "append"}}),
             ),
             tool(
                 SPACE_ROUTE_TO_BOARD,
@@ -1880,16 +1876,13 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
         wait_run(&mut fixture.socket, run).await["status"],
         "succeeded"
     );
-    let notes = command(
+    let shown = command(
         &mut fixture.socket,
         Id::new(),
-        CommandCall::BoardCanvasRead {
-            board,
-            doc: Some("Notes".to_owned()),
-        },
+        CommandCall::BoardShow { board },
     )
     .await;
-    assert_eq!(notes["content"], "first\nsecond");
+    assert_eq!(shown["canvas"]["content"], "# Launch spec\nfirst\nsecond");
     let tasks = command(
         &mut fixture.socket,
         Id::new(),
@@ -2249,7 +2242,7 @@ async fn a_tainted_private_chat_creates_and_routes_only_through_review() {
             tool("shell", json!({"command": "printf untrusted"})),
             tool(
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": board, "canvas": {"doc": "Notes", "content": "tainted note", "mode": "append"}}),
+                json!({"board": board, "canvas": {"content": "tainted note", "mode": "append"}}),
             ),
             text("done"),
         ])
@@ -2272,16 +2265,13 @@ async fn a_tainted_private_chat_creates_and_routes_only_through_review() {
         wait_run(&mut fixture.socket, run).await["status"],
         "succeeded"
     );
-    let notes = command(
+    let shown = command(
         &mut fixture.socket,
         Id::new(),
-        CommandCall::BoardCanvasRead {
-            board,
-            doc: Some("Notes".to_owned()),
-        },
+        CommandCall::BoardShow { board },
     )
     .await;
-    assert_eq!(notes["content"], "tainted note");
+    assert_eq!(shown["canvas"]["content"], "tainted note");
     fixture.shutdown().await;
 }
 
@@ -2454,7 +2444,7 @@ async fn routing_a_task_to_a_group_is_refused_without_a_message() {
             ),
             tool(
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": group, "canvas": {"doc": "Notes", "content": "wrong audience", "mode": "append"}}),
+                json!({"board": group, "canvas": {"content": "wrong audience", "mode": "append"}}),
             ),
             text("done"),
         ])
@@ -2686,7 +2676,7 @@ async fn a_restart_after_the_last_board_step_replays_the_composite() {
     let mut fixture = Fixture::new(vec![
         tool(
             SPACE_CREATE_BOARD,
-            json!({"name":"Launch","canvas":[{"doc":"Spec","content":"# Spec"}]}),
+            json!({"name":"Launch","canvas":"# Spec"}),
         ),
         text("done"),
     ])
@@ -2727,7 +2717,7 @@ async fn a_restart_after_the_last_board_step_replays_the_composite() {
     let output = action_output(&events, run, SPACE_CREATE_BOARD);
     let output: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(output["board"], json!(board));
-    assert_eq!(output["canvas"][0]["doc"], "Spec");
+    assert_eq!(output["canvas"]["revision"], 1);
     fixture.shutdown().await;
 }
 

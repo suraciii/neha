@@ -7,12 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::id::Id;
 use crate::record::{EventDataError, GroupPrincipal, GroupRole};
 
-/// The largest Board Canvas document, in UTF-8 bytes.
+/// The largest Board Canvas, in UTF-8 bytes.
 pub const MAX_BOARD_CANVAS_BYTES: usize = 64 * 1024;
-/// The largest Board Canvas document name, in UTF-8 bytes.
-pub const MAX_BOARD_CANVAS_DOC_NAME_BYTES: usize = 64;
-/// The most documents one Board Canvas can hold.
-pub const MAX_BOARD_CANVAS_DOCS: usize = 16;
 
 /// One Task's lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -226,11 +222,17 @@ pub struct BoardArchived {
 pub struct BoardCanvasSaved {
     /// The standalone Board.
     pub board: Id,
-    /// The document name, matched case-insensitively after trimming.
-    pub doc: String,
-    /// The next revision of this document.
+    /// Legacy named-document label from pre-unified Board Canvas records.
+    ///
+    /// Current writes always omit this field (`None`); old records that carry
+    /// a document name still decode and fold cleanly onto the Board's single
+    /// Canvas on replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub doc: Option<String>,
+    /// The next revision of the Board's Canvas.
     pub revision: u64,
-    /// The replacement Markdown.
+    /// The replacement Markdown; an empty string clears the Canvas.
     pub content: String,
 }
 
@@ -242,16 +244,17 @@ impl BoardCanvasSaved {
                 "a Canvas revision starts at one".to_owned(),
             ));
         }
-        if !(1..=MAX_BOARD_CANVAS_DOC_NAME_BYTES).contains(&self.doc.trim().len())
-            || self.doc.chars().any(char::is_control)
+        if let Some(doc) = &self.doc
+            && (doc.trim().is_empty() || doc.trim().len() > 64 || doc.chars().any(char::is_control))
         {
             return Err(EventDataError::Data(
-                "a Canvas document needs a bounded name without control characters".to_owned(),
+                "a legacy Canvas document name must be bounded without control characters"
+                    .to_owned(),
             ));
         }
         if self.content.len() > MAX_BOARD_CANVAS_BYTES || self.content.contains('\0') {
             return Err(EventDataError::Data(
-                "a Canvas document needs bounded content without NUL".to_owned(),
+                "a Canvas holds bounded UTF-8 Markdown without NUL".to_owned(),
             ));
         }
         Ok(())

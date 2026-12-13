@@ -104,7 +104,7 @@ async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
     .await;
     assert!(try_command(&mut fixture.member, read(board)).await.is_err());
     assert!(
-        try_command(&mut fixture.member, CommandCall::BoardOutputs { board })
+        try_command(&mut fixture.member, CommandCall::BoardLibrary { board })
             .await
             .is_err()
     );
@@ -130,7 +130,6 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
     );
     let save = |revision| CommandCall::BoardCanvasSave {
         board,
-        doc: "Overview".to_owned(),
         expected_revision: revision,
         content: "ready to ship".to_owned(),
     };
@@ -139,14 +138,10 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
     let conflict = try_command(&mut fixture.member, save(0)).await.unwrap_err();
     assert_eq!(conflict.0, ErrorCode::Conflict);
     assert!(conflict.1.contains("revision 1"));
-    let docs = command(
-        &mut fixture.member,
-        CommandCall::BoardCanvasRead { board, doc: None },
-    )
-    .await;
-    assert_eq!(docs[0]["doc"], "Overview");
-    assert_eq!(docs[0]["revision"], 1);
-    assert!(docs[0].get("content").is_none());
+    let shown = command(&mut fixture.member, CommandCall::BoardShow { board }).await;
+    assert_eq!(shown["canvas"]["revision"], 1);
+    assert_eq!(shown["canvas"]["content"], "ready to ship");
+    assert_eq!(shown["canvas_present"], true);
     let mute = NotificationScope::Board { board };
     let mut subscriber = open_socket_with_capabilities(
         &fixture.running,
@@ -229,15 +224,8 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
         command(&mut fixture.member, CommandCall::BoardShow { board }).await["name"],
         json!("Archived launch")
     );
-    let doc = command(
-        &mut fixture.member,
-        CommandCall::BoardCanvasRead {
-            board,
-            doc: Some("overview".to_owned()),
-        },
-    )
-    .await;
-    assert_eq!(doc["content"], "ready to ship");
+    let shown = command(&mut fixture.member, CommandCall::BoardShow { board }).await;
+    assert_eq!(shown["canvas"]["content"], "ready to ship");
     assert_eq!(
         command(
             &mut fixture.member,
@@ -417,7 +405,6 @@ async fn a_post_member_edits_the_board_canvas() {
     .await;
     let save = |revision: u64| CommandCall::BoardCanvasSave {
         board,
-        doc: "Overview".to_owned(),
         expected_revision: revision,
         content: "Plan".to_owned(),
     };
@@ -633,7 +620,224 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
     );
     assert_eq!(ok.bytes().await.unwrap(), &b"board attachment bytes"[..]);
 
-    // Revoking the acting User's Board Grant mid-Run must refuse further downloads.
+    // Author a Board Page and verify both the main Bot and a Subagent can list
+    // the Board Library and read both the uploaded File and authored Page.
+    let page_url = format!(
+        "{}/api/bot/pages?command={}&title=Spec",
+        fixture.running.url(),
+        Id::new()
+    );
+    let page_resp = client
+        .post(&page_url)
+        .header(reqwest::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .bearer_auth(&token)
+        .body("<h1>Spec v1</h1>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page_resp.status(), reqwest::StatusCode::OK);
+    let page_json: serde_json::Value = page_resp.json().await.unwrap();
+    let page_id = id(&page_json["page"]);
+
+    // Author a second Page on another Board readable by `member_id` (cross-Board
+    // scope isolation) and an `OwnerOnly` Page in this Board owned by `owner`
+    // (same-Board Page ACL isolation): neither may leak through `/api/bot/library`
+    // or `/api/bot/pages/{page}` during `member_id`'s Run on `board`.
+    let other_board = id(&command(
+        &mut fixture.owner,
+        create(vec![fixture.member_id], vec![bot]),
+    )
+    .await["board"]);
+    let other_run = fixture
+        .running
+        .queue_run_for_test(bot, other_board, fixture.member_id);
+    let other_token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot,
+            chat: other_board,
+            run: other_run,
+            acting: fixture.member_id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let other_page_resp = client
+        .post(format!(
+            "{}/api/bot/pages?command={}&title=OtherBoardSpec",
+            fixture.running.url(),
+            Id::new()
+        ))
+        .header(reqwest::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .bearer_auth(&other_token)
+        .body("<h1>Other Board</h1>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_page_resp.status(), reqwest::StatusCode::OK);
+    let other_page_id = id(&other_page_resp.json::<serde_json::Value>().await.unwrap()["page"]);
+    fixture.running.finish_run_for_test(other_run);
+
+    let owner_run = fixture
+        .running
+        .queue_run_for_test(bot, board, fixture.owner_id);
+    let owner_bot_token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot,
+            chat: board,
+            run: owner_run,
+            acting: fixture.owner_id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let owner_page_resp = client
+        .post(format!(
+            "{}/api/bot/pages?command={}&title=PrivateOwnerSpec",
+            fixture.running.url(),
+            Id::new()
+        ))
+        .header(reqwest::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .bearer_auth(&owner_bot_token)
+        .body("<h1>Owner Only</h1>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(owner_page_resp.status(), reqwest::StatusCode::OK);
+    let owner_private_page_id =
+        id(&owner_page_resp.json::<serde_json::Value>().await.unwrap()["page"]);
+    fixture.running.finish_run_for_test(owner_run);
+    command(
+        &mut fixture.owner,
+        CommandCall::PageSharing {
+            page: owner_private_page_id,
+            access: neha::record::PageAccess::OwnerOnly,
+        },
+    )
+    .await;
+
+    let subagent = Id::new();
+    let subagent_run = fixture.running.queue_run_for_test_with_subagent(
+        bot,
+        board,
+        fixture.member_id,
+        Some(subagent),
+    );
+    let subagent_token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: Some(subagent),
+            bot,
+            chat: board,
+            run: subagent_run,
+            acting: fixture.member_id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    for active_token in [&token, &subagent_token] {
+        let lib_resp = client
+            .get(format!("{}/api/bot/library", fixture.running.url()))
+            .bearer_auth(active_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lib_resp.status(), reqwest::StatusCode::OK);
+        let lib_json: serde_json::Value = lib_resp.json().await.unwrap();
+        assert_eq!(lib_json["files"].as_array().unwrap().len(), 1);
+        assert_eq!(lib_json["files"][0]["id"], json!(file_id));
+        assert_eq!(lib_json["pages"].as_array().unwrap().len(), 1);
+        assert_eq!(lib_json["pages"][0]["id"], json!(page_id));
+
+        let page_get = client
+            .get(format!("{}/api/bot/pages/{page_id}", fixture.running.url()))
+            .bearer_auth(active_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page_get.status(), reqwest::StatusCode::OK);
+        assert_eq!(page_get.text().await.unwrap(), "<h1>Spec v1</h1>");
+
+        for hidden_page in [other_page_id, owner_private_page_id] {
+            let denied = client
+                .get(format!(
+                    "{}/api/bot/pages/{hidden_page}",
+                    fixture.running.url()
+                ))
+                .bearer_auth(active_token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                denied.status(),
+                reqwest::StatusCode::NOT_FOUND,
+                "out-of-scope or private Page {hidden_page} must not be readable"
+            );
+        }
+    }
+
+    // A Post member cannot delete another user's Library File, while the Board
+    // owner/manager can, and deletion removes the File from Library and download.
+    let member_upload = delete_upload(
+        &fixture,
+        &fixture.member_token,
+        board,
+        "notes.md",
+        b"# Member notes",
+    )
+    .await;
+    let member_file_id = id(&member_upload["id"]);
+    assert!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::BoardFileDelete {
+                board,
+                file: file_id,
+            },
+        )
+        .await
+        .is_err(),
+        "a Post member must not remove another user's Library File"
+    );
+    command(
+        &mut fixture.member,
+        CommandCall::BoardFileDelete {
+            board,
+            file: member_file_id,
+        },
+    )
+    .await;
+    let after_member_delete =
+        command(&mut fixture.owner, CommandCall::BoardLibrary { board }).await;
+    assert_eq!(after_member_delete["files"].as_array().unwrap().len(), 1);
+    assert_eq!(after_member_delete["files"][0]["id"], json!(file_id));
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/api/bot/files/{member_file_id}",
+                fixture.running.url()
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/api/files/{member_file_id}",
+                fixture.running.url()
+            ))
+            .bearer_auth(&fixture.owner_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "deleted Library File must also 404 on the user-facing /api/files route"
+    );
+
+    // Revoking the acting User's Board Grant mid-Run must refuse further downloads
+    // and Board Library reads.
     command(
         &mut fixture.owner,
         CommandCall::BoardGrantRevoke {
@@ -644,13 +848,48 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
         },
     )
     .await;
-    let denied = client.get(&url).bearer_auth(&token).send().await.unwrap();
-    assert_eq!(
-        denied.status(),
-        reqwest::StatusCode::NOT_FOUND,
-        "revoking a User's Board Grant mid-Run must refuse bot_file_download"
-    );
+    for path in [
+        format!("/api/bot/files/{file_id}"),
+        "/api/bot/library".to_owned(),
+        format!("/api/bot/pages/{page_id}"),
+    ] {
+        let denied = client
+            .get(format!("{}{path}", fixture.running.url()))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            denied.status(),
+            reqwest::StatusCode::NOT_FOUND,
+            "revoking a User's Board Grant mid-Run must refuse {path}"
+        );
+    }
+
+    fixture.running.finish_run_for_test(subagent_run);
     fixture.running.finish_run_for_test(run);
+
+    // Archiving a Board refuses File deletion even for its Owner.
+    command(
+        &mut fixture.owner,
+        CommandCall::BoardArchive {
+            board,
+            archived: true,
+        },
+    )
+    .await;
+    assert!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::BoardFileDelete {
+                board,
+                file: file_id,
+            },
+        )
+        .await
+        .is_err(),
+        "an archived Board must refuse Library File deletion"
+    );
     fixture.close().await;
 }
 

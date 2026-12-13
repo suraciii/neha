@@ -11,7 +11,7 @@
 // events and the HTTP push bodies.
 
 import type { CatalogRefresh, CatalogStatus } from "@/generated/catalog";
-import type { BoardCanvasSummary, BoardOutputsResult } from "@/generated/commands";
+import type { BoardFileDeleteResult, BoardLibraryResult } from "@/generated/commands";
 import type { ErrorCode } from "@/generated/error";
 import type { PathStyle } from "@/generated/folder";
 import type { DeploymentConfig } from "@/generated/host";
@@ -66,10 +66,10 @@ import type {
 import type {
   ActionView,
   ApprovalAudienceView,
-  BoardCanvasDoc,
   BoardView,
   BotTombstone,
   BotView,
+  CanvasView,
   ChatStatus,
   ChatView,
   ComputerView,
@@ -197,14 +197,14 @@ export type {
   ApprovalMode,
   ApprovalScope,
   Author,
-  BoardCanvasDoc,
-  BoardCanvasSummary,
-  BoardOutputsResult,
+  BoardFileDeleteResult,
+  BoardLibraryResult,
   BotAccess,
   BotPicture,
   BotPictureColour,
   BotTombstone,
   BotUsageRow,
+  CanvasView,
   CatalogRefresh as CatalogRefreshResult,
   CatalogStatus,
   CatCoatsId,

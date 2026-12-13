@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::PageAccess;
@@ -13,7 +13,25 @@ use neha_space::state::PageView;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
+pub(super) enum LibraryCommand {
+    /// List readable Pages and Files in this Bot's Conversation or Board Library.
+    List {
+        /// Print the Library as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 pub(super) enum PageCommand {
+    /// Download one Page from this Bot's Conversation or Board Library into the Workspace.
+    Get {
+        /// The Page identifier.
+        page: Id,
+        /// Write here instead of the Bot's Workspace directory.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Save a Page version from an HTML file; creating is for a Bot's shell.
     Save {
         /// The HTML file.
@@ -71,9 +89,57 @@ fn source_board_access(source: Id, board: Id) -> Result<PageAccess> {
     Ok(PageAccess::Board)
 }
 
+pub(super) async fn library(command: LibraryCommand) -> Result<()> {
+    let Some(bot) = client::BotSession::from_env()? else {
+        bail!(
+            "use `neha board library list <board>` or `neha page list --bot <bot>`; `neha library list` is for a Bot's shell"
+        );
+    };
+    match command {
+        LibraryCommand::List { json } => {
+            let result = bot.library().await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
+            if result.pages.is_empty() && result.files.is_empty() {
+                println!("Library is empty.");
+                return Ok(());
+            }
+            for page in &result.pages {
+                println!(
+                    "page  {}  v{}  {}",
+                    page.id,
+                    page.current_version,
+                    super::escape_text(&page.title)
+                );
+            }
+            for file in &result.files {
+                println!(
+                    "file  {}  {}B  {}  {}",
+                    file.id,
+                    file.size,
+                    file.media_type,
+                    super::escape_text(&file.name)
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 pub(super) async fn run(command: PageCommand) -> Result<()> {
     if let Some(bot) = client::BotSession::from_env()? {
         match command {
+            PageCommand::Get { page, out } => {
+                let (name, bytes) = bot.download_page(page).await?;
+                let workspace = std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .filter(|path| path.is_dir())
+                    .context("a Bot's shell has no HOME folder")?;
+                super::chats::write_downloaded(name, bytes, out, Some(workspace))?;
+                return Ok(());
+            }
             PageCommand::Save { file, title, page } => {
                 if page.is_none() && title.is_none() {
                     bail!("a new Page needs --title");
@@ -86,12 +152,15 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
                 return Ok(());
             }
             _ => bail!(
-                "a Bot's shell saves a Page with `neha page save --file <path> --title <title>`"
+                "a Bot's shell runs `neha page get <id>` or `neha page save --file <path> --title <title>`"
             ),
         }
     }
     let credential = Credential::load()?;
     match command {
+        PageCommand::Get { .. } => {
+            bail!("only a Bot's shell downloads a Page with `neha page get`; use `neha page show`")
+        }
         PageCommand::Save { .. } => {
             bail!("only a Bot's shell creates or updates a Page")
         }

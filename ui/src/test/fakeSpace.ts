@@ -8,13 +8,13 @@ import type {
   Approval,
   ApprovalMode,
   AttentionItem,
-  BoardCanvasDoc,
-  BoardOutputsResult,
+  BoardLibraryResult,
   BoardView,
   Bot,
   BotAccess,
   BotListEntry,
   BotView,
+  CanvasView,
   Card,
   Chat,
   ChatListEntry,
@@ -1553,8 +1553,9 @@ export const space = {
   }[],
   boardGrantRevokes: [] as { board: string; principal: GroupPrincipal }[],
   boardArchives: [] as { board: string; archived: boolean }[],
-  boardCanvases: {} as Record<string, BoardCanvasDoc[]>,
-  boardOutputs: {} as Record<string, BoardOutputsResult>,
+  boardCanvases: {} as Record<string, CanvasView>,
+  boardLibraries: {} as Record<string, BoardLibraryResult>,
+  boardFileDeletes: [] as { board: string; file: string }[],
   taskCreates: [] as {
     group: string;
     text: string;
@@ -2852,9 +2853,9 @@ export class FakeCommands {
       case "board_grant_set":
       case "board_grant_revoke":
       case "board_archive":
-      case "board_canvas_read":
       case "board_canvas_save":
-      case "board_outputs":
+      case "board_library":
+      case "board_file_delete":
       case "task_create":
       case "task_promote":
       case "task_update":

@@ -1333,6 +1333,7 @@ impl SpaceServer {
                 get(run_action_image),
             )
             .route("/api/bot/messages", post(bot_message))
+            .route("/api/bot/library", get(bot_library))
             .route(
                 "/api/bot/files",
                 post(bot_file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
@@ -1344,7 +1345,9 @@ impl SpaceServer {
             )
             .route(
                 "/api/bot/pages/{page}",
-                post(bot_page_save).layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
+                get(bot_page_download)
+                    .post(bot_page_save)
+                    .layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
             )
             .route("/api/pages/{page}/content", get(page_content))
             .route("/api/mcp/signin/bind", get(mcp_sign_in_bind))

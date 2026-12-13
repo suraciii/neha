@@ -1147,7 +1147,7 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
          AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22'))",
+                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23'))",
     )
     .execute(&mut *connection)
     .await?;
@@ -1181,7 +1181,7 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
             "DELETE FROM meta WHERE key IN \
              ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
              AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22'))",
+                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23'))",
         )
         .execute(&mut *connection)
         .await?;

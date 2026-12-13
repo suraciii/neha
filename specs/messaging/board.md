@@ -6,14 +6,16 @@ Everyday work fits in a Chat. Once an undertaking splits into parallel tracks, s
 
 ## Why this way
 
-- **Opened on demand**: Chat stays the lightweight default so simple requests need zero setup. A Board opens—directly or through a Bot—only when parallel tracks, durable Canvas notes, multi-Bot scheduling, or shared deliverables earn their own place.
-- **Solo first, shared on demand**: One standalone Board serves both personal projects and shared teamwork, keeping Grants, Canvas, Tasks, per-Task Threads, claimant Bots, and Outputs together.
+- **Opened on demand**: Chat stays the lightweight default so simple requests need zero setup. A Board opens—directly or through a Bot—only when parallel tracks, durable Canvas notes, multi-Bot scheduling, or a shared Library earn their own place.
+- **Solo first, shared on demand**: One standalone Board serves both personal projects and shared teamwork, keeping Grants, Canvas, Tasks, per-Task Threads, claimant Bots, and Library together.
+- **One Canvas, one Library**: A Board keeps the same single shared Markdown Canvas as a Group instead of inventing multi-document wikis. Multi-file references and produced Pages live in the Board's Library.
 - **Full work log in every Task Thread**: Promoting a Thread or creating a Task binds execution to that Task's Thread. Humans follow every step, Handoff, and Subagent without hidden background magic.
-- **Archive when done**: Archiving finished Boards keeps the active roster calm while preserving full readable and searchable history and Outputs in the Record.
+- **Archive when done**: Archiving finished Boards keeps the active roster calm while preserving full readable and searchable history and Library items in the Record.
 
 ## Principles
 
-- **Context and outputs live together**: Canvas notes, Tasks, per-Task work logs, and produced Pages and Files stay unified on one Board.
+- **Context, references, and deliverables live together**: Canvas notes, Tasks, per-Task work logs, uploaded reference Files, and produced Pages and Files stay unified on one Board.
+- **Bidirectional Board Library**: Members with `Post` or `Manage` upload reference Files directly to the Board's Library and remove obsolete ones. Bots read Library items and deliver new Pages and Files back to it.
 - **One authoritative Task settlement**: A claimed Task NEVER completes while Subagent children are running, waiting on a human, or holding undelivered results. Stopping or failing a binding Run cascades cleanly to all active children without orphans.
 - **Cross-Board routing via Primary Bot**: Users can drop stray ideas to their Primary Bot in Chat. It routes Tasks or notes to the right Board without switching views.
 - **Explicit claim and dependency order**: Claimant Bots pick up ready Tasks whose dependencies are met; blocked Tasks wait visibly on human input rather than stalling silently.

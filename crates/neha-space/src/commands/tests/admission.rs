@@ -11,12 +11,12 @@ fn the_command_spec_classifies_every_variant_once() {
     // prove an arm was not duplicated or dropped without updating this pin.
     assert_eq!(
         super::super::admission::SPEC_READ_ARMS,
-        63,
-        "reads include Board Canvas documents and outputs"
+        62,
+        "reads include Board Library"
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        109,
+        110,
         "every other command is a write"
     );
     assert_eq!(

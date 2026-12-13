@@ -130,9 +130,9 @@ macro_rules! with_command_results {
             "board_grant_set" => $crate::responses::BoardResult,
             "board_grant_revoke" => $crate::responses::BoardResult,
             "board_archive" => $crate::responses::BoardResult,
-            "board_canvas_read" => $crate::responses::BoardCanvasReadResult,
-            "board_canvas_save" => $crate::state::BoardCanvasDoc,
-            "board_outputs" => $crate::responses::BoardOutputsResult,
+            "board_canvas_save" => $crate::responses::GroupCanvasSaveResult,
+            "board_library" => $crate::responses::BoardLibraryResult,
+            "board_file_delete" => $crate::responses::BoardFileDeleteResult,
             "board_update" => $crate::responses::BoardResult,
             "board_delete" => $crate::responses::BoardResult,
             "board_list" => ::std::vec::Vec<$crate::state::BoardView>,
@@ -747,39 +747,24 @@ pub struct BoardResult {
     pub board: Id,
 }
 
-/// Pages and Files produced in one Board.
+/// Pages and Files in one Board's Library.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct BoardOutputsResult {
+pub struct BoardLibraryResult {
     /// The Pages the reader can open.
     pub pages: Vec<neha::surface::PageSummary>,
     /// The Files in this Board.
     pub files: Vec<neha::surface::FileSummary>,
 }
 
-/// The information a Canvas lists without sending document contents.
+/// The File removed from one Board's Library.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct BoardCanvasSummary {
-    /// The document's original name.
-    pub doc: String,
-    /// The current revision.
-    pub revision: u64,
-    /// When it was saved.
-    pub updated_at: Timestamp,
-    /// Who saved it.
-    pub updated_by: neha::record::Author,
-}
-
-/// One selected document or all document summaries, in creation order.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "commands.ts")]
-#[serde(untagged)]
-pub enum BoardCanvasReadResult {
-    /// The named document.
-    Document(crate::state::BoardCanvasDoc),
-    /// Metadata without document contents.
-    Summaries(Vec<BoardCanvasSummary>),
+pub struct BoardFileDeleteResult {
+    /// The Board.
+    pub board: Id,
+    /// The removed File.
+    pub file: Id,
 }
 
 /// The Canvas a save recorded.
@@ -3612,9 +3597,18 @@ mod tests {
                 CommandCall::BoardGrantSet { .. } => "board_grant_set",
                 CommandCall::BoardGrantRevoke { .. } => "board_grant_revoke",
                 CommandCall::BoardArchive { .. } => "board_archive",
-                CommandCall::BoardCanvasRead { .. } => "board_canvas_read",
-                CommandCall::BoardCanvasSave { .. } => "board_canvas_save",
-                CommandCall::BoardOutputs { .. } => "board_outputs",
+                CommandCall::BoardCanvasSave { .. } => {
+                    result_type("board_canvas_save").expect("the map answers board_canvas_save");
+                    "board_canvas_save"
+                }
+                CommandCall::BoardLibrary { .. } => {
+                    result_type("board_library").expect("the map answers board_library");
+                    "board_library"
+                }
+                CommandCall::BoardFileDelete { .. } => {
+                    result_type("board_file_delete").expect("the map answers board_file_delete");
+                    "board_file_delete"
+                }
                 CommandCall::BoardList { .. } => {
                     result_type("board_list").expect("the map answers board_list");
                     "board_list"

@@ -4,23 +4,14 @@ use neha::id::Id;
 use neha::record::{
     Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
     BoardGrantSet, BoardUpdated, Event, GroupBoardSet, GroupMemberRef, GroupPrincipal, GroupRole,
-    MAX_BOARD_CANVAS_DOCS, NotificationScope, TaskCreated, TaskState, TaskStateChanged,
+    MAX_BOARD_CANVAS_BYTES, NotificationScope, TaskCreated, TaskState, TaskStateChanged,
     TaskUpdated,
 };
 use std::collections::HashSet;
 
 use super::{
-    BoardCanvasDoc, BoardCanvasView, BoardView, GroupMemberView, HasGrants, State, StateAccess,
-    TaskView, required,
+    BoardView, CanvasView, GroupMemberView, HasGrants, State, StateAccess, TaskView, required,
 };
-
-impl State {
-    /// Returns the Board's Canvas once a document has been saved.
-    #[must_use]
-    pub fn board_canvas(&self, board: Id) -> Option<&BoardCanvasView> {
-        self.board_canvas.get(&board)
-    }
-}
 
 /// Whether every dependency of one Task is complete.
 fn ready<S: StateAccess>(state: &S, task: &TaskView) -> bool {
@@ -303,7 +294,8 @@ where
             members,
             everyone: None,
             archived: false,
-            canvas_present: data.standalone.then_some(false),
+            canvas: None,
+            canvas_present: None,
             deleted_bots: Vec::new(),
         },
     );
@@ -477,8 +469,12 @@ pub(super) fn apply_board_archived<S: StateAccess>(
     Ok(())
 }
 
-/// Saves the next revision of one document, retaining its original spelling
-/// and its place in the Canvas. Validate before creating an empty entry.
+/// Saves the next revision of a Board's shared Markdown Canvas.
+///
+/// Current saves omit `doc` and advance the Canvas strictly by one revision,
+/// mirroring `GroupCanvasSaved`. Legacy multi-document records that still carry
+/// `doc` fold monotonically onto the single Canvas so existing Space records
+/// replay cleanly.
 pub(super) fn apply_board_canvas_saved<S: StateAccess>(
     state: &mut S,
     event: &Event,
@@ -487,44 +483,47 @@ pub(super) fn apply_board_canvas_saved<S: StateAccess>(
     if !state.can_save_board_canvas(data.board, event.author, event.acting) {
         return Err("only a Board writer saves an active Board's Canvas".to_owned());
     }
-    let name = data.doc.trim();
-    let canvas = state.board_canvas_view(&data.board);
-    let docs = canvas.map_or(&[][..], |canvas| canvas.docs.as_slice());
-    let index = canvas.and_then(|canvas| canvas.document_index(name));
-    if let Some(index) = index {
-        if docs[index].revision.checked_add(1) != Some(data.revision) {
-            return Err("a Board Canvas save must advance the document by one revision".to_owned());
+    let board = state
+        .board_mut(&data.board)
+        .expect("the writer's Board exists");
+    let current = board.canvas.as_ref();
+    let current_rev = current.map_or(0, |canvas| canvas.revision);
+    let (revision, content) = match data.doc.as_deref().map(str::trim) {
+        None => {
+            if current_rev.checked_add(1) != Some(data.revision) {
+                return Err(
+                    "a Board Canvas save must advance the Canvas by one revision".to_owned(),
+                );
+            }
+            (data.revision, data.content)
         }
-        let doc = &mut state.board_canvas_entry(data.board).docs[index];
-        doc.revision = data.revision;
-        doc.content = data.content;
-        doc.updated_at = event.at;
-        doc.updated_by = event.author;
-    } else {
-        if data.revision != 1 {
-            return Err("a Board Canvas document starts at revision one".to_owned());
+        Some(legacy_doc) => {
+            let next_rev = current_rev
+                .checked_add(1)
+                .ok_or_else(|| "a Board Canvas revision is exhausted".to_owned())?;
+            let existing = current.map_or("", |canvas| canvas.content.as_str());
+            let folded =
+                if legacy_doc.eq_ignore_ascii_case("Overview") || existing.trim().is_empty() {
+                    data.content
+                } else if data.content.trim().is_empty() {
+                    existing.to_owned()
+                } else {
+                    let candidate = format!("{existing}\n\n## {legacy_doc}\n\n{}", data.content);
+                    if candidate.len() <= MAX_BOARD_CANVAS_BYTES {
+                        candidate
+                    } else {
+                        existing.to_owned()
+                    }
+                };
+            (next_rev, folded)
         }
-        if docs.len() >= MAX_BOARD_CANVAS_DOCS {
-            return Err("a Board Canvas has reached its document limit".to_owned());
-        }
-        let first = docs.is_empty();
-        state
-            .board_canvas_entry(data.board)
-            .docs
-            .push(BoardCanvasDoc {
-                doc: name.to_owned(),
-                revision: data.revision,
-                content: data.content,
-                updated_at: event.at,
-                updated_by: event.author,
-            });
-        if first {
-            state
-                .board_mut(&data.board)
-                .expect("the manager's Board exists")
-                .canvas_present = Some(true);
-        }
-    }
+    };
+    board.canvas = Some(CanvasView {
+        revision,
+        content,
+        updated_at: event.at,
+        updated_by: event.author,
+    });
     Ok(())
 }
 
@@ -563,7 +562,6 @@ where
             .map_err(|error| error.to_string())?;
         state.remove_group_threads(data.board);
         state.remove_chat_runs(&data.board);
-        state.remove_board_canvas(&data.board);
         state.retain_tasks(|_, task| task.group != data.board);
         state.retain_approvals(|approval| approval.chat != data.board);
         state.retain_questions(|_, question| question.chat != data.board);
@@ -696,7 +694,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn board_canvas_saves_advance_only_the_named_document() {
+    fn board_canvas_saves_advance_revision_and_fold_legacy_named_docs() {
         let mut state = State::default();
         let (owner, board) = (Id::new(), Id::new());
         a_user(&mut state, owner, 1);
@@ -712,63 +710,71 @@ mod tests {
                 3,
             ))
             .unwrap();
-        let save = |actor, id, doc: &str, revision: u64, content: &str, seq| {
+        let save = |actor, id, revision: u64, content: &str, seq| {
             event(
                 EventKind::BoardCanvasSaved,
                 Author::User(actor),
                 json!({
-                    "board": id, "doc": doc, "revision": revision, "content": content,
+                    "board": id, "revision": revision, "content": content,
                 }),
                 seq,
             )
         };
         for rejected in [
-            save(owner, Id::new(), "Overview", 1, "unknown", 5),
-            save(owner, board, "Overview", 2, "gap", 5),
+            save(owner, Id::new(), 1, "unknown", 5),
+            save(owner, board, 2, "gap", 5),
         ] {
             assert!(state.apply(&rejected).is_err());
         }
-        assert_eq!(state.boards[&board].canvas_present, Some(false));
-        assert!(state.board_canvas(board).is_none());
-        state
-            .apply(&save(owner, board, " Overview ", 1, "first", 5))
-            .unwrap();
-        assert_eq!(state.boards[&board].canvas_present, Some(true));
+        assert!(state.boards[&board].canvas.is_none());
+        state.apply(&save(owner, board, 1, "first", 5)).unwrap();
         for revision in [1, 3] {
             assert!(
                 state
-                    .apply(&save(owner, board, "overview", revision, "invalid", 6))
+                    .apply(&save(owner, board, revision, "invalid", 6))
                     .is_err()
             );
         }
-        assert_eq!(state.board_canvas(board).unwrap().docs[0].content, "first");
-        for number in 1..MAX_BOARD_CANVAS_DOCS {
-            state
-                .apply(&save(
-                    owner,
-                    board,
-                    &format!("Doc {number}"),
-                    1,
-                    "body",
-                    5 + number as i64,
-                ))
-                .unwrap();
-        }
-        assert!(
-            state
-                .apply(&save(owner, board, "Overflow", 1, "", 21))
-                .is_err()
-        );
-        let mut update = save(owner, board, "overview", 2, "second", 21);
+        let mut update = save(owner, board, 2, "second", 6);
         update.at = neha::time::Timestamp::from_microseconds(500).unwrap();
         state.apply(&update).unwrap();
-        let docs = &state.board_canvas(board).unwrap().docs;
-        assert_eq!(docs.len(), 16);
-        assert_eq!(docs[0].doc, "Overview");
-        assert_eq!(docs[0].revision, 2);
-        assert_eq!(docs[0].content, "second");
-        assert_eq!(docs[0].updated_at, update.at);
-        assert_eq!(docs[1].revision, 1);
+        let canvas = state.boards[&board].canvas.as_ref().unwrap();
+        assert_eq!(canvas.revision, 2);
+        assert_eq!(canvas.content, "second");
+        assert_eq!(canvas.updated_at, update.at);
+
+        // Legacy multi-document records fold cleanly onto the single Canvas.
+        let legacy_board = Id::new();
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                author,
+                json!({
+                    "board": legacy_board, "owner": owner, "name": "Legacy", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                7,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BoardCanvasSaved,
+                author,
+                json!({"board": legacy_board, "doc": "Overview", "revision": 1, "content": "Intro"}),
+                8,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BoardCanvasSaved,
+                author,
+                json!({"board": legacy_board, "doc": "Spec", "revision": 1, "content": "Details"}),
+                9,
+            ))
+            .unwrap();
+        let folded = state.boards[&legacy_board].canvas.as_ref().unwrap();
+        assert_eq!(folded.revision, 2);
+        assert_eq!(folded.content, "Intro\n\n## Spec\n\nDetails");
     }
 
     #[test]
@@ -795,7 +801,7 @@ mod tests {
                 EventKind::BoardCanvasSaved,
                 Author::Bot(bot),
                 json!({
-                    "board": board, "doc": "Overview", "revision": revision, "content": "Plan",
+                    "board": board, "revision": revision, "content": "Plan",
                 }),
                 8,
             );
@@ -834,11 +840,11 @@ mod tests {
             .unwrap();
         state.apply(&save(writer, 1)).unwrap();
         assert_eq!(
-            state.board_canvas(board).unwrap().docs[0].updated_by,
+            state.boards[&board].canvas.as_ref().unwrap().updated_by,
             Author::Bot(bot)
         );
         state.apply(&save(owner, 2)).unwrap();
-        assert_eq!(state.board_canvas(board).unwrap().docs[0].revision, 2);
+        assert_eq!(state.boards[&board].canvas.as_ref().unwrap().revision, 2);
     }
 
     #[test]
@@ -877,7 +883,7 @@ mod tests {
                 EventKind::BoardCanvasSaved,
                 Author::User(actor),
                 json!({
-                    "board": board, "doc": "Overview", "revision": revision, "content": "Plan",
+                    "board": board, "revision": revision, "content": "Plan",
                 }),
                 seq,
             )
@@ -888,12 +894,12 @@ mod tests {
         );
         state.apply(&save(writer, 1, 7)).unwrap();
         assert_eq!(
-            state.board_canvas(board).unwrap().docs[0].updated_by,
+            state.boards[&board].canvas.as_ref().unwrap().updated_by,
             Author::User(writer),
             "the Post User's save names that User"
         );
         state.apply(&save(writer, 2, 8)).unwrap();
-        assert_eq!(state.board_canvas(board).unwrap().docs[0].revision, 2);
+        assert_eq!(state.boards[&board].canvas.as_ref().unwrap().revision, 2);
     }
 
     #[test]

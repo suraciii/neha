@@ -304,7 +304,7 @@ pub(super) async fn page_show(
 
 /// The Hot ACL selects Pages by Board. SQL supplies their current summaries
 /// and Files, and the final read fences revocation while those reads ran.
-pub(crate) async fn board_outputs(
+pub(crate) async fn board_library(
     context: &CommandContext<'_>,
     account: &Account,
     board: Id,
@@ -342,7 +342,7 @@ pub(crate) async fn board_outputs(
             .reads_board(board, account.id)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
         pages.retain(|page| state.page_readable(page.id, account.id));
-        Ok(json!(super::responses::BoardOutputsResult { pages, files }))
+        Ok(json!(super::responses::BoardLibraryResult { pages, files }))
     })
 }
 

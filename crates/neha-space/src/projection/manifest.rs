@@ -67,12 +67,17 @@ use crate::schema;
 /// earlier rebuild once to hydrate Board failure state, deleted-Bot
 /// tombstones, and cleaned projection tables.
 ///
+/// Version 23 moves a standalone Board's single Canvas onto `BoardDto.canvas`
+/// and removes the retired `board_canvas` multi-document entity kind, so
+/// upgraded Spaces holding version 22 or earlier rebuild once to fold any
+/// historical Board Canvas documents into the unified single Canvas.
+///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 22 as soon as its schema expansion includes every additive
+/// version 23 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 22 refuses its own append and
+/// startup. An N-1 writer that meets version 23 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "22";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "23";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

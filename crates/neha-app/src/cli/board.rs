@@ -6,10 +6,10 @@ use neha::id::Id;
 use neha::record::{GroupMemberRef, GroupRole};
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
-    BoardCanvasReadResult, BoardOutputsResult, BoardResult, TaskCreateResult, TaskPromoteResult,
-    TaskStateResult, TaskUpdateResult,
+    BoardFileDeleteResult, BoardLibraryResult, BoardResult, GroupCanvasSaveResult,
+    TaskCreateResult, TaskPromoteResult, TaskStateResult, TaskUpdateResult,
 };
-use neha_space::state::{BoardCanvasDoc, BoardView, TaskView};
+use neha_space::state::{BoardView, TaskView};
 use std::io::IsTerminal as _;
 
 use super::escape_text;
@@ -106,7 +106,7 @@ pub(super) enum BoardCommand {
         #[arg(long)]
         archived: bool,
     },
-    /// Show Grants, claimants, Canvas documents and Task counts.
+    /// Show Grants, claimants, Canvas status, and Task counts.
     Show {
         board: Id,
         /// Print compact JSON for a script.
@@ -124,13 +124,16 @@ pub(super) enum BoardCommand {
     Archive { board: Id },
     /// Restore an archived Board and resume scheduling.
     Restore { board: Id },
-    /// Read or edit the Board's named Markdown documents.
+    /// Read or write the Board's shared Markdown Canvas.
     Canvas {
         #[command(subcommand)]
         command: BoardCanvasCommand,
     },
-    /// List Pages and Files produced on the Board.
-    Outputs { board: Id },
+    /// List, upload, or remove items in the Board's Library.
+    Library {
+        #[command(subcommand)]
+        command: BoardLibraryCommand,
+    },
     /// Change a Board's name, claimants, or tags.
     Update {
         board: Id,
@@ -182,27 +185,40 @@ pub(super) enum BoardGrantCommand {
 
 #[derive(Subcommand)]
 pub(super) enum BoardCanvasCommand {
-    /// Read Overview or a named document. Use --list to see available documents.
+    /// Print the Board's Canvas.
     Read {
         board: Id,
-        #[arg(long, conflicts_with = "list")]
-        doc: Option<String>,
-        #[arg(long)]
-        list: bool,
         #[arg(long)]
         json: bool,
     },
-    /// Save a Markdown file at the expected revision, or the latest revision.
-    #[command(visible_alias = "write")]
-    Save {
+    /// Save a Markdown file as the Board's Canvas at the expected or latest revision.
+    #[command(visible_alias = "save")]
+    Write {
         board: Id,
-        #[arg(long, default_value = "Overview")]
-        doc: String,
         #[arg(long)]
         file: std::path::PathBuf,
         #[arg(long)]
         expected_revision: Option<u64>,
     },
+}
+
+#[derive(Subcommand)]
+pub(super) enum BoardLibraryCommand {
+    /// List readable Pages and Files in the Board's Library.
+    List {
+        board: Id,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Upload a reference File directly into the Board's Library.
+    Upload {
+        board: Id,
+        #[arg(long)]
+        file: std::path::PathBuf,
+    },
+    /// Remove a File from the Board's Library.
+    #[command(visible_alias = "delete")]
+    Remove { board: Id, file: Id },
 }
 
 pub(super) async fn task(command: TaskCommand) -> Result<()> {
@@ -342,8 +358,6 @@ async fn resolve_bots(credential: &Credential, bots: &[String]) -> Result<Vec<Id
 struct BoardDetails {
     #[serde(flatten)]
     view: BoardView,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    documents: Option<BoardCanvasReadResult>,
     tasks: std::collections::BTreeMap<&'static str, usize>,
 }
 
@@ -380,14 +394,8 @@ fn print_board_details(details: &BoardDetails) {
     for (state, count) in &details.tasks {
         println!("    {state}: {count}");
     }
-    if let Some(BoardCanvasReadResult::Summaries(docs)) = &details.documents {
-        for doc in docs {
-            println!(
-                "  Canvas: {}  revision {}",
-                escape_text(&doc.doc),
-                doc.revision
-            );
-        }
+    if let Some(canvas) = &board.canvas {
+        println!("  Canvas: revision {}", canvas.revision);
     }
 }
 
@@ -436,17 +444,6 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
         BoardCommand::Show { board, json } => {
             let result: BoardView =
                 client::command_typed(&credential, CommandCall::BoardShow { board }).await?;
-            let documents = if result.standalone {
-                Some(
-                    client::command_typed(
-                        &credential,
-                        CommandCall::BoardCanvasRead { board, doc: None },
-                    )
-                    .await?,
-                )
-            } else {
-                None
-            };
             let tasks: Vec<TaskView> = client::command_typed(
                 &credential,
                 CommandCall::TaskList {
@@ -461,7 +458,6 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             }
             let shown = BoardDetails {
                 view: result,
-                documents,
                 tasks: counts,
             };
             if json {
@@ -579,37 +575,82 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 if archived { "Archived" } else { "Restored" }
             );
         }
-        BoardCommand::Outputs { board } => {
-            let outputs: BoardOutputsResult =
-                client::command_typed(&credential, CommandCall::BoardOutputs { board }).await?;
-            println!("{}", serde_json::to_string_pretty(&outputs)?);
+        BoardCommand::Library {
+            command: BoardLibraryCommand::List { board, json },
+        } => {
+            let library: BoardLibraryResult =
+                client::command_typed(&credential, CommandCall::BoardLibrary { board }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&library)?);
+            } else if library.pages.is_empty() && library.files.is_empty() {
+                println!("Library is empty.");
+            } else {
+                for page in &library.pages {
+                    println!(
+                        "page  {}  v{}  {}",
+                        page.id,
+                        page.current_version,
+                        escape_text(&page.title)
+                    );
+                }
+                for file in &library.files {
+                    println!(
+                        "file  {}  {}B  {}  {}",
+                        file.id,
+                        file.size,
+                        file.media_type,
+                        escape_text(&file.name)
+                    );
+                }
+            }
+        }
+        BoardCommand::Library {
+            command: BoardLibraryCommand::Upload { board, file },
+        } => {
+            let uploaded = client::upload_file(&credential, board, &file).await?;
+            println!(
+                "Uploaded {} ({}, {} bytes) to Board {board}.",
+                uploaded.id,
+                escape_text(&uploaded.name),
+                uploaded.size
+            );
+        }
+        BoardCommand::Library {
+            command: BoardLibraryCommand::Remove { board, file },
+        } => {
+            let removed: BoardFileDeleteResult =
+                client::command_typed(&credential, CommandCall::BoardFileDelete { board, file })
+                    .await?;
+            println!(
+                "Removed File {} from Board {}.",
+                removed.file, removed.board
+            );
         }
         BoardCommand::Canvas {
-            command:
-                BoardCanvasCommand::Read {
-                    board,
-                    doc,
-                    list,
-                    json,
-                },
+            command: BoardCanvasCommand::Read { board, json },
         } => {
-            let doc = (!list).then(|| doc.unwrap_or_else(|| "Overview".to_owned()));
-            let answer: BoardCanvasReadResult =
-                client::command_typed(&credential, CommandCall::BoardCanvasRead { board, doc })
-                    .await?;
-            match &answer {
-                BoardCanvasReadResult::Document(doc) if !json => print!(
+            let shown: BoardView =
+                client::command_typed(&credential, CommandCall::BoardShow { board }).await?;
+            if json {
+                let value = shown.canvas.as_ref().map_or_else(
+                    || serde_json::json!({"revision": 0, "content": ""}),
+                    |canvas| serde_json::json!(canvas),
+                );
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            } else if let Some(canvas) = &shown.canvas {
+                print!(
                     "{}",
-                    super::chats::canvas_read_text(&doc.content, std::io::stdout().is_terminal())
-                ),
-                _ => println!("{}", serde_json::to_string_pretty(&answer)?),
+                    super::chats::canvas_read_text(
+                        &canvas.content,
+                        std::io::stdout().is_terminal()
+                    )
+                );
             }
         }
         BoardCommand::Canvas {
             command:
-                BoardCanvasCommand::Save {
+                BoardCanvasCommand::Write {
                     board,
-                    doc,
                     file,
                     expected_revision,
                 },
@@ -619,34 +660,20 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             let expected_revision = if let Some(value) = expected_revision {
                 value
             } else {
-                let result: BoardCanvasReadResult = client::command_typed(
-                    &credential,
-                    CommandCall::BoardCanvasRead { board, doc: None },
-                )
-                .await?;
-                let BoardCanvasReadResult::Summaries(docs) = result else {
-                    bail!("expected Canvas document summaries");
-                };
-                let key = doc.trim().to_lowercase();
-                docs.iter()
-                    .find(|entry| entry.doc.to_lowercase() == key)
-                    .map_or(0, |entry| entry.revision)
+                let shown: BoardView =
+                    client::command_typed(&credential, CommandCall::BoardShow { board }).await?;
+                shown.canvas.map_or(0, |canvas| canvas.revision)
             };
-            let saved: BoardCanvasDoc = client::command_typed(
+            let saved: GroupCanvasSaveResult = client::command_typed(
                 &credential,
                 CommandCall::BoardCanvasSave {
                     board,
-                    doc,
                     expected_revision,
                     content,
                 },
             )
             .await?;
-            println!(
-                "Saved {} at revision {}.",
-                escape_text(&saved.doc),
-                saved.revision
-            );
+            println!("Saved Canvas at revision {}.", saved.canvas.revision);
         }
     }
     Ok(())
@@ -684,18 +711,17 @@ mod tests {
             members: Vec::new(),
             everyone: Some(GroupRole::Read),
             archived: false,
+            canvas: None,
             canvas_present: Some(false),
             deleted_bots: Vec::new(),
         };
         let expected = serde_json::to_value(&view).unwrap();
         let mut shown = serde_json::to_value(BoardDetails {
             view,
-            documents: Some(BoardCanvasReadResult::Summaries(vec![])),
             tasks: Default::default(),
         })
         .unwrap();
         let fields = shown.as_object_mut().unwrap();
-        assert_eq!(fields.remove("documents"), Some(serde_json::json!([])));
         assert_eq!(fields.remove("tasks"), Some(serde_json::json!({})));
         assert_eq!(shown, expected);
     }

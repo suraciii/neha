@@ -287,11 +287,6 @@ pub(crate) fn hydrate_hot_state_checked(
                     state.chat_runs.entry(id).or_default().failed = true;
                 }
             }
-            EntityPayload::BoardCanvas(dto) => {
-                state
-                    .board_canvas
-                    .insert(dto.board, crate::state::BoardCanvasView { docs: dto.docs });
-            }
             EntityPayload::ActiveRun(dto) => {
                 if !dto.status.is_active() {
                     return Err(invalid(
@@ -598,25 +593,6 @@ pub(crate) fn hydrate_hot_state_checked(
         return Err(format!(
             "required space_settings(singleton) row count is {settings_count}, expected 1"
         ));
-    }
-    // Entity rows may arrive in either order. Derive list metadata only after
-    // checking that every Canvas belongs to a standalone Board.
-    for id in state.board_canvas.keys() {
-        if !state.boards.get(id).is_some_and(|board| board.standalone) {
-            return Err(invalid(
-                "board_canvas",
-                &id.to_string(),
-                "standalone Board is missing".to_owned(),
-            ));
-        }
-    }
-    for board in state.boards.values_mut().filter(|board| board.standalone) {
-        board.canvas_present = Some(
-            state
-                .board_canvas
-                .get(&board.board)
-                .is_some_and(|canvas| !canvas.docs.is_empty()),
-        );
     }
     for (row, run) in child_runs {
         if !active_runs.contains(&run) {
@@ -1046,7 +1022,6 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
     check_eq!("group_order", hydrated.group_order, replayed.group_order);
     check_eq!("tasks", hydrated.tasks, replayed.tasks);
     check_eq!("boards", hydrated.boards, replayed.boards);
-    check_eq!("board_canvas", hydrated.board_canvas, replayed.board_canvas);
     check_eq!(
         "notification_mutes",
         hydrated.notification_mutes,

@@ -4926,8 +4926,8 @@ fn space_management_summary(
                     .collect::<Vec<_>>();
                 parts.push(format!("claimants {}", claimants.join(", ")));
             }
-            if !arguments.canvas.is_empty() {
-                parts.push(format!("{} Canvas document(s)", arguments.canvas.len()));
+            if arguments.canvas.is_some() {
+                parts.push("initial Canvas".to_owned());
             }
             if !arguments.tasks.is_empty() {
                 parts.push(format!("{} Task(s)", arguments.tasks.len()));
@@ -5007,7 +5007,7 @@ fn space_management_summary(
                         neha_loop::tools::BoardCanvasMode::Append => "Append to",
                         neha_loop::tools::BoardCanvasMode::Replace => "Replace",
                     };
-                    format!("{mode} Canvas document {:?} on Board {board:?}", canvas.doc)
+                    format!("{mode} Canvas on Board {board:?}")
                 }
                 (None, Some(task)) => format!(
                     "Create Task {:?} on Board {board:?}",

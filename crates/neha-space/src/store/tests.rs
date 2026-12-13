@@ -398,7 +398,7 @@ fn draft(kind: EventKind) -> EventDraft {
         EventKind::BoardCanvasSaved => EventDraft::new(
             kind,
             Author::User(user),
-            serde_json::json!({"board": Id::new(), "doc": "Overview", "revision": 1, "content": "Notes"}),
+            serde_json::json!({"board": Id::new(), "revision": 1, "content": "Notes"}),
         ),
         EventKind::BoardDeleted => EventDraft::new(
             kind,
@@ -441,6 +441,11 @@ fn draft(kind: EventKind) -> EventDraft {
                 "size": 7,
                 "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             }),
+        ),
+        EventKind::FileDeleted => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"file": Id::new(), "chat": Id::new()}),
         ),
         EventKind::PageCreated => EventDraft::new(
             kind,

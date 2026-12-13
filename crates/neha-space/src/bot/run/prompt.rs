@@ -191,10 +191,10 @@ pub(crate) fn memory_prompt_for(
 }
 
 /// The File and CLI skill the system prompt carries.
-const FILE_SKILL_PROMPT: &str = "\n\n         Files: the Conversation's Files are not tools. In the shell, `neha file get <id>` puts a File into your Workspace, and `neha chat send --file <path>` sends a Workspace file to the Conversation as a Bot Message. A Message with a File carries a `[File id=<uuid> ...]` line; pass that id to `file get`.";
+const FILE_SKILL_PROMPT: &str = "\n\n         Files and Library: the Conversation's Files and Library are not tools. In the shell, `neha library list` lists every File and Page in this Conversation or Board Library, `neha file get <id>` puts a File into your Workspace, and `neha chat send --file <path>` sends a Workspace file to the Conversation as a Bot Message. A Message with a File carries a `[File id=<uuid> ...]` line; pass that id to `file get`.";
 
 /// The Page skill the system prompt carries.
-const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML report for the User. Write the document to a Workspace file, then run `neha page save --file <path> --title <title>` in the shell; the first save posts a Page Card in the Conversation. Update the same Page with `--page <id>`. Keep CSS and scripts inline and load nothing from the network: a Page runs sandboxed with no network.";
+const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML report for the User. Run `neha page get <id>` to pull an existing Page from this Conversation or Board Library into your Workspace. Write a new or updated document to a Workspace file, then run `neha page save --file <path> --title <title>` in the shell; the first save posts a Page Card in the Conversation. Update the same Page with `--page <id>`. Keep CSS and scripts inline and load nothing from the network: a Page runs sandboxed with no network.";
 
 /// The Group reading guidance the system prompt carries.
 ///
@@ -250,7 +250,7 @@ const HANDOFF_PROMPT: &str = " In this Group, answer with ordinary final text: i
 /// The File guidance a Subagent reads. A Subagent may take a File the User
 /// sent, but it cannot post a Message or a Page: its answer goes to the parent
 /// Bot, which delivers it.
-const SUBAGENT_FILE_PROMPT: &str = " To read a File the User sent to the Conversation, run `neha file get <file-id>`; it writes into your Bot's directory. Do not run `neha chat send` or `neha page save`: a Subagent's token cannot post Messages or Pages. Put deliverables in the shared Workspace with names the parent can find, and name their paths in your final answer.";
+const SUBAGENT_FILE_PROMPT: &str = " To inspect Files and Pages in this Conversation or Board Library, run `neha library list`, `neha file get <file-id>`, or `neha page get <page-id>`; downloaded items write into your Bot's directory. Do not run `neha chat send` or `neha page save`: a Subagent's token cannot post Messages or Pages. Put deliverables in the shared Workspace with names the parent can find, and name their paths in your final answer.";
 
 /// The File guidance a Subagent reads when its Computer is an SSH host.
 ///

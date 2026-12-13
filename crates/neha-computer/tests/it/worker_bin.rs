@@ -1,11 +1,11 @@
-//! The Worker binary: the multicall entry point and a Bot's three CLI commands.
+//! The Worker binary: the multicall entry point and a Bot's five CLI commands.
 //!
 //! The test runs the real `neha-worker` executable against a local HTTP server
-//! that records what the Bot's shell sends. It covers the three commands a
-//! Hosted Worker's scoped Bot shell provides — `file get`,
-//! `chat send --file`, and `page save` (see `specs/client/cli.md`) — and the
-//! worker daemon entry, which
-//! must ask for the container's environment before it connects anywhere.
+//! that records what the Bot's shell sends. It covers the five commands a
+//! Hosted Worker's scoped Bot shell provides — `library list`, `file get`,
+//! `chat send --file`, `page get`, and `page save` (see `specs/client/cli.md`)
+//! — and the worker daemon entry, which must ask for the container's
+//! environment before it connects anywhere.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -132,6 +132,32 @@ fn answer(request: &Request) -> Vec<u8> {
             )
         } else if request.path.starts_with("/api/bot/files") {
             ("application/json", file_summary().to_string().into_bytes())
+        } else if request.path.starts_with("/api/bot/library") && request.method == "GET" {
+            (
+                "application/json",
+                json!({
+                    "pages": [{
+                        "id": STUB_FILE_ID,
+                        "bot": STUB_BOT_ID,
+                        "chat": STUB_CHAT_ID,
+                        "owner": STUB_BOT_ID,
+                        "title": "Design Review",
+                        "current_version": 2,
+                        "access": "private",
+                        "shared": false,
+                        "created": "2026-01-01T00:00:00Z",
+                        "updated": "2026-01-01T00:00:00Z",
+                    }],
+                    "files": [file_summary()],
+                })
+                .to_string()
+                .into_bytes(),
+            )
+        } else if request.path.starts_with("/api/bot/pages/") && request.method == "GET" {
+            (
+                "text/html; charset=utf-8",
+                b"<h1>Design Review</h1>".to_vec(),
+            )
         } else if request.path.starts_with("/api/bot/messages") {
             (
                 "application/json",
@@ -404,6 +430,58 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
         })
         .expect("the Page update");
     assert!(!update.path.contains("title="), "{}", update.path);
+
+    // `neha library list` and `--json` read `/api/bot/library`.
+    let output = run_bot_command(&workspace, &stub.url, chat, &["library", "list"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("Design Review"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(stdout(&output).contains("notes.txt"), "{}", stdout(&output));
+
+    let output = run_bot_command(&workspace, &stub.url, chat, &["library", "list", "--json"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let listed: Value = serde_json::from_str(&stdout(&output)).expect("valid library JSON");
+    assert_eq!(listed["pages"][0]["title"], json!("Design Review"));
+    assert_eq!(listed["files"][0]["name"], json!("notes.txt"));
+
+    // `neha page get <id>` writes `<id>.html` into `$HOME`, or writes to `--out`.
+    let page_id = Id::new();
+    let output = run_bot_command(
+        &workspace,
+        &stub.url,
+        chat,
+        &["page", "get", &page_id.to_string()],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("Wrote"), "{}", stdout(&output));
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(format!("{page_id}.html"))).unwrap(),
+        "<h1>Design Review</h1>"
+    );
+
+    let saved_page = workspace.join("review.html");
+    let output = run_bot_command(
+        &workspace,
+        &stub.url,
+        chat,
+        &[
+            "page",
+            "get",
+            &page_id.to_string(),
+            "--out",
+            &saved_page.to_string_lossy(),
+        ],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        std::fs::read_to_string(&saved_page).unwrap(),
+        "<h1>Design Review</h1>"
+    );
 }
 
 #[tokio::test]
@@ -469,8 +547,13 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
         &["chat", "send", "--help"][..],
         &["chat", "send", "-h"][..],
         &["page", "--help"][..],
+        &["page", "get", "--help"][..],
+        &["page", "get", "-h"][..],
         &["page", "save", "--help"][..],
         &["page", "save", "-h"][..],
+        &["library", "--help"][..],
+        &["library", "list", "--help"][..],
+        &["library", "list", "-h"][..],
     ] {
         let output = run_binary(Path::new(BIN), arguments).await;
         assert!(

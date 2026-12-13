@@ -964,7 +964,9 @@ pub(crate) fn conversation_list(
         }
         for id in state.boards.keys() {
             if let Some(board) = state.reads_board(*id, account.id) {
-                conversations.push(ConversationView::Board(board.clone()));
+                conversations.push(ConversationView::Board(super::board::listed_board(
+                    board.clone(),
+                )));
             }
         }
         serde_json::to_value(conversations).map_err(json_error)

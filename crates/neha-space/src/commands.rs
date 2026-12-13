@@ -73,7 +73,7 @@ pub(crate) use board::{
     board_grant, board_update, create_from_bot, list_from_bot, schedule_container, settle_from_bot,
     task_create,
 };
-pub(crate) use page::board_outputs;
+pub(crate) use page::board_library;
 
 use neha_computer::LocalRuntime;
 
@@ -938,12 +938,8 @@ async fn execute_inner(
             )
             .await
         }
-        CommandCall::BoardCanvasRead { board, doc } => {
-            board::board_canvas_read(context, account, board, doc)
-        }
         CommandCall::BoardCanvasSave {
             board,
-            doc,
             expected_revision,
             content,
         } => {
@@ -955,13 +951,25 @@ async fn execute_inner(
                     fingerprint,
                 },
                 board,
-                doc,
                 expected_revision,
                 content,
             )
             .await
         }
-        CommandCall::BoardOutputs { board } => page::board_outputs(context, account, board).await,
+        CommandCall::BoardLibrary { board } => page::board_library(context, account, board).await,
+        CommandCall::BoardFileDelete { board, file } => {
+            board::board_file_delete(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                file,
+            )
+            .await
+        }
         CommandCall::BoardUpdate {
             board,
             name,

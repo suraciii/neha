@@ -31,8 +31,8 @@ mod data {
     };
     pub use board::{
         BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
-        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_BOARD_CANVAS_DOC_NAME_BYTES,
-        MAX_BOARD_CANVAS_DOCS, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
+        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, TaskCreated, TaskState,
+        TaskStateChanged, TaskUpdated,
     };
     pub use group::{
         GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved,
@@ -71,8 +71,7 @@ pub use data::{
     BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, CredentialExpired, GroupBoardSet,
     GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated, GroupDeleted,
     GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
-    GroupPrincipal, GroupRole, GroupStateChanged, MAX_BOARD_CANVAS_BYTES,
-    MAX_BOARD_CANVAS_DOC_NAME_BYTES, MAX_BOARD_CANVAS_DOCS, MAX_GROUP_CANVAS_BYTES,
+    GroupPrincipal, GroupRole, GroupStateChanged, MAX_BOARD_CANVAS_BYTES, MAX_GROUP_CANVAS_BYTES,
     MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
     MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry,
     PlanState, QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput,
@@ -272,6 +271,7 @@ impl EventKind {
             | Self::BoardArchived
             | Self::BoardCanvasSaved
             | Self::BoardDeleted
+            | Self::FileDeleted
             | Self::TaskCreated
             | Self::TaskUpdated
             | Self::TaskStateChanged => EventClass::Authority,
@@ -571,6 +571,7 @@ impl EventKind {
 
                 EventData::FileAdded(data)
             }
+            Self::FileDeleted => EventData::FileDeleted(decode(data)?),
             Self::PageCreated => {
                 let data: PageCreated = decode(data)?;
                 data.validate()?;
@@ -838,6 +839,7 @@ impl EventKind {
             | Self::BoardGrantRevoked
             | Self::BoardArchived
             | Self::BoardDeleted
+            | Self::FileDeleted
             | Self::SkillAdded
             | Self::SkillUpdated
             | Self::SkillRemoved
@@ -2469,6 +2471,17 @@ pub struct FileAdded {
     pub size: u64,
     /// Its lowercase hex SHA-256.
     pub sha256: String,
+}
+
+/// The data of `neha.file.deleted`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct FileDeleted {
+    /// The removed File identifier.
+    pub file: Id,
+    /// The Conversation (Board) it belonged to.
+    pub chat: Id,
 }
 
 /// A File does not fit the bounds a Space accepts.

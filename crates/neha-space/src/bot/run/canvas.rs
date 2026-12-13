@@ -22,9 +22,6 @@ use crate::bot::run::action::HistoryScope;
 use crate::bot::run::journal::RunLog;
 use crate::state::{CanvasView, ContainerKind, State, StateAccess};
 
-// The existing single-document tools use the Board's default document.
-const OVERVIEW: &str = "Overview";
-
 /// Answers one Canvas tool call from the record.
 pub(crate) async fn answer(
     log: &RunLog<'_>,
@@ -129,7 +126,7 @@ async fn edit(
                 Some(ContainerKind::Board) => (
                     EventKind::BoardCanvasSaved,
                     json!({
-                        "board": scope.chat, "doc": OVERVIEW, "revision": revision, "content": content,
+                        "board": scope.chat, "revision": revision, "content": content,
                     }),
                 ),
                 Some(ContainerKind::Chat) | None => {
@@ -183,21 +180,12 @@ enum EditPlan {
     Answer(String),
 }
 
-/// Project only the selected Board document into the existing Canvas tool shape.
-fn current_canvas(state: &State, chat: neha::id::Id) -> Option<CanvasView> {
+/// Reads the Container's single shared Markdown Canvas.
+fn current_canvas(state: &State, chat: neha::id::Id) -> Option<&CanvasView> {
     match state.container_kind(chat)? {
         ContainerKind::Chat => None,
-        ContainerKind::Group => state.groups.get(&chat)?.canvas.clone(),
-        ContainerKind::Board => {
-            let canvas = state.board_canvas(chat)?;
-            let doc = &canvas.docs[canvas.document_index(OVERVIEW)?];
-            Some(CanvasView {
-                revision: doc.revision,
-                content: doc.content.clone(),
-                updated_at: doc.updated_at,
-                updated_by: doc.updated_by,
-            })
-        }
+        ContainerKind::Group => state.groups.get(&chat)?.canvas.as_ref(),
+        ContainerKind::Board => state.boards.get(&chat)?.canvas.as_ref(),
     }
 }
 
@@ -209,8 +197,7 @@ fn read_answer(state: &State, scope: &HistoryScope) -> String {
     if !still_reads(state, scope) {
         return group_refusal();
     }
-    let current = current_canvas(state, scope.chat);
-    let canvas = current.as_ref();
+    let canvas = current_canvas(state, scope.chat);
     let answer = ReadAnswer {
         revision: canvas.map_or(0, |canvas| canvas.revision),
         content: canvas.map_or("", |canvas| canvas.content.as_str()),
@@ -245,15 +232,7 @@ fn plan_edit(
     if !allowed {
         return EditPlan::Answer(forbidden_refusal());
     }
-    let canvas = current_canvas(state, scope.chat);
-    let current = canvas.as_ref();
-    if current.is_none()
-        && state
-            .board_canvas(scope.chat)
-            .is_some_and(|view| view.docs.len() >= neha::record::MAX_BOARD_CANVAS_DOCS)
-    {
-        return EditPlan::Answer(invalid_refusal("the Board has reached its document limit"));
-    }
+    let current = current_canvas(state, scope.chat);
     let revision = current.map_or(0, |canvas| canvas.revision);
     if request.expected_revision != revision {
         return EditPlan::Answer(conflict_refusal(current));

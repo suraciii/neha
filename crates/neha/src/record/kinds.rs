@@ -165,14 +165,16 @@ event_kinds! {
         BoardGrantRevoked(super::BoardGrantRevoked) => "neha.board.grant_revoked",
         /// A Board was archived or restored.
         BoardArchived(super::BoardArchived) => "neha.board.archived",
-        /// A manager saved a document on a Board's Canvas.
+        /// A Board writer saved the Board's Canvas.
         BoardCanvasSaved(super::BoardCanvasSaved) => "neha.board.canvas_saved",
         /// A Board was deleted.
         BoardDeleted(super::BoardDeleted) => "neha.board.deleted",
         /// A Message was added to a Chat or Group.
         MessageAdded(super::MessageAdded) => "neha.message.added",
-        /// A File was added to a Chat or Group.
+        /// A File was added to a Chat, Group, or Board.
         FileAdded(super::FileAdded) => "neha.file.added",
+        /// A File was removed from a Board's Library.
+        FileDeleted(super::FileDeleted) => "neha.file.deleted",
         /// A Bot created a Page in a Chat.
         PageCreated(super::PageCreated) => "neha.page.created",
         /// A Bot saved a Page in a Chat.

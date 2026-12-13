@@ -382,6 +382,23 @@ pub(crate) trait StateAccess: StateCollections {
             })
     }
 
+    /// Whether `actor` may remove a File owned by `file_author` from a
+    /// standalone Board's Library. Archived and legacy Boards refuse removal.
+    fn can_delete_board_file(&self, id: Id, file_author: neha::record::Author, actor: Id) -> bool {
+        if self.user(&actor).is_none() {
+            return false;
+        }
+        let Some(board) = self
+            .board(&id)
+            .filter(|board| board.standalone && !board.archived)
+        else {
+            return false;
+        };
+        let grants = board.grants();
+        grants.can_manage(actor)
+            || (grants.can_post(actor) && file_author == neha::record::Author::User(actor))
+    }
+
     /// Only standalone Boards can be archived.
     fn container_archived(&self, id: Id) -> bool {
         self.container_kind(id) == Some(ContainerKind::Board)
@@ -865,6 +882,7 @@ macro_rules! define_state_access {
             $(first $histfirst:ident;)?
             $(at $histat:ident;)?
             push $histpush:ident;
+            $(remove $histremove:ident;)?
             remove_scopes $histremove_scopes:ident;
         } $histread:expr;)*
         $(set $sfield:ident : $skind:ident, $skey:ty {
@@ -952,6 +970,7 @@ macro_rules! define_state_access {
                 $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind>;)?
                 $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError>;)?
                 fn $histpush(&mut self, value: $histvalue);
+                $(fn $histremove(&mut self, key: &$histkey, seq: Seq) -> bool;)?
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError>;
             )*
             $(
@@ -1060,6 +1079,7 @@ macro_rules! define_state_access {
                 $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_first(id, chat).map_or(Lookup::Absent, Lookup::Loaded) })?
                 $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError> { self.$histfield.get_at(chat, seq) })?
                 fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
+                $(fn $histremove(&mut self, key: &$histkey, _seq: Seq) -> bool { self.$histfield.remove(key).is_some() })?
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, _seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes).map(|_| ()) }
             )*
             $(
@@ -1378,6 +1398,7 @@ macro_rules! define_state_access {
                 $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_first(id, chat, &self.read_set) })?
                 $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError> { self.$histfield.get_at(chat, seq) })?
                 fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
+                $(fn $histremove(&mut self, key: &$histkey, seq: Seq) -> bool { self.$histfield.remove_key(key, seq) })?
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes, seq) }
             )*
             $(
@@ -1564,9 +1585,6 @@ define_state_access! {
         get board; mut board_mut; iter boards; entries board_entries;
         insert insert_board; remove remove_board;
     };
-    btree board_canvas : BoardCanvases, Id => super::BoardCanvasView {
-        get board_canvas_view; entry board_canvas_entry; remove remove_board_canvas;
-    };
     vec approvals : Approvals, Id => super::ApprovalView {
         get approval; mut approval_mut; iter approvals;
         push push_approval; remove remove_approval; retain retain_approvals;
@@ -1602,7 +1620,7 @@ define_state_access! {
         remove_scopes remove_messages_in_chats;
     } |key: &(Id, Id)| ReadEntity::Message(*key);
     history files : Files, (Id, Id) => FileView {
-        get file; push push_file; remove_scopes remove_files_in_chats;
+        get file; push push_file; remove remove_file; remove_scopes remove_files_in_chats;
     } |key: &(Id, Id)| ReadEntity::File(*key);
     set primary_bot_initialized : PrimaryBotInitialized, Id {
         contains primary_bot_initialized_contains; insert insert_primary_bot_initialized;

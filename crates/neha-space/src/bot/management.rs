@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bot::run::RunLog;
 use crate::commands::plane::CommandPlane;
-use crate::commands::responses::BoardOutputsResult;
+use crate::commands::responses::BoardLibraryResult;
 use crate::error::ApiError;
 use crate::state::{HasGrants, State, StateAccess, TaskView};
 
@@ -295,7 +295,7 @@ async fn record_composite(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoardStep {
     Create,
-    Canvas(usize),
+    Canvas,
     Task(usize),
     Fields,
     Grant(usize),
@@ -310,7 +310,7 @@ impl BoardStep {
     fn label(self) -> String {
         match self {
             Self::Create => "create".to_owned(),
-            Self::Canvas(index) => format!("canvas-{index}"),
+            Self::Canvas => "canvas".to_owned(),
             Self::Task(index) => format!("task-{index}"),
             Self::Fields => "update".to_owned(),
             Self::Grant(index) => format!("grant-{index}"),
@@ -325,7 +325,7 @@ impl BoardStep {
     fn committed(self, call: &SpaceManagementCall, result: &Value) -> String {
         match self {
             Self::Create => format!("Board {}", result["board"]),
-            Self::Canvas(_) => format!("Canvas document {:?}", result["doc"]),
+            Self::Canvas => "the Board Canvas".to_owned(),
             Self::Task(_) | Self::RouteTask => format!("Task {}", result["task"]),
             Self::Fields => "the Board fields".to_owned(),
             Self::Grant(index) => match call {
@@ -354,7 +354,7 @@ impl BoardStep {
                 },
                 _ => "the Board archive state".to_owned(),
             },
-            Self::RouteCanvas => format!("Canvas document {:?}", result["doc"]),
+            Self::RouteCanvas => "the Board Canvas".to_owned(),
         }
     }
 }
@@ -364,7 +364,9 @@ fn board_steps(call: &SpaceManagementCall) -> Option<Vec<BoardStep>> {
     match call {
         SpaceManagementCall::CreateBoard(arguments) => {
             let mut steps = vec![BoardStep::Create];
-            steps.extend((0..arguments.canvas.len()).map(BoardStep::Canvas));
+            if arguments.canvas.is_some() {
+                steps.push(BoardStep::Canvas);
+            }
             steps.extend((0..arguments.tasks.len()).map(BoardStep::Task));
             Some(steps)
         }
@@ -439,15 +441,13 @@ fn board_composite(call: &SpaceManagementCall, results: &[Value]) -> Value {
                 .map(|result| result["board"].clone())
                 .unwrap_or(Value::Null);
             let mut index = 1;
-            let mut documents = Vec::new();
-            for _ in &arguments.canvas {
+            let canvas = if arguments.canvas.is_some() {
                 let result = &results[index];
                 index += 1;
-                documents.push(json!({
-                    "doc": result["doc"],
-                    "revision": result["revision"],
-                }));
-            }
+                json!({"revision": result["revision"]})
+            } else {
+                Value::Null
+            };
             let mut tasks = Vec::new();
             for _ in &arguments.tasks {
                 let result = &results[index];
@@ -463,7 +463,7 @@ fn board_composite(call: &SpaceManagementCall, results: &[Value]) -> Value {
                 "name": arguments.name,
                 "archived": false,
                 "claimants": arguments.claimants,
-                "canvas": documents,
+                "canvas": canvas,
                 "tasks": tasks,
             })
         }
@@ -491,7 +491,7 @@ fn board_composite(call: &SpaceManagementCall, results: &[Value]) -> Value {
             match (&arguments.canvas, results.first()) {
                 (Some(_), Some(result)) => json!({
                     "board": arguments.board,
-                    "document": {"doc": result["doc"], "revision": result["revision"]},
+                    "canvas": {"revision": result["revision"]},
                 }),
                 (None, Some(result)) => json!({
                     "board": arguments.board,
@@ -619,15 +619,14 @@ async fn run_board_step(
             )
             .await
         }
-        (SpaceManagementCall::CreateBoard(arguments), BoardStep::Canvas(index)) => {
+        (SpaceManagementCall::CreateBoard(arguments), BoardStep::Canvas) => {
             let board = board.ok_or_else(|| ApiError::internal("the created Board is missing"))?;
-            let document = &arguments.canvas[index];
+            let content = arguments.canvas.clone().unwrap_or_default();
             crate::commands::board_canvas_save(
                 envelope(context, account, command, fingerprint),
                 board,
-                document.doc.clone(),
                 0,
-                document.content.clone(),
+                content,
             )
             .await
         }
@@ -813,19 +812,15 @@ async fn route_canvas(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            // Read the document only for a Board the acting User may read, so
+            // Read the Canvas only for a Board the acting User may read, so
             // a revision in a refusal never describes an unreadable Board.
-            state
+            let view = state
                 .reads_board(board, account.id)
                 .ok_or_else(|| ApiError::not_found("no such Board"))?;
-            let current = state.board_canvas(board).and_then(|canvas_view| {
-                canvas_view
-                    .document_index(&canvas.doc)
-                    .map(|index| &canvas_view.docs[index])
-            });
+            let current = view.canvas.as_ref();
             match canvas.mode {
                 BoardCanvasMode::Append => {
-                    let text = current.map_or("", |document| document.content.as_str());
+                    let text = current.map_or("", |existing| existing.content.as_str());
                     let separator = if text.is_empty() || text.ends_with('\n') {
                         ""
                     } else {
@@ -833,24 +828,24 @@ async fn route_canvas(
                     };
                     (
                         format!("{text}{separator}{}", canvas.content),
-                        current.map_or(0, |document| document.revision),
+                        current.map_or(0, |existing| existing.revision),
                     )
                 }
                 BoardCanvasMode::Replace => match canvas.expected_revision {
                     Some(expected) => {
-                        if let Some(document) = current
-                            && document.revision != expected
+                        if let Some(existing) = current
+                            && existing.revision != expected
                         {
                             return Err(ApiError::conflict(format!(
-                                "the Canvas document is at revision {}, expected {expected}",
-                                document.revision
+                                "the Canvas is at revision {}, expected {expected}",
+                                existing.revision
                             )));
                         }
                         (canvas.content.clone(), expected)
                     }
                     None if current.is_some() => {
                         return Err(ApiError::invalid_argument(
-                            "replacing an existing Canvas document needs expected_revision or mode append",
+                            "replacing an existing Canvas needs expected_revision or mode append",
                         ));
                     }
                     None => (canvas.content.clone(), 0),
@@ -860,7 +855,6 @@ async fn route_canvas(
         match crate::commands::board_canvas_save(
             envelope(context, account, command, fingerprint),
             board,
-            canvas.doc.clone(),
             revision,
             content,
         )
@@ -879,7 +873,7 @@ async fn route_canvas(
         }
     }
     Err(ApiError::conflict(
-        "the Canvas document changed while the note was appended; try again",
+        "the Canvas changed while the note was appended; try again",
     ))
 }
 
@@ -1168,7 +1162,7 @@ fn list_boards(state: &State, acting: Id) -> Value {
                 "created": board.created,
                 "tasks": counts.json(),
                 "claimants": board.claimants.iter().map(|bot| bot_ref(state, acting, *bot)).collect::<Vec<_>>(),
-                "canvas_documents": state.board_canvas(board.board).map_or(0, |canvas| canvas.docs.len()),
+                "canvas_present": board.canvas.as_ref().is_some_and(|canvas| !canvas.content.trim().is_empty()),
             })
         })
         .collect::<Vec<_>>();
@@ -1197,23 +1191,14 @@ async fn read_board(
             .iter()
             .map(|bot| bot_ref(&state, log.acting, *bot))
             .collect::<Vec<_>>();
-        let canvas = state
-            .board_canvas(board)
-            .map(|canvas| {
-                canvas
-                    .docs
-                    .iter()
-                    .map(|doc| {
-                        json!({
-                            "doc": doc.doc,
-                            "revision": doc.revision,
-                            "updated_at": doc.updated_at,
-                            "updated_by": doc.updated_by,
-                        })
-                    })
-                    .collect::<Vec<_>>()
+        let canvas = view.canvas.as_ref().map(|canvas| {
+            json!({
+                "revision": canvas.revision,
+                "content": canvas.content,
+                "updated_at": canvas.updated_at,
+                "updated_by": canvas.updated_by,
             })
-            .unwrap_or_default();
+        });
         (view, canvas, claimants)
     };
     // The Task list is the Board's own read path, so a Grant change between
@@ -1227,12 +1212,12 @@ async fn read_board(
     let tasks_truncated = selected.len() < tasks_total;
     let account = plane.acting_account(log.acting)?;
     let context = plane.context(action);
-    let outputs = crate::commands::board_outputs(&context, &account, board)
+    let library = crate::commands::board_library(&context, &account, board)
         .await?
         .result;
-    let outputs = serde_json::from_value::<BoardOutputsResult>(outputs)
-        .map_err(|_| ApiError::internal("the Outputs read returned no Outputs"))?;
-    let pages = outputs
+    let library = serde_json::from_value::<BoardLibraryResult>(library)
+        .map_err(|_| ApiError::internal("the Library read returned no Library"))?;
+    let pages = library
         .pages
         .iter()
         .take(MAX_BOARD_OUTPUTS)
@@ -1246,7 +1231,7 @@ async fn read_board(
             })
         })
         .collect::<Vec<_>>();
-    let files = outputs
+    let files = library
         .files
         .iter()
         .rev()
@@ -1279,7 +1264,7 @@ async fn read_board(
         "tasks": selected,
         "tasks_total": tasks_total,
         "tasks_truncated": tasks_truncated,
-        "outputs": {"pages": pages, "files": files},
+        "library": {"pages": pages, "files": files},
     }))
 }
 

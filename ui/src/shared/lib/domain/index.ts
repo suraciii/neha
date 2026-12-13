@@ -4,6 +4,7 @@ export {
   type BoardFocusRequest,
   boardRole,
   boardTaskSettled,
+  canDeleteBoardFile,
   canManageBoard,
   canManageBoardTask,
   canPostBoard,

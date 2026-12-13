@@ -58,7 +58,7 @@ As a User with a multi-stage job, I want to put several Bots in one Group, so th
 
 ### S5 · Open a Board when work grows
 
-As a User whose work splits into parallel tracks over several days, I want to open a Board solo or with teammates, so that Tasks, Canvas notes, and Outputs stay together until I archive it.
+As a User whose work splits into parallel tracks over several days, I want to open a Board solo or with teammates, so that Tasks, Canvas notes, and a shared Library stay together until I archive it.
 
 A User starts in Chat and opens a Board only when conversation alone stops scaling. Even after a Board exists, the User can drop stray ideas to their Primary Bot and let it route them to the right Board.
 
@@ -67,7 +67,7 @@ A User starts in Chat and opens a Board only when conversation alone stops scali
   - Primary Bot
   - Task
   - Canvas
-  - Outputs
+  - Library
   - Archive
 - Starter:
   - "This 10-day Kansai trip has flights, hotels, visas, and daily routes moving in parallel. Open a Board for it and share it with Alex."

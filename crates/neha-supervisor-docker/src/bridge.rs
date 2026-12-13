@@ -232,6 +232,13 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
                 Err(())
             }
         }
+        ["api", "bot", "library"] => {
+            if method == Method::GET {
+                Ok(Access::Http)
+            } else {
+                Err(())
+            }
+        }
         ["api", "bot", "pages"] => {
             if method == Method::POST {
                 Ok(Access::Http)
@@ -240,7 +247,7 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
             }
         }
         ["api", "bot", "pages", page] => {
-            if method == Method::POST && valid_identifier(page) {
+            if (*method == Method::POST || *method == Method::GET) && valid_identifier(page) {
                 Ok(Access::Http)
             } else {
                 Err(())
@@ -596,7 +603,12 @@ mod tests {
                 Method::GET,
                 "/api/files/01a22339-d491-72c4-96c4-aa076e308e2e",
             ),
+            (Method::GET, "/api/bot/library"),
             (Method::POST, "/api/bot/pages"),
+            (
+                Method::GET,
+                "/api/bot/pages/01a22339-d491-72c4-96c4-aa076e308e2e",
+            ),
             (
                 Method::POST,
                 "/api/bot/pages/01a22339-d491-72c4-96c4-aa076e308e2e",

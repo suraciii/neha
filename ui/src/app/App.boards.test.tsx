@@ -1,5 +1,5 @@
 // Standalone Boards in the browser client: the roster lists them, each opens
-// as its own container with Tasks, Canvas, and Outputs, and its Grants,
+// as its own container with Tasks, Canvas, and Library, and its Grants,
 // archive state, and search result never borrow a Chat or Group surface.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
@@ -12,7 +12,7 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
-import { ProtocolError } from "@/shared/api";
+import { ApiError, api, MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
 import { FakeCommands, fileOf, pageOf, space } from "@/test/fakeSpace";
 import {
   button,
@@ -211,7 +211,7 @@ describe("a standalone Board", () => {
     expect(view.container.querySelector(".chat__name--group")).toBeNull();
     expect(tab(view, "Tasks")).toBeTruthy();
     expect(tab(view, "Canvas")).toBeTruthy();
-    expect(tab(view, "Outputs")).toBeTruthy();
+    expect(tab(view, "Library")).toBeTruthy();
 
     // The Board's own notification scope is the mute the overflow menu writes on mobile.
     flush(() =>
@@ -399,60 +399,150 @@ describe("a standalone Board", () => {
     );
   });
 
-  it("lists its Pages and Files in Outputs and opens a Page", async () => {
+  it("lists its Pages and Files in Library and opens a Page", async () => {
     const page = pageOf({ id: "pg1", chat: "board1", title: "Launch plan", current_version: 2 });
     space.pages = [page];
     space.boards = [boardFixture()];
-    space.boardOutputs = {
+    space.boardLibraries = {
       board1: {
         pages: [{ ...page, shared: false }],
         files: [fileOf({ id: "lf1", chat: "board1", name: "plan.html" })],
       },
     };
     const view = await openBoard();
-    flush(() => fireEvent.click(tab(view, "Outputs")));
+    flush(() => fireEvent.click(tab(view, "Library")));
     await waitFor(() =>
-      expect(element(view, ".board-outputs__row").textContent).toContain("Launch plan"),
+      expect(element(view, ".board-library__row").textContent).toContain("Launch plan"),
     );
-    expect(element(view, ".board-outputs").textContent).toContain("plan.html");
-    expect(element(view, ".board-outputs").textContent).toContain("Version 2");
+    expect(element(view, ".board-library").textContent).toContain("plan.html");
+    expect(element(view, ".board-library").textContent).toContain("Version 2");
 
-    flush(() => fireEvent.click(element(view, ".board-outputs__row")));
+    flush(() => fireEvent.click(element(view, ".board-library__row")));
     await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
     expect(element<HTMLIFrameElement>(view, ".page-viewer__frame").src).toContain(
       "/api/pages/pg1/content",
     );
   });
 
+  it("uploads and removes Files in Board Library with role boundaries and confirmation", async () => {
+    const ownFile = fileOf({
+      id: "lf1",
+      chat: "board1",
+      name: "spec.pdf",
+      author: { kind: "user", id: "u1" },
+    });
+    const otherFile = fileOf({
+      id: "lf2",
+      chat: "board1",
+      name: "brief.txt",
+      author: { kind: "user", id: "u2" },
+    });
+    const uploadedFile = fileOf({
+      id: "lf3",
+      chat: "board1",
+      name: "notes.md",
+      author: { kind: "user", id: "u1" },
+    });
+    space.boards = [
+      boardFixture({
+        owner: "u2",
+        members: [{ member: { kind: "user", id: "u1" }, role: "post" }],
+      }),
+    ];
+    space.boardLibraries = {
+      board1: {
+        pages: [],
+        files: [ownFile, otherFile],
+      },
+    };
+    const uploadSpy = vi.spyOn(api, "uploadFile").mockImplementation(async (chat) => {
+      space.boardLibraries[chat] = {
+        pages: [],
+        files: [...(space.boardLibraries[chat]?.files ?? []), uploadedFile],
+      };
+      return uploadedFile;
+    });
+    try {
+      const view = await openBoard();
+      flush(() => fireEvent.click(tab(view, "Library")));
+      await waitFor(() =>
+        expect(view.container.querySelectorAll(".board-library__file")).toHaveLength(2),
+      );
+
+      // Post member sees Remove only on their own upload, never on another member's File.
+      const ownRow = element(view, '.board-library__file[data-file="lf1"]');
+      const otherRow = element(view, '.board-library__file[data-file="lf2"]');
+      expect(ownRow.querySelector("button")?.textContent?.trim()).toBe("Remove");
+      expect(otherRow.querySelector(".board-library__file-actions")).toBeNull();
+
+      // Upload via file input calls uploadFile against the Board and refreshes the list.
+      const input = element<HTMLInputElement>(view, ".board-library__input");
+      const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
+      flush(() => fireEvent.change(input, { target: { files: [file] } }));
+      await waitFor(() =>
+        expect(uploadSpy).toHaveBeenCalledWith("board1", file, "notes.md", "text/markdown"),
+      );
+      await waitFor(() =>
+        expect(view.container.querySelectorAll(".board-library__file")).toHaveLength(3),
+      );
+
+      // Removing a File arms InlineConfirm first (Cancel on left, Remove on right).
+      const liveOwnRow = () => element(view, '.board-library__file[data-file="lf1"]');
+      const removeButton = liveOwnRow().querySelector<HTMLButtonElement>("button")!;
+      flush(() => fireEvent.click(removeButton));
+      await waitFor(() => expect(liveOwnRow().querySelector(".inline-confirm")).toBeTruthy());
+      const confirmButtons = [
+        ...liveOwnRow().querySelectorAll<HTMLButtonElement>(".inline-confirm__actions button"),
+      ];
+      expect(confirmButtons.map((known) => known.textContent?.trim())).toEqual([
+        "Cancel",
+        "Remove",
+      ]);
+      expect(space.boardFileDeletes).toEqual([]);
+      flush(() => fireEvent.click(confirmButtons[1]!));
+      await waitFor(() =>
+        expect(space.boardFileDeletes).toEqual([{ board: "board1", file: "lf1" }]),
+      );
+      await waitFor(() =>
+        expect(view.container.querySelector('.board-library__file[data-file="lf1"]')).toBeNull(),
+      );
+
+      // An upload refused as too large keeps the Library usable and surfaces the error.
+      uploadSpy.mockRejectedValueOnce(new ApiError(413, "invalid_argument", "too large"));
+      const big = new File(["x"], "huge.bin", { type: "application/octet-stream" });
+      flush(() => fireEvent.change(input, { target: { files: [big] } }));
+      await waitFor(() =>
+        expect(element(view, ".board-library__banner").textContent).toContain("32 MiB"),
+      );
+    } finally {
+      uploadSpy.mockRestore();
+    }
+  });
+
   it("keeps a Canvas draft when a newer revision wins", async () => {
     space.boards = [boardFixture()];
     space.boardCanvases = {
-      board1: [
-        {
-          doc: "Overview",
-          revision: 3,
-          content: "# Old plan",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
+      board1: {
+        revision: 3,
+        content: "# Old plan",
+        updated_at: "2026-01-01T08:00:00.000Z",
+        updated_by: { kind: "user", id: "u1" },
+      },
     };
     const view = await openBoard();
     flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Canvas"));
     expect(element(view, ".board-canvas__read").textContent).toContain("Old plan");
 
     flush(() => fireEvent.click(button(view, "Edit")));
     const editor = element<HTMLTextAreaElement>(view, ".board-canvas__textarea");
     flush(() => fireEvent.input(editor, { target: { value: "# My plan" } }));
     // Another manager saves first; this reader's Save names revision 3.
-    space.boardCanvases.board1 = [
-      {
-        ...space.boardCanvases.board1![0]!,
-        revision: 4,
-        content: "# Their plan",
-      },
-    ];
+    space.boardCanvases.board1 = {
+      ...space.boardCanvases.board1!,
+      revision: 4,
+      content: "# Their plan",
+    };
     flush(() => fireEvent.click(button(view, "Save")));
     await waitFor(() =>
       expect(element(view, ".board-canvas__conflict").textContent).toContain(
@@ -467,6 +557,21 @@ describe("a standalone Board", () => {
       expect(element(view, ".board-canvas__read").textContent).toContain("Their plan"),
     );
     expect(view.container.querySelector(".board-canvas__textarea")).toBeNull();
+  });
+
+  it("starts a blank Board Canvas on revision zero", async () => {
+    space.boards = [boardFixture()];
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Edit")));
+    const editor = element<HTMLTextAreaElement>(view, ".board-canvas__textarea");
+    flush(() => fireEvent.input(editor, { target: { value: "# Spec\nFirst revision" } }));
+    flush(() => fireEvent.click(button(view, "Save")));
+    await waitFor(() => expect(space.boardCanvases.board1?.revision).toBe(1));
+    await waitFor(() =>
+      expect(element(view, ".board-canvas__read").textContent).toContain("First revision"),
+    );
   });
 
   it("archives into a read-only Board and restores it", async () => {
@@ -487,7 +592,16 @@ describe("a standalone Board", () => {
     flush(() => fireEvent.click(tab(view, "Canvas")));
     await waitFor(() => expect(element(view, ".board-canvas")).toBeTruthy());
     await waitFor(() => expect(element(view, ".board-canvas").textContent).toContain("read-only"));
-    expect(view.container.querySelector(".board-canvas__new")).toBeNull();
+    expect(
+      [...view.container.querySelectorAll(".board-canvas button")].some(
+        (known) => known.textContent?.trim() === "Edit",
+      ),
+    ).toBe(false);
+
+    flush(() => fireEvent.click(tab(view, "Library")));
+    await waitFor(() => expect(element(view, ".board-library")).toBeTruthy());
+    expect(view.container.querySelector(".board-library__upload")).toBeNull();
+    expect(view.container.querySelector(".board-library__input")).toBeNull();
 
     // Restore returns the controls the archive withheld.
     flush(() => fireEvent.click(button(view, "Restore")));
@@ -738,25 +852,22 @@ describe("a standalone Board", () => {
       }),
     ];
     space.boardCanvases = {
-      board1: [
-        {
-          doc: "Overview",
-          revision: 1,
-          content: "# Draft",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u2" },
-        },
-      ],
+      board1: {
+        revision: 1,
+        content: "# Draft",
+        updated_at: "2026-01-01T08:00:00.000Z",
+        updated_by: { kind: "user", id: "u2" },
+      },
     };
     const view = await openBoard();
     expect(element(view, ".board-view__actions").textContent).not.toContain("Share");
     flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
+    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Canvas"));
     flush(() => fireEvent.click(button(view, "Edit")));
     const editor = element<HTMLTextAreaElement>(view, ".board-canvas__textarea");
     flush(() => fireEvent.input(editor, { target: { value: "# Published" } }));
     flush(() => fireEvent.click(button(view, "Save")));
-    await waitFor(() => expect(space.boardCanvases.board1![0]?.content).toBe("# Published"));
+    await waitFor(() => expect(space.boardCanvases.board1?.content).toBe("# Published"));
     await waitFor(() =>
       expect(element(view, ".board-canvas__read").textContent).toContain("Published"),
     );
@@ -826,12 +937,12 @@ describe("a standalone Board", () => {
     expect(document.querySelector(".search")).toBeNull();
   });
 
-  it("opens a Board File from Search in Outputs", async () => {
+  it("opens a Board File from Search in Library", async () => {
     space.boards = [boardFixture()];
     space.groupMessages = [messageFixture("m1", "Prep launch")];
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t1", "m1", "ready")];
-    space.boardOutputs = {
+    space.boardLibraries = {
       board1: { pages: [], files: [fileOf({ id: "lf1", chat: "board1", name: "plan.html" })] },
     };
     space.searchAnswers.plan = {
@@ -852,29 +963,39 @@ describe("a standalone Board", () => {
         },
       ],
     };
-    const view = await openChat();
-    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
-    flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
-    flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
-        target: { value: "plan" },
-      }),
-    );
-    await waitFor(() =>
-      expect(document.querySelector(".search__body")?.textContent).toContain("Files"),
-    );
-    const row = [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
-      known.textContent?.includes("plan.html"),
-    );
-    flush(() => fireEvent.click(row!));
-    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeTruthy());
-    flush();
-    await waitFor(() =>
-      expect(view.container.querySelector(".board-outputs__file.is-focused")).toBeTruthy(),
-    );
-    expect(element(view, ".board-view__tabs [aria-selected=true]").textContent).toBe("Outputs");
-    expect(document.querySelector(".search")).toBeNull();
+    const scrolledFiles: string[] = [];
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      if (this.dataset.file) scrolledFiles.push(this.dataset.file);
+    };
+    try {
+      const view = await openChat();
+      const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
+      flush(() => fireEvent.click(entry!));
+      await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+      flush(() =>
+        fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+          target: { value: "plan" },
+        }),
+      );
+      await waitFor(() =>
+        expect(document.querySelector(".search__body")?.textContent).toContain("Files"),
+      );
+      const row = [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+        known.textContent?.includes("plan.html"),
+      );
+      flush(() => fireEvent.click(row!));
+      await waitFor(() => expect(view.container.querySelector(".board-view")).toBeTruthy());
+      flush();
+      await waitFor(() =>
+        expect(view.container.querySelector(".board-library__file.is-focused")).toBeTruthy(),
+      );
+      await waitFor(() => expect(scrolledFiles).toEqual(["lf1"]));
+      expect(element(view, ".board-view__tabs [aria-selected=true]").textContent).toBe("Library");
+      expect(document.querySelector(".search")).toBeNull();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 
   it("shows a Board read failure with a Retry that recovers", async () => {
@@ -927,39 +1048,6 @@ describe("a standalone Board", () => {
         board: "board1",
         principal: { kind: "bot", id: "b2" },
       }),
-    );
-  });
-
-  it("shows a Canvas document creation failure in its form", async () => {
-    space.boards = [boardFixture()];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Overview",
-          revision: 1,
-          content: "# Draft",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    const view = await openBoard();
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
-    flush(() => fireEvent.click(button(view, "New document")));
-    const name = element<HTMLInputElement>(view, 'input[name="canvas_doc_name"]');
-    flush(() => fireEvent.input(name, { target: { value: "Overview" } }));
-    flush(() => fireEvent.click(button(view, "Create")));
-    await waitFor(() =>
-      expect(element(view, ".board-canvas__create [role=alert]").textContent).toContain(
-        "already exists",
-      ),
-    );
-    expect(view.container.querySelector(".board-canvas__create")).toBeTruthy();
-    flush(() => fireEvent.input(name, { target: { value: "Plan" } }));
-    flush(() => fireEvent.click(button(view, "Create")));
-    await waitFor(() =>
-      expect(space.boardCanvases.board1?.some((doc) => doc.doc === "Plan")).toBe(true),
     );
   });
 
@@ -1245,18 +1333,15 @@ describe("a standalone Board", () => {
     expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Prep launch");
   });
 
-  it("opens a Board Canvas Search result at its document", async () => {
+  it("opens a Board Canvas Search result on the Canvas tab", async () => {
     space.boards = [boardFixture()];
     space.boardCanvases = {
-      board1: [
-        {
-          doc: "Overview",
-          revision: 1,
-          content: "# Plan",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
+      board1: {
+        revision: 1,
+        content: "# Plan",
+        updated_at: "2026-01-01T08:00:00.000Z",
+        updated_by: { kind: "user", id: "u1" },
+      },
     };
     space.searchAnswers.plan = {
       groups: [
@@ -1267,7 +1352,8 @@ describe("a standalone Board", () => {
             {
               id: "board1",
               place: "board1",
-              title: "Launch Board / Overview",
+              title: "Launch Board",
+              author: { kind: "user", id: "u1" },
               snippet: "Plan",
               at: "2026-01-01T08:00:00.000Z",
             },
@@ -1285,16 +1371,16 @@ describe("a standalone Board", () => {
       }),
     );
     await waitFor(() =>
-      expect(document.querySelector(".search__row")?.textContent).toContain("Overview"),
+      expect(document.querySelector(".search__row")?.textContent).toContain("Launch Board"),
     );
     flush(() =>
       fireEvent.click(
         [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
-          known.textContent?.includes("Overview"),
+          known.textContent?.includes("Launch Board"),
         )!,
       ),
     );
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
+    await waitFor(() => expect(element(view, ".board-canvas__read").textContent).toContain("Plan"));
     expect(element(view, ".board-view__tabs [aria-selected=true]").textContent).toBe("Canvas");
   });
 
@@ -1392,72 +1478,15 @@ describe("a standalone Board", () => {
     history.back();
     await waitFor(() => expect(history.state?.view).toBe("all-tasks"));
   });
-  it("matches a Canvas Search result by its exact displayed name", async () => {
-    space.boards = [boardFixture({ name: "Launch / 2026" })];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Plan / Q1",
-          revision: 1,
-          content: "# Plan",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    space.searchAnswers.plan = {
-      groups: [
-        {
-          kind: "board",
-          more: false,
-          results: [
-            {
-              id: "board1",
-              place: "board1",
-              title: "Launch / 2026 / Plan / Q1",
-              snippet: "Plan",
-              at: "2026-01-01T08:00:00.000Z",
-            },
-          ],
-        },
-      ],
-    };
-    const view = await openChat();
-    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
-    flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
-    flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
-        target: { value: "plan" },
-      }),
-    );
-    await waitFor(() =>
-      expect(document.querySelector(".search__row")?.textContent).toContain("Plan / Q1"),
-    );
-    flush(() =>
-      fireEvent.click(
-        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
-          known.textContent?.includes("Plan / Q1"),
-        )!,
-      ),
-    );
-    await waitFor(() =>
-      expect(element(view, ".board-canvas__title").textContent).toBe("Plan / Q1"),
-    );
-  });
-
   it("opens a Board-name Search result on the Tasks tab", async () => {
     space.boards = [boardFixture({ name: "Launch / 2026" })];
     space.boardCanvases = {
-      board1: [
-        {
-          doc: "Plan / Q1",
-          revision: 1,
-          content: "# Plan",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
+      board1: {
+        revision: 1,
+        content: "# Plan",
+        updated_at: "2026-01-01T08:00:00.000Z",
+        updated_by: { kind: "user", id: "u1" },
+      },
     };
     space.searchAnswers.launch = {
       groups: [
@@ -1499,100 +1528,6 @@ describe("a standalone Board", () => {
     expect(view.container.querySelector(".board-canvas")).toBeNull();
   });
 
-  it("keeps a document the reader chose after a focused Search result", async () => {
-    space.boards = [boardFixture()];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Overview",
-          revision: 1,
-          content: "# Overview",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-        {
-          doc: "Notes",
-          revision: 1,
-          content: "# Notes",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    space.searchAnswers.overview = {
-      groups: [
-        {
-          kind: "board",
-          more: false,
-          results: [
-            {
-              id: "board1",
-              place: "board1",
-              title: "Launch Board / Overview",
-              snippet: "Overview",
-              at: "2026-01-01T08:00:00.000Z",
-            },
-          ],
-        },
-      ],
-    };
-    const view = await openChat();
-    const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
-    flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
-    flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
-        target: { value: "overview" },
-      }),
-    );
-    await waitFor(() =>
-      expect(document.querySelector(".search__row")?.textContent).toContain("Overview"),
-    );
-    flush(() =>
-      fireEvent.click(
-        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
-          known.textContent?.includes("Overview"),
-        )!,
-      ),
-    );
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
-    const notes = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(".board-canvas__document"),
-    ].find((known) => known.textContent?.includes("Notes"));
-    flush(() => fireEvent.click(notes!));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Notes"));
-    record("neha.board.updated", { board: "board1", name: "Launch Board" });
-    await drain();
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Notes"));
-
-    // Leaving the Canvas tab and coming back keeps the document the reader
-    // chose, not the Search target or the first document.
-    flush(() => fireEvent.click(tab(view, "Tasks")));
-    await waitFor(() => expect(view.container.querySelector(".board-canvas")).toBeNull());
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Notes"));
-
-    // A second Search for the same title is a new request and locates it again.
-    const again = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
-    flush(() => fireEvent.click(again!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
-    flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
-        target: { value: "overview" },
-      }),
-    );
-    await waitFor(() =>
-      expect(document.querySelector(".search__row")?.textContent).toContain("Overview"),
-    );
-    flush(() =>
-      fireEvent.click(
-        [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
-          known.textContent?.includes("Overview"),
-        )!,
-      ),
-    );
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Overview"));
-  });
   it("keeps a Chat Message's preview while the Board list is unavailable", async () => {
     space.boards = [boardFixture()];
     space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
@@ -1610,343 +1545,6 @@ describe("a standalone Board", () => {
           known.textContent?.includes("Plain hello"),
         ),
       ).toBe(true),
-    );
-  });
-  it("does not let an old Canvas read select a document in the new Board", async () => {
-    space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Second Board" })];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Old doc",
-          revision: 1,
-          content: "# Old",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-      board2: [
-        {
-          doc: "Second doc",
-          revision: 1,
-          content: "# Second",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    let release!: () => void;
-    space.holds.board_canvas_read = [new Promise<void>((resolve) => (release = resolve))];
-    const view = renderApp();
-    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
-    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
-    await waitFor(() => expect(element(view, ".board-view h1")).toBeTruthy());
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas")).toBeTruthy());
-
-    flush(() => fireEvent.click(rosterRow(view, "Second Board")));
-    await waitFor(() =>
-      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Second Board"),
-    );
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() =>
-      expect(element(view, ".board-canvas__title").textContent).toBe("Second doc"),
-    );
-
-    release();
-    await drain();
-    expect(element(view, ".board-canvas__title").textContent).toBe("Second doc");
-  });
-  it("retires a pending document read when a Search miss clears the selection", async () => {
-    space.boards = [boardFixture()];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Old doc",
-          revision: 1,
-          content: "# Old",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-        {
-          doc: "Second doc",
-          revision: 1,
-          content: "# Second",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    const view = await openBoard();
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Old doc"));
-
-    let release!: () => void;
-    space.holds.board_canvas_read = [new Promise<void>((resolve) => (release = resolve))];
-    const second = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(".board-canvas__document"),
-    ].find((known) => known.textContent?.includes("Second doc"));
-    flush(() => fireEvent.click(second!));
-
-    space.searchAnswers.launch = {
-      groups: [
-        {
-          kind: "board",
-          more: false,
-          results: [
-            {
-              id: "board1:Missing",
-              place: "board1",
-              title: "Launch Board / Missing",
-              author: { kind: "user", id: "u1" },
-              snippet: "Missing",
-              at: "2026-01-01T08:00:00.000Z",
-            },
-          ],
-        },
-      ],
-    };
-    const search = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
-    flush(() => fireEvent.click(search!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
-    flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
-        target: { value: "launch" },
-      }),
-    );
-    await waitFor(() => expect(document.querySelector(".search__row")).toBeTruthy());
-    flush(() => fireEvent.click(document.querySelector<HTMLButtonElement>(".search__row")!));
-    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
-
-    release();
-    await drain();
-    expect(element(view, ".board-canvas__blank")).toBeTruthy();
-    expect(view.container.querySelector(".board-canvas__title")).toBeNull();
-  });
-  it("does not write a saved Canvas document back after a Search miss clears it", async () => {
-    space.boards = [boardFixture()];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Old doc",
-          revision: 1,
-          content: "# Old",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    const view = await openBoard();
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Old doc"));
-    flush(() => fireEvent.click(button(view, "Edit")));
-    flush(() =>
-      fireEvent.input(element<HTMLTextAreaElement>(view, ".board-canvas__textarea"), {
-        target: { value: "# New" },
-      }),
-    );
-    let release!: () => void;
-    space.holds.board_canvas_save = [new Promise<void>((resolve) => (release = resolve))];
-    flush(() => fireEvent.click(button(view, "Save")));
-
-    space.searchAnswers.launch = {
-      groups: [
-        {
-          kind: "board",
-          more: false,
-          results: [
-            {
-              id: "board1:Missing",
-              place: "board1",
-              title: "Launch Board / Missing",
-              author: { kind: "user", id: "u1" },
-              snippet: "Missing",
-              at: "2026-01-01T08:00:00.000Z",
-            },
-          ],
-        },
-      ],
-    };
-    const search = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
-    flush(() => fireEvent.click(search!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
-    flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
-        target: { value: "launch" },
-      }),
-    );
-    await waitFor(() => expect(document.querySelector(".search__row")).toBeTruthy());
-    flush(() => fireEvent.click(document.querySelector<HTMLButtonElement>(".search__row")!));
-    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
-
-    release();
-    await drain();
-    expect(element(view, ".board-canvas__blank")).toBeTruthy();
-    expect(view.container.querySelector(".board-canvas__title")).toBeNull();
-  });
-
-  it("does not select a created Canvas document after a Search miss clears the Canvas", async () => {
-    space.boards = [boardFixture()];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Old doc",
-          revision: 1,
-          content: "# Old",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    const view = await openBoard();
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Old doc"));
-    flush(() => fireEvent.click(button(view, "New document")));
-    flush(() =>
-      fireEvent.input(element<HTMLInputElement>(view, 'input[name="canvas_doc_name"]'), {
-        target: { value: "Fresh" },
-      }),
-    );
-    let release!: () => void;
-    space.holds.board_canvas_save = [new Promise<void>((resolve) => (release = resolve))];
-    flush(() => fireEvent.click(button(view, "Create")));
-
-    space.searchAnswers.launch = {
-      groups: [
-        {
-          kind: "board",
-          more: false,
-          results: [
-            {
-              id: "board1:Missing",
-              place: "board1",
-              title: "Launch Board / Missing",
-              author: { kind: "user", id: "u1" },
-              snippet: "Missing",
-              at: "2026-01-01T08:00:00.000Z",
-            },
-          ],
-        },
-      ],
-    };
-    const search = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
-    flush(() => fireEvent.click(search!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
-    flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
-        target: { value: "launch" },
-      }),
-    );
-    await waitFor(() => expect(document.querySelector(".search__row")).toBeTruthy());
-    flush(() => fireEvent.click(document.querySelector<HTMLButtonElement>(".search__row")!));
-    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
-
-    release();
-    await drain();
-    expect(element(view, ".board-canvas__blank")).toBeTruthy();
-    expect(view.container.querySelector(".board-canvas__title")).toBeNull();
-  });
-  it("opens a document created while the Canvas is at the Search-miss root", async () => {
-    space.boards = [boardFixture()];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Old doc",
-          revision: 1,
-          content: "# Old",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    const view = await openBoard();
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Old doc"));
-
-    space.searchAnswers.launch = {
-      groups: [
-        {
-          kind: "board",
-          more: false,
-          results: [
-            {
-              id: "board1:Missing",
-              place: "board1",
-              title: "Launch Board / Missing",
-              author: { kind: "user", id: "u1" },
-              snippet: "Missing",
-              at: "2026-01-01T08:00:00.000Z",
-            },
-          ],
-        },
-      ],
-    };
-    const search = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
-    flush(() => fireEvent.click(search!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
-    flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
-        target: { value: "launch" },
-      }),
-    );
-    await waitFor(() => expect(document.querySelector(".search__row")).toBeTruthy());
-    flush(() => fireEvent.click(document.querySelector<HTMLButtonElement>(".search__row")!));
-    await waitFor(() => expect(element(view, ".board-canvas__blank")).toBeTruthy());
-
-    flush(() => fireEvent.click(button(view, "New document")));
-    flush(() =>
-      fireEvent.input(element<HTMLInputElement>(view, 'input[name="canvas_doc_name"]'), {
-        target: { value: "Fresh" },
-      }),
-    );
-    flush(() => fireEvent.click(button(view, "Create")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Fresh"));
-  });
-
-  it("keeps a manually selected document when a pending Create returns", async () => {
-    space.boards = [boardFixture()];
-    space.boardCanvases = {
-      board1: [
-        {
-          doc: "Old doc",
-          revision: 1,
-          content: "# Old",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-        {
-          doc: "Second doc",
-          revision: 1,
-          content: "# Second",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
-    };
-    const view = await openBoard();
-    flush(() => fireEvent.click(tab(view, "Canvas")));
-    await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Old doc"));
-    flush(() => fireEvent.click(button(view, "New document")));
-    flush(() =>
-      fireEvent.input(element<HTMLInputElement>(view, 'input[name="canvas_doc_name"]'), {
-        target: { value: "Fresh" },
-      }),
-    );
-    let release!: () => void;
-    space.holds.board_canvas_save = [new Promise<void>((resolve) => (release = resolve))];
-    flush(() => fireEvent.click(button(view, "Create")));
-
-    const second = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(".board-canvas__document"),
-    ].find((known) => known.textContent?.includes("Second doc"));
-    flush(() => fireEvent.click(second!));
-    await waitFor(() =>
-      expect(element(view, ".board-canvas__title").textContent).toBe("Second doc"),
-    );
-
-    release();
-    await drain();
-    await waitFor(() =>
-      expect(element(view, ".board-canvas__title").textContent).toBe("Second doc"),
     );
   });
 
@@ -1992,7 +1590,7 @@ describe("a standalone Board", () => {
     );
     flush(() => fireEvent.keyDown(tablist, { key: "End" }));
     await waitFor(() =>
-      expect(element(view, "#board-tab-outputs").getAttribute("aria-selected")).toBe("true"),
+      expect(element(view, "#board-tab-library").getAttribute("aria-selected")).toBe("true"),
     );
     flush(() => fireEvent.keyDown(tablist, { key: "Home" }));
     await waitFor(() =>
@@ -2203,18 +1801,15 @@ describe("a standalone Board", () => {
     }
   });
 
-  it("includes archived Boards in SearchPage and extracts Canvas doc names with slashes", async () => {
+  it("includes archived Boards in SearchPage and opens their Canvas", async () => {
     space.boards = [boardFixture({ name: "Launch / 2026", archived: true })];
     space.boardCanvases = {
-      board1: [
-        {
-          doc: "Plan / Q1",
-          revision: 1,
-          content: "# Q1",
-          updated_at: "2026-01-01T08:00:00.000Z",
-          updated_by: { kind: "user", id: "u1" },
-        },
-      ],
+      board1: {
+        revision: 1,
+        content: "# Q1",
+        updated_at: "2026-01-01T08:00:00.000Z",
+        updated_by: { kind: "user", id: "u1" },
+      },
     };
     space.searchAnswers.plan = {
       groups: [
@@ -2223,9 +1818,9 @@ describe("a standalone Board", () => {
           more: false,
           results: [
             {
-              id: "board1:Plan / Q1",
+              id: "board1",
               place: "board1",
-              title: "Launch / 2026 / Plan / Q1",
+              title: "Launch / 2026",
               author: { kind: "user", id: "u1" },
               snippet: "Q1",
               at: "2026-01-01T08:00:00.000Z",
@@ -2243,12 +1838,10 @@ describe("a standalone Board", () => {
       }),
     );
     await waitFor(() =>
-      expect(document.querySelector(".search__row")?.textContent).toContain("Plan / Q1"),
+      expect(document.querySelector(".search__row")?.textContent).toContain("Launch / 2026"),
     );
     flush(() => fireEvent.click(document.querySelector<HTMLButtonElement>(".search__row")!));
-    await waitFor(() =>
-      expect(element(view, ".board-canvas__title").textContent).toBe("Plan / Q1"),
-    );
+    await waitFor(() => expect(element(view, ".board-canvas__read").textContent).toContain("Q1"));
     expect(element(view, ".board-view__tabs [aria-selected=true]").textContent).toBe("Canvas");
   });
 
@@ -2358,43 +1951,140 @@ describe("a standalone Board", () => {
     expect(view.container.querySelector(".board-thread__requests")).toBeNull();
   });
 
-  it("filters BoardOutputs by kind and closes its PageViewer on history Back", async () => {
+  it("filters BoardLibrary by kind and closes its PageViewer on history Back", async () => {
     const page = pageOf({ id: "pg1", title: "Launch plan", current_version: 2 });
     const file = fileOf({ id: "f1", name: "plan.html" });
     space.pages = [page];
     space.boards = [boardFixture()];
-    space.boardOutputs = { board1: { pages: [{ ...page, shared: false }], files: [file] } };
+    space.boardLibraries = { board1: { pages: [{ ...page, shared: false }], files: [file] } };
     const view = await openBoard();
-    flush(() => fireEvent.click(tab(view, "Outputs")));
-    await waitFor(() => expect(element(view, ".board-outputs__filters")).toBeTruthy());
+    flush(() => fireEvent.click(tab(view, "Library")));
+    await waitFor(() => expect(element(view, ".board-library__filters")).toBeTruthy());
 
     // Filter to Pages only -> Files section disappears.
     const filterButtons = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(".board-outputs__filters button"),
+      ...view.container.querySelectorAll<HTMLButtonElement>(".board-library__filters button"),
     ];
     flush(() =>
       fireEvent.click(filterButtons.find((known) => known.textContent?.includes("Pages"))!),
     );
-    await waitFor(() => expect(view.container.querySelector(".board-outputs__files")).toBeNull());
-    expect(view.container.querySelector(".board-outputs__row")).toBeTruthy();
+    await waitFor(() => expect(view.container.querySelector(".board-library__files")).toBeNull());
+    expect(view.container.querySelector(".board-library__row")).toBeTruthy();
 
     // Filter to Files only -> Pages section disappears.
     flush(() =>
       fireEvent.click(filterButtons.find((known) => known.textContent?.includes("Files"))!),
     );
-    await waitFor(() => expect(view.container.querySelector(".board-outputs__row")).toBeNull());
-    expect(view.container.querySelector(".board-outputs__files")).toBeTruthy();
+    await waitFor(() => expect(view.container.querySelector(".board-library__row")).toBeNull());
+    expect(view.container.querySelector(".board-library__files")).toBeTruthy();
 
     // Back to All -> open PageViewer and close via browser history Back.
     flush(() =>
       fireEvent.click(filterButtons.find((known) => known.textContent?.includes("All"))!),
     );
-    await waitFor(() => expect(element(view, ".board-outputs__row")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".board-outputs__row")));
+    await waitFor(() => expect(element(view, ".board-library__row")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".board-library__row")));
     await waitFor(() => expect(document.querySelector(".page-viewer")).toBeTruthy());
     history.back();
     await waitFor(() => expect(document.querySelector(".page-viewer")).toBeNull());
-    // Still on Board Outputs after closing PageViewer via Back.
-    expect(element(view, ".board-outputs")).toBeTruthy();
+    // Still on Board Library after closing PageViewer via Back.
+    expect(element(view, ".board-library")).toBeTruthy();
+  });
+
+  it("handles oversized files, concurrent upload and delete, and live delete events in BoardLibrary", async () => {
+    const fileA = fileOf({
+      id: "lf1",
+      chat: "board1",
+      name: "a.txt",
+      author: { kind: "user", id: "u1" },
+    });
+    const fileB = fileOf({
+      id: "lf2",
+      chat: "board1",
+      name: "b.txt",
+      author: { kind: "user", id: "u1" },
+    });
+    const uploaded = fileOf({
+      id: "lf3",
+      chat: "board1",
+      name: "c.txt",
+      author: { kind: "user", id: "u1" },
+    });
+    space.boards = [boardFixture()];
+    space.boardLibraries = { board1: { pages: [], files: [fileA, fileB] } };
+
+    let releaseUpload!: () => void;
+    const uploadSpy = vi.spyOn(api, "uploadFile").mockImplementation(
+      (chat) =>
+        new Promise((resolve) => {
+          releaseUpload = () => {
+            space.boardLibraries[chat] = {
+              pages: [],
+              files: [...(space.boardLibraries[chat]?.files ?? []), uploaded],
+            };
+            resolve(uploaded);
+          };
+        }),
+    );
+
+    try {
+      const view = await openBoard();
+      flush(() => fireEvent.click(tab(view, "Library")));
+      await waitFor(() =>
+        expect(view.container.querySelectorAll(".board-library__file")).toHaveLength(2),
+      );
+
+      // Client-side size check rejects before calling api.uploadFile.
+      const input = element<HTMLInputElement>(view, ".board-library__input");
+      const oversized = new File(["x"], "too-big.bin", { type: "application/octet-stream" });
+      Object.defineProperty(oversized, "size", { value: MAX_FILE_BYTES + 1 });
+      flush(() => fireEvent.change(input, { target: { files: [oversized] } }));
+      await waitFor(() =>
+        expect(element(view, ".board-library__banner").textContent).toContain("32 MiB"),
+      );
+      expect(uploadSpy).not.toHaveBeenCalled();
+
+      // Start an upload, then remove an existing File while the upload is in flight.
+      const small = new File(["ok"], "c.txt", { type: "text/plain" });
+      flush(() => fireEvent.change(input, { target: { files: [small] } }));
+      await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
+      expect(element<HTMLButtonElement>(view, ".board-library__upload").disabled).toBe(true);
+
+      const rowA = () => element(view, '.board-library__file[data-file="lf1"]');
+      flush(() => fireEvent.click(rowA().querySelector<HTMLButtonElement>("button")!));
+      await waitFor(() => expect(rowA().querySelector(".inline-confirm")).toBeTruthy());
+      const confirmButtons = [
+        ...rowA().querySelectorAll<HTMLButtonElement>(".inline-confirm__actions button"),
+      ];
+      flush(() => fireEvent.click(confirmButtons[1]!));
+      await waitFor(() =>
+        expect(space.boardFileDeletes).toEqual([{ board: "board1", file: "lf1" }]),
+      );
+      await waitFor(() =>
+        expect(view.container.querySelector('.board-library__file[data-file="lf1"]')).toBeNull(),
+      );
+
+      // Release the overlapping upload; uploading resets cleanly instead of deadlocking.
+      releaseUpload();
+      await waitFor(() =>
+        expect(view.container.querySelector('.board-library__file[data-file="lf3"]')).toBeTruthy(),
+      );
+      await waitFor(() =>
+        expect(element<HTMLButtonElement>(view, ".board-library__upload").disabled).toBe(false),
+      );
+
+      // Live neha.file.deleted from another client refreshes the Library list.
+      space.boardLibraries.board1 = {
+        pages: [],
+        files: [uploaded],
+      };
+      record("neha.file.deleted", { file: "lf2", chat: "board1" });
+      await waitFor(() =>
+        expect(view.container.querySelector('.board-library__file[data-file="lf2"]')).toBeNull(),
+      );
+      expect(view.container.querySelector('.board-library__file[data-file="lf3"]')).toBeTruthy();
+    } finally {
+      uploadSpy.mockRestore();
+    }
   });
 });

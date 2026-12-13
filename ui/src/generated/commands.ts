@@ -5,7 +5,7 @@ import type { MessageSendResult, PackageBrowseView, PackageView, PageLibraryView
 import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from "./usage";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
-import type { ApprovalAudienceView, BoardCanvasDoc, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
+import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
@@ -295,35 +295,22 @@ export type AttentionListResult = {
 items: Array<AttentionItem>, };
 
 /**
- * One selected document or all document summaries, in creation order.
+ * The File removed from one Board's Library.
  */
-export type BoardCanvasReadResult = BoardCanvasDoc | Array<BoardCanvasSummary>;
+export type BoardFileDeleteResult = {
+/**
+ * The Board.
+ */
+board: string,
+/**
+ * The removed File.
+ */
+file: string, };
 
 /**
- * The information a Canvas lists without sending document contents.
+ * Pages and Files in one Board's Library.
  */
-export type BoardCanvasSummary = {
-/**
- * The document's original name.
- */
-doc: string,
-/**
- * The current revision.
- */
-revision: number,
-/**
- * When it was saved.
- */
-updated_at: string,
-/**
- * Who saved it.
- */
-updated_by: Author, };
-
-/**
- * Pages and Files produced in one Board.
- */
-export type BoardOutputsResult = {
+export type BoardLibraryResult = {
 /**
  * The Pages the reader can open.
  */
@@ -4070,9 +4057,9 @@ export type CommandResultMap = {
   board_grant_set: BoardResult;
   board_grant_revoke: BoardResult;
   board_archive: BoardResult;
-  board_canvas_read: BoardCanvasReadResult;
-  board_canvas_save: BoardCanvasDoc;
-  board_outputs: BoardOutputsResult;
+  board_canvas_save: GroupCanvasSaveResult;
+  board_library: BoardLibraryResult;
+  board_file_delete: BoardFileDeleteResult;
   board_update: BoardResult;
   board_delete: BoardResult;
   board_list: Array<BoardView>;

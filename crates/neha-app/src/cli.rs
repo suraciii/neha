@@ -254,10 +254,15 @@ enum Top {
         #[command(subcommand)]
         command: board::TaskCommand,
     },
-    /// Create standalone Boards and manage their Grants, Canvas and Tasks.
+    /// Create standalone Boards and manage their Grants, Canvas, Library, and Tasks.
     Board {
         #[command(subcommand)]
         command: board::BoardCommand,
+    },
+    /// Inspect the Bot shell's Conversation or Board Library.
+    Library {
+        #[command(subcommand)]
+        command: pages::LibraryCommand,
     },
     /// Download Files.
     File {
@@ -422,6 +427,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Thread { command } => chats::thread(command).await,
         Top::Task { command } => board::task(command).await,
         Top::Board { command } => board::board(command).await,
+        Top::Library { command } => pages::library(command).await,
         Top::File { command } => chats::file(command).await,
         Top::Page { command } => pages::run(command).await,
         Top::Search(command) => search::run(command).await,

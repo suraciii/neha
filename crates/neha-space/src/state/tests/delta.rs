@@ -451,10 +451,10 @@ fn board_grants_and_archival_replay_identically_through_the_overlay() {
         &mut direct,
         EventKind::BoardCanvasSaved,
         manager,
-        json!({"board": board, "doc": "Overview", "revision": 1, "content": "Plan"}),
+        json!({"board": board, "revision": 1, "content": "Plan"}),
     );
     assert_eq!(
-        direct.board_canvas(board).unwrap().docs[0].updated_by,
+        direct.boards[&board].canvas.as_ref().unwrap().updated_by,
         Author::User(manager)
     );
     for archived in [true, false] {
@@ -1543,6 +1543,244 @@ fn a_provider_update_is_a_state_delta() {
     assert_eq!(touch.value.enabled, Some(false));
     assert_eq!(direct.providers[&provider].enabled, Some(false));
     assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+}
+
+#[test]
+fn file_deleted_produces_a_files_removal_delta() {
+    let (mut base, owner, _bot, _chat) = vault_state();
+    let board = Id::new();
+    apply_event(
+        &mut base,
+        &event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Library",
+                "claimants": [],
+                "tags": [],
+                "standalone": true,
+            }),
+            4,
+        ),
+    )
+    .expect("board created");
+    let file = Id::new();
+    apply_event(
+        &mut base,
+        &event(
+            EventKind::FileAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "file": file,
+                "chat": board,
+                "name": "brief.pdf",
+                "media_type": "application/pdf",
+                "size": 128,
+                "sha256": "a".repeat(64),
+            }),
+            5,
+        ),
+    )
+    .expect("file added");
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::FileDeleted,
+            Author::User(owner),
+            serde_json::json!({ "file": file, "chat": board }),
+            6,
+        ),
+    );
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert!(
+        delta.files.changes.iter().any(|(key, change)| {
+            *key == (file, board) && matches!(change, crate::state::history::HistoryChange::Delete)
+        }),
+        "FileDeleted must emit a HistoryChange::Delete for the File"
+    );
+    assert!(direct.files.get(board, file).is_none());
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+
+    // Negative authority checks: removed User on an `everyone: Post` Board,
+    // Bot author, Read-only member, archived Board, and legacy attached Board
+    // are all refused by `apply_file_deleted`.
+    let removed_user = Id::new();
+    let reader_user = Id::new();
+    let mut neg = base.clone();
+    apply_event(
+        &mut neg,
+        &event(
+            EventKind::UserJoined,
+            Author::User(removed_user),
+            serde_json::json!({"display_name": "Ex", "is_admin": false}),
+            6,
+        ),
+    )
+    .unwrap();
+    apply_event(
+        &mut neg,
+        &event(
+            EventKind::UserJoined,
+            Author::User(reader_user),
+            serde_json::json!({"display_name": "Reader", "is_admin": false}),
+            7,
+        ),
+    )
+    .unwrap();
+    apply_event(
+        &mut neg,
+        &event(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            serde_json::json!({"board": board, "principal": {"kind": "everyone"}, "role": "post"}),
+            8,
+        ),
+    )
+    .unwrap();
+    let ex_file = Id::new();
+    apply_event(
+        &mut neg,
+        &event(
+            EventKind::FileAdded,
+            Author::User(removed_user),
+            serde_json::json!({
+                "file": ex_file, "chat": board, "name": "ex.txt",
+                "media_type": "text/plain", "size": 4, "sha256": "b".repeat(64),
+            }),
+            9,
+        ),
+    )
+    .unwrap();
+    apply_event(
+        &mut neg,
+        &event(
+            EventKind::UserRemoved,
+            Author::User(removed_user),
+            serde_json::json!({"user": removed_user, "owner": owner}),
+            10,
+        ),
+    )
+    .unwrap();
+    // Removed user cannot delete their file even when `everyone: post`.
+    assert!(
+        apply_event(
+            &mut neg,
+            &event(
+                EventKind::FileDeleted,
+                Author::User(removed_user),
+                serde_json::json!({"file": ex_file, "chat": board}),
+                11,
+            ),
+        )
+        .is_err()
+    );
+    // Bot author cannot delete a Library File.
+    assert!(
+        apply_event(
+            &mut neg,
+            &event(
+                EventKind::FileDeleted,
+                Author::Bot(_bot),
+                serde_json::json!({"file": ex_file, "chat": board}),
+                11,
+            ),
+        )
+        .is_err()
+    );
+    // Non-uploader Post member cannot delete another user's File.
+    assert!(
+        apply_event(
+            &mut neg,
+            &event(
+                EventKind::FileDeleted,
+                Author::User(reader_user),
+                serde_json::json!({"file": ex_file, "chat": board}),
+                11,
+            ),
+        )
+        .is_err()
+    );
+    // Archived Board refuses even the Owner.
+    let mut archived = neg.clone();
+    apply_event(
+        &mut archived,
+        &event(
+            EventKind::BoardArchived,
+            Author::User(owner),
+            serde_json::json!({"board": board, "archived": true}),
+            11,
+        ),
+    )
+    .unwrap();
+    assert!(
+        apply_event(
+            &mut archived,
+            &event(
+                EventKind::FileDeleted,
+                Author::User(owner),
+                serde_json::json!({"file": ex_file, "chat": board}),
+                12,
+            ),
+        )
+        .is_err()
+    );
+    // Legacy non-standalone Board attached to a Group refuses FileDeleted.
+    let legacy_board = Id::new();
+    apply_event(
+        &mut neg,
+        &event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": legacy_board, "owner": owner, "name": "Legacy Group"}),
+            11,
+        ),
+    )
+    .unwrap();
+    apply_event(
+        &mut neg,
+        &event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": legacy_board, "owner": owner, "name": "Legacy",
+                "claimants": [], "tags": [], "standalone": false,
+            }),
+            12,
+        ),
+    )
+    .unwrap();
+    let legacy_file = Id::new();
+    apply_event(
+        &mut neg,
+        &event(
+            EventKind::FileAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "file": legacy_file, "chat": legacy_board, "name": "old.txt",
+                "media_type": "text/plain", "size": 4, "sha256": "c".repeat(64),
+            }),
+            13,
+        ),
+    )
+    .unwrap();
+    assert!(
+        apply_event(
+            &mut neg,
+            &event(
+                EventKind::FileDeleted,
+                Author::User(owner),
+                serde_json::json!({"file": legacy_file, "chat": legacy_board}),
+                14,
+            ),
+        )
+        .is_err()
+    );
 }
 
 #[test]

@@ -63,7 +63,7 @@ async fn task_board_and_grant_cli_round_trip() {
     let compact = run(&home, &credential, &["board", "show", &board, "--json"]);
     let details: serde_json::Value = serde_json::from_str(&compact).unwrap();
     assert_eq!(details["board"], board);
-    assert!(details["documents"].is_array() && details["tasks"].is_object());
+    assert!(details["tasks"].is_object());
     assert!(details.get("view").is_none());
     run(
         &home,
@@ -154,7 +154,39 @@ async fn task_board_and_grant_cli_round_trip() {
     run(&home, &credential, &["board", "archive", &board]);
     assert!(run(&home, &credential, &["board", "list", "--archived"]).contains(&board));
     run(&home, &credential, &["board", "restore", &board]);
-    assert!(run(&home, &credential, &["board", "outputs", &board]).contains("pages"));
+    let uploaded = run(
+        &home,
+        &credential,
+        &[
+            "board",
+            "library",
+            "upload",
+            &board,
+            "--file",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(uploaded.contains("notes.md"), "{uploaded}");
+    let listed_library = run(
+        &home,
+        &credential,
+        &["board", "library", "list", &board, "--json"],
+    );
+    let library_json: serde_json::Value = serde_json::from_str(&listed_library).unwrap();
+    let uploaded_id = library_json["files"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(library_json["files"][0]["name"], "notes.md");
+    run(
+        &home,
+        &credential,
+        &["board", "library", "remove", &board, &uploaded_id],
+    );
+    let empty_library = run(
+        &home,
+        &credential,
+        &["board", "library", "list", &board, "--json"],
+    );
+    let empty_json: serde_json::Value = serde_json::from_str(&empty_library).unwrap();
+    assert!(empty_json["files"].as_array().unwrap().is_empty());
 
     drop(server);
 }
