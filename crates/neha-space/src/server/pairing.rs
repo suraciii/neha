@@ -311,75 +311,145 @@ pub(super) async fn computer_pair(
     let context = server.command_context();
     crate::commands::admit_write_gate(&context, owner, true, true).await?;
 
-    // The credential is recorded before the Computer, so a machine never gets
-    // a working token for a Computer the record refuses. A failed append rolls
-    // the token back before the answer.
-    let computer = Id::new();
-    let credential = ticket::secret();
-    server
+    let account = server
         .identity
-        .record_computer_token(computer, &credential)
+        .account_by_id(owner)
         .await
         .map_err(identity_error)?;
-    let draft = EventDraft::new(
-        EventKind::ComputerCreated,
-        Author::User(owner),
-        serde_json::json!({
+    // The initial-Bot offer reads the same default and writes a Computer under
+    // the assignment lock. Holding both in the global order makes the two
+    // orderings safe: a pairing that lands first is the Computer the offer
+    // adopts, and an offer that lands first is the Computer this pairing
+    // adopts. The revocation lock is taken first so replacing an already
+    // connected machine's credential closes its old channel under the same
+    // gate a revoke uses.
+    let revoking = context.links.lock_revocations().await;
+    let assignment = context.locks.computer_assignments().await;
+    // A default Local Computer may already be recorded: a Local Space whose
+    // Owner has no Hosted sandbox records this machine as their default so
+    // Neha's Chat can start before any daemon pairs. The ticket attaches the
+    // daemon to that same Computer, keeping its Bots, instead of minting a
+    // second one that would leave them behind.
+    let default_local = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("the Space state is locked"))?;
+        state
+            .computers
+            .values()
+            .find(|view| view.owner == owner && view.space && view.kind == "local")
+            .map(|view| view.id)
+    };
+    let (computer, is_default) = match default_local {
+        Some(computer) => (computer, false),
+        None => {
+            // The first local ticket on a Local Deployment's machine becomes
+            // the User's default Local Computer, so a later ticket resumes it
+            // instead of leaving the Bots on an old record.
+            let has_default = {
+                let state = server
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("the Space state is locked"))?;
+                state
+                    .computers
+                    .values()
+                    .any(|view| view.owner == owner && view.space)
+            };
+            (
+                Id::new(),
+                !has_default
+                    && context.deployment == crate::config::DeploymentMode::Local
+                    && account.as_ref().is_some_and(|account| account.role.owns())
+                    // A Hosted Computer is the default whenever this Space can
+                    // make one; a local ticket only becomes the default when
+                    // it cannot.
+                    && !crate::commands::hosted_computer_available(&context),
+            )
+        }
+    };
+    let credential = ticket::secret();
+    if default_local.is_some() {
+        server
+            .identity
+            .replace_computer_token(computer, &credential)
+            .await
+            .map_err(identity_error)?;
+    } else {
+        // The credential is recorded before the Computer, so a machine never
+        // gets a working token for a Computer the record refuses. A failed
+        // append rolls the token back before the answer.
+        server
+            .identity
+            .record_computer_token(computer, &credential)
+            .await
+            .map_err(identity_error)?;
+        let mut record = serde_json::json!({
             "computer": computer,
             "owner": owner,
             "kind": "local",
             "workspace": "",
-        }),
-    );
-    match server
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            format!("computer.pair:{computer}"),
-            vec![draft],
-        ))
-        .await
-    {
-        Ok(_) => {}
-        Err(error) => {
-            if !error.is_fatal()
-                && let Err(cleanup) = server.identity.forget_computer_token(&credential).await
-            {
-                // The start-up reconciliation removes the orphan; report it
-                // now so a failure to roll back is visible.
-                tracing::error!(
-                    target: "neha::computer",
-                    event = "computer.pairing.rollback.failed",
-                    computer_id = %computer,
-                    error_message = scrub_error(&cleanup.to_string()).as_str(),
-                    "cannot roll back a pairing token"
-                );
-            }
-            return Err(crate::commands::store_error(error));
+        });
+        // Only the default record carries the extra fields, so a normal local
+        // pairing keeps the event shape it always had.
+        if is_default {
+            record["name"] = serde_json::json!("This computer");
+            record["space"] = serde_json::json!(true);
         }
-    };
+        let draft = EventDraft::new(EventKind::ComputerCreated, Author::User(owner), record);
+        match server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("computer.pair:{computer}"),
+                vec![draft],
+            ))
+            .await
+        {
+            Ok(_) => {}
+            Err(error) => {
+                if !error.is_fatal()
+                    && let Err(cleanup) = server.identity.forget_computer_token(&credential).await
+                {
+                    // The start-up reconciliation removes the orphan; report it
+                    // now so a failure to roll back is visible.
+                    tracing::error!(
+                        target: "neha::computer",
+                        event = "computer.pairing.rollback.failed",
+                        computer_id = %computer,
+                        error_message = scrub_error(&cleanup.to_string()).as_str(),
+                        "cannot roll back a pairing token"
+                    );
+                }
+                return Err(crate::commands::store_error(error));
+            }
+        }
+    }
+    // The Computer and its credential are committed; an offer that starts now
+    // sees them. Release the assignment lock before waiting for a replaced
+    // daemon's writer to stop.
+    drop(assignment);
+    // A replaced credential must not leave the old daemon authorized: close
+    // its channel while the revocation gate still orders a racing handshake.
+    if !context.links.forget(computer).await {
+        return Err(ApiError::internal(
+            "the Computer's channel did not stop; try pairing again",
+        ));
+    }
+    drop(revoking);
 
-    // A local-only Space cannot create a Hosted Computer on first connection;
-    // once Desktop or the CLI pairs this Local Computer, offer Neha right away
-    // so live clients switch straight into Neha's Chat.
-    match server.identity.account_by_id(owner).await {
-        Ok(Some(account)) => {
-            if let Err(error) = crate::commands::ensure_primary_bot(&context, &account).await {
-                tracing::warn!(
-                    target: "neha::computer",
-                    event = "primary_bot.offer_failed",
-                    "the initial Bot offer failed after local ticket pairing: {error}"
-                );
-            }
-        }
-        Ok(None) => {}
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::computer",
-                event = "primary_bot.offer_failed",
-                "cannot load account for initial Bot offer after local ticket pairing: {error}"
-            );
-        }
+    // A Local Space offers Neha on its default Local Computer before any daemon
+    // pairs; when that offer could not run then, this pairing retries it so
+    // live clients switch straight into Neha's Chat.
+    if let Some(account) = &account
+        && let Err(error) = crate::commands::ensure_primary_bot(&context, account).await
+    {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "primary_bot.offer_failed",
+            "the initial Bot offer failed after local ticket pairing: {error}"
+        );
     }
 
     Ok(Json(PairedComputerBody {

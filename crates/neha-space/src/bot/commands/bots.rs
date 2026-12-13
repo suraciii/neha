@@ -28,8 +28,9 @@ use crate::commands::{
     CommandContext, Outcome, append, append_confirming, check_thinking_capability, checked_grant,
     computer_users, discard_hosted_workspace, effective_space_default_model_id,
     ensure_space_computer, existing, existing_outcome, fresh_hosted, hosted_workspace, json_error,
-    load_deployment_catalog, local_computer, normalized_grants_for, read, recorded_outcome,
-    replay_owned, stop_end_events, store_error, viewed_computer, viewed_computer_for,
+    load_deployment_catalog, local_computer, normalized_grants_for, offer_computer, read,
+    recorded_outcome, replay_owned, stop_end_events, store_error, viewed_computer,
+    viewed_computer_for,
 };
 
 /// Reads one Bot's retained token usage together with caller-scoped ledger costs.
@@ -335,7 +336,7 @@ pub(crate) async fn bot_create(
         }
         Some(BotComputer::Hosted) => {
             let (view, draft) = fresh_hosted(context, account)?;
-            let workspace = local_workspace_rollback(context, true, &view.workspace);
+            let workspace = local_workspace_rollback(context, true, &view);
             (
                 view.id,
                 viewed_computer(
@@ -394,7 +395,7 @@ pub(crate) async fn bot_create(
         }
         None => {
             let (view, draft) = ensure_space_computer(context, account)?;
-            let workspace = local_workspace_rollback(context, draft.is_some(), &view.workspace);
+            let workspace = local_workspace_rollback(context, draft.is_some(), &view);
             (
                 view.id,
                 viewed_computer(
@@ -556,16 +557,9 @@ pub async fn ensure_primary_bot(
     let chat = Id::new();
     let name = "Neha".to_owned();
     let picture = random_bot_picture();
-    let (computer, created_computer) = match ensure_space_computer(context, account) {
-        Ok(resolved) => resolved,
-        Err(hosted_error) => match usable_local_computer(context.state, account.id)? {
-            Some(local) => (local, None),
-            None => return Err(hosted_error),
-        },
-    };
+    let (computer, created_computer) = offer_computer(context, account)?;
     let computer_created = created_computer.is_some();
-    let workspace =
-        local_workspace_rollback(context, created_computer.is_some(), &computer.workspace);
+    let workspace = local_workspace_rollback(context, created_computer.is_some(), &computer);
     let mut drafts = Vec::new();
     if let Some(draft) = created_computer {
         drafts.push(draft);
@@ -628,7 +622,7 @@ pub async fn ensure_primary_bot(
     {
         Ok(appended) => appended,
         Err(error) => {
-            if computer_created {
+            if computer_created && computer.kind == "hosted" {
                 discard_hosted_workspace(context, computer.id);
             }
             if let Some(workspace) = &workspace {
@@ -638,7 +632,7 @@ pub async fn ensure_primary_bot(
         }
     };
     if appended.existing {
-        if computer_created {
+        if computer_created && computer.kind == "hosted" {
             discard_hosted_workspace(context, computer.id);
         }
         // The offer already happened. The trigger before the append cannot see
@@ -657,34 +651,15 @@ pub async fn ensure_primary_bot(
     }))
 }
 
-/// Returns the earliest paired Local Computer the caller can place a Bot on.
-fn usable_local_computer(
-    state: crate::state::StateRef<'_>,
-    owner: Id,
-) -> Result<Option<crate::state::ComputerView>, ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    let local = state
-        .computer_order
-        .iter()
-        .filter_map(|computer| state.computers.get(computer))
-        .find(|view| {
-            view.owner == owner
-                && view.kind == "local"
-                && (view.sharing == ComputerSharing::Shared
-                    || computer_users(&state, view.id).is_empty())
-        })
-        .cloned();
-    Ok(local)
-}
-
 /// Returns the path only when this attempt created a process-local Workspace.
 /// Worker-backed Computers leave all Workspace cleanup to the Supervisor.
 fn local_workspace_rollback(
     context: &CommandContext<'_>,
     computer_created: bool,
-    workspace: &str,
+    computer: &crate::state::ComputerView,
 ) -> Option<std::path::PathBuf> {
-    (computer_created && !context.hosted.is_worker()).then(|| std::path::PathBuf::from(workspace))
+    (computer_created && computer.kind == "hosted" && !context.hosted.is_worker())
+        .then(|| std::path::PathBuf::from(&computer.workspace))
 }
 
 /// Sets the Bot the caller opens first.
@@ -3063,7 +3038,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn primary_offer_falls_back_to_a_paired_local_computer_without_a_hosted_sandbox() {
+    async fn primary_offer_records_the_owners_machine_without_a_hosted_sandbox() {
         let space = TestSpace::open().await;
         let owner = Id::new();
         space
@@ -3088,24 +3063,56 @@ mod tests {
         };
 
         // Simulate macOS / Windows / a host with no Hosted sandbox or worker.
-        let mut context = space.context();
-        context.hosted = crate::computer::HostedBackend::Missing;
-        context.local_hosted = None;
+        let context = space.context_without_hosted_backend();
 
-        // Without any Computer yet, the offer fails cleanly without consuming
-        // the one-time initialization flag.
-        assert!(ensure_primary_bot(&context, &account).await.is_err());
-        assert!(
-            !space
-                .plane
-                .state
-                .read()
-                .unwrap()
-                .primary_bot_initialized(owner)
-        );
+        // The Owner's Chat starts on this machine even before a daemon pairs:
+        // the Computer record exists, and its tools answer offline.
+        let outcome = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the Owner receives Neha on this machine");
+        let computer: Id =
+            serde_json::from_value(outcome.result["bot"]["computer"].clone()).unwrap();
+        assert_eq!(outcome.result["bot"]["name"], "Neha");
+        assert_eq!(outcome.result["computer"]["kind"], json!("local"));
+        assert_eq!(outcome.result["computer"]["space"], json!(true));
+        assert_eq!(outcome.result["computer"]["online"], json!(false));
+        let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.computers.len(), 1);
+        assert!(state.computers[&computer].space);
+        assert_eq!(state.primary_bot(owner), Some(bot));
+        assert!(state.primary_bot_initialized(owner));
+    }
 
-        // Once the User pairs a Local Computer, the offer attaches Neha to it
-        // even though no Provider or Hosted sandbox exists.
+    #[tokio::test]
+    async fn primary_offer_prefers_a_paired_local_computer_without_a_hosted_sandbox() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "join-owner".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let context = space.context_without_hosted_backend();
+
+        // A machine already paired through a code or an earlier ticket stays
+        // the default; the offer must not record a second, offline Computer.
         let local = Id::new();
         space
             .plane
@@ -3137,11 +3144,41 @@ mod tests {
         assert_eq!(outcome.result["bot"]["name"], "Neha");
         assert_eq!(outcome.result["bot"]["computer"], json!(local));
         assert!(outcome.result["bot"]["model"].is_null());
-        let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
-        assert_eq!(
-            space.plane.state.read().unwrap().primary_bot(owner),
-            Some(bot)
-        );
+        assert_eq!(space.plane.state.read().unwrap().computers.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_member_without_a_computer_gets_no_default_machine() {
+        let space = TestSpace::open().await;
+        let member = Id::new();
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "join-member".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Bo", "is_admin": false}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let account = Account {
+            id: member,
+            display_name: "Bo".to_owned(),
+            is_admin: false,
+            role: neha::role::Role::Member,
+        };
+        let context = space.context_without_hosted_backend();
+
+        // Naming this machine as a Member's Computer would be false: their
+        // machine is elsewhere, and only they can pair it.
+        assert!(ensure_primary_bot(&context, &account).await.is_err());
+        let state = space.plane.state.read().unwrap();
+        assert!(state.computers.is_empty());
+        assert!(!state.primary_bot_initialized(member));
     }
 
     #[tokio::test]

@@ -19,7 +19,7 @@ const { CHANNELS } = require("./ipc-channels");
  */
 module.exports = function createComputer({ ctx, electron, lib }) {
   const { app, dialog, protocol, session } = electron;
-  const { AbortController, ACTION_TARGET, MANIFEST, STATUS_TARGET, URL, applyPairing, clearTimeout, cliInvocation, ensureAgentDesktop, fetch, findPairing, fs, isLocalComputerAction, localComputerActionPhase, localComputerStatus, logs, machineName, migratePairing, migrationCandidate, pairingWorkspace, path, pathsOverlap, pollRemotePairing, process, randomSecret, readPairings, readline, refreshPairing, removePairing, selection, send, sendSpaceRequest, setTimeout, spaceKey, spawn, startRemotePairing, stopComputerDaemon } = lib;
+  const { AbortController, ACTION_TARGET, CREDENTIAL_REJECTED, MANIFEST, STATUS_TARGET, URL, applyPairing, clearTimeout, cliInvocation, ensureAgentDesktop, fetch, findPairing, fs, isLocalComputerAction, localComputerActionPhase, localComputerConnectFailure, localComputerStatus, logs, machineName, migratePairing, migrationCandidate, pairingWorkspace, path, pathsOverlap, pollRemotePairing, process, randomSecret, readPairings, readline, refreshPairing, removePairing, selection, send, sendSpaceRequest, setTimeout, spaceKey, spawn, startRemotePairing, stopComputerDaemon } = lib;
 function resumeLocalComputer() {
   const controller = ctx.computerController(selection.LOCAL_KEY);
   if (!ctx.localComputerWanted() || controller.watcher || controller.daemon) return;
@@ -80,6 +80,14 @@ function computerController(key) {
       daemon: undefined,
       pairing: undefined,
       watcher: undefined,
+      // An explicit page retry, which replaces the login watcher while it runs.
+      retrying: false,
+      // The Space refused the saved pairing token: only an explicit reconnect
+      // may pair again, and nothing may restart the daemon on its own.
+      credentialRejected: false,
+      // The last redacted failure the page was told about, kept for a page that
+      // opens after the event.
+      lastFailure: null,
       connect: undefined,
       pairingRequest: null,
       driverState: undefined,
@@ -248,13 +256,14 @@ function activeComputerState() {
   const state = ctx.pairingState(controller);
   const paired = state.paired;
   const busy = ctx.controllerBusy(controller) || controller.phase === "pairing";
+  const localWanted = key === selection.LOCAL_KEY && ctx.localComputerWanted();
   return {
     key,
     label: ctx.labelFor(key),
     status: controller.phase === "pairing" ? "Pairing" : computerStatusLabel(controller),
     inUse: controllerInUse(controller),
     canConnect: pairable && !paired && !busy && state.error === null,
-    canStart: paired && !busy && (pairable || ctx.localComputerWanted()),
+    canStart: !busy && (paired ? (pairable || localWanted) : localWanted),
     canStop: busy || controllerInUse(controller),
   };
 }
@@ -353,7 +362,9 @@ function stopLocalComputerFromMenu(key) {
   const force = controller.stoppedFromMenu;
   controller.stoppedFromMenu = true;
   controller.autoStart = false;
-  void ctx.stopController(controller, { force, clearAutoStart: true });
+  void ctx
+    .stopController(controller, { force, clearAutoStart: true })
+    .then(() => ctx.emitComputerState(controller, "cancelled"));
 }
 
 
@@ -364,7 +375,11 @@ function stopAllLocalComputersFromMenu() {
     controller.stoppedFromMenu = true;
     controller.autoStart = false;
   }
-  void ctx.stopAllLocalComputers({ force, clearAutoStart: true });
+  void ctx.stopAllLocalComputers({ force, clearAutoStart: true }).then(() => {
+    for (const controller of ctx.computerControllers.values()) {
+      ctx.emitComputerState(controller, "cancelled");
+    }
+  });
 }
 
 /**
@@ -406,7 +421,7 @@ function installDriver(controller) {
 
 /** Restarts one daemon after its driver changed, without touching its consent. */
 function restartControllerDaemon(controller) {
-  if (controller.stoppedFromMenu || !controller.autoStart) return;
+  if (controller.stoppedFromMenu || !controller.autoStart || controller.credentialRejected) return;
   const origin = ctx.spaceOriginFor(controller.key);
   if (origin === null) return;
   controller.restartRequested = true;
@@ -448,7 +463,7 @@ function wait(ms, signal) {
 
 function watchForLocalLogin(origin) {
   const controller = ctx.computerController(selection.LOCAL_KEY);
-  if (controller.watcher || controller.stoppedFromMenu) return;
+  if (controller.watcher || controller.stoppedFromMenu || controller.credentialRejected) return;
   const cookieName = ctx.sessionCookieName(origin);
   const watcher = new AbortController();
   controller.watcher = watcher;
@@ -470,30 +485,36 @@ function watchForLocalLogin(origin) {
             lastCookieValue = cookie.value;
             unavailableRetries = 0;
           }
-          try {
-            await ctx.startLocalComputer(controller, origin, cookie, watcher.signal);
+          const result = await ctx.startLocalComputer(controller, origin, cookie, watcher.signal);
+          if (watcher.signal.aborted) return;
+          if (result.ok) {
+            // A spawned daemon is not Connected: the page learns that from the
+            // daemon's own `computer.connected` report through the stderr
+            // reader, which is the same signal `localComputerStatusForPage`
+            // reads. Ending the watcher here is enough.
             return;
-          } catch (error) {
-            if (watcher.signal.aborted) return;
-            if (error?.status === 401) {
-              // Chromium can still hold an expired cookie before sign-in; wait
-              // for a fresh session cookie instead of giving up on this start.
+          }
+          if (result.status === 401) {
+            // Chromium can still hold an expired cookie before sign-in; wait
+            // for a fresh session cookie instead of giving up on this start.
+            rejectedCookies.add(cookie.value);
+            unavailableRetries = 0;
+          } else if (result.status === 503) {
+            if (unavailableRetries < 10) {
+              unavailableRetries += 1;
+            } else {
+              // Before one-step setup creates the default Space, an old cookie
+              // left in Chromium receives 503. Retire that cookie value instead
+              // of ending the watcher so the post-setup cookie still pairs.
+              ctx.log("the Local Space is not ready for the saved session; waiting for sign-in");
               rejectedCookies.add(cookie.value);
               unavailableRetries = 0;
-            } else if (error?.status === 503) {
-              if (unavailableRetries < 10) {
-                unavailableRetries += 1;
-              } else {
-                // Before one-step setup creates the default Space, an old cookie
-                // left in Chromium receives 503. Retire that cookie value instead
-                // of ending the watcher so the post-setup cookie still pairs.
-                ctx.log("the Local Space is not ready for the saved session; waiting for sign-in");
-                rejectedCookies.add(cookie.value);
-                unavailableRetries = 0;
-              }
-            } else {
-              throw error;
             }
+          } else {
+            // The page offers a retry; it needs the reason instead of a silent
+            // stop after the automatic attempt.
+            ctx.emitComputerState(controller, "failed", result.message);
+            return;
           }
         }
         await ctx.wait(500, watcher.signal);
@@ -501,6 +522,11 @@ function watchForLocalLogin(origin) {
     } catch (error) {
       if (!watcher.signal.aborted) {
         ctx.log("the Local Computer could not start; Chat is still available:", error.message);
+        ctx.emitComputerState(
+          controller,
+          "failed",
+          logs.redactText("The Local Computer could not start. Chat is still available."),
+        );
       }
     } finally {
       if (controller.watcher === watcher) controller.watcher = undefined;
@@ -585,6 +611,36 @@ async function runPairing(controller, spaceUrl, ticketFile, signal) {
 }
 
 /**
+ * A Local Computer start failure the Space page may show.
+ *
+ * The reason is fixed wording: a raw error can carry a cookie, a ticket, or a
+ * local path, and this text crosses into the page.
+ *
+ * @param {string} message
+ * @param {boolean} [paired] Whether a pairing was already written before this
+ *   failure, so the page must not treat the token as rejected.
+ * @returns {{ ok: false, message: string, paired?: boolean }}
+ */
+function localStartFailure(message, paired = false) {
+  return {
+    ok: false,
+    message: logs.redactText(message),
+    ...(paired ? { paired: true } : {}),
+  };
+}
+
+/**
+ * The daemon-start reason the page may show, distinguishing the one failure a
+ * User can act on from the ones only the log can explain.
+ */
+function daemonStartFailure(error) {
+  if (error?.message === "its Workspace overlaps another Space's") {
+    return localStartFailure("This computer's Workspace overlaps another Space's.", true);
+  }
+  return localStartFailure("The Local Computer could not start.", true);
+}
+
+/**
  * Starts the Local Space's Local Computer after its session signs in.
  *
  * A pairing that belongs to this Local Space is refreshed to the origin this
@@ -592,26 +648,40 @@ async function runPairing(controller, spaceUrl, ticketFile, signal) {
  * `http://neha-<hash>.localhost` key does not. Only when no pairing exists is a
  * ticket requested and the CLI asked to pair; `startLocalComputer` never
  * trusts "the file is valid JSON" as proof that it names this Space.
+ *
+ * Resolves a result instead of throwing: the page that asked for the start
+ * shows the reason when it fails, and a login watcher retries the statuses it
+ * knows are transient. `status` is the Space's HTTP answer for a refused ticket;
+ * it is the only field the page does not see.
+ *
+ * `rePair` asks for a fresh ticket even when a pairing is saved. Only the page's
+ * explicit reconnect passes it: a saved token can have been rotated or revoked,
+ * and reusing it would fail the same way forever. The Space reuses the Computer
+ * the new ticket names.
+ *
+ * @returns {Promise<{ ok: true } | { ok: false, message: string, status?: number }>}
  */
-async function startLocalComputer(controller, origin, cookie, signal) {
-  if (signal.aborted) return;
-  let paired;
-  try {
-    paired = ctx.pairingFor(controller) !== null;
-  } catch (error) {
-    ctx.log("the saved Local Computer pairing is unreadable; not starting:", error.message);
-    return;
+async function startLocalComputer(controller, origin, cookie, signal, { rePair = false } = {}) {
+  if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
+  let paired = false;
+  if (!rePair) {
+    try {
+      paired = ctx.pairingFor(controller) !== null;
+    } catch (error) {
+      ctx.log("the saved Local Computer pairing is unreadable; not starting:", error.message);
+      return localStartFailure("The saved Local Computer pairing could not be read.");
+    }
   }
   if (paired) {
     const key = spaceKey(origin);
-    if (key === null) return;
+    if (key === null) return localStartFailure("The Local Space address is not usable.");
     try {
       await refreshPairing(ctx.binaryPath(), controller.home, key, origin);
     } catch (error) {
       ctx.log("the saved Local Computer pairing could not follow this start:", error.message);
-      return;
+      return localStartFailure("The saved Local Computer pairing could not be updated.");
     }
-  } else {
+  } else if (!rePair) {
     // An older shell paired this Local Space by its loopback port. Move that
     // record to the stable canonical key instead of pairing the Space twice.
     try {
@@ -628,31 +698,182 @@ async function startLocalComputer(controller, origin, cookie, signal) {
     // Pass the canonical `*.localhost` origin: `sendSpaceRequest` connects to
     // loopback directly (avoiding Windows Node DNS issues) while sending the
     // canonical Host header the unified Host router expects instead of 307.
-    const ticket = await ctx.requestTicket(origin, cookie, signal);
-    if (signal.aborted) return;
-    const file = await ctx.writeTicketFile(origin, ticket);
-    if (!(await ctx.runPairing(controller, origin, file, signal))) {
-      if (!signal.aborted) ctx.log("the Local Computer could not pair; Chat is still available");
-      return;
+    let ticket;
+    try {
+      ticket = await ctx.requestTicket(origin, cookie, signal);
+    } catch (error) {
+      if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
+      const status = typeof error?.status === "number" ? error.status : undefined;
+      ctx.log("the Local Space did not issue a Local Computer ticket:", error.message);
+      return {
+        ...localStartFailure(
+          status === undefined
+            ? "The Local Space did not issue a Local Computer ticket."
+            : `The Local Space did not issue a Local Computer ticket (${status}).`,
+        ),
+        ...(status === undefined ? {} : { status }),
+      };
+    }
+    if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
+    let file;
+    try {
+      file = await ctx.writeTicketFile(origin, ticket);
+    } catch (error) {
+      ctx.log("the Local Computer ticket could not be saved:", error.message);
+      return localStartFailure("The Local Computer pairing could not be prepared.");
+    }
+    try {
+      if (!(await ctx.runPairing(controller, origin, file, signal))) {
+        if (!signal.aborted) ctx.log("the Local Computer could not pair; Chat is still available");
+        return localStartFailure(
+          signal.aborted
+            ? "The Local Computer start was cancelled."
+            : "This computer could not pair with the Local Space.",
+        );
+      }
+    } catch (error) {
+      ctx.log("the Local Computer pairing command failed:", error.message);
+      return localStartFailure("This computer could not pair with the Local Space.");
     }
     // The CLI is the writer: re-read its result before trusting the pairing.
     try {
       const saved = ctx.pairingFor(controller);
       if (saved === null) {
         ctx.log("the Local Computer pairing was not saved; Chat is still available");
-        return;
+        return localStartFailure("The Local Computer pairing was not saved.");
       }
       paired = true;
     } catch (error) {
       ctx.log("the saved Local Computer pairing is unreadable after pairing:", error.message);
-      return;
+      return localStartFailure("The Local Computer pairing could not be read back.");
     }
   }
-  if (signal.aborted) return;
+  if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
   controller.stoppedFromMenu = false;
-  void ctx.startControllerDaemon(controller, origin).catch((error) => {
+  try {
+    await ctx.startControllerDaemon(controller, origin);
+  } catch (error) {
     ctx.log("the Local Computer could not start:", error.message);
-  });
+    return daemonStartFailure(error);
+  }
+  return { ok: true };
+}
+
+/**
+ * Starts this machine's Local Computer on demand from the Local Space page.
+ *
+ * The page is already signed in, and the Local Space pairs this machine with
+ * the ticket its own session cookie buys, so no pairing code and no command
+ * line are involved. A saved pairing is reused while it is still trusted; only
+ * a pairing the Space refused is replaced, and only because the click is the
+ * User's explicit consent to repair this machine.
+ */
+async function retryLocalComputer(origin, cookie) {
+  const controller = ctx.computerController(selection.LOCAL_KEY);
+  const consentWithdrawn = () =>
+    controller.stoppedFromMenu || !ctx.localComputerWanted() || ctx.localOrigin !== origin;
+  // The User's Stop and the choice not to run this Computer are consent, not
+  // stale state: the page may not quietly override either one.
+  if (consentWithdrawn()) {
+    return localStartFailure("This computer was stopped from the menu. Start it there.");
+  }
+  if (controller.retrying || controller.pairing) {
+    return localStartFailure("This computer is already connecting to the Local Space.");
+  }
+  if (spaceKey(origin) === null) return localStartFailure("The Local Space address is not usable.");
+  if (
+    ctx.controllerDaemonLive(controller) &&
+    !controller.credentialRejected &&
+    ctx.controllerOnline(controller)
+  ) {
+    // Only a daemon that already reported its connection is the answer the
+    // page asked for. A live but offline daemon is restarted below with a new
+    // bounded wait, so every retry has a reachable terminal state.
+    ctx.emitComputerState(controller, "connected");
+    return { ok: true };
+  }
+  // A valid saved pairing is reused. Forcing a new ticket would replace a
+  // non-default Local Computer and leave its Bots on the old record.
+  const rePair = controller.credentialRejected;
+  controller.retrying = true;
+  // The login watcher would start the saved pairing from the same cookie; this
+  // explicit attempt takes the controller so the two cannot run at once.
+  if (controller.watcher) {
+    const watcher = controller.watcher;
+    controller.watcher = undefined;
+    watcher.abort();
+  }
+  /** @type {AbortController | null} */
+  let attempt = null;
+  try {
+    // A daemon that still runs with a rejected token cannot be paired again
+    // underneath it: stop it so one daemon owns this controller.
+    if (ctx.controllerDaemonLive(controller)) {
+      await ctx.stopController(controller, { force: true });
+    }
+    // The stop above increments the generation. A second Stop that arrived
+    // while it ran must end this attempt, not be overwritten by it.
+    const generation = controller.generation;
+    if (consentWithdrawn()) return { ok: false, cancelled: true };
+    controller.lastFailure = null;
+    attempt = new AbortController();
+    controller.watcher = attempt;
+    ctx.markLocalServiceStarted();
+    const result = await ctx.startLocalComputer(controller, origin, cookie, attempt.signal, {
+      rePair,
+    });
+    // A Stop or a quit aborts this attempt; the page stops waiting without
+    // reporting a failure the User did not cause.
+    if (attempt.signal.aborted) return { ok: false, cancelled: true };
+    if (controller.generation !== generation || consentWithdrawn()) {
+      // The User stopped this computer or switched the Space while the start
+      // ran: this attempt owns no daemon that may survive it.
+      if (ctx.controllerDaemonLive(controller)) {
+        await ctx.stopController(controller, { force: true });
+      }
+      return { ok: false, cancelled: true };
+    }
+    if (!result.ok) {
+      // A daemon-start failure after a written pairing clears the rejected
+      // state; a failure before that keeps it so the next retry re-pairs.
+      if (result.paired) controller.credentialRejected = false;
+      ctx.emitComputerState(controller, "failed", result.message);
+      return result;
+    }
+    controller.credentialRejected = false;
+    // A spawned daemon is not Connected: the daemon's own `computer.connected`
+    // report turns the page Connected, exactly as the status answer does.
+    return { ok: true };
+  } finally {
+    controller.retrying = false;
+    if (attempt !== null && controller.watcher === attempt) controller.watcher = undefined;
+    ctx.installMenu();
+  }
+}
+
+/**
+ * The Local Space page's view of this machine's own Computer.
+ *
+ * A saved pairing is not connectivity: the daemon may be stopped, still
+ * starting, or refused by the Space. `online` therefore needs both a live
+ * daemon and its own `computer.connected` status, and the last failure stays
+ * readable after the event so a page that opens later can explain it.
+ */
+function localComputerStatusForPage() {
+  const controller = ctx.computerController(selection.LOCAL_KEY);
+  let paired = false;
+  try {
+    paired = ctx.pairingFor(controller) !== null;
+  } catch {
+    // An unreadable table is not a confirmed pairing.
+    paired = false;
+  }
+  return {
+    paired,
+    online: ctx.controllerDaemonLive(controller) && ctx.controllerOnline(controller),
+    phase: controller.phase,
+    message: controller.lastFailure ?? null,
+  };
 }
 
 /** Whether one Workspace would expose another Space's Bot folders to this one. */
@@ -736,6 +957,7 @@ function startControllerDaemon(controller, spaceUrl) {
   ctx.markLocalServiceStarted();
   let settled = false;
   let started = false;
+  let connectTimer = null;
   let resolve;
   let reject;
   const settle = (error, value) => {
@@ -748,12 +970,30 @@ function startControllerDaemon(controller, spaceUrl) {
     resolve = resolvePromise;
     reject = rejectPromise;
   });
+  // Spawning is not connecting: a daemon that stalls before its first
+  // `computer.connected` must still end the page's Connecting state.
+  connectTimer = setTimeout(() => {
+    if (controller.daemon !== child || ctx.controllerOnline(controller) || controller.credentialRejected) {
+      return;
+    }
+    connectTimer = null;
+    ctx.emitComputerState(
+      controller,
+      "failed",
+      "The Local Computer did not connect. Reconnect this computer.",
+    );
+  }, 20_000);
   child.stdin.on("error", (error) => ctx.log("the Local Computer stop pipe failed:", error.message));
   child.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
   readline.createInterface({ input: child.stderr }).on("line", (line) => {
     process.stderr.write(`[computer:err] ${line}\n`);
     ctx.desktopLog.scope("computer").error(line);
     if (controller.daemon !== child) return;
+    const failure = localComputerConnectFailure(line);
+    if (failure === CREDENTIAL_REJECTED) {
+      noteCredentialRejected(controller);
+      return;
+    }
     const phase = localComputerActionPhase(line);
     if (phase === "started") {
       noteRemoteActionStart(controller);
@@ -769,10 +1009,32 @@ function startControllerDaemon(controller, spaceUrl) {
       return;
     }
     const status = localComputerStatus(line);
-    if (status) ctx.setControllerStatus(controller, status);
+    if (status) {
+      const wasOnline = ctx.controllerOnline(controller);
+      ctx.setControllerStatus(controller, status);
+      // The page's Connected follows the daemon's own report, not its spawn.
+      if (!wasOnline && ctx.controllerOnline(controller)) {
+        if (connectTimer !== null) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        controller.credentialRejected = false;
+        ctx.emitComputerState(controller, "connected");
+      } else if (wasOnline && status === "Offline") {
+        ctx.emitComputerState(
+          controller,
+          "failed",
+          "The Local Computer disconnected. Reconnect this computer.",
+        );
+      }
+    }
   });
   const released = () => {
     if (controller.daemon !== child) return false;
+    if (connectTimer !== null) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
     clearRemoteAction(controller);
     controller.daemon = undefined;
     controller.phase = "offline";
@@ -795,10 +1057,29 @@ function startControllerDaemon(controller, spaceUrl) {
     released();
     if (!started) reject(new Error(`the Local Computer exited before it started (${code ?? signal})`));
     ctx.log(`the Local Computer for ${ctx.labelFor(controller.key)} exited (${code ?? signal})`);
+    // An exit the User did not ask for is a terminal state for the page. A
+    // credential refusal already explained itself and must keep its reason.
+    if (
+      started &&
+      !ctx.quitting &&
+      !controller.stoppedFromMenu &&
+      !ctx.stoppingAllFromMenu &&
+      !controller.restartRequested &&
+      !controller.credentialRejected &&
+      !controller.retrying &&
+      ctx.computerControllers.get(controller.key) === controller
+    ) {
+      ctx.emitComputerState(
+        controller,
+        "failed",
+        `The Local Computer stopped (${code ?? signal}). Reconnect this computer.`,
+      );
+    }
     if (
       controller.restartRequested &&
       controller.autoStart &&
       !controller.stoppedFromMenu &&
+      !controller.credentialRejected &&
       ctx.computerControllers.get(controller.key) === controller
     ) {
       controller.restartRequested = false;
@@ -859,14 +1140,42 @@ function sessionIsLive(session) {
   );
 }
 
-/** Tells the Space page the shell's terminal pairing state. */
+/**
+ * Tells the Space page the shell's terminal pairing state.
+ *
+ * The last failure stays on the controller so a page that opens later reads it
+ * through `localComputerStatusForPage` instead of having heard the event.
+ */
 function emitComputerState(controller, phase, message = null) {
+  if (phase === "failed") {
+    controller.lastFailure = typeof message === "string" && message !== "" ? message : null;
+  } else if (phase === "connected") {
+    controller.lastFailure = null;
+  }
   const view = ctx.spaces.get(controller.key)?.view;
   if (!view || view.webContents.isDestroyed()) return;
   view.webContents.send(CHANNELS.localComputerState, {
     phase,
     ...(message === null ? {} : { message }),
   });
+}
+
+/** The words one refused pairing token shows on the Local Space page. */
+const CREDENTIAL_REJECTED_MESSAGE =
+  "This computer's pairing to the Local Space was rejected. Reconnect this computer.";
+
+/**
+ * Stops treating this machine as startable after the Space refused its token.
+ *
+ * The daemon reports the refusal; the shell neither pairs again nor restarts
+ * the daemon on its own. Only the page's explicit reconnect repairs it, which
+ * is what makes a rotated or revoked credential recoverable.
+ */
+function noteCredentialRejected(controller) {
+  if (controller.credentialRejected) return;
+  controller.credentialRejected = true;
+  ctx.log("the Space rejected this computer's saved pairing; waiting for an explicit reconnect");
+  ctx.emitComputerState(controller, "failed", CREDENTIAL_REJECTED_MESSAGE);
 }
 
 function stalePairing() {
@@ -1241,5 +1550,5 @@ function showLocalStartFailure(error) {
 // -------------------------------------------------------------------- choices ---
 
 
-  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, computerController, computerWorkspaceFor, connectLocalComputer, connectLocalComputerFromMenu, controllerBusy, controllerDaemonLive, controllerInUse, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startLocalComputerFromMenu, stopAllLocalComputers, stopAllLocalComputersFromMenu, stopController, stopLocalComputerFromMenu, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
+  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, computerController, computerWorkspaceFor, connectLocalComputer, connectLocalComputerFromMenu, controllerBusy, controllerDaemonLive, controllerInUse, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, localComputerStatusForPage, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, retryLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startLocalComputerFromMenu, stopAllLocalComputers, stopAllLocalComputersFromMenu, stopController, stopLocalComputerFromMenu, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
 };

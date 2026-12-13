@@ -75,6 +75,7 @@ export interface ShellContext {
   liveView?: (view: any) => any;
   localComputerWanted?: () => any;
   localComputerWorkspace?: () => any;
+  localComputerStatusForPage?: () => { paired: boolean; online: boolean; phase: string; message: string | null };
   log?: (...args: any[]) => any;
   logLoadError?: (message: any, origin: any, error: any) => any;
   markLocalServiceStarted?: () => any;
@@ -110,6 +111,7 @@ export interface ShellContext {
   renameSpace?: (key: any, label: any) => any;
   requestIsLive?: (request: any) => any;
   requestTicket?: (origin: string, cookie: { name: string; value: string }, signal: AbortSignal) => Promise<string>;
+  retryLocalComputer?: (origin: string, cookie: { name: string; value: string }) => Promise<{ ok: boolean; message?: string; status?: number; cancelled?: boolean }>;
   restartLocalSpace?: () => Promise<any>;
   restartControllerDaemon?: (controller: any) => any;
   resumeComputerControllers?: () => any;
@@ -143,7 +145,7 @@ export interface ShellContext {
   standardConfigDirectory?: () => any;
   startCatalogSync?: () => any;
   startControllerDaemon?: (controller: any, spaceUrl: any) => any;
-  startLocalComputer?: (controller: any, origin: string, cookie: { name: string; value: string }, signal: AbortSignal) => Promise<void>;
+  startLocalComputer?: (controller: any, origin: string, cookie: { name: string; value: string }, signal: AbortSignal, options?: { rePair?: boolean }) => Promise<{ ok: boolean; message?: string; status?: number; paired?: boolean }>;
   startLocalComputerFromMenu?: (key: any) => any;
   startSpace?: (useLocalComputer: boolean) => Promise<any>;
   stopAllLocalComputers?: (p0?: any) => any;

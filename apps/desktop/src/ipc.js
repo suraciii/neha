@@ -23,7 +23,7 @@ const {
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
 module.exports = function createIpc({ ctx, electron, lib }) {
-  const { ipcMain, protocol, Notification } = electron;
+  const { ipcMain, protocol, session, Notification } = electron;
   const { URL, localComputerId, selection } = lib;
   // Notifications the User has not dismissed yet; the operating system may
   // collect an object the main process no longer holds. The set is bounded so
@@ -357,6 +357,45 @@ function registerIpc() {
     const key = ctx.keyOf(event.sender);
     if (key === null) return { ok: false, message: "this page is not a Space" };
     return ctx.connectLocalComputer(key);
+  });
+
+  // Only the Local Space page retries its own Local Computer: that Space pairs
+  // this machine with the ticket its page session buys, not with a code. The
+  // shell reads the origin and the session cookie itself, so the renderer
+  // names neither and never sees the cookie.
+  ipcMain.handle(CHANNELS.localComputerRetry, async (event) => {
+    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) {
+      return { ok: false, message: "This page is not the Local Space." };
+    }
+    const origin = ctx.localOrigin;
+    if (typeof origin !== "string" || origin === "") {
+      return { ok: false, message: "The Local Space is not running on this computer." };
+    }
+    let cookieName;
+    let cookies;
+    try {
+      cookieName = ctx.sessionCookieName(origin);
+      cookies = await session.defaultSession.cookies.get({ url: origin });
+    } catch (error) {
+      ctx.log("the Local Space session could not be read:", error?.message || String(error));
+      return { ok: false, message: "This computer could not read the Local Space session." };
+    }
+    const cookie = cookies.find((item) => item.name === cookieName && item.value);
+    if (!cookie) return { ok: false, message: "Sign in to the Local Space first." };
+    // The lookups above cross an await: the view can leave the Local Space and
+    // the shell can follow a new origin while the request is in flight.
+    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY || ctx.localOrigin !== origin) {
+      return { ok: false, message: "This page is no longer the Local Space." };
+    }
+    return ctx.retryLocalComputer(origin, cookie);
+  });
+
+  // The Local Space page asks whether this machine's own Computer is paired AND
+  // online: a pairing record on disk is not connectivity. Only that page may
+  // ask, and the answer never carries the token or the Computer id.
+  ipcMain.handle(CHANNELS.localComputerStatus, (event) => {
+    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return null;
+    return ctx.localComputerStatusForPage();
   });
 
   // Only a saved Space view may learn which paired Computer is this machine,

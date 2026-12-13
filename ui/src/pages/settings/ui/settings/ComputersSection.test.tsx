@@ -9,6 +9,15 @@ import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
 import { createComputersSectionState } from "./sectionState";
 
+// The test document answers on jsdom's own origin, but the Local Space is a
+// `http://neha-<hash>.localhost` page. The shared desktop module owns that
+// question, so a test whose case is the Local Space overrides its answer.
+const desktopPage = vi.hoisted(() => ({ local: false }));
+vi.mock("@/shared/desktop", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/desktop")>();
+  return { ...actual, localSpacePage: () => desktopPage.local };
+});
+
 type Props = ComponentProps<typeof ComputersSection>;
 type Command = "onRevoke" | "onReset" | "onDelete" | "onStop";
 
@@ -163,6 +172,13 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
     openYourSpaces: async () => ({ ok: true }),
     onSpaceAttention: () => () => {},
     pairLocalComputer: async () => ({ ok: true, code: "ABCD2345" }),
+    retryLocalComputer: async () => ({ ok: true }),
+    localComputerStatus: async () => ({
+      paired: false,
+      online: false,
+      phase: "offline",
+      message: null,
+    }),
     onLocalComputerCode: () => () => {},
     onLocalComputerState: (callback: (state: { phase: "connected" | "failed" }) => void) => {
       states.push(callback);
@@ -185,7 +201,7 @@ const destructiveCases: Array<{
     name: "Local revoke",
     trigger: "Revoke access",
     confirm: "Revoke Work?",
-    hint: "Revoking deletes this Computer's credential and disconnects it. The record stays offline with its Bots assigned and waiting; pairing again creates a new Computer.",
+    hint: "Revoking deletes this Computer's credential and disconnects it. The record stays offline with its Bots assigned and waiting; pairing again restores this machine's default record or replaces another with a new Computer.",
     command: "onRevoke",
     computers: [makeComputer({ kind: "local" })],
     done: "settings.computers.revoke.done",
@@ -222,6 +238,7 @@ beforeEach(() => setLocale("en-US"));
 
 afterEach(() => {
   cleanup();
+  desktopPage.local = false;
   Reflect.deleteProperty(navigator, "clipboard");
   Reflect.deleteProperty(window, "nehaDesktop");
   vi.restoreAllMocks();
@@ -344,6 +361,32 @@ describe("ComputersSection confirmations", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.textContent).toContain("Work");
     expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Work");
+  });
+
+  it("keeps a Local default Computer listed and manageable in a Space without a worker", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({ id: "space-hosted", name: "Space Computer", space: true }),
+        makeComputer({
+          id: "space-local",
+          kind: "local",
+          space: true,
+          name: "This computer",
+          online: false,
+        }),
+        makeComputer({ id: "c1", name: "Work" }),
+      ],
+      computersCapability: { ...capability, desktops: false, compute_supported: false },
+    });
+    const rows = [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Default Computer");
+    expect(rows[0]?.textContent).toContain("Offline");
+    expect(rows[1]?.querySelector(".row__name")?.textContent).toBe("Work");
+
+    // The row is every bit as manageable as a Local Computer the owner added.
+    rowMenu(view, "Default Computer");
+    expect(menuItem(view, "Revoke access Default Computer")).toBeTruthy();
   });
 
   it("keeps a Local screen capability out of Desktop state and open controls", () => {
@@ -755,6 +798,149 @@ describe("ComputersSection confirmations", () => {
     const view = renderSection();
     expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
     expect(view.container.querySelector(".command-snippet__code")).toBeTruthy();
+  });
+
+  it("keeps the command fallback in the Local Space when the shell cannot retry", () => {
+    desktopPage.local = true;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ retryLocalComputer: undefined }),
+    });
+    const view = renderSection();
+
+    expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
+    expect(view.container.querySelector(".command-snippet__code")).toBeTruthy();
+  });
+
+  it("offers a reconnect for a paired Local Computer that is not online", async () => {
+    desktopPage.local = true;
+    const localComputerStatus = vi.fn(async () => ({
+      paired: true,
+      online: false,
+      phase: "starting",
+      message: "The Local Computer could not start.",
+    }));
+    const retryLocalComputer = vi.fn(async () => ({ ok: true }));
+    const localComputerId = vi.fn(async () => "p1");
+    const bridge = desktopBridge({
+      localComputerStatus,
+      retryLocalComputer,
+      // A saved pairing record is not connectivity, so it must not show as
+      // Connected or keep the retry away.
+      localComputerId,
+    });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: bridge,
+    });
+    const view = renderSection();
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: /Reconnect this computer/ })).toBeTruthy(),
+    );
+    expect(view.queryByRole("button", { name: /Connected/ })).toBeNull();
+    expect(localComputerId).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain("The Local Computer could not start."),
+    );
+
+    press(view.getByRole("button", { name: /Reconnect this computer/ }));
+    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
+  });
+
+  it("takes Connected from the shell's status, not from a saved pairing", async () => {
+    desktopPage.local = true;
+    const localComputerId = vi.fn(async () => "p1");
+    const bridge = desktopBridge({
+      localComputerId,
+      localComputerStatus: async () => ({
+        paired: true,
+        online: true,
+        phase: "online",
+        message: null,
+      }),
+    });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: bridge,
+    });
+    const view = renderSection();
+
+    await waitFor(() =>
+      expect(view.getByRole<HTMLButtonElement>("button", { name: /Connected/ }).disabled).toBe(
+        true,
+      ),
+    );
+    expect(localComputerId).not.toHaveBeenCalled();
+  });
+
+  it("retries the Local Computer from the Local Space without a pairing code", async () => {
+    desktopPage.local = true;
+    const retryLocalComputer = vi.fn(async () => ({ ok: true }));
+    const pairLocalComputer = vi.fn(async () => ({ ok: true, code: "ABCD2345" }));
+    const bridge = desktopBridge({ retryLocalComputer, pairLocalComputer });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: bridge,
+    });
+    const onAdd = vi.fn(async () => true);
+    const onNote = vi.fn();
+    const view = renderSection({ onAdd, onNote });
+
+    press(view.getByRole("button", { name: /Connect this computer/ }));
+    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
+    expect(pairLocalComputer).not.toHaveBeenCalled();
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(view.getByRole("button", { name: /Connecting/ })).toBeTruthy();
+
+    // The shell reports the Local Computer after it starts it; only that event
+    // may show Connected, because no pairing code is left for the page to send.
+    const notifyConnected = bridge.states[0];
+    if (!notifyConnected) throw new Error("the section did not subscribe to shell state");
+    notifyConnected({ phase: "connected" });
+    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done"));
+    expect(view.getByRole<HTMLButtonElement>("button", { name: /Connected/ }).disabled).toBe(true);
+  });
+
+  it("shows why the Local Computer retry failed and keeps the retry available", async () => {
+    desktopPage.local = true;
+    const retryLocalComputer = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, message: "Sign in to the Local Space first." })
+      .mockResolvedValueOnce({ ok: true });
+    const bridge = desktopBridge({ retryLocalComputer });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: bridge,
+    });
+    const view = renderSection();
+
+    press(view.getByRole("button", { name: /Connect this computer/ }));
+    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "This computer could not be connected. Try again. Reason: Sign in to the Local Space first.",
+      ),
+    );
+    expect(
+      view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
+    ).toBe(false);
+
+    // A failure the shell reports after the attempt started carries its reason
+    // the same way, and the button stays retryable.
+    press(view.getByRole("button", { name: /Connect this computer/ }));
+    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(2));
+    const notifyFailed = bridge.states[0];
+    if (!notifyFailed) throw new Error("the section did not subscribe to shell state");
+    notifyFailed({ phase: "failed", message: "The Local Computer could not start." });
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "This computer could not be connected. Try again. Reason: The Local Computer could not start.",
+      ),
+    );
+    expect(
+      view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
+    ).toBe(false);
   });
 
   it("shows an already paired computer as connected", async () => {

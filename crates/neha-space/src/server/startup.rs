@@ -943,6 +943,7 @@ impl SpaceServer {
                 presence: crate::presence::Presence::with_clock(presence_clock),
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
                 locks: Arc::new(crate::commands::Locks::default()),
+                deployment: deployment_mode,
                 worker_runtime,
                 hosted_compute,
                 compute_meter: compute_meter.clone(),

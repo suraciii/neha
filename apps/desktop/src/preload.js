@@ -40,6 +40,8 @@ const CHANNELS = Object.freeze({
   hostedRoot: "desktop:hosted-root",
   openYourSpaces: "desktop:open-your-spaces",
   localComputerConnect: "desktop:local-computer-connect",
+  localComputerRetry: "desktop:local-computer-retry",
+  localComputerStatus: "desktop:local-computer-status",
   localComputerId: "desktop:local-computer-id",
   localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",
@@ -167,6 +169,12 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // this view, asks the User in a native dialog, and returns only the one-use
     // code. A menu-triggered pairing delivers that code through the event below.
     pairLocalComputer: () => ipcRenderer.invoke(CHANNELS.localComputerConnect),
+    // The Local Space starts this machine's Local Computer through its own
+    // signed-in session, so its retry needs no pairing code and no command line.
+    retryLocalComputer: () => ipcRenderer.invoke(CHANNELS.localComputerRetry),
+    // Whether this machine's own Computer is paired AND online. A pairing
+    // record on disk is not connectivity; only the shell can tell.
+    localComputerStatus: () => ipcRenderer.invoke(CHANNELS.localComputerStatus),
     onLocalComputerCode: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on(CHANNELS.localComputerCode, listener);

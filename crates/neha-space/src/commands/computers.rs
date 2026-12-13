@@ -259,9 +259,10 @@ pub(crate) async fn computer_add(
 
     let mut events = appended.events;
     let committed = events.last().map(|event| event.seq);
-    // A Space without a Hosted sandbox waits for the User's first paired Local
-    // Computer to offer the initial Primary Bot. The pairing already committed,
-    // so a failure here stays non-fatal and the next connection retries it.
+    // A Space without a Hosted sandbox may already have offered Neha on its
+    // default Local Computer; a first pairing through a code is another
+    // trigger. The pairing already committed, so a failure here stays
+    // non-fatal and the next connection retries it.
     match crate::commands::ensure_primary_bot(context, account).await {
         Ok(Some(offer)) => {
             events.extend(offer.events);
@@ -637,6 +638,140 @@ pub(crate) fn ensure_space_computer(
     )?;
     let draft = computer_created(account.id, &view);
     Ok((view, Some(draft)))
+}
+
+/// Returns whether this Space can create a Hosted Computer right now.
+///
+/// A Worker-backed Space can. A process-local backend must pass the same
+/// sandbox probe a create would; the probe uses a throwaway directory and
+/// records nothing.
+pub(crate) fn hosted_computer_available(context: &CommandContext<'_>) -> bool {
+    if context.hosted.is_worker() {
+        return true;
+    }
+    if !context.hosted.is_local() {
+        return false;
+    }
+    let Some(local) = context.local_hosted else {
+        return false;
+    };
+    let probe = local.root().join(format!(".hosted-probe-{}", Id::new()));
+    let available = std::fs::create_dir_all(&probe).is_ok()
+        && LocalRuntime::hosted_with_hidden(&probe, vec![local.root().to_path_buf()]).is_ok();
+    let _ = std::fs::remove_dir_all(&probe);
+    available
+}
+
+/// Returns the Computer the initial Bot offer places Neha on.
+///
+/// A Space that can provide a Hosted Computer creates one. Otherwise the
+/// User's paired Local Computer is the default. A Local Deployment whose Owner
+/// has not paired one yet records this machine as its default Local Computer
+/// instead: the record lets Neha's Chat start, while its Computer tools answer
+/// offline until a daemon pairs through the local ticket.
+///
+/// An Owner that already has a Space Computer never receives a second one: a
+/// Hosted default whose backend is offline only lends an already paired Local
+/// Computer to the offer, or the offer fails until the backend returns.
+///
+/// A genuine internal error is not a missing sandbox: it stays an error rather
+/// than silently choosing a different machine.
+pub(crate) fn offer_computer(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<(ComputerView, Option<EventDraft>), ApiError> {
+    match ensure_space_computer(context, account) {
+        Ok(resolved) => Ok(resolved),
+        Err(hosted_error) if hosted_error.code() != ErrorCode::Internal => {
+            let has_space = {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                state
+                    .computers
+                    .values()
+                    .any(|view| view.owner == account.id && view.space)
+            };
+            if let Some(local) = usable_local_computer(context.state, account.id)? {
+                return Ok((local, None));
+            }
+            if has_space {
+                return Err(hosted_error);
+            }
+            match default_local_computer(context, account) {
+                Some(view) => {
+                    let draft = computer_created(account.id, &view);
+                    Ok((view, Some(draft)))
+                }
+                None => Err(hosted_error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Returns the earliest paired Local Computer the User can place a Bot on.
+fn usable_local_computer(
+    state: crate::state::StateRef<'_>,
+    owner: Id,
+) -> Result<Option<ComputerView>, ApiError> {
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    let local = state
+        .computer_order
+        .iter()
+        .filter_map(|computer| state.computers.get(computer))
+        .find(|view| {
+            view.owner == owner
+                && view.kind == "local"
+                && (view.sharing == ComputerSharing::Shared
+                    || computer_users(&state, view.id).is_empty())
+        })
+        .cloned();
+    Ok(local)
+}
+
+/// Returns the Owner's default Local Computer when this Space runs on their
+/// machine and cannot provide a Hosted one.
+///
+/// The record is enough for a Chat; the local ticket pairs a daemon to this
+/// same Computer later. A Member whose machine is elsewhere gets no record:
+/// naming this machine as their Computer would be false.
+fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Option<ComputerView> {
+    if context.deployment != crate::config::DeploymentMode::Local || !account.role.owns() {
+        return None;
+    }
+    Some(ComputerView {
+        supports_cli_bridges: false,
+        id: Id::new(),
+        owner: account.id,
+        kind: "local".to_owned(),
+        online: false,
+        workspace: String::new(),
+        name: "This computer".to_owned(),
+        sharing: ComputerSharing::Shared,
+        space: true,
+        // A daemon declares its display capabilities when it pairs.
+        screen: false,
+        supports_local_viewing: false,
+        supports_local_control: false,
+        screen_viewers: None,
+        app_control: false,
+        permissions: vec![],
+        asleep: false,
+        starting: false,
+        awake_since: None,
+        draining_reason: None,
+        supports_grants: true,
+        supports_full_access: true,
+        supports_cwd: true,
+        path_style: Default::default(),
+        sandboxed: None,
+        home_bots: Vec::new(),
+        granted_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
+    })
 }
 
 /// Derives a Hosted Workspace from the current deployment, never from Hot.

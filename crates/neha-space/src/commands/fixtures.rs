@@ -108,6 +108,7 @@ impl TestSpace {
             presence: crate::presence::Presence::default(),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             locks: Arc::new(Locks::default()),
+            deployment: crate::config::DeploymentMode::Local,
             worker_runtime,
             compute_meter: None,
             mcp_tools: McpToolsCache::default(),
