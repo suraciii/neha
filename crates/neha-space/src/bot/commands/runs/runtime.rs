@@ -255,7 +255,7 @@ impl RedactingRuntime<'_> {
     pub(crate) async fn run_process(
         &self,
         target: Option<Id>,
-        call: neha_computer::ProcessCall,
+        mut call: neha_computer::ProcessCall,
     ) -> ActionResult {
         let target = target.unwrap_or(self.computer);
         if self.is_closed() {
@@ -281,16 +281,22 @@ impl RedactingRuntime<'_> {
             return ActionResult::failed(error);
         }
         // A Computer whose channel predates the process frames would drop the
-        // whole channel on an unknown frame, so the call is refused here.
+        // whole channel on an unknown frame, and one older than
+        // `PROCESS_CWD_WAIT_VERSION` would silently ignore `cwd` or
+        // `wait_for_exit`. Plain reads on `< v17` clamp their wait to 30s so
+        // rolling upgrades continue seamlessly.
         if let Some(version) = match runtime_channel_version(&runtime).await {
             Ok(version) => version,
             Err(error) => return ActionResult::failed(error),
-        } && version < neha_computer::PROCESS_VERSION
-        {
-            return ActionResult::failed(format!(
-                "this Computer speaks channel version {version}, which cannot run managed process sessions; update the Computer to channel version {} and reconnect it, then try again",
-                neha_computer::PROCESS_VERSION
-            ));
+        } {
+            if let Some(reason) = crate::remote::process_call_version_refusal(version, &call) {
+                return ActionResult::failed(reason);
+            }
+            if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION
+                && let neha_computer::ProcessCall::Read { wait_ms, .. } = &mut call
+            {
+                *wait_ms = (*wait_ms).min(crate::remote::LEGACY_PROCESS_READ_WAIT_MS);
+            }
         }
         // One selection decides the environment, the audit, and the scrubber of
         // this call: the Vault may have changed since the call before it.
@@ -2006,7 +2012,6 @@ impl RedactingRuntime<'_> {
             read_roots: access.read_grants,
             current_grants: None,
             current_read_grants: None,
-            cli_bridges: Default::default(),
         })
         .with_env(self.system_env.clone())
         .write_bytes(path, bytes)

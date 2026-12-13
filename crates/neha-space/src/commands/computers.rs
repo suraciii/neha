@@ -179,7 +179,6 @@ pub(crate) async fn computer_add(
     // not greeted this Space process yet serves no access, so it must not
     // promise capabilities its first handshake may refuse.
     let added = ComputerView {
-        supports_cli_bridges: false,
         id: computer,
         owner: account.id,
         kind: "local".to_owned(),
@@ -466,7 +465,6 @@ fn new_hosted(
         .insert_hosted_workspace(computer, workspace.clone());
 
     Ok(ComputerView {
-        supports_cli_bridges: false,
         id: computer,
         owner: account.id,
         kind: "hosted".to_owned(),
@@ -744,7 +742,6 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         return None;
     }
     Some(ComputerView {
-        supports_cli_bridges: false,
         id: Id::new(),
         owner: account.id,
         kind: "local".to_owned(),
@@ -3355,7 +3352,6 @@ pub(crate) fn viewed_computer(
         let access = known.unwrap_or(AccessCapabilities::UNSUPPORTED);
         computer.supports_grants = access.grants;
         computer.supports_full_access = access.full_access;
-        computer.supports_cli_bridges = access.cli_bridges;
         computer.supports_cwd = access.supports_cwd;
         computer.path_style = access.path_style;
         // Unknown is not the same as an unsandboxed machine: a client shows

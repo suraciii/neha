@@ -5,7 +5,7 @@ description: Build and verify a small app end to end by driving the installed Pi
 
 # Pi Partner
 
-Use this skill when the User asks for a small application, a feature, or a bug fix and the Local Computer has the `pi` coding agent installed. The Owner must turn on the Pi CLI login bridge for this Bot first; Neha then stages a private copy of the login for each command, so run `pi` without passing a token or reading `~/.pi` yourself.
+Use this skill when the User asks for a small application, a feature, or a bug fix on a Full-access Local Computer where the `pi` coding agent is installed and signed in. With Full access enabled, the Bot runs `pi` in the machine user's normal local terminal environment, so it uses your existing login, git configuration, and network settings directly.
 
 Work in four phases. Do not skip one because the User seems to be in a hurry; the phase that gets skipped is the one that produces an unverified claim.
 
@@ -20,15 +20,15 @@ Do not start the coding agent before the Spec and the Checklist exist.
 
 ## 2. Isolate the work
 
-1. Create one `git worktree` and one branch for this Board Task. Keep the worktree inside the repository so it stays inside the Bot's writable folder: `mkdir -p worktrees && git worktree add worktrees/<task-slug> -b task/<task-slug>` and add `worktrees/` to `.git/info/exclude`. Never let two parallel Tasks or Subagents share a worktree: they overwrite each other's files and their tests lie about which branch ran.
+1. Create one `git worktree` and one branch for this Board Task: `mkdir -p worktrees && git worktree add worktrees/<task-slug> -b task/<task-slug>` and add `worktrees/` to `.git/info/exclude`. Never let two parallel Tasks or Subagents share a worktree: they overwrite each other's files and their tests lie about which branch ran.
 2. Keep the Bot's Workspace for notes and deliverables, and let the coding agent change files only inside the worktree.
 3. A second independent Task gets its own worktree. When a Task delegates a long research or build step to a Subagent, the Subagent gets its own worktree too.
 
 ## 3. Drive the CLI as a process
 
-1. Start the agent with `process_start` in the worktree, in its non-interactive mode with the task, the Spec, and the Checklist as one prompt. Read the CLI's own help once and use its session or resume flag when a long task needs another turn.
-2. Read its progress with `process_read` and its output cursor, and pass corrections with `process_write`; never start a second agent on the same worktree to "check" the first one.
-3. A step that may run longer than the Run's tool timeout belongs to a Subagent, which starts the process and reports back. The Board Task stays open until the Subagent delivers.
+1. Start the agent with `process_start`, setting `cwd` to the task's worktree: `pi -p "<the task, the Spec, and the Checklist>"`. Prefer non-interactive print mode (`pi -p`) for a well-specified step, and use `--continue` or `--session` when a long task needs another turn.
+2. For a long non-interactive step, wait with `process_read` using `wait_for_exit: true` (and `wait_ms` up to `300000`) instead of burning turns polling every few seconds. Keep passing the returned output cursor when reading again, and send corrections with `process_write` only when driving an interactive session; never start a second agent on the same worktree to "check" the first one.
+3. A step that may run longer than one wait window or needs to run in the background belongs to a Subagent, which starts the process and reports back. The Board Task stays open until the Subagent delivers.
 4. When the CLI asks for a decision you cannot make from the Spec, stop and ask the User one question. Do not invent a requirement and do not let the agent pick one silently.
 
 ## 4. Verify, fix, deliver

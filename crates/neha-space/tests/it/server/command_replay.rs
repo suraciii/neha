@@ -71,7 +71,6 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let call = CommandCall::BotUpdate(BotUpdate {
-        cli_bridges: None,
         bot,
         picture: Some(neha::surface::BotPicture::Dice {
             colour: neha::surface::BotPictureColour::Cyan,
@@ -166,7 +165,6 @@ async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let call = CommandCall::BotUpdate(BotUpdate {
-        cli_bridges: None,
         bot,
         picture: Some(neha::surface::BotPicture::Dice {
             colour: neha::surface::BotPictureColour::Cyan,

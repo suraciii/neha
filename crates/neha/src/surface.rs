@@ -23,20 +23,19 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 32;
+pub const PROTOCOL_VERSION: u16 = 33;
 
 /// The oldest protocol version this build still accepts.
 ///
 /// It names the oldest reader whose decoder accepts everything this build
 /// sends. A release advances it when it removes a field, changes one's
 /// meaning, or adds a closed-enum value an earlier reader cannot decode;
-/// version 32 unifies Board Canvas into a single shared Canvas, upgrades Board
-/// Outputs into Board Library, and adds `neha.file.deleted`. This build serves
-/// `32..=32`.
+/// version 33 removes the retired coding-agent CLI login bridge fields from
+/// Bot updates and Computer views. This build serves `33..=33`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
-pub const MIN_PROTOCOL_VERSION: u16 = 32;
+pub const MIN_PROTOCOL_VERSION: u16 = 33;
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///
@@ -2885,36 +2884,6 @@ pub struct BotUpdate {
     /// Whether it goes back to having no instructions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_instructions: bool,
-    /// The complete set of coding-agent CLI logins this Local Computer may
-    /// bridge into the Bot's shells.
-    ///
-    /// The presets are symbolic: they name a CLI, never a host path, so the
-    /// Space never learns where the machine keeps its login. `[]` removes every
-    /// bridge; `None` leaves them unchanged. A daemon that speaks a channel
-    /// version this build predates cannot receive one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cli_bridges: Option<Vec<CliBridge>>,
-}
-
-/// One installed coding-agent CLI whose existing login a Local Computer may
-/// bridge into a Bot's shells.
-///
-/// The preset names the CLI, never a host path: the daemon reads the one
-/// minimal auth file below the machine user's home and stages a copy in a
-/// process-private directory, so no login directory is mounted and the Space
-/// never learns where the machine keeps it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-#[serde(rename_all = "kebab-case")]
-pub enum CliBridge {
-    /// OpenAI Codex: reads `~/.codex/auth.json` through `CODEX_HOME`.
-    Codex,
-    /// Pi coding agent: reads `~/.pi/agent/auth.json` through
-    /// `PI_CODING_AGENT_DIR`.
-    Pi,
-    /// Claude Code: reads `~/.claude/.credentials.json` through
-    /// `CLAUDE_CONFIG_DIR`.
-    ClaudeCode,
 }
 
 /// How a Bot answers unaddressed Group Messages.

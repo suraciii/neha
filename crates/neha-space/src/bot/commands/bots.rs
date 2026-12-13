@@ -1708,8 +1708,6 @@ struct ChangeShape {
     grant_changes: usize,
     /// The Model or thinking level changes, by choice or by reset.
     selection: bool,
-    /// The Computer's CLI login bridges change.
-    cli_bridges: bool,
     management: bool,
     response_mode: bool,
     renamed: bool,
@@ -1724,7 +1722,6 @@ impl ChangeShape {
             && !self.picture
             && self.grant_changes == 0
             && !self.selection
-            && !self.cli_bridges
             && !self.management
             && !self.response_mode
             && !self.renamed
@@ -1826,7 +1823,6 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
             || update.thinking.is_some()
             || update.reset_model
             || update.reset_thinking,
-        cli_bridges: update.cli_bridges.is_some(),
         management: update.manage_bots.is_some(),
         response_mode: update.response_mode.is_some(),
         renamed: name.is_some(),
@@ -1861,8 +1857,7 @@ fn refuse_computer_access_change(
         || update.grant_remove.is_some()
         || update.read_grants.is_some()
         || update.read_grant_add.is_some()
-        || update.read_grant_remove.is_some()
-        || update.cli_bridges.is_some();
+        || update.read_grant_remove.is_some();
     let target = update.computer.unwrap_or(bot.computer);
     let computer = state
         .computers
@@ -2131,37 +2126,6 @@ fn plan_update(
             "the Bot cannot both write and only read {conflict}"
         )));
     }
-    // A login bridge is an owner decision on a Local Computer only: the daemon
-    // reads the machine user's own login file, so a Hosted Computer has no
-    // host login to stage and an SSH Computer has no daemon to stage it.
-    // Adding a preset needs a daemon that speaks the bridge channel, but
-    // clearing or reducing the set never does: an authorization must stay
-    // revocable even while the daemon is older or this Space process has not
-    // heard its greeting yet.
-    let cli_bridges: Option<std::collections::BTreeSet<neha::surface::CliBridge>> = if let Some(
-        bridges,
-    ) =
-        &update.cli_bridges
-    {
-        if computer.kind != "local" {
-            return Err(ApiError::invalid_argument(
-                "CLI login bridges apply only to a Local Computer; a Hosted Computer has no host login and an SSH Computer has no daemon to stage one",
-            ));
-        }
-        let wanted: std::collections::BTreeSet<neha::surface::CliBridge> =
-            bridges.iter().copied().collect();
-        let adds = wanted
-            .iter()
-            .any(|bridge| !scoped.cli_bridges.contains(bridge));
-        if adds && !access.cli_bridges {
-            return Err(ApiError::invalid_argument(
-                "this Local Computer's daemon cannot receive CLI login bridges; update Neha on that machine",
-            ));
-        }
-        Some(wanted)
-    } else {
-        None
-    };
     let mut data = json!({"bot": update.bot});
     if let Some(full_access) = update.full_access {
         bot.full_access = full_access;
@@ -2178,9 +2142,6 @@ fn plan_update(
     }
     if let Some(read_grants) = read_grants {
         data["read_grants"] = json!(read_grants);
-    }
-    if let Some(bridges) = &cli_bridges {
-        data["cli_bridges"] = json!(bridges);
     }
     if let Some(picture) = update.picture
         && Some(picture) != bot.picture
@@ -2296,9 +2257,6 @@ fn plan_update(
                 full_access: bot.full_access,
                 grants: bot.grants.clone(),
                 read_grants: bot.read_grants.clone(),
-                cli_bridges: cli_bridges
-                    .clone()
-                    .unwrap_or_else(|| scoped.cli_bridges.clone()),
             },
         );
         let home_access = bot.computer_access.get(&home).cloned().unwrap_or_default();
@@ -2306,9 +2264,6 @@ fn plan_update(
         bot.grants = home_access.grants;
         bot.read_grants = home_access.read_grants;
         data["computer"] = json!(target);
-    }
-    if let Some(bridges) = &cli_bridges {
-        bot.computer_access.entry(target).or_default().cli_bridges = bridges.clone();
     }
     bot.usage = usage;
     bot.granted_computers = state.granted_computers(bot.id);
@@ -2592,7 +2547,6 @@ mod tests {
 
     fn model_update(bot: Id, model: Id) -> BotUpdate {
         BotUpdate {
-            cli_bridges: None,
             bot,
             name: None,
             picture: None,
@@ -3193,238 +3147,5 @@ mod tests {
         let state = space.plane.state.read().unwrap();
         assert!(state.computers.is_empty());
         assert!(!state.primary_bot_initialized(member));
-    }
-
-    #[tokio::test]
-    async fn a_local_computer_bridges_cli_logins_only_when_its_daemon_declares_them() {
-        use neha::surface::CliBridge;
-
-        fn bridge_update(bot: Id, bridges: Option<Vec<CliBridge>>) -> BotUpdate {
-            BotUpdate {
-                bot,
-                cli_bridges: bridges,
-                name: None,
-                picture: None,
-                full_access: None,
-                full_access_consent: None,
-                grants: None,
-                grant_add: None,
-                read_grants: None,
-                read_grant_add: None,
-                read_grant_remove: None,
-                grant_remove: None,
-                model: None,
-                thinking: None,
-                reset_model: false,
-                reset_thinking: false,
-                response_mode: None,
-                manage_bots: None,
-                instructions: None,
-                clear_instructions: false,
-                computer: None,
-            }
-        }
-
-        let space = TestSpace::open().await;
-        let owner = Id::new();
-        let computer = Id::new();
-        let hosted = Id::new();
-        let bot = Id::new();
-        let hosted_bot = Id::new();
-        space
-            .record(
-                Id::new(),
-                "cli-bridges",
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(owner),
-                        json!({"display_name": "Ada", "is_admin": true}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(owner),
-                        json!({
-                            "computer": computer,
-                            "owner": owner,
-                            "kind": "local",
-                            "workspace": "",
-                            "name": "Laptop",
-                            "sharing": "shared",
-                            "space": false,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(owner),
-                        json!({
-                            "computer": hosted,
-                            "owner": owner,
-                            "kind": "hosted",
-                            "workspace": "/tmp/hosted",
-                            "name": "Hosted",
-                            "sharing": "exclusive",
-                            "space": false,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(owner),
-                        json!({
-                            "bot": bot,
-                            "owner": owner,
-                            "name": "Scout",
-                            "computer": computer,
-                            "chat": Id::new(),
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(owner),
-                        json!({
-                            "bot": hosted_bot,
-                            "owner": owner,
-                            "name": "Hosted Scout",
-                            "computer": hosted,
-                            "chat": Id::new(),
-                        }),
-                    ),
-                ],
-                json!({}),
-            )
-            .await;
-        let account = Account {
-            id: owner,
-            ..crate::commands::fixtures::account(true)
-        };
-
-        // Until this Space process has seen the daemon greet, the machine is
-        // unknown and no bridge is offered.
-        let unknown = match bot_update(
-            &space.context(),
-            &account,
-            Id::new(),
-            "bridge:unknown".to_owned(),
-            bridge_update(bot, Some(vec![CliBridge::Codex])),
-        )
-        .await
-        {
-            Ok(_) => panic!("an ungated daemon receives no bridge"),
-            Err(error) => error,
-        };
-        assert!(
-            unknown
-                .to_string()
-                .contains("cannot receive CLI login bridges"),
-            "{unknown}"
-        );
-
-        // A Hosted Computer has no host login to stage.
-        let hosted_refused = match bot_update(
-            &space.context(),
-            &account,
-            Id::new(),
-            "bridge:hosted".to_owned(),
-            bridge_update(hosted_bot, Some(vec![CliBridge::Codex])),
-        )
-        .await
-        {
-            Ok(_) => panic!("a Hosted Computer takes no bridge"),
-            Err(error) => error,
-        };
-        assert!(
-            hosted_refused
-                .to_string()
-                .contains("only to a Local Computer"),
-            "{hosted_refused}"
-        );
-
-        // A daemon that speaks the bridge channel version lets the owner
-        // choose the presets; the answer and the record carry no host path.
-        let (frames, _receiver) = tokio::sync::mpsc::channel(8);
-        space.plane.links.connect(
-            computer,
-            frames,
-            AccessCapabilities {
-                grants: true,
-                full_access: true,
-                cli_bridges: true,
-                supports_cwd: true,
-                path_style: neha::folder::PathStyle::Posix,
-                sandboxed: true,
-            },
-        );
-        let outcome = bot_update(
-            &space.context(),
-            &account,
-            Id::new(),
-            "bridge:add".to_owned(),
-            bridge_update(
-                bot,
-                Some(vec![CliBridge::Pi, CliBridge::Codex, CliBridge::Pi]),
-            ),
-        )
-        .await
-        .expect("a capable daemon accepts the bridge");
-        assert_eq!(
-            outcome.result["computer_access"][computer.to_string()]["cli_bridges"],
-            json!(["codex", "pi"])
-        );
-
-        // The daemon loses its bridge capability, as after a downgrade or a
-        // Space restart that has not greeted yet. Removing a stored preset
-        // must still work: an authorization has to stay revocable, and only
-        // adding one needs the newer daemon.
-        space.plane.links.connect(
-            computer,
-            {
-                let (frames, _receiver) = tokio::sync::mpsc::channel(8);
-                frames
-            },
-            AccessCapabilities::UNSUPPORTED,
-        );
-        let reduced = bot_update(
-            &space.context(),
-            &account,
-            Id::new(),
-            "bridge:reduce".to_owned(),
-            bridge_update(bot, Some(vec![CliBridge::Pi])),
-        )
-        .await
-        .expect("removing a preset never needs the daemon's bridge support");
-        assert_eq!(
-            reduced.result["computer_access"][computer.to_string()]["cli_bridges"],
-            json!(["pi"])
-        );
-        let added_back = bot_update(
-            &space.context(),
-            &account,
-            Id::new(),
-            "bridge:readd".to_owned(),
-            bridge_update(bot, Some(vec![CliBridge::Pi, CliBridge::ClaudeCode])),
-        )
-        .await;
-        assert!(
-            added_back.is_err_and(|error| error
-                .to_string()
-                .contains("cannot receive CLI login bridges")),
-            "adding a preset still needs the newer daemon"
-        );
-        let cleared = bot_update(
-            &space.context(),
-            &account,
-            Id::new(),
-            "bridge:clear".to_owned(),
-            bridge_update(bot, Some(Vec::new())),
-        )
-        .await
-        .expect("the owner clears the bridges without the daemon's support");
-        // An empty set is the field's absent form, so the answer carries no
-        // bridge at all.
-        assert!(
-            cleared.result["computer_access"][computer.to_string()]["cli_bridges"].is_null(),
-            "{}",
-            cleared.result
-        );
     }
 }

@@ -5512,7 +5512,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         match entry["icon"].as_str() {
             Some(icon) => assert!(icon.starts_with("data:image/svg+xml;base64,")),
             None => assert!(
-                matches!(package.name, "codex" | "pi"),
+                matches!(package.name, "codex" | "pi" | "claude-code"),
                 "{} carries an icon",
                 package.name
             ),

@@ -628,7 +628,7 @@ A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check
 
 On a worker-backed deployment, a worker-backed Hosted Computer may be renamed, woken, or stopped from the browser client's Settings → Personal → Personal Computers list, and an empty Hosted Computer may be deleted there. Choosing a Bot's chip on a Hosted Computer opens that Bot's Chat and Screen. Deleting a Hosted Computer that holds a Bot is refused until its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The channel speaks version 14, and a Space accepts versions 13 and 14 during an upgrade. A version 13 daemon serves no managed process sessions, so the process tools answer that the Computer must be updated; everything else keeps working. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
+The channel speaks version 17, and a Space accepts versions 16 and 17 during an upgrade. A version 16 daemon still serves managed process sessions without `cwd` or `wait_for_exit` (plain `process_read` waits cap at 30 seconds), while calls naming `cwd` or `wait_for_exit` answer that the Computer must be updated; everything else keeps working. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.
 
@@ -728,14 +728,12 @@ The directory is that run's file-tool write root and grants nothing to a later r
 
 ## Use an installed coding-agent CLI
 
-A Local Computer can let one Bot drive a coding agent you already signed in to on this machine: `codex`, `pi`, or `claude-code`. You enable a preset for the Bot; the Record stores the preset name, never a path to your login.
+To let a Bot drive a coding agent you already use on a Local Computer (or a dedicated dev machine), enable **Full access** for that Bot and install the matching built-in plugin (`codex`, `pi`, or `claude-code`):
 
 ```sh
-neha bot bridge list "$BOT_ID"
-neha bot bridge add "$BOT_ID" codex
-neha bot bridge remove "$BOT_ID" codex
+neha bot full-access "$BOT_ID" on
 ```
 
-For one shell command or managed process session at a time, the daemon copies that CLI's one auth file (`~/.codex/auth.json`, `~/.pi/agent/auth.json`, or `~/.claude/.credentials.json`) into a private `0700` directory. It points the CLI at that copy with `CODEX_HOME`, `PI_CODING_AGENT_DIR`, or `CLAUDE_CONFIG_DIR`, hides the copy's tokens from the command's output, and removes the copy when the action ends or, for a managed session, when its record is removed after the command ends; on macOS the sandbox scratch holding it follows the same lifetime. It never opens the login directory, settings, extensions, sessions, or projects. Turn the bridge off at any time with `neha bot bridge remove`, or with the switch under **Advanced settings → Computer & permissions** in the Bot's settings, and the next command runs without it.
+With full access enabled, the Bot's shell and managed processes run in the machine user's normal terminal environment (with Neha's own daemon variables stripped). That means your installed `codex`, `pi`, `claude`, `git`, toolchains, Keychain or file credentials, and proxy settings work just as they do when you open a terminal yourself.
 
-On macOS a CLI may keep its login only in the Keychain, which a sandboxed shell cannot read. The command then fails and says so. Switch that CLI to file storage (for Codex, set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` and sign in again), or save an API key in the Vault instead. A granted shell finds a CLI installed by `nvm`, `mise`, `asdf`, `pyenv`, `uv`, `cargo`, or `bun` because it searches the toolchain directories the Bot may already read; the bridge grants no extra file access. A Windows Local Computer does not support a bridge yet.
+You can also toggle **Full access** from the Bot's settings under **Advanced settings → Computer & permissions**, and turn it off at any time with `neha bot full-access "$BOT_ID" off` to restore the sandbox fence.

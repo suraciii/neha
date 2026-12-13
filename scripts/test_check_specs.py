@@ -414,7 +414,7 @@ def test_anti_code_cache_rules_and_strict_terms() -> None:
             "specs/identity.md",
             "# Identity\n\n## Routes\n\n"
             "- Sign in uses `/api/{id}` on `PROTOCOL_VERSION = 30` (channel v15+), "
-            "`AccessFrame::cli_bridges`, and `~/.codex/auth.json`.\n",
+            "`AccessFrame::full_access`, and `~/.codex/auth.json`.\n",
         )
         strict = run(root, "--strict", "--all")
         assert strict.returncode == 1, strict.stdout

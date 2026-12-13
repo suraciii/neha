@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Commands, Computer } from "@/shared/api";
 import { setLocale, t, useCatalogs } from "@/shared/i18n";
@@ -22,7 +22,6 @@ const home: Computer = {
   starting: false,
   supports_grants: true,
   supports_full_access: true,
-  supports_cli_bridges: true,
   supports_cwd: false,
   path_style: "posix",
 };
@@ -43,7 +42,6 @@ const hosted: Computer = {
   kind: "hosted",
   name: "Hosted One",
   space: true,
-  supports_cli_bridges: false,
 };
 
 // The SSH Computers the Space signs in to itself: one Ready to take work and
@@ -56,7 +54,6 @@ const sshHome: Computer = {
   name: "Build Box",
   supports_grants: false,
   supports_full_access: false,
-  supports_cli_bridges: false,
   ssh: {
     host: "build.example.com",
     port: 2222,
@@ -106,12 +103,11 @@ const grantedBot: Bot = {
   ...bot,
   granted_computers: ["p2"],
   computer_access: {
-    p1: { full_access: false, grants: [], read_grants: [], cli_bridges: [] },
+    p1: { full_access: false, grants: [], read_grants: [] },
     p2: {
       full_access: true,
       grants: ["/Volumes/Work"],
       read_grants: ["/Volumes/Notes"],
-      cli_bridges: [],
     },
   },
 };
@@ -238,8 +234,8 @@ describe("ComputerTab Computer kinds", () => {
       computer: "p1",
       granted_computers: ["s2"],
       computer_access: {
-        p1: { full_access: false, grants: [], read_grants: [], cli_bridges: [] },
-        s2: { full_access: false, grants: [], read_grants: [], cli_bridges: [] },
+        p1: { full_access: false, grants: [], read_grants: [] },
+        s2: { full_access: false, grants: [], read_grants: [] },
       },
     };
     const { view, command } = renderTab(granted, [home, sshGranted, sshHome, hosted]);
@@ -258,157 +254,6 @@ describe("ComputerTab Computer kinds", () => {
     fireEvent.submit((select as HTMLSelectElement).closest("form") as HTMLFormElement);
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith("computer_grant_add", { computer: "s1", bot: "b1" }),
-    );
-  });
-});
-
-describe("ComputerTab CLI login bridges", () => {
-  it("turns one CLI login on through a complete bot update", async () => {
-    const { view, command } = renderTab(bot, [home]);
-    expect(view.container.textContent).toContain(t("bot.bridges.section"));
-    // The owner reads the risk and the temporary-copy rule next to the switch.
-    expect(view.container.textContent).toContain(t("bot.bridges.note"));
-
-    fireEvent.click(view.getByLabelText("Codex"));
-    await waitFor(() =>
-      expect(command).toHaveBeenCalledWith("bot_update", {
-        bot: "b1",
-        cli_bridges: ["codex"],
-      }),
-    );
-    // The switch stays where the owner put it while the write is on its way.
-    expect((view.getByLabelText("Codex") as HTMLInputElement).checked).toBe(true);
-  });
-
-  it("says so instead of offering a switch an older daemon would drop", () => {
-    const old: Computer = { ...home, supports_cli_bridges: false };
-    const { view } = renderTab(bot, [old]);
-    expect(view.container.textContent).toContain(t("bot.bridges.unsupported"));
-    expect(view.queryByLabelText("Codex")).toBeNull();
-  });
-
-  it("keeps a stored login removable when the daemon cannot add one", async () => {
-    // The owner's authorization must stay revocable while the daemon is older
-    // or has not greeted this Space process: only adding needs the update.
-    const stored: Bot = {
-      ...bot,
-      computer_access: {
-        p1: {
-          full_access: false,
-          grants: [],
-          read_grants: [],
-          cli_bridges: ["codex", "pi"],
-        },
-      },
-    };
-    const old: Computer = { ...home, supports_cli_bridges: false };
-    const { view, command } = renderTab(stored, [old]);
-    expect(view.container.textContent).toContain(t("bot.bridges.revokeHint"));
-    fireEvent.click(
-      view.getByLabelText(t("bot.bridges.remove", { bridge: t("bot.bridges.codex") })),
-    );
-    await waitFor(() =>
-      expect(command).toHaveBeenCalledWith("bot_update", {
-        bot: "b1",
-        cli_bridges: ["pi"],
-      }),
-    );
-  });
-
-  it("resets optimistic bridge state and errors when switching Bots", async () => {
-    const secondBot: Bot = {
-      ...bot,
-      id: "b2",
-      name: "Quill",
-      computer_access: {
-        p1: { full_access: false, grants: [], read_grants: [], cli_bridges: [] },
-      },
-    };
-    const [activeBot, setActiveBot] = createSignal<Bot>(bot);
-    const command = vi.fn(async () => {
-      throw new Error("boom");
-    });
-    const commands = { command } as unknown as Commands;
-    const view = render(() => (
-      <ComputerTab
-        computer={() => home}
-        bot={activeBot}
-        commands={commands}
-        computers={() => [home]}
-        isOwner={() => true}
-        busy={() => false}
-        target={() => ""}
-        armedMove={() => false}
-        armedReset={() => false}
-        armedFull={() => false}
-        fullWanted={() => null}
-        grant={() => ""}
-        readGrant={() => ""}
-        patch={() => {}}
-        move={() => {}}
-        reset={() => {}}
-        fullAccess={() => {}}
-        addGrant={() => {}}
-        addReadGrant={() => {}}
-        onGrantRemove={() => {}}
-        onReadGrantRemove={() => {}}
-      />
-    ));
-    fireEvent.click(view.getByLabelText("Codex"));
-    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).not.toBeNull());
-
-    flush(() => setActiveBot(secondBot));
-    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeNull());
-    expect((view.getByLabelText("Codex") as HTMLInputElement).checked).toBe(false);
-  });
-
-  it("toggles and revokes CLI login bridges on granted Local Computers", async () => {
-    const onlineGranted: Computer = { ...laptop, online: true, supports_cli_bridges: true };
-    const { view, command } = renderTab(grantedBot, [home, onlineGranted, hosted]);
-    const section = view.container.querySelector<HTMLElement>(
-      'section[aria-label="Granted computers"]',
-    )!;
-    const codex = section.querySelector<HTMLInputElement>('input[name="cli_bridge_p2_codex"]')!;
-    expect(codex).not.toBeNull();
-    fireEvent.click(codex);
-    await waitFor(() =>
-      expect(command).toHaveBeenCalledWith("bot_update", {
-        bot: "b1",
-        computer: "p2",
-        cli_bridges: ["codex"],
-      }),
-    );
-
-    cleanup();
-    // An offline/older granted Local Computer keeps stored bridges revocable.
-    const storedGranted: Bot = {
-      ...grantedBot,
-      computer_access: {
-        ...grantedBot.computer_access,
-        p2: {
-          full_access: true,
-          grants: ["/Volumes/Work"],
-          read_grants: ["/Volumes/Notes"],
-          cli_bridges: ["codex", "pi"],
-        },
-      },
-    };
-    const offlineGranted: Computer = { ...laptop, online: false, supports_cli_bridges: false };
-    const revokeView = renderTab(storedGranted, [home, offlineGranted, hosted]);
-    const grantedSection = revokeView.view.container.querySelector<HTMLElement>(
-      'section[aria-label="Granted computers"]',
-    )!;
-    const removeCodex = grantedSection.querySelector<HTMLButtonElement>(
-      `[aria-label="${t("bot.bridges.remove", { bridge: t("bot.bridges.codex") })}"]`,
-    )!;
-    expect(removeCodex).not.toBeNull();
-    fireEvent.click(removeCodex);
-    await waitFor(() =>
-      expect(revokeView.command).toHaveBeenCalledWith("bot_update", {
-        bot: "b1",
-        computer: "p2",
-        cli_bridges: ["pi"],
-      }),
     );
   });
 });

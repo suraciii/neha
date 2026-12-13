@@ -50,10 +50,9 @@ use crate::schema;
 /// for is still the one it would reach. An upgraded Space holding version 17
 /// or earlier rebuilds once so the new fields exist.
 ///
-/// Version 20 adds the CLI login bridge presets a Bot keeps per Computer, on
-/// top of version 19's standalone Board Grants and Canvas entity, so an
-/// entities-only cold open keeps the owner's bridges instead of silently
-/// dropping them. A Space holding an earlier manifest rebuilds once.
+/// Version 20 originally added retired per-Computer CLI login presets on top of
+/// version 19's standalone Board Grants and Canvas entity. A Space holding an
+/// earlier manifest rebuilds once.
 ///
 /// Version 21 adds `VaultRequestDto.ephemeral_only` and the
 /// `VaultFieldFormat::OneTimeCode` schema format, so an entities-only cold

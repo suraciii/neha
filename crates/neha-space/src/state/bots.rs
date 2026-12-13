@@ -161,15 +161,6 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
             bot.read_grants = access.read_grants.clone();
         }
     }
-    if let Some(bridges) = data.cli_bridges {
-        // The record holds a list; the projection keeps it as the set the
-        // daemon stages, so two spellings of one preset cannot inject twice.
-        let access = bot
-            .computer_access
-            .entry(computer)
-            .or_insert_with(crate::state::ComputerAccess::default);
-        access.cli_bridges = bridges.into_iter().collect();
-    }
     if let Some(picture) = data.picture {
         bot.picture = Some(picture);
     }

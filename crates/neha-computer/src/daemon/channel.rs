@@ -1798,7 +1798,6 @@ mod tests {
         };
         let roots = vec![root.to_str().unwrap().to_owned()];
         let standing = AccessFrame {
-            cli_bridges: Default::default(),
             full_access: false,
             write_roots: roots.clone(),
             read_roots: Vec::new(),
@@ -1827,7 +1826,6 @@ mod tests {
         assert_eq!(granted.len(), 1, "the shell installs its Bot capability");
 
         let empty = AccessFrame {
-            cli_bridges: Default::default(),
             current_grants: Some(vec![]),
             current_read_grants: None,
             ..Default::default()

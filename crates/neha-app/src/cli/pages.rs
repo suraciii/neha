@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::PageAccess;
@@ -133,11 +133,12 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
         match command {
             PageCommand::Get { page, out } => {
                 let (name, bytes) = bot.download_page(page).await?;
-                let workspace = std::env::var_os("HOME")
-                    .map(std::path::PathBuf::from)
-                    .filter(|path| path.is_dir())
-                    .context("a Bot's shell has no HOME folder")?;
-                super::chats::write_downloaded(name, bytes, out, Some(workspace))?;
+                let workspace = if out.is_none() {
+                    Some(super::chats::bot_workspace_dir()?)
+                } else {
+                    None
+                };
+                super::chats::write_downloaded(name, bytes, out, workspace)?;
                 return Ok(());
             }
             PageCommand::Save { file, title, page } => {

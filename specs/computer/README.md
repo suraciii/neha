@@ -10,12 +10,13 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 
 - **Default Computer out of the box**: New Bots default to their owner's Default Computer with zero setup. They MAY start on or move to any Hosted, Local, or SSH Computer.
 - **Outbound Local and agentless SSH**: Local Computers dial out to the Space with no inbound ports; SSH Computers reach remote hosts over standard SSH without installing Neha on the target.
-- **Scoped access and Grants**: Every Bot works inside its own Workspace by default. Explicit owner Grants extend reach to chosen host folders, another Computer, or curated coding-agent CLI logins without full machine access.
+- **Scoped access and Grants**: Every Bot works inside its own Workspace by default. Explicit owner Grants extend reach to chosen host folders or another Computer without full machine access.
+- **Full access as a normal terminal**: Enabling full access runs a Bot's shells in the machine user's normal terminal environment with Neha daemon variables stripped. Installed CLIs such as coding agents then work directly.
 - **Screen inside Chat**: Watching a Computer's screen builds trust, and taking control lets the User step directly into login prompts, dialogs, or browsers inside Chat whenever human help is needed.
 
 ## Principles
 
-- **Authority belongs to the machine's owner**: Only a Computer's owner pairs it, grants folders or coding-agent bridges, enables full access, or revokes it; revoking ends the connection and credentials immediately.
+- **Authority belongs to the machine's owner**: Only a Computer's owner pairs it, grants folders, enables full access, or revokes it; revoking ends the connection and credentials immediately.
 - **Workspace holds no Space state**: A Workspace never stores the Space Record, Memory, or Space credentials. Conversation Files cross only as explicit copies, and moving a Bot never migrates local working files.
 - **Control vs Screen separation**: Control and data share one outbound channel while Screen viewing and remote control run on dedicated authenticated connections; channel loss stops active commands cleanly.
 - **MCP never runs on a Computer**: MCP servers run on the Space host or remotely. SSH Computer credentials stay sealed in Space secrets and never enter Events, logs, Vault, Workers, or Bot context.

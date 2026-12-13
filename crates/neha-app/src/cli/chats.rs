@@ -1515,15 +1515,41 @@ pub(super) fn write_downloaded(
     Ok(())
 }
 
+/// Returns the Bot's default Workspace directory for implicit downloads.
+///
+/// Prefers non-empty `NEHA_WORKSPACE` (which points at the Bot's Workspace even
+/// when `HOME` is the machine user's own home directory), falling back to
+/// `HOME` when `NEHA_WORKSPACE` is unset or empty.
+pub(super) fn bot_workspace_dir() -> Result<std::path::PathBuf> {
+    bot_workspace_dir_from(std::env::var_os("NEHA_WORKSPACE"), std::env::var_os("HOME"))
+}
+
+fn bot_workspace_dir_from(
+    workspace: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf> {
+    workspace
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| {
+            home.filter(|value| !value.is_empty())
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_dir())
+        })
+        .context("a Bot's shell has no NEHA_WORKSPACE or HOME folder")
+}
+
 pub(super) async fn file(command: FileCommand) -> Result<()> {
     if let Some(bot) = client::BotSession::from_env()? {
         let FileCommand::Get { file, out } = command;
         let (name, bytes) = bot.download(file).await?;
-        let workspace = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|path| path.is_dir())
-            .context("a Bot's shell has no HOME folder")?;
-        write_downloaded(name, bytes, out, Some(workspace))?;
+        let workspace = if out.is_none() {
+            Some(bot_workspace_dir()?)
+        } else {
+            None
+        };
+        write_downloaded(name, bytes, out, workspace)?;
 
         return Ok(());
     }
@@ -1694,7 +1720,7 @@ impl Progress {
 
 #[cfg(test)]
 mod tests {
-    use super::checked_cwd;
+    use super::{bot_workspace_dir_from, checked_cwd};
 
     #[test]
     fn a_windows_drive_root_is_not_a_working_directory() {
@@ -1702,5 +1728,32 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert_eq!(error, r"a working directory cannot be a drive root: C:\");
+    }
+
+    #[test]
+    fn bot_workspace_dir_prefers_non_empty_neha_workspace_over_home() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            bot_workspace_dir_from(
+                Some(workspace.path().as_os_str().to_os_string()),
+                Some(home.path().as_os_str().to_os_string()),
+            )
+            .unwrap(),
+            workspace.path()
+        );
+        assert_eq!(
+            bot_workspace_dir_from(
+                Some(std::ffi::OsString::new()),
+                Some(home.path().as_os_str().to_os_string()),
+            )
+            .unwrap(),
+            home.path()
+        );
+        assert_eq!(
+            bot_workspace_dir_from(None, Some(home.path().as_os_str().to_os_string())).unwrap(),
+            home.path()
+        );
+        assert!(bot_workspace_dir_from(None, None).is_err());
     }
 }

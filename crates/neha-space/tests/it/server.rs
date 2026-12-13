@@ -3213,7 +3213,6 @@ fn windows_access(grants: bool, cwd: bool) -> AccessCapabilities {
     AccessCapabilities {
         grants,
         full_access: false,
-        cli_bridges: false,
         supports_cwd: cwd,
         path_style: neha::folder::PathStyle::Windows,
         sandboxed: true,
@@ -3475,7 +3474,6 @@ fn bot_update(
     grant_remove: Option<&str>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
-        cli_bridges: None,
         picture: None,
         bot,
         name: None,

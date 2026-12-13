@@ -683,7 +683,6 @@ pub(crate) fn access(full_access: bool, grants: &[&str]) -> crate::state::Access
         read_grants: Vec::new(),
         cwd_writable: true,
         computers: Vec::new(),
-        cli_bridges: Default::default(),
     }
 }
 

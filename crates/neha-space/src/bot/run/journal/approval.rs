@@ -311,14 +311,33 @@ fn plan_approval_bound_with_taint(
         None
     };
     // A Computer whose known channel version predates the process frames
-    // cannot serve any of these tools. Refusing here keeps the first-use card
-    // (and the Vault audit behind it) from asking for work the machine will
-    // never accept; the final gate after the lazy bind stays as the last word.
+    // cannot serve any of these tools, and one older than
+    // `PROCESS_CWD_WAIT_VERSION` cannot serve `cwd` or `wait_for_exit`.
+    // Refusing here keeps the first-use card (and the Vault audit behind it)
+    // from asking for work the machine will never accept; the final gate after
+    // the lazy bind stays as the last word.
     if neha_loop::tools::is_process(&call.tool)
         && let Some(version) = log.links().channel_version(computer)
-        && let Some(reason) = crate::remote::process_version_refusal(version)
     {
-        return Ok(ApprovalPlan::Refuse(reason));
+        if let Some(reason) = crate::remote::process_version_refusal(version) {
+            return Ok(ApprovalPlan::Refuse(reason));
+        }
+        if call.tool == neha_loop::tools::PROCESS_START
+            && call.arguments.get("cwd").is_some_and(|cwd| !cwd.is_null())
+            && let Some(reason) = crate::remote::process_cwd_version_refusal(version)
+        {
+            return Ok(ApprovalPlan::Refuse(reason));
+        }
+        if call.tool == neha_loop::tools::PROCESS_READ
+            && call
+                .arguments
+                .get("wait_for_exit")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && let Some(reason) = crate::remote::process_wait_for_exit_version_refusal(version)
+        {
+            return Ok(ApprovalPlan::Refuse(reason));
+        }
     }
     let style = log.links().path_style(computer);
     // First-use answers belong to a Local Computer's file fence. An SSH host
@@ -900,7 +919,7 @@ fn plan_approval_bound_with_taint(
         grant_folder: grant.map(|(folder, _)| folder),
         read_grant_folder: read.map(|(folder, _)| folder),
         transfer_from,
-        cwd: base_cwd,
+        cwd: approval_card_cwd(call, base_cwd.as_deref(), style),
         ssh_settings,
         transfer_from_settings,
         dispatched: Dispatched {
@@ -909,6 +928,32 @@ fn plan_approval_bound_with_taint(
             computer: (computer != home).then_some(computer),
         },
     })))
+}
+
+/// Resolves the directory an Approval Card should display for one call.
+///
+/// For `process_start`, an explicit `cwd` argument overrides the Run's base
+/// directory (resolved against `base_cwd` when relative) so the User sees the
+/// actual folder the process will start in.
+fn approval_card_cwd(
+    call: &LoopCall,
+    base_cwd: Option<&str>,
+    style: neha::folder::PathStyle,
+) -> Option<String> {
+    if call.tool == neha_loop::tools::PROCESS_START
+        && let Some(raw) = call
+            .arguments
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+    {
+        let resolved = crate::bot::approval::resolve_action_path_for(raw, base_cwd, style)
+            .or_else(|| crate::bot::approval::action_path_for(raw, style))
+            .unwrap_or_else(|| raw.to_owned());
+        return Some(resolved);
+    }
+    base_cwd.map(str::to_owned)
 }
 
 /// Resolves the source of a `transfer_file` and refuses one whose two ends the
@@ -2146,6 +2191,59 @@ mod tests {
                 assert_eq!(card.lasting_scope, None, "the pivot answers once");
             }
             _ => panic!("a tainted parent's Subagent must not bypass CrossComputerPivot"),
+        }
+    }
+
+    #[tokio::test]
+    async fn process_start_approval_card_shows_resolved_cwd_and_command_summary() {
+        let local = panel_with("local", false, Some("/safe/dir")).await;
+        let abs_args = json!({"command": "codex exec fix", "cwd": "/other/repo"});
+        match local.plan(neha_loop::tools::PROCESS_START, abs_args.clone()) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.cwd.as_deref(), Some("/other/repo"));
+                let abs_call = neha_loop::RecordedCall {
+                    call: "c-abs".to_owned(),
+                    tool: neha_loop::tools::PROCESS_START.to_owned(),
+                    arguments: abs_args,
+                    ..neha_loop::RecordedCall::default()
+                };
+                let summary =
+                    super::super::approval_summary(&abs_call, card.cwd.as_deref(), card.path_style);
+                assert!(summary.contains("codex exec fix"), "{summary}");
+                assert!(summary.contains("/other/repo"), "{summary}");
+                assert!(!summary.contains("/safe/dir"), "{summary}");
+            }
+            _ => panic!("expected Wait card for process_start with absolute cwd"),
+        }
+
+        match local.plan(
+            neha_loop::tools::PROCESS_START,
+            json!({"command": "git status", "cwd": "worktrees/feat"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.cwd.as_deref(), Some("/safe/dir/worktrees/feat"));
+            }
+            _ => panic!("expected Wait card for process_start with relative cwd"),
+        }
+
+        // A v16 daemon refuses `process_read` with `wait_for_exit: true` before approval.
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        local.space.plane.links.connect_with_version(
+            local.computer,
+            tx,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::PROCESS_CWD_WAIT_VERSION - 1,
+            None,
+        );
+        match local.plan(
+            neha_loop::tools::PROCESS_READ,
+            json!({"session_id": "s1", "wait_for_exit": true}),
+        ) {
+            ApprovalPlan::Refuse(reason) => assert!(reason.contains("wait_for_exit"), "{reason}"),
+            _ => panic!("expected Refuse on v16 wait_for_exit"),
         }
     }
 }

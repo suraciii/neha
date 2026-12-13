@@ -86,25 +86,6 @@ impl ShellStream {
         }
     }
 
-    /// Builds a stream from bounded parts whose middle is already omitted.
-    pub(crate) fn from_parts(head: Vec<u8>, tail: Vec<u8>, total: u64) -> Self {
-        Self {
-            head,
-            tail: tail.into(),
-            total,
-            raw: Vec::new(),
-            raw_complete: false,
-        }
-    }
-
-    fn head(&self) -> &[u8] {
-        &self.head
-    }
-
-    fn tail(&self) -> Vec<u8> {
-        self.tail.iter().copied().collect()
-    }
-
     /// Adds the bytes one read delivered.
     pub fn push(&mut self, bytes: &[u8]) {
         self.total = self.total.saturating_add(bytes.len() as u64);
@@ -325,8 +306,7 @@ pub fn render_shell(
     let head_stderr = (HEAD_BYTES - head_stdout).min(stderr.total as usize);
     let tail_stderr = TAIL_BYTES.min(stderr.total as usize);
     let tail_stdout = (TAIL_BYTES - tail_stderr).min(stdout.total as usize);
-    // A scrubbed stream may retain fewer bytes than the budget asks for; the
-    // omission count names what is actually missing from the answer.
+    // The omission count names what is actually missing from the answer.
     let stdout_head = stdout.prefix(head_stdout);
     let stderr_head = stderr.prefix(head_stderr);
     let stdout_tail = stdout.suffix(tail_stdout);
@@ -362,54 +342,6 @@ pub fn render_shell(
         omitted_bytes: omitted,
         shell,
     }
-}
-
-/// Renders a shell result whose credentials are removed before truncation.
-///
-/// Truncation keeps the first [`HEAD_BYTES`] and last [`TAIL_BYTES`] of a
-/// stream. Scrubbing afterwards would see a token cut by that boundary as two
-/// harmless fragments, so a complete stream is scrubbed whole first and then
-/// truncated. A stream too large to keep whole is scrubbed window by window,
-/// and a window edge that could cut a credential is withheld rather than
-/// answered in part.
-#[must_use]
-pub(crate) fn render_shell_redacted(
-    stdout: &ShellStream,
-    stderr: &ShellStream,
-    outcome: &ShellOutcome,
-    timeout: Duration,
-    redactor: &crate::local::cli_bridge::Redactor,
-) -> ToolOutput {
-    if redactor.is_empty() {
-        return render_shell(stdout, stderr, outcome, timeout);
-    }
-    let stdout = scrub_stream(stdout, redactor);
-    let stderr = scrub_stream(stderr, redactor);
-    render_shell(&stdout, &stderr, outcome, timeout)
-}
-
-/// Removes credentials from one stream before its head and tail are chosen.
-fn scrub_stream(
-    stream: &ShellStream,
-    redactor: &crate::local::cli_bridge::Redactor,
-) -> ShellStream {
-    if stream.raw_complete {
-        let text = String::from_utf8_lossy(stream.raw()).into_owned();
-        let scrubbed = redactor.scrub(&text);
-        let mut scrubbed_stream = ShellStream::new();
-        scrubbed_stream.push(scrubbed.as_bytes());
-        return scrubbed_stream;
-    }
-    // A stream too large to keep whole has only its head and tail. Withhold a
-    // head suffix that could be a credential's first bytes and a tail prefix
-    // that could be its last bytes, so no window ever answers a fragment.
-    let head = String::from_utf8_lossy(stream.head()).into_owned();
-    let (head, _covered) = redactor.scrub_prefix(&head, false);
-    let tail = String::from_utf8_lossy(&stream.tail()).into_owned();
-    let leading = redactor.leading_partial_len(&tail);
-    let leading = redactor.trim_point(&tail, leading);
-    let (tail, _covered) = redactor.scrub_prefix(&tail[leading..], true);
-    ShellStream::from_parts(head.into_bytes(), tail.into_bytes(), stream.total)
 }
 
 /// Builds the action result of a shell that reported its exit.
@@ -567,118 +499,7 @@ fn signal_name(signal: i32) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HEAD_BYTES, MAX_SHELL_STDOUT_BYTES, ShellExit, ShellOutcome, ShellStream, TAIL_BYTES,
-        render_shell, render_shell_redacted, truncate,
-    };
-    use crate::local::cli_bridge::Redactor;
-    use std::time::Duration;
-
-    fn finished() -> ShellOutcome {
-        ShellOutcome {
-            exit: ShellExit::Code(0),
-            ..ShellOutcome::default()
-        }
-    }
-
-    /// A token that begins just before the 8 KiB head would be cut in two by
-    /// truncation. The whole stream is scrubbed first, so no prefix survives.
-    #[test]
-    fn a_token_crossing_the_head_boundary_is_scrubbed_before_truncation() {
-        let redactor = Redactor::new(vec!["token-0123456789".to_owned()]);
-        let mut stdout = ShellStream::new();
-        stdout.push(&vec![b'A'; HEAD_BYTES - 20]);
-        stdout.push(b"token-0123456789");
-        stdout.push(&vec![b'B'; TAIL_BYTES + 100]);
-        let output = render_shell_redacted(
-            &stdout,
-            &ShellStream::new(),
-            &finished(),
-            Duration::from_secs(30),
-            &redactor,
-        );
-        assert!(
-            !output.text.contains("token"),
-            "a token prefix leaked: {}",
-            output.text
-        );
-        assert!(!output.text.contains("token-0123"), "{}", output.text);
-        assert!(output.text.contains("[redacted]"), "{}", output.text);
-        let shell = output.shell.expect("a normal exit keeps the shell output");
-        assert!(!shell.stdout.contains("token-0123"), "{}", shell.stdout);
-    }
-
-    /// A scrubbed stream keeps its original total but only a bounded head and
-    /// tail. A requested suffix larger than the retained head and tail must
-    /// clamp instead of underflowing, and the omission count must name the
-    /// bytes the answer actually omits.
-    #[test]
-    fn a_shrunken_stream_suffix_clamps_to_its_retained_parts() {
-        let stdout = ShellStream::from_parts(vec![b'a'; 10], vec![b'b'; 5], 100_000);
-        let output = render_shell(
-            &stdout,
-            &ShellStream::new(),
-            &finished(),
-            Duration::from_secs(30),
-        );
-        assert!(output.truncated);
-        assert_eq!(output.omitted_bytes, 100_000 - 15);
-        assert!(
-            output.text.contains("99985 bytes omitted"),
-            "{}",
-            output.text
-        );
-    }
-
-    /// A token that starts in the omitted middle and ends inside the tail
-    /// window is withheld whole, even when full matches in the head also
-    /// shrink the retained stream.
-    #[test]
-    fn a_token_crossing_the_tail_window_is_withheld_after_head_scrubbing() {
-        let token = "tail-token-0123456789";
-        let redactor = Redactor::new(vec![token.to_owned()]);
-        let total = MAX_SHELL_STDOUT_BYTES + TAIL_BYTES + 100;
-        let token_start = total - TAIL_BYTES - 5;
-        let mut stdout = ShellStream::new();
-        stdout.push(&[b'A'; 100]);
-        for _ in 0..20 {
-            stdout.push(token.as_bytes());
-        }
-        stdout.push(&vec![b'A'; token_start - 100 - token.len() * 20]);
-        stdout.push(token.as_bytes());
-        stdout.push(&vec![b'B'; total - token_start - token.len()]);
-        let output = render_shell_redacted(
-            &stdout,
-            &ShellStream::new(),
-            &finished(),
-            Duration::from_secs(30),
-            &redactor,
-        );
-        assert!(!output.text.contains("tail-token"), "{}", output.text);
-        assert!(!output.text.contains("ail-token"), "{}", output.text);
-        assert!(!output.text.contains("0123456789"), "{}", output.text);
-    }
-
-    /// A stream too large to keep whole is scrubbed window by window, and a
-    /// window boundary that could cut a token withholds the partial bytes.
-    #[test]
-    fn a_token_at_a_lost_boundary_is_withheld_not_answered_in_part() {
-        let redactor = Redactor::new(vec!["token-0123456789".to_owned()]);
-        let mut stdout = ShellStream::new();
-        stdout.push(&vec![b'A'; HEAD_BYTES - 4]);
-        stdout.push(b"token-0123456789");
-        stdout.push(&vec![b'B'; MAX_SHELL_STDOUT_BYTES + TAIL_BYTES]);
-        let output = render_shell_redacted(
-            &stdout,
-            &ShellStream::new(),
-            &finished(),
-            Duration::from_secs(30),
-            &redactor,
-        );
-        assert!(output.truncated);
-        assert!(!output.text.contains("token-0123"), "{}", output.text);
-        assert!(!output.text.contains("oken-0123456789"), "{}", output.text);
-    }
+    use super::{HEAD_BYTES, ShellStream, TAIL_BYTES, truncate};
 
     #[test]
     fn a_short_output_is_whole() {

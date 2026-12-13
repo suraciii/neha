@@ -744,11 +744,38 @@ fn a_run_access_round_trips() {
     };
     assert!(older.read_grants.is_empty());
 
-    let mut unknown = value;
+    let mut unknown = value.clone();
     unknown["write_roots"] = serde_json::json!(["/data/shared"]);
     assert!(
         EventKind::RunAccess.decode(&unknown).is_err(),
         "an access event carries exactly the pinned permission"
+    );
+
+    // Retired `cli_bridges` inside `computers` still decodes for historical
+    // replay, while any other unknown field on `RunComputerAccess` is refused.
+    let computer = Id::new();
+    let mut historical = value.clone();
+    historical["computers"] = serde_json::json!([{
+        "computer": computer,
+        "full_access": false,
+        "grants": ["/data/shared"],
+        "cli_bridges": ["codex"],
+    }]);
+    let EventData::RunAccess(decoded) = EventKind::RunAccess.decode(&historical).unwrap() else {
+        panic!("historical run access decodes");
+    };
+    assert_eq!(decoded.computers.len(), 1);
+    assert_eq!(decoded.computers[0].computer, computer);
+
+    let mut bad_computer = value;
+    bad_computer["computers"] = serde_json::json!([{
+        "computer": computer,
+        "full_access": false,
+        "bogus_field": true,
+    }]);
+    assert!(
+        EventKind::RunAccess.decode(&bad_computer).is_err(),
+        "RunComputerAccess still rejects arbitrary unknown fields"
     );
 }
 

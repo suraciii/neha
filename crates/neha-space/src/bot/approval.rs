@@ -2195,7 +2195,6 @@ mod read_tests {
 
     fn access() -> AccessView {
         AccessView {
-            cli_bridges: Default::default(),
             full_access: false,
             grants: Vec::new(),
             read_grants: Vec::new(),

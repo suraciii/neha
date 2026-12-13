@@ -595,7 +595,6 @@ describe("the New menu", () => {
       online: true,
       supports_grants: false,
       supports_full_access: false,
-      supports_cli_bridges: false,
       supports_cwd: true,
       ssh: sshConfig,
       ssh_status: "ready",

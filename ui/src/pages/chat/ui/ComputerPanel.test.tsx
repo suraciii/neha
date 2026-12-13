@@ -62,7 +62,6 @@ const computer: Computer = {
   starting: false,
   supports_grants: true,
   supports_full_access: false,
-  supports_cli_bridges: false,
   supports_cwd: false,
   path_style: "posix",
 };
@@ -95,7 +94,6 @@ const sshComputer: Computer = {
   workspace: "/srv/app",
   supports_grants: false,
   supports_full_access: false,
-  supports_cli_bridges: false,
   supports_cwd: true,
   ssh: {
     host: "build.example.com",

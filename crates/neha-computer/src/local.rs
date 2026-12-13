@@ -31,7 +31,6 @@ use thiserror::Error;
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 use crate::picture::Picture;
 
-pub(crate) mod cli_bridge;
 #[cfg(target_os = "macos")]
 pub(crate) mod darwin_process;
 mod fs;
@@ -50,9 +49,10 @@ mod windows_sandbox;
 
 pub use process_sessions::{
     Chunk as ProcessChunk, Cursors as ProcessCursors, MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES,
-    MAX_READ_BYTES as MAX_PROCESS_READ_BYTES, MAX_SESSIONS_PER_BOT, MAX_WAIT as MAX_PROCESS_WAIT,
-    Owner as ProcessOwner, ProcessCall, ProcessInfo, ProcessListReply, ProcessManager,
-    ProcessReply, SessionEnded, StartRequest as ProcessStartRequest, StartTicket,
+    MAX_READ_BYTES as MAX_PROCESS_READ_BYTES, MAX_SESSIONS_PER_BOT,
+    MAX_START_WAIT as MAX_PROCESS_START_WAIT, MAX_WAIT as MAX_PROCESS_WAIT, Owner as ProcessOwner,
+    ProcessCall, ProcessInfo, ProcessListReply, ProcessManager, ProcessReply, SessionEnded,
+    StartRequest as ProcessStartRequest, StartTicket,
 };
 #[cfg(all(test, unix, feature = "daemon", feature = "test-support"))]
 pub(crate) use process_sessions::{wait_for_exit, wait_for_pid};
@@ -135,11 +135,6 @@ pub struct LocalRuntime {
     /// reads. A managed runtime, a Hosted worker, and a full-access runtime
     /// ignore it.
     isolation: ReadIsolation,
-    /// The owner's symbolic CLI login bridges for this request: each names an
-    /// installed coding-agent CLI whose existing login the daemon may stage
-    /// into a command's private directory. Empty for a Computer that holds
-    /// none.
-    cli_bridges: std::collections::BTreeSet<neha::surface::CliBridge>,
     /// Read-only folders the owner granted for this request, opened as
     /// directory descriptors so a later rename cannot point a read elsewhere.
     read_roots: Vec<(PathBuf, std::fs::File)>,
@@ -329,7 +324,6 @@ impl LocalRuntime {
             system_hidden: Vec::new(),
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
-            cli_bridges: std::collections::BTreeSet::new(),
             read_roots: Vec::new(),
             standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
@@ -438,7 +432,6 @@ impl LocalRuntime {
             system_hidden: Vec::new(),
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
-            cli_bridges: std::collections::BTreeSet::new(),
             read_roots: Vec::new(),
             standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
@@ -481,7 +474,6 @@ impl LocalRuntime {
             system_hidden: Vec::new(),
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
-            cli_bridges: std::collections::BTreeSet::new(),
             read_roots: Vec::new(),
             standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
@@ -760,7 +752,6 @@ impl LocalRuntime {
             system_hidden: hidden,
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
-            cli_bridges: std::collections::BTreeSet::new(),
             read_roots: Vec::new(),
             standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
@@ -838,7 +829,6 @@ impl LocalRuntime {
             system_hidden: hidden,
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
-            cli_bridges: std::collections::BTreeSet::new(),
             read_roots: Vec::new(),
             standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
@@ -915,21 +905,6 @@ impl LocalRuntime {
         &self.isolation
     }
 
-    /// Sets the owner's CLI login bridges for this request.
-    ///
-    /// The set is symbolic: each preset names an installed CLI whose one
-    /// minimal auth file the shell stages from the machine user's home. The
-    /// daemon sets it from the access frame of the action or session it is
-    /// about to run, so a change applies to the next command.
-    #[must_use]
-    pub fn with_cli_bridges(
-        mut self,
-        bridges: std::collections::BTreeSet<neha::surface::CliBridge>,
-    ) -> Self {
-        self.cli_bridges = bridges;
-        self
-    }
-
     /// Sets the environment every shell command sees.
     #[must_use]
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
@@ -997,6 +972,7 @@ impl LocalRuntime {
         match call {
             ProcessCall::Start {
                 command,
+                cwd,
                 pty,
                 wait_ms,
             } => {
@@ -1014,6 +990,7 @@ impl LocalRuntime {
                                 bot: owner.bot,
                                 run: owner.run,
                                 command: &command,
+                                cwd: cwd.as_deref(),
                                 pty,
                                 wait: Duration::from_millis(wait_ms),
                                 env: &env,
@@ -1024,10 +1001,19 @@ impl LocalRuntime {
                 )
             }
             ProcessCall::Read {
-                session, wait_ms, ..
+                session,
+                wait_ms,
+                wait_for_exit,
+                ..
             } => process_reply(
                 manager
-                    .read(owner, &session, cursors, Duration::from_millis(wait_ms))
+                    .read(
+                        owner,
+                        &session,
+                        cursors,
+                        Duration::from_millis(wait_ms),
+                        wait_for_exit,
+                    )
                     .await,
             ),
             ProcessCall::Write {
@@ -1126,7 +1112,6 @@ impl LocalRuntime {
             system_hidden: self.system_hidden.clone(),
             denied: self.denied.clone(),
             isolation: self.isolation.clone(),
-            cli_bridges: self.cli_bridges.clone(),
             read_roots: Vec::new(),
             standing_read_roots: Vec::new(),
             timeout: self.timeout,
@@ -1634,7 +1619,6 @@ pub mod test_support {
             system_hidden: vec![std::fs::canonicalize(hidden).unwrap()],
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
-            cli_bridges: std::collections::BTreeSet::new(),
             read_roots: Vec::new(),
             standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,

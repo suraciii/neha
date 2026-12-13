@@ -36,7 +36,6 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             draining_reason: None,
             supports_grants: true,
             supports_full_access: true,
-            supports_cli_bridges: false,
             supports_cwd: true,
             path_style: neha::folder::PathStyle::Posix,
             sandboxed: None,

@@ -264,7 +264,6 @@ where
         return Err("a run's access is recorded once".to_owned());
     }
     run.access = Some(AccessView {
-        cli_bridges: Default::default(),
         full_access: data.full_access,
         grants: data.grants,
         read_grants: data.read_grants,

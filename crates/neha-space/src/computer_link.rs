@@ -153,9 +153,6 @@ pub struct AccessCapabilities {
     pub grants: bool,
     /// Whether the owner may turn a Bot's full access on.
     pub full_access: bool,
-    /// Whether the owner may bridge a coding-agent CLI login into a Bot's
-    /// shells.
-    pub cli_bridges: bool,
     /// Whether the owner may name a run's working directory.
     pub supports_cwd: bool,
     /// The path language used by this Computer's folders and actions.
@@ -170,7 +167,6 @@ impl AccessCapabilities {
     pub const SUPPORTED: Self = Self {
         grants: true,
         full_access: true,
-        cli_bridges: true,
         supports_cwd: true,
         path_style: neha::folder::PathStyle::Posix,
         sandboxed: true,
@@ -184,7 +180,6 @@ impl AccessCapabilities {
     pub const UNSUPPORTED: Self = Self {
         grants: false,
         full_access: false,
-        cli_bridges: false,
         supports_cwd: false,
         path_style: neha::folder::PathStyle::Posix,
         // Unknown access is shown as `None`, not as this placeholder.
@@ -1529,7 +1524,6 @@ mod tests {
             full_access: true,
             write_roots: vec!["/data/shared".to_owned()],
             read_roots: Vec::new(),
-            cli_bridges: Default::default(),
         };
         let reader = tokio::spawn({
             let link = Arc::clone(&link);
@@ -1622,7 +1616,6 @@ mod tests {
             computer,
             frames,
             super::AccessCapabilities {
-                cli_bridges: false,
                 grants: false,
                 full_access: false,
                 supports_cwd: false,
@@ -1651,7 +1644,6 @@ mod tests {
             Some(super::AccessCapabilities {
                 grants: false,
                 full_access: false,
-                cli_bridges: false,
                 supports_cwd: false,
                 path_style: Default::default(),
                 sandboxed: true,

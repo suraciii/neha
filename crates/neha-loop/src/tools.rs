@@ -90,8 +90,10 @@ pub const PROCESS_NAMES: &[&str] = &[
     PROCESS_STOP,
     PROCESS_LIST,
 ];
+/// The longest one managed session start may wait for initial output, in milliseconds.
+pub const MAX_PROCESS_START_WAIT_MS: u64 = 30_000;
 /// The longest one managed session read may wait, in milliseconds.
-pub const MAX_PROCESS_WAIT_MS: u64 = 30_000;
+pub const MAX_PROCESS_WAIT_MS: u64 = 300_000;
 /// The most text one managed session write may deliver.
 pub const MAX_PROCESS_INPUT_BYTES: usize = 16 * 1024;
 /// The longest session id a managed process tool accepts.
@@ -1070,23 +1072,26 @@ fn process_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: PROCESS_START.to_owned(),
-            description: "Start a long-running process or terminal session that outlives this \
-                          answer; process_read, process_write, and process_stop steer it. Use \
-                          shell for commands that finish in time. It ends with its Run."
+            description: "Start a long-running process or terminal session; process_read, \
+                          process_write, and process_stop steer it. Ends with its Run."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "The command line to run."},
+                    "command": {"type": "string", "description": "Command line to run."},
+                    "cwd": {
+                        "type": "string",
+                        "description": "Working directory, absolute or relative to Workspace."
+                    },
                     "pty": {
                         "type": "boolean",
-                        "description": "Run on a pseudo-terminal for an interactive CLI; its output is one stream."
+                        "description": "Run on a pseudo-terminal (one combined stream)."
                     },
                     "wait_ms": {
                         "type": "integer",
                         "minimum": 0,
-                        "maximum": MAX_PROCESS_WAIT_MS,
-                        "description": "How long to wait for the first output, in milliseconds. Defaults to 1000."
+                        "maximum": MAX_PROCESS_START_WAIT_MS,
+                        "description": "Wait for first output in ms. Default 1000."
                     }
                 },
                 "required": ["command"],
@@ -1096,30 +1101,32 @@ fn process_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: PROCESS_READ.to_owned(),
             description: format!(
-                "Read a session's new output from the last answer's stdout_cursor and \
-                 stderr_cursor, waiting up to {} ms for output or its end. A stream's last \
-                 bytes may be held briefly.",
+                "Read new session output from stdout_cursor/stderr_cursor, waiting up to {} ms.",
                 MAX_PROCESS_WAIT_MS
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "session_id": {"type": "string", "description": "The session to read."},
+                    "session_id": {"type": "string", "description": "Session id."},
                     "stdout_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "stdout position from the last answer; omit to read from the start."
+                        "description": "stdout cursor from last answer; omit to start at 0."
                     },
                     "stderr_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "stderr position from the last answer."
+                        "description": "stderr cursor from last answer."
                     },
                     "wait_ms": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_PROCESS_WAIT_MS,
-                        "description": "How long to wait for output or the end, in milliseconds. Defaults to 1000."
+                        "description": "Max wait in ms. Default 1000."
+                    },
+                    "wait_for_exit": {
+                        "type": "boolean",
+                        "description": "Wait until exit or wait_ms instead of returning on first output."
                     }
                 },
                 "required": ["session_id"],
@@ -2347,6 +2354,8 @@ struct QuestionArguments {
 struct ProcessStartArguments {
     command: String,
     #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
     pty: bool,
     #[serde(default)]
     wait_ms: Option<u64>,
@@ -2363,6 +2372,8 @@ struct ProcessReadArguments {
     stderr_cursor: Option<u64>,
     #[serde(default)]
     wait_ms: Option<u64>,
+    #[serde(default)]
+    wait_for_exit: bool,
 }
 
 /// Parses the arguments of a `process_write` call.
@@ -2778,10 +2789,29 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                     "the command is larger than {MAX_COMMAND_BYTES} bytes"
                 ));
             }
+            let cwd = match arguments.cwd {
+                Some(cwd) => {
+                    if cwd.trim().is_empty() {
+                        return Err("process_start cwd must not be empty".to_owned());
+                    }
+                    if cwd.len() > MAX_PATH_BYTES {
+                        return Err(format!("cwd is larger than {MAX_PATH_BYTES} bytes"));
+                    }
+                    if cwd.contains('\0') {
+                        return Err("cwd must not contain NUL bytes".to_owned());
+                    }
+                    Some(cwd)
+                }
+                None => None,
+            };
             Ok(neha_computer::ProcessCall::Start {
                 command: arguments.command,
+                cwd,
                 pty: arguments.pty,
-                wait_ms: arguments.wait_ms.unwrap_or(1_000).min(MAX_PROCESS_WAIT_MS),
+                wait_ms: arguments
+                    .wait_ms
+                    .unwrap_or(1_000)
+                    .min(MAX_PROCESS_START_WAIT_MS),
             })
         }
         PROCESS_READ => {
@@ -2793,6 +2823,7 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                 stdout_cursor: arguments.stdout_cursor.unwrap_or(0),
                 stderr_cursor: arguments.stderr_cursor.unwrap_or(0),
                 wait_ms: arguments.wait_ms.unwrap_or(1_000).min(MAX_PROCESS_WAIT_MS),
+                wait_for_exit: arguments.wait_for_exit,
             })
         }
         PROCESS_WRITE => {
@@ -5886,22 +5917,40 @@ mod tests {
                 "{name} is offered"
             );
         }
-        let start = parse(PROCESS_START, r#"{"command":"npm run dev","pty":true}"#).unwrap();
-        let Call::Process(neha_computer::ProcessCall::Start { pty, wait_ms, .. }) = start else {
+        let start = parse(
+            PROCESS_START,
+            r#"{"command":"npm run dev","cwd":"worktrees/feat","pty":true}"#,
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Start {
+            cwd, pty, wait_ms, ..
+        }) = start
+        else {
             panic!("a start parses");
         };
+        assert_eq!(cwd.as_deref(), Some("worktrees/feat"));
         assert!(pty, "the terminal flag reaches the call");
         assert_eq!(wait_ms, 1_000, "a start waits one second by default");
+        assert!(
+            parse(PROCESS_START, r#"{"command":"ls","cwd":"  "}"#).is_err(),
+            "a blank cwd is refused"
+        );
         // A wait over the cap is clamped, never refused for a legal call.
         let read = parse(
             PROCESS_READ,
-            r#"{"session_id":"process-1","wait_ms":600000}"#,
+            r#"{"session_id":"process-1","wait_ms":600000,"wait_for_exit":true}"#,
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Read { wait_ms, .. }) = read else {
+        let Call::Process(neha_computer::ProcessCall::Read {
+            wait_ms,
+            wait_for_exit,
+            ..
+        }) = read
+        else {
             panic!("a read parses");
         };
         assert_eq!(wait_ms, MAX_PROCESS_WAIT_MS);
+        assert!(wait_for_exit);
         // A write is text or one signal, exactly.
         assert!(
             parse(

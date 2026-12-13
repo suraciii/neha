@@ -76,7 +76,7 @@ fn skill_package(
     }
 }
 
-static PACKAGES: LazyLock<[BuiltinPackage; 9]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -273,6 +273,23 @@ static PACKAGES: LazyLock<[BuiltinPackage; 9]> = LazyLock::new(|| {
                 ),
             ],
         ),
+        skill_package(
+            "claude-code",
+            "1.0.0",
+            "Build and verify a small app end to end by driving the installed Claude Code CLI in an isolated worktree.",
+            "coding",
+            &["claude-code", "coding-agent", "worktree", "build", "verify"],
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/claude-code/plugin.json"),
+                ),
+                (
+                    "skills/claude-code/SKILL.md",
+                    include_bytes!("../data/plugins/claude-code/skills/claude-code/SKILL.md"),
+                ),
+            ],
+        ),
     ]
 });
 
@@ -327,11 +344,11 @@ mod tests {
             let mail = matches!(package.name, "fastmail" | "gmail");
             // A coding-agent partner is a Skill-only package: it drives a CLI
             // the Owner installed, so it carries no MCP server and no icon.
-            let coding = matches!(package.name, "codex" | "pi");
+            let coding = matches!(package.name, "codex" | "pi" | "claude-code");
             let skill_name = match package.name {
                 "fastmail" => Some("fastmail-inbox-manager"),
                 "gmail" => Some("gmail-inbox-manager"),
-                "codex" | "pi" => Some(package.name),
+                "codex" | "pi" | "claude-code" => Some(package.name),
                 _ => None,
             };
             let mut expected_files = BTreeSet::from(["plugin.json".to_owned()]);
@@ -471,6 +488,7 @@ mod tests {
         assert_eq!(
             names,
             BTreeSet::from([
+                "claude-code",
                 "codex",
                 "context7",
                 "excalidraw",
@@ -484,12 +502,13 @@ mod tests {
         );
         assert_eq!(
             skill_bodies.len(),
-            4,
+            5,
             "the mail packages and the coding-agent partners each carry their own Skill"
         );
         assert_eq!(
             skill_names,
             BTreeSet::from([
+                "claude-code".to_owned(),
                 "codex".to_owned(),
                 "fastmail-inbox-manager".to_owned(),
                 "gmail-inbox-manager".to_owned(),

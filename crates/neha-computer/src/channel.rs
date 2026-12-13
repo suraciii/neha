@@ -40,17 +40,15 @@ use neha::folder::PathStyle;
 /// input, stops it, lists the sessions of a Run, and ends a whole Run's
 /// sessions. A Space accepts version 14 and version 13 during a rolling
 /// upgrade and never sends a process frame to a version 13 Computer.
-/// Version 15 adds `AccessFrame::cli_bridges`: the owner's symbolic
-/// coding-agent login presets, which the Computer stages into each shell and
-/// process session from its own machine's files without ever mounting a login
-/// directory. A Space accepts version 15 and version 14 during a rolling
-/// upgrade and sends no bridges to a version 14 Computer.
 /// Version 16 adds `ScreenCommand::TypeSecret` and `ScreenCommand::AppTypeSecret`
 /// so a Space can blindly type a sealed Vault value into a Hosted screen or
-/// Local application control without returning its text or length. A Space
-/// accepts version 16 and version 15 during a rolling upgrade and sends neither
-/// secret screen command to a version 15 Computer.
-pub const CHANNEL_VERSION: u32 = 16;
+/// Local application control without returning its text or length.
+/// Version 17 adds optional `cwd` on [`HostFrame::ProcessStart`] and
+/// `wait_for_exit` (plus waits up to five minutes) on [`HostFrame::ProcessRead`],
+/// and retires `AccessFrame::cli_bridges`. A Space accepts version 17 and
+/// version 16 during a rolling upgrade and refuses `cwd` or `wait_for_exit` on
+/// a version 16 Computer instead of silently dropping them.
+pub const CHANNEL_VERSION: u32 = 17;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -75,19 +73,19 @@ pub const SECRET_FILES_VERSION: u32 = 13;
 /// a process frame a Computer already understands.
 pub const PROCESS_VERSION: u32 = 14;
 
-/// The channel version that first carries [`AccessFrame::cli_bridges`].
-///
-/// A Space sends none to a Computer that speaks an older version. This stays
-/// its own number so the next bump does not start stripping a bridge from a
-/// Computer that already understands it.
-pub const CLI_BRIDGES_VERSION: u32 = 15;
-
 /// The channel version that first carries `ScreenCommand::TypeSecret` and
 /// `ScreenCommand::AppTypeSecret`.
 ///
 /// A Space sends neither to a Computer that speaks an older version: that
 /// daemon would reject the unknown screen command variant.
 pub const SECRET_SCREEN_VERSION: u32 = 16;
+
+/// The channel version that first carries `HostFrame::ProcessStart::cwd` and
+/// `HostFrame::ProcessRead::wait_for_exit` (and long reads up to five minutes).
+///
+/// A Space refuses those options on an older Computer so a session never runs
+/// silently in the wrong directory or ignores `wait_for_exit`.
+pub const PROCESS_CWD_WAIT_VERSION: u32 = 17;
 
 pub use neha::record::PlatformPermission;
 
@@ -173,14 +171,6 @@ pub struct AccessFrame {
     /// list makes no statement about persistent read-only grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_read_grants: Option<Vec<String>>,
-    /// The coding-agent CLI login presets this Bot may use here.
-    ///
-    /// Each preset names one installed CLI, never a host path: the Computer
-    /// reads that CLI's one minimal auth file from its own machine and stages
-    /// a private copy for the shell. A Space that speaks an older channel
-    /// version sends none, and an older Computer ignores the field.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub cli_bridges: std::collections::BTreeSet<neha::surface::CliBridge>,
 }
 
 impl AccessFrame {
@@ -190,7 +180,6 @@ impl AccessFrame {
             && self.read_roots.is_empty()
             && self.current_grants.is_none()
             && self.current_read_grants.is_none()
-            && self.cli_bridges.is_empty()
     }
 }
 
@@ -308,6 +297,11 @@ pub enum HostFrame {
         /// The directory this run works in; absent means the Bot's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
+        /// Optional working directory requested for this process session,
+        /// resolved within the Computer's authorized directories without
+        /// widening grants.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
         /// The owner-granted write access this run carries.
         #[serde(default, skip_serializing_if = "AccessFrame::is_default")]
         access: AccessFrame,
@@ -341,6 +335,10 @@ pub enum HostFrame {
         /// How long the answer may wait for output or the session's end.
         #[serde(default)]
         wait_ms: u64,
+        /// Whether to wait until the process exits (or `wait_ms` expires)
+        /// instead of returning as soon as any output arrives.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait_for_exit: bool,
     },
     /// Writes text, or one signal, into a session.
     ProcessWrite {
@@ -834,9 +832,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CANCEL_VERSION, CHANNEL_VERSION, CLI_BRIDGES_VERSION, ControlEvent, DeviceFrame, HostFrame,
-        MAX_CHANNEL_FRAME_BYTES, PROCESS_VERSION, ProcessSignal, SECRET_SCREEN_VERSION, WireAction,
-        WirePicture,
+        CANCEL_VERSION, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
+        MAX_CHANNEL_FRAME_BYTES, PROCESS_CWD_WAIT_VERSION, PROCESS_VERSION, ProcessSignal,
+        SECRET_SCREEN_VERSION, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
 
@@ -845,15 +843,16 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_sixteen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 16);
+    fn the_channel_is_pinned_to_version_seventeen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 17);
         assert_eq!(CANCEL_VERSION, 12);
         assert_eq!(PROCESS_VERSION, 14);
-        assert_eq!(CLI_BRIDGES_VERSION, 15);
         assert_eq!(SECRET_SCREEN_VERSION, 16);
+        assert_eq!(PROCESS_CWD_WAIT_VERSION, 17);
         const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
         const { assert!(PROCESS_VERSION <= CHANNEL_VERSION) };
         const { assert!(SECRET_SCREEN_VERSION <= CHANNEL_VERSION) };
+        const { assert!(PROCESS_CWD_WAIT_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -1096,7 +1095,6 @@ mod tests {
                         full_access: true,
                         write_roots: Vec::new(),
                         read_roots: Vec::new(),
-                        cli_bridges: Default::default(),
                     },
                 },
                 json!({
@@ -1135,7 +1133,6 @@ mod tests {
                         full_access: false,
                         write_roots: vec!["/data/shared".to_owned()],
                         read_roots: Vec::new(),
-                        cli_bridges: Default::default(),
                     },
                 },
                 json!({
@@ -1329,6 +1326,7 @@ mod tests {
                     command: "npm run dev".to_owned(),
                     pty: true,
                     working_dir: Some("/data/app".to_owned()),
+                    cwd: Some("worktrees/feat".to_owned()),
                     access: super::AccessFrame::default(),
                     env: vec![("TERM".to_owned(), "xterm-256color".to_owned())],
                     secret_files: Vec::new(),
@@ -1342,6 +1340,7 @@ mod tests {
                     "command": "npm run dev",
                     "pty": true,
                     "working_dir": "/data/app",
+                    "cwd": "worktrees/feat",
                     "env": [["TERM", "xterm-256color"]],
                     "wait_ms": 250,
                 }),
@@ -1355,6 +1354,7 @@ mod tests {
                     stdout_cursor: 40,
                     stderr_cursor: 0,
                     wait_ms: 1000,
+                    wait_for_exit: true,
                 },
                 json!({
                     "type": "process_read",
@@ -1365,6 +1365,7 @@ mod tests {
                     "stdout_cursor": 40,
                     "stderr_cursor": 0,
                     "wait_ms": 1000,
+                    "wait_for_exit": true,
                 }),
             ),
             (
@@ -1654,7 +1655,6 @@ mod tests {
                     full_access: false,
                     ref write_roots,
                     read_roots: _,
-                    cli_bridges: _,
                 },
                 ..
             } if write_roots.is_empty()
@@ -1676,7 +1676,6 @@ mod tests {
                     full_access: false,
                     ref write_roots,
                     read_roots: _,
-                    cli_bridges: _,
                 },
                 ..
             } if write_roots.is_empty()
