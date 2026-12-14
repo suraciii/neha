@@ -2,140 +2,70 @@ import type { Accessor, Setter, StoreSetter } from "solid-js";
 import { createEffect, createSignal } from "solid-js";
 import type {
   Account,
-  Approval,
   ApprovalMode,
-  AttentionListResult,
   Bot,
-  BotCreateResult,
   BotPicture,
-  BotResult,
   CatalogVendor,
   Chat,
+  Commands,
   Computer,
   Conversation,
-  FileSummary,
   Group,
-  GroupApproval,
   InFlightMode,
   McpServer,
   Message,
   Model,
   Provider,
-  QuestionView,
   RecordEvent,
   ResponseMode,
   Rule,
   RunStatus,
-  RunWait,
   Skill,
   StandingWorkView,
-  ThinkingLevel,
   VaultEntry,
-  VaultList,
-  VaultRequest,
   SubagentListItem as WireSubagentListItem,
   SubagentStopResult as WireSubagentStopResult,
 } from "@/shared/api";
-import { type Commands, isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import {
-  approvalAudience,
-  approvalConversation,
-  approvalRequested,
-  isAudienceApproval,
-  isWaitingApproval,
-  mergeApprovals,
-  mergeGroupApprovals,
-} from "@/shared/lib/approvals";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
-import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import { usageFrom } from "@/shared/lib/usage";
-import {
-  type CustomProviderInput,
-  customProviderArguments,
-  type ProviderConnectInput,
-  vendorConnectArguments,
-} from "@/shared/ui/ProviderConnectForm";
+import { providerWriteError } from "@/shared/lib/errors";
+import type { CustomProviderInput, ProviderConnectInput } from "@/shared/ui/ProviderConnectForm";
+import { customProviderArguments, vendorConnectArguments } from "@/shared/ui/ProviderConnectForm";
 import { createAttentionRuntime } from "./attentionRuntime";
 import { createBackgroundProjection } from "./backgroundProjection";
-import { createComputerInventory } from "./computerInventory";
-import { createBotPage } from "./botPage";
-import { readCard } from "./cards";
-import { createComposer } from "./composer";
 import { createBotActions } from "./botActions";
+import { createBotPage } from "./botPage";
 import { createCalibrationRuntime } from "./calibrationRuntime";
+import { createComposer } from "./composer";
+import { createComputerInventory } from "./computerInventory";
 import { createConversationRuntime } from "./conversationRuntime";
-import { isRequestAnswered, vaultRequested } from "./credentials";
 import { createDesktopNotifications } from "./desktopNotifications";
 import type { GroupEventHost } from "./groupEvents";
-import { applyGroupBoardEvent } from "./groupEvents";
 import { createGroupRuntime } from "./groupRuntime";
-import { readAutomation, readHandoff } from "./messages";
 import { createNotificationMutes } from "./notifications";
-import { isPageEvent } from "./pages";
 import { createPaneHandoff } from "./paneHandoff";
 import type { FrozenChat } from "./panes";
 import { createPresenceReporter } from "./presence";
 import { createPreviewLoader } from "./previewLoader";
-import { mergeQuestions, questionDecision, questionRequested } from "./questions";
+import { handleRecordEvent as foldRecordEvent } from "./recordFold";
+import type { RecordHost } from "./recordHost";
 import { createRefreshScheduler } from "./refreshScheduler";
 import { createLiveRetention } from "./retention";
 import { createRunActivity } from "./runActivity";
 import { createRunRegistry } from "./runRegistry";
 import { createRunRuntime } from "./runRuntime";
-import {
-  actionOf,
-  actionStatusOf,
-  outcomeFrom,
-  planEntriesOf,
-  serverOf,
-  stepOf,
-  toolOf,
-} from "./runs";
 import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
-import { createChatSelectors, newestRequestRun } from "./selectors";
+import { createChatSelectors } from "./selectors";
 import { createStandingWorkRuntime } from "./standingRuntime";
 import type { AttentionIdentities, ChatState } from "./store";
-import {
-  adoptChatCredentials,
-  expireApproval,
-  expireQuestion,
-  expireRequest,
-  forgetAttention,
-  forgetRunAttention,
-  markUnread,
-  mergeFiles,
-  decideQuestion as recordQuestion,
-  releaseRuns,
-  rememberApprovalSeqs,
-  rememberAttention,
-  rememberRequest,
-  seedRun,
-  setDraft,
-  setPreview,
-  setWait,
-  showApproval,
-  showCredential,
-  showQuestion,
-} from "./store";
+import { setDraft, setWait } from "./store";
 import { createTakeoverRuntime } from "./takeoverRuntime";
 import { createVaultRuntime } from "./vaultRuntime";
 
 // The answer a full-access switch carries: the version of the risk the owner
 // agreed to. A client that names an older one cannot widen a Bot's access.
 const FULL_ACCESS_CONSENT = 1;
-
-
-// Whether an event changed what a library view lists, or who may use it.
-function isLibraryEvent(kind: string): boolean {
-  return (
-    kind.startsWith("neha.mcp.") ||
-    kind.startsWith("neha.skill.") ||
-    kind.startsWith("neha.plugin.") ||
-    kind.startsWith("neha.bot.")
-  );
-}
 
 // The shell views the chat's route callbacks name.
 export type ChatView =
@@ -510,12 +440,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
   const registry = createRunRegistry();
   // The page keeps calling the registry's Run bookkeeping by name.
-  const {
-    noteRun,
-    isSubagent: isSubagentRun,
-    noteSubagent: noteSubagentRun,
-    forgetSubagent: forgetSubagentRun,
-  } = registry;
+  const { noteRun, isSubagent: isSubagentRun, forgetSubagent: forgetSubagentRun } = registry;
 
   const background = createBackgroundProjection({
     chat: chatState,
@@ -525,14 +450,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     accountId: () => account()?.id ?? null,
     applyGroupActivity: (run, update) => applyGroupActivity(run, update),
   });
-  const {
-    seedBackground,
-    isBackgroundRun,
-    applyBackground,
-    setBackgroundStatus,
-    updateGroupActivity,
-    holdChatRun,
-  } = background;
+  const { seedBackground, isBackgroundRun, setBackgroundStatus, holdChatRun } = background;
 
   const computers = createComputerInventory({
     commands,
@@ -545,13 +463,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     reloadPageBot: (bot) => botPage.reloadPageBot(bot),
     computerChangeGeneration: () => computerChangeGeneration,
   });
-  const {
-    refreshComputers,
-    refreshOpenComputers,
-    refreshAfterResume,
-    refreshComputer,
-    showsSshComputer,
-  } = computers;
+  const { refreshComputers, refreshOpenComputers, refreshAfterResume, refreshComputer } = computers;
 
   const desktop = createDesktopNotifications({
     accountId: () => account()?.id ?? null,
@@ -560,7 +472,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     botOf: registry.botOf,
     muted: (scope) => notifications.muted(scope),
   });
-  const { notify: notifyDesktop } = desktop;
 
   const previews = createPreviewLoader({ commands, chat: chatState, updateChat, setChatState });
   const { loadPreviews } = previews;
@@ -613,7 +524,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     applyRequestEvents,
     pruneCalibrationRequests,
     refreshVault,
-    applyCredentialAnswer,
     saveCredential,
     grantCredential,
     declineCredential,
@@ -633,8 +543,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   });
   const {
     readQuestions,
-    applyDecision,
-    applyQuestionEvents,
     adoptQuestions,
     applyApprovalEvents,
     decideApproval,
@@ -660,16 +568,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setGroupActivities,
     setStoppedActivity,
     updateGroupActivity: applyGroupActivity,
-    noteStep,
     planOf,
-    notePlan,
     beginPlanRead,
     applyPlanRead,
     forgetPlan,
-    startAction,
-    finishAction,
-    finishStoppedAction,
-    noteFile,
     adoptUsage,
     clearGroupActivities,
     reset,
@@ -680,7 +582,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     epochs,
     adoptUsage,
   });
-  const { queueRunUsage, acceptedUsage } = runUsage;
+  const { acceptedUsage } = runUsage;
 
   const runRuntime = createRunRuntime({
     commands,
@@ -722,21 +624,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     settleCurrentRun,
     isFollowing,
     workingPredecessor,
-    keepsRun,
-    initialActivity,
     followRun,
     advanceRun,
     resumeRun,
     clearFollowed,
     followNamed,
-    finishFollowing,
-    settleChat,
     stopRun,
-    refreshRunPlace,
     restoreRun,
     refreshActive,
     isCurrentChat,
-    settleRacedWait,
   } = runRuntime;
 
   const composer = createComposer({
@@ -794,14 +690,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     retireActiveChat: () => retireActiveChat(),
     setScreenOpen: (open) => takeover.setScreenOpen(open),
   });
-  const {
-    createBot,
-    refreshBots,
-    applyBotDeleted,
-    deleteBot,
-    saveBotInstructions,
-    saveBotModel,
-  } = bots;
+  const { createBot, refreshBots, deleteBot, saveBotInstructions, saveBotModel } = bots;
 
   const conversation = createConversationRuntime({
     commands,
@@ -844,8 +733,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     settleCurrentRun,
     computerChangeGeneration: () => computerChangeGeneration,
   });
-  const { openBotChat, selectConversation, selectChat, selectGroup, retireActiveChat, backToList, closeChat } =
-    conversation;
+  const {
+    openBotChat,
+    selectConversation,
+    selectChat,
+    selectGroup,
+    retireActiveChat,
+    backToList,
+    closeChat,
+  } = conversation;
 
   const calibration = createCalibrationRuntime({
     commands,
@@ -906,18 +802,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   });
   const {
     refreshGroups,
-    refreshGroupApprovals,
-    refreshGroupQuestions,
-    showGroupApproval,
     answerGroupApproval,
-    expireGroupApproval,
     createGroup,
     changeGroupGrant,
     changeGroupSubscription,
     changeGroupMember,
     leaveGroup,
     deleteGroup,
-    reconcileGroupAudience,
   } = groups;
 
   // The values the Chat on screen shows now, kept for its view once the reader
@@ -1215,1046 +1106,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // would notify for, once the User has muted no scope and is not watching the
   // window; the shell draws the native notification. The payload names the Bot
   // and what happened, never work content.
-  function handleRecordEvent(event: RecordEvent) {
-    if (notifications.applyEvent(event)) return;
-    notifyDesktop(event);
-    // Another client changed this User's sending preference: the composer
-    // reads the change without waiting for a Settings visit.
-    if (event.kind === "neha.user.in_flight_mode") {
-      const user = typeof event.data.user === "string" ? event.data.user : null;
-      const mode = event.data.in_flight_mode;
-      if (user === account()?.id && (mode === "steer" || mode === "queue")) {
-        updateSettings({ inFlightMode: mode });
-      }
-      return;
-    }
-    // Another client changed how often this User's Bots ask.
-    if (event.kind === "neha.user.approval_mode") {
-      const user = typeof event.data.user === "string" ? event.data.user : null;
-      const mode = event.data.approval_mode;
-      if (user === account()?.id && (mode === "standard" || mode === "never_ask")) {
-        updateSettings({ approvalMode: mode });
-      }
-      return;
-    }
-    // A key an older record wrote on a kind whose current payload no longer
-    // names it; the guard keeps every read typed.
-    function retiredField<T>(key: string, guard: (value: unknown) => value is T): T | null {
-      const value = (event.data as Record<string, unknown>)[key];
-      return guard(value) ? value : null;
-    }
-    const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
-    const isNumber = (value: unknown): value is number => typeof value === "number";
-    const isString = (value: unknown): value is string => typeof value === "string";
-
-    const chat =
-      "chat" in event.data && typeof event.data.chat === "string" ? event.data.chat : null;
-    // A Board's Messages and Files are read by the Board's own Thread and
-    // Library, never by a private Chat projection. One Board event re-reads
-    // the lists, the open Board, and the Thread it shows.
-    if (
-      (event.kind === "neha.message.added" ||
-        event.kind === "neha.file.added" ||
-        event.kind === "neha.file.deleted") &&
-      chat !== null &&
-      isBoardConversation(chat)
-    ) {
-      // The Board's own surfaces re-read what the Message or File changed; the
-      // Board lists themselves did not change. Bot Library also lists Board
-      // Files authored by a Bot, so bump `fileEvents` on File changes too.
-      setBoardContentEvents((count) => count + 1);
-      if (event.kind === "neha.file.added" || event.kind === "neha.file.deleted") {
-        setFileEvents((count) => count + 1);
-      }
-      return;
-    }
-    if (applyGroupBoardEvent(groupEvents, event)) {
-      // A membership or grant change can take away (or grant) the right to
-      // answer what the Group holds: one debounced read of the authoritative
-      // list reconciles every attention projection.
-      if (
-        event.kind === "neha.group.grant_set" ||
-        event.kind === "neha.group.grant_revoked" ||
-        event.kind === "neha.group.member_added" ||
-        event.kind === "neha.group.member_removed" ||
-        event.kind === "neha.group.deleted" ||
-        event.kind === "neha.board.grant_set" ||
-        event.kind === "neha.board.grant_revoked" ||
-        event.kind === "neha.board.archived" ||
-        event.kind === "neha.board.deleted"
-      ) {
-        scheduler.queueAttentionRefresh();
-      }
-      return;
-    }
-    if (event.kind === "neha.group.state_changed") {
-      if (typeof event.data.group === "string") {
-        void refreshGroups();
-        void refreshGroupApprovals(event.data.group);
-        void refreshGroupQuestions(event.data.group);
-      }
-      return;
-    }
-    if (
-      event.kind === "neha.run.queued" ||
-      event.kind === "neha.run.started" ||
-      event.kind === "neha.run.finished" ||
-      event.kind === "neha.run.waiting" ||
-      event.kind === "neha.run.resumed"
-    ) {
-      const run = typeof event.data.run === "string" ? event.data.run : null;
-      const owner = chat ?? (run ? registry.chatOf(run) : null);
-      // An end names no Subagent, and the caller is about to take its background
-      // line away: a Run the page knows only from that line is recognized here,
-      // before the line goes, so its end cannot settle the Chat's own state.
-      if (event.kind === "neha.run.finished" && run && isBackgroundRun(run)) {
-        registry.markSubagent(run);
-      }
-      applyBackground(event, event.data, owner ?? null, run);
-      if (owner && isGroupConversation(owner)) void refreshGroups();
-    }
-    if (
-      event.kind === "neha.bot.created" ||
-      event.kind === "neha.chat.created" ||
-      event.kind === "neha.computer.created" ||
-      event.kind === "neha.provider.added" ||
-      event.kind === "neha.provider.removed"
-    ) {
-      // The first Bot arrives after setup connects a Provider. A wide window
-      // opens the default Chat once that event brings the first conversation;
-      // a phone keeps its roster until the User chooses one. A burst starts one
-      // read and queues one reread, so the last event still asks for the open.
-      const firstOpen =
-        !isMobile() && chatState.chats.length === 0 && chatState.groups.length === 0;
-      void record().loadWorkspace(firstOpen);
-      // A Computer another client paired or created is one the Settings
-      // surface lists.
-      if (event.kind === "neha.computer.created") {
-        setComputerEvents((count) => count + 1);
-        void refreshComputers();
-      }
-      return;
-    }
-    if (event.kind === "neha.user.primary_bot_set") {
-      if (event.data.user !== account()?.id) return;
-      void refreshBots();
-      const opened = pageBotId();
-      if (opened) void botPage.reloadPageBot(opened);
-      return;
-    }
-    // A User joined, a role moved, or an Admin changed the Space's settings or
-    // Desktop quotas: the People section reads the Users and the First Bot
-    // setting again, the Computers section reads the quotas, and the signed-in
-    // account takes its own role from the same answer.
-    if (
-      event.kind === "neha.user.joined" ||
-      event.kind === "neha.user.removed" ||
-      event.kind === "neha.user.updated" ||
-      event.kind === "neha.user.transferred" ||
-      event.kind === "neha.space.updated" ||
-      event.kind === "neha.space.quotas_updated"
-    ) {
-      if (
-        event.kind === "neha.space.updated" &&
-        typeof event.data.standing_work_paused === "boolean"
-      ) {
-        standingWork.applySpacePaused(event.data.standing_work_paused);
-      }
-      setPeopleEvents((count) => count + 1);
-      return;
-    }
-    // Another Admin created or revoked a pending invitation: the People section
-    // reads the list again, so a used or revoked link leaves the screen.
-    if (event.kind === "neha.invitation.changed") {
-      setPeopleEvents((count) => count + 1);
-      return;
-    }
-    // Another client changed a Computer's sharing or name, or deleted it: the
-    // Settings list and an open Bot's page both show it.
-    if (
-      event.kind === "neha.computer.updated" ||
-      event.kind === "neha.computer.renamed" ||
-      event.kind === "neha.computer.deleted" ||
-      event.kind === "neha.computer.grant.added" ||
-      event.kind === "neha.computer.grant.removed"
-    ) {
-      setComputerEvents((count) => count + 1);
-      void refreshComputers();
-      // A Grant also changes the Bot's own view, and the Chat's selector reads
-      // it from there.
-      void refreshBots();
-      const opened = pageBotId();
-      if (opened) void botPage.reloadPageBot(opened);
-      return;
-    }
-    // A Bot's page reads its own Bot, its Computers, and its rules again, so a
-    // change another client made shows without a reload.
-    if (
-      event.kind === "neha.bot.updated" ||
-      event.kind === "neha.bot.moved" ||
-      event.kind === "neha.bot.renamed" ||
-      event.kind === "neha.bot.access.changed"
-    ) {
-      // A move changes both Computers' home_bots and can consume a grant.
-      // Settings may be open without an active Bot page to refresh that list.
-      if (event.kind === "neha.bot.moved") void refreshComputers();
-      void refreshBots().then(() => {
-        const opened = pageBotId();
-        if (opened) void botPage.reloadPageBot(opened);
-      });
-      // A rename renames the Chat on screen too: its header names the Bot, so
-      // it shows the new name without waiting for a read. A picture updates
-      // the header, empty state, open details, and roster the same way.
-      // A Bot's sharing change can take away (or grant) the right to answer
-      // what waits for it, even while a Run keeps working.
-      if (event.kind === "neha.bot.access.changed") scheduler.queueAttentionRefresh();
-      const name = retiredField("name", isString);
-      const bot = retiredField("bot", isString);
-      const patch: Partial<Bot> = {};
-      if (name !== null) patch.name = name;
-      if (event.kind === "neha.bot.updated" && event.data.picture !== undefined) {
-        patch.picture = event.data.picture;
-      }
-      if (bot !== null && Object.keys(patch).length > 0) {
-        updateChat({
-          bots: chatState.bots.map((known) => (known.id === bot ? { ...known, ...patch } : known)),
-          ...(chatState.activeBot?.id === bot
-            ? { activeBot: { ...chatState.activeBot, ...patch } }
-            : {}),
-          ...(chatState.pageBot?.id === bot ? { pageBot: { ...chatState.pageBot, ...patch } } : {}),
-        });
-      }
-      return;
-    }
-    if (event.kind === "neha.bot.deleted") {
-      // A deleted Bot takes every wait it asked for with it; the authoritative
-      // list retires what the page still derives.
-      scheduler.queueAttentionRefresh();
-      const bot = typeof event.data.bot === "string" ? event.data.bot : null;
-      if (bot) void applyBotDeleted(bot);
-      return;
-    }
-    // Skill contents, server connection state, and Bot bindings all appear in
-    // Info. The page read owns the authorized names; the roster read keeps its
-    // enabled-component counts current beside it.
-    if (
-      event.kind.startsWith("neha.skill.") ||
-      event.kind.startsWith("neha.mcp.") ||
-      event.kind.startsWith("neha.bot.skill.") ||
-      event.kind.startsWith("neha.bot.mcp.")
-    ) {
-      setLibraryEvents((count) => count + 1);
-      void refreshBots();
-      const opened = pageBotId();
-      if (opened) void botPage.reloadPageBot(opened);
-      return;
-    }
-    if (event.kind === "neha.rule.added" || event.kind === "neha.rule.removed") {
-      void botPage.refreshRules();
-      return;
-    }
-    if (event.kind === "neha.memory.added" || event.kind === "neha.memory.removed") {
-      // A memory event names its Bot only when it adds an entry; a removal
-      // belongs to the Bot whose page is open, so any open page reads again. A
-      // page that is still opening reads once more after its first answer,
-      // because that answer may predate the event.
-      const changed = retiredField("bot", isString);
-      botPage.memoryChanged(changed);
-      return;
-    }
-    if (standingWork.applyEvent(event)) return;
-    if (event.kind === "neha.provider.models_updated" || event.kind === "neha.provider.updated") {
-      setProviderEvents((count) => count + 1);
-      return;
-    }
-    // A Page change: every Page Card, and the viewer when one is open, reads
-    // its Page again. The Card and the viewer keep a generation guard, so an
-    // answer about an older Page never overwrites a newer one, and a Page the
-    // reader may no longer read closes instead of showing the last answer.
-    if (isPageEvent(event.kind)) {
-      setPageEvents((count) => count + 1);
-      return;
-    }
-    if (event.kind.startsWith("neha.vault.")) setVaultEvents((count) => count + 1);
-    // A File changed. The event still refreshes the open Chat below; the count
-    // is what tells a Bot's Library that its Files changed.
-    if (event.kind === "neha.file.added" || event.kind === "neha.file.deleted") {
-      setFileEvents((count) => count + 1);
-    }
-    // An event that changed what a library holds or who may use it: the views
-    // read the lists it touched again. Every other event leaves them alone.
-    if (isLibraryEvent(event.kind)) setLibraryEvents((count) => count + 1);
-    const run = retiredField("run", isString);
-    if (event.kind === "neha.message.added" && chat) {
-      if (retiredField("quiet", isBoolean) === true || (run !== null && runRuntime.isQuiet(run)))
-        return;
-      const text = typeof event.data.text === "string" ? event.data.text : "";
-      const carried = typeof event.data.file === "string" ? event.data.file : null;
-      // A tool's Card arrives with the Message that carries it; keep it for the
-      // read that follows, which may answer with the record as it was before.
-      const card = readCard(event.data.card);
-      // A silent RunFinished has no Message. If an older record still names an
-      // empty reply, it must not create an empty row or an unread mark.
-      if (text === "" && carried === null && card === null) return;
-      const id = typeof event.data.message === "string" ? event.data.message : null;
-      if (card?.kind === "question" && card.question && id && event.author.kind === "bot" && run) {
-        const input = card.input as { text?: unknown; options?: unknown; detail?: unknown } | null;
-        if (input && typeof input.text === "string") {
-          showQuestion(setChatState, {
-            question: card.question,
-            answer: null,
-            message: id,
-            run,
-            chat,
-            bot: event.author.id,
-            acting: event.acting ?? "",
-            step: retiredField("step", isNumber) ?? 0,
-            index: retiredField("index", isNumber) ?? 0,
-            call: retiredField("call", isString) ?? "",
-            input: {
-              text: input.text,
-              ...(Array.isArray(input.options)
-                ? {
-                    options: input.options.filter(
-                      (option): option is string => typeof option === "string",
-                    ),
-                  }
-                : {}),
-              ...(typeof input.detail === "string" ? { detail: input.detail } : {}),
-            },
-            decision: null,
-            expired: false,
-            expires_at: null,
-            closed: false,
-            // The Message precedes the Question request. Its placeholder must
-            // not outrank the request's recorded outcome in a later read.
-            seq: "",
-          });
-        }
-      }
-      const runs = Array.isArray(event.data.runs)
-        ? event.data.runs.filter((value): value is string => typeof value === "string")
-        : run
-          ? [run]
-          : [];
-      // Only the open Chat may keep a live copy: the page reads no other Chat,
-      // so no read of it is on its way that could answer without this Message,
-      // and a copy no read retires would hold memory forever. A Message or Card
-      // the view already holds needs no copy either.
-      const shown = chat === activeId();
-      const known = shown ? chatState.messages.find((message) => message.id === id) : undefined;
-      const handoff = readHandoff(event.data.handoff);
-      const automation = readAutomation(event.data.automation);
-      const replyTo = typeof event.data.reply_to === "string" ? event.data.reply_to : null;
-      const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
-      const runMessage = run
-        ? chatState.messages.find(
-            (message) => message.run === run || (message.runs ?? []).includes(run),
-          )
-        : undefined;
-      const runThread = run
-        ? (registry.threadOf(run) ?? runMessage?.thread_id ?? runMessage?.id)
-        : undefined;
-      const threadId =
-        retiredField("thread_id", isString) ??
-        retiredField("thread", isString) ??
-        replied?.thread_id ??
-        replied?.id ??
-        runThread;
-      if (shown && card && id && !known?.card) retention.keepCard(id, chat, card);
-      // The read that follows may predate the record's write of this Message,
-      // so the live event keeps the whole Message, not only its Card.
-      if (shown && id && !known) {
-        retention.keepMessage({
-          id,
-          chat,
-          author: event.author,
-          acting: event.acting ?? null,
-          text,
-          at: event.at,
-          seq: event.seq,
-          run,
-          runs,
-          mentions: Array.isArray(event.data.mentions)
-            ? event.data.mentions.filter((value): value is string => typeof value === "string")
-            : [],
-          all_bots: event.data.all_bots === true,
-          reply_to: replyTo,
-          ...(threadId ? { thread_id: threadId } : {}),
-          ...(handoff ? { handoff } : {}),
-          ...(automation ? { automation } : {}),
-          file: carried,
-          ...(card ? { card } : {}),
-        });
-      }
-      // A Card-only Message has no text, so the preview names the app instead.
-      // The event's own time keeps the row's clock current without a read.
-      setPreview(setChatState, chat, {
-        text,
-        file: carried !== null,
-        card: card !== null,
-        at: event.at,
-      });
-      // A Bot reply names its Run, which is how the page learns which Chat a
-      // Run belongs to: the events that end a Run name no Chat.
-      if (run) noteRun(run, chat);
-      // A reply that carries a File names the Run that made it, so the File
-      // belongs to that Run's work: only a Bot reply does. A File the User
-      // uploaded is theirs, and a File another Run of the same Bot made is
-      // that Run's.
-      if (
-        event.author.kind === "bot" &&
-        carried &&
-        run &&
-        readsConversation(chat) &&
-        keepsRun(run)
-      ) {
-        noteFile(run, carried);
-      }
-      const knownGroup = chatState.groups.some((group) => group.id === chat);
-      const knownChat = chatState.chats.some((known) => known.id === chat);
-      const ownMessage = event.author.kind === "user" && event.author.id === account()?.id;
-      if (!ownMessage && !readsConversation(chat)) {
-        if (knownGroup) markUnread(setChatState, chat);
-        // A private Chat only marks a Bot Message. A Conversation this page
-        // has not read could be either kind, so a User Message waits for the
-        // calibration Group list instead of being assumed private.
-        else if (event.author.kind === "bot") markUnread(setChatState, chat);
-        else if (!knownChat) rememberPendingUnknownUnread(chat);
-      }
-    }
-    if (event.kind === "neha.chat.compacted") {
-      // A compaction moves the boundary Message the Chat marks, and only a read
-      // of the record answers with the new mark; the summary the event carries
-      // is the Model's, never the stream's. The open Chat reads its record
-      // again, and a read that lands after the reader moved on is dropped.
-      if (chat && chatState.activeChat?.id === chat) scheduler.queueRefresh();
-      return;
-    }
-    if (event.kind === "neha.run.queued") {
-      if (event.data.quiet === true) {
-        if (run) runRuntime.noteQuiet(run);
-        return;
-      }
-      if (run && chat) {
-        const bot = typeof event.data.bot === "string" ? event.data.bot : null;
-        noteRun(run, chat, bot, event.data.subagent_title);
-        // A Subagent's turn is its parent's work in the background: it is
-        // recorded here so every later event about the Run is recognized, but
-        // it holds no place in the Chat's own projection.
-        if (typeof event.data.subagent === "string" || event.data.origin === "subagent") {
-          noteSubagentRun(run, chat, event.data.subagent_title, bot);
-        }
-        holdChatRun(chat, run, "queued");
-        // The command result may hold an older place than the record does.
-        if (activeId() === chat && isFollowing(run)) void refreshRunPlace(run);
-      }
-      return;
-    }
-    if (event.kind === "neha.run.started") {
-      if (retiredField("quiet", isBoolean) === true || (run !== null && runRuntime.isQuiet(run)))
-        return;
-      if (!run || !chat) return;
-      const bot = typeof event.data.bot === "string" ? event.data.bot : null;
-      const subagentTitle = retiredField("subagent_title", isString);
-      noteRun(run, chat, bot, subagentTitle);
-      if (typeof event.data.subagent === "string") noteSubagentRun(run, chat, subagentTitle, bot);
-      // A started Subagent Run updates its background line (the caller already
-      // did) and nothing else: no wait, no Activity card, no follow.
-      if (isSubagentRun(run)) return;
-      setWait(setChatState, run, null);
-      holdChatRun(chat, run, "running");
-      if (activeId() !== chat) return;
-      // A Run of the Chat on screen keeps a card from the moment it starts: the
-      // page may follow a newer queued Run, and the Run that works ahead of it
-      // is the work the stream shows.
-      if (!chatState.activeGroup) {
-        updateGroupActivity(run, (current) => current ?? initialActivity(run));
-      }
-      if (isFollowing(run)) {
-        advanceRun(run, "running");
-      } else if (runRuntime.followed()) {
-        // Another Run of this Bot left the queue; read the place we hold now.
-        if (runRuntime.followed()?.step === "queued")
-          void refreshRunPlace(runRuntime.followed()!.run);
-      } else {
-        // Another client started this Run; follow it from the record.
-        followRun(run, "running");
-      }
-      return;
-    }
-    // A word about a Run's work means it is not waiting: a wait that raced a
-    // released screen was settled by the Space without another event.
-    if (
-      run &&
-      (event.kind === "neha.run.step" ||
-        event.kind === "neha.run.reply" ||
-        event.kind === "neha.run.planned" ||
-        event.kind === "neha.action.started")
-    ) {
-      settleRacedWait(run);
-    }
-    if (event.kind === "neha.run.step" && run && keepsRun(run)) {
-      noteStep(run, stepOf(event.data));
-      if (event.data.usage != null) queueRunUsage(run);
-    }
-    if (event.kind === "neha.run.reply" && run && keepsRun(run)) {
-      if (event.data.usage != null) queueRunUsage(run);
-    }
-    if (event.kind === "neha.run.planned") {
-      // The event names no Chat: the page keys the plan by Run, and a Chat's row
-      // reads it from the Run that Chat works on.
-      if (!run) return;
-      if (isSubagentRun(run)) return;
-      if (runRuntime.isQuiet(run)) return;
-      const entries = planEntriesOf(event.data);
-      if (!entries) return;
-      notePlan(run, entries);
-      return;
-    }
-    if (event.kind === "neha.action.started" && run && keepsRun(run)) {
-      const target = typeof event.data.computer === "string" ? event.data.computer : null;
-      startAction(
-        run,
-        stepOf(event.data),
-        actionOf(event.data),
-        toolOf(event.data),
-        serverOf(event.data),
-        target,
-      );
-      // Remember which actions ran on an SSH Computer: a granted one may be
-      // shown while the Chat's Home is Local or Hosted.
-      const mine = chatState.computers.find((known) => known.id === target);
-      if (mine?.kind === "ssh") computers.noteSshAction(actionOf(event.data));
-    }
-    if (event.kind === "neha.action.finished" && run) {
-      const error = typeof event.data.error === "string" ? event.data.error : null;
-      const image = typeof event.data.image === "string" ? event.data.image : null;
-      const status = actionStatusOf(event.data.status);
-      // A Run a stop settled is no longer active, so its interrupted action's
-      // end belongs to the stopped row that already holds the tool.
-      if (keepsRun(run)) {
-        finishAction(run, stepOf(event.data), actionOf(event.data), status, error, image);
-      } else {
-        finishStoppedAction(run, stepOf(event.data), actionOf(event.data), status, error, image);
-      }
-      // An SSH Computer's connection state changes in the pool, not on the
-      // link channel this page follows, so the panel could keep saying Ready
-      // after a connection succeeded or failed. A Chat that shows one reads the
-      // list again when its action settles.
-      const finished = actionOf(event.data);
-      const ranOnSsh = computers.takeSshAction(finished);
-      if (ranOnSsh || showsSshComputer()) void refreshOpenComputers();
-    }
-    if (event.kind === "neha.run.finished") {
-      // RunFinished carries no Chat, so the page looks up the Chat it remembered
-      // for the Run. Only the followed Run may settle the Chat on screen.
-      if (!run) return;
-      // A Subagent's end retires its background line and nothing else. The
-      // caller already removed the line; the title and ownership it kept must
-      // not outlive the Run, and no Chat state may settle from a child's end.
-      if (isSubagentRun(run)) {
-        runRuntime.settle(run);
-        // A Subagent's end takes the waits it asked for with it: its Card and
-        // its identity leave before the background line does.
-        forgetRunAttention(setChatState, run);
-        reconcileGroupAudience(run);
-        forgetSubagentRun(run);
-        forgetPlan(run);
-        return;
-      }
-      reconcileGroupAudience(run);
-      // A Standing Work history row keeps its Run's later result. Refresh any
-      // loaded history that contains this Run, including a quiet Watcher check.
-      for (const [work, history] of Object.entries(chatState.standing.history)) {
-        if (
-          history.some(
-            (entry) =>
-              (entry.outcome.kind === "started" || entry.outcome.kind === "checked") &&
-              entry.outcome.run === run,
-          )
-        ) {
-          void standingWork.loadHistory(work, true);
-        }
-      }
-      if (retiredField("quiet", isBoolean) === true || runRuntime.isQuiet(run)) {
-        runRuntime.unquiet(run);
-        forgetPlan(run);
-        return;
-      }
-      const outcome = outcomeFrom(event.data);
-      // Newer records carry the Usage sequence on the finished event. Older
-      // records do not, and the finish event itself is the authoritative write.
-      const usageSeq = retiredField("usage_seq", isString) ?? event.seq;
-      const adopted = runUsage.adopt(run, usageSeq, usageFrom(event.data.usage));
-      const usage = adopted.usage;
-      if (isFollowing(run)) {
-        finishFollowing(run, outcome, usage);
-        scheduler.queueRefresh();
-        return;
-      }
-      // A stop's answer may settle a predecessor before the record's end event
-      // arrives; that event must not rebuild the stopped row from the followed
-      // sibling's card. A Run the page already settled keeps its row.
-      if (!runRuntime.isSettled(run)) {
-        runRuntime.settle(run);
-        settleChat(registry.chatOf(run), run, outcome, usage);
-        // The Run's plan belongs to it and does not outlive it.
-        forgetPlan(run);
-      }
-      // A Run of this Bot ahead of ours may have ended and left a better place.
-      if (runRuntime.followed()?.step === "queued")
-        void refreshRunPlace(runRuntime.followed()!.run);
-      else if (
-        run ===
-        newestRequestRun(
-          chatState.messages,
-          () => account()?.id,
-          () => chatState.activeGroup !== null,
-        )
-      )
-        scheduler.queueRefresh();
-      return;
-    }
-    if (event.kind === "neha.question.requested") {
-      const question = questionRequested(event);
-      if (!question) return;
-      if (isBoardConversation(question.chat)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      // A Group Question's request reaches every reader, but only the acting
-      // User owns the Run it waits on. Another member shows the Card and asks
-      // the Space whether they may answer; it never follows someone else's
-      // Run or derives a Group role rule.
-      if (question.acting !== account()?.id) {
-        showQuestion(setChatState, question);
-        scheduler.queueAttentionRefresh();
-        return;
-      }
-      // The acting User's own request is answerable now. Only a Group or Board
-      // needs the authoritative read to confirm it for the other readers; a
-      // private Chat request would spend three reads to confirm what the event said.
-      rememberAnswerable("questions", question.question, question.chat);
-      if (isGroupConversation(question.chat) || isBoardConversation(question.chat)) {
-        scheduler.queueAttentionRefresh();
-      }
-      if (!isSubagentRun(question.run) && isBackgroundRun(question.run)) {
-        registry.markSubagent(question.run);
-      }
-      noteRun(question.run, question.chat, question.bot);
-      setBackgroundStatus(question.run, "waiting");
-      holdChatRun(question.chat, question.run, "waiting");
-      showQuestion(setChatState, question);
-      applyQuestionEvents();
-      if (isSubagentRun(question.run)) return;
-      if (activeId() !== question.chat) return;
-      if (isFollowing(question.run)) advanceRun(question.run, "waiting");
-      else if (!runRuntime.followed()) followRun(question.run, "waiting");
-      return;
-    }
-    if (event.kind === "neha.question.decided") {
-      const id = typeof event.data.question === "string" ? event.data.question : null;
-      const decision = questionDecision(event.data.decision);
-      if (!id || !decision || !run) return;
-      const target = chat ?? registry.chatOf(run) ?? chatState.questions[id]?.chat ?? null;
-      if (target !== null && isBoardConversation(target)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      forgetAnswerable("questions", id);
-      attention.noteQuestionEvent(id, { seq: event.seq, decision });
-      recordQuestion(setChatState, id, decision, event.seq);
-      applyQuestionEvents();
-      setBackgroundStatus(run, "running");
-      if (isSubagentRun(run)) return;
-      if (isFollowing(run)) resumeRun(run);
-      return;
-    }
-    if (event.kind === "neha.question.expired") {
-      const id = typeof event.data.question === "string" ? event.data.question : null;
-      if (!id || !run) return;
-      const target = chat ?? registry.chatOf(run) ?? chatState.questions[id]?.chat ?? null;
-      if (target !== null && isBoardConversation(target)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      forgetAnswerable("questions", id);
-      attention.noteQuestionEvent(id, { seq: event.seq, expired: true });
-      expireQuestion(setChatState, id, event.seq);
-      applyQuestionEvents();
-      if (isSubagentRun(run)) setBackgroundStatus(run, "running");
-      if (isFollowing(run)) resumeRun(run);
-      return;
-    }
-    if (event.kind === "neha.approval.expired") {
-      const id = typeof event.data.approval === "string" ? event.data.approval : null;
-      const conversation =
-        "conversation" in event.data && typeof event.data.conversation === "string"
-          ? event.data.conversation
-          : null;
-      if (!id) return;
-      forgetAnswerable("approvals", id);
-      attention.noteApprovalEvent(id, { seq: event.seq, expired: true });
-      expireApproval(setChatState, id, event.seq);
-      applyApprovalEvents();
-      forgetAttention(setChatState, id);
-      // An expired approval no longer holds its Run: the record resumes the Run
-      // with the action skipped, so a Subagent's line follows it back to work.
-      if (run) setBackgroundStatus(run, "running");
-      const targetChat =
-        conversation ??
-        (chat && (isGroupConversation(chat) || isBoardConversation(chat))
-          ? chat
-          : run
-            ? registry.chatOf(run)
-            : undefined);
-      const group = targetChat && isGroupConversation(targetChat) ? targetChat : null;
-      const board = targetChat && isBoardConversation(targetChat) ? targetChat : null;
-      if (group) {
-        expireGroupApproval(id, group);
-        void refreshGroups();
-        if (activeId() === group) scheduler.queueRefresh();
-      } else if (board) {
-        expireGroupApproval(id, board);
-        setBoardContentEvents((count) => count + 1);
-      } else {
-        for (const [bucket, cards] of Object.entries(chatState.groupApprovals)) {
-          if (cards.some((card) => card.approval === id)) {
-            expireGroupApproval(id, bucket);
-            if (!isGroupConversation(bucket)) setBoardContentEvents((count) => count + 1);
-          }
-        }
-      }
-      return;
-    }
-    if (event.kind === "neha.credential.expired") {
-      const id = typeof event.data.request === "string" ? event.data.request : null;
-      if (!id) return;
-      const target =
-        chat ?? chatState.requests[id]?.chat ?? (run ? registry.chatOf(run) : undefined) ?? null;
-      if (target !== null && isBoardConversation(target)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      forgetAnswerable("requests", id);
-      vault.noteEvent(id, { seq: event.seq, expired: true });
-      expireRequest(setChatState, id, event.seq);
-      applyRequestEvents();
-      setChatState((draft) => {
-        delete draft.requests[id];
-      });
-      return;
-    }
-    if (event.kind === "neha.approval.requested") {
-      const audience = approvalAudience(event);
-      if (audience) {
-        showGroupApproval(audience);
-        if (audience.can_answer === true) {
-          rememberAnswerable("approvals", audience.approval, audience.conversation);
-        }
-        if (isBoardConversation(audience.conversation)) {
-          setBoardContentEvents((count) => count + 1);
-        } else {
-          // The Group's Waiting projection is the Space's, not this page's: read
-          // it again so the roster, the header, and the Thread summaries follow
-          // the audience Card without the acting User's private read.
-          void refreshGroups();
-          if (activeId() === audience.conversation) scheduler.queueRefresh();
-        }
-        return;
-      }
-      const approval = approvalRequested(event);
-      if (!approval) return;
-      if (isBoardConversation(approval.chat)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      if (!isSubagentRun(approval.run) && isBackgroundRun(approval.run)) {
-        registry.markSubagent(approval.run);
-      }
-      const title = registry.titleOf(approval.run);
-      if (title) approval.subagent_title = title;
-      noteRun(approval.run, approval.chat, approval.bot);
-      setBackgroundStatus(approval.run, "waiting");
-      // A quiet Watcher check still shows an Approval the User must answer, but
-      // it does not put the Chat into Working or Waiting state.
-      if (!runRuntime.isQuiet(approval.run) && !isSubagentRun(approval.run)) {
-        holdChatRun(approval.chat, approval.run, "waiting");
-      }
-      // Every approval that waits is its own entry, wherever it runs.
-      rememberAttention(setChatState, approval);
-      rememberAnswerable("approvals", approval.approval, approval.chat);
-      if (isGroupConversation(approval.chat)) {
-        showGroupApproval(approval);
-        // Refresh the Group's approval list so the Space attaches the Thread
-        // anchor (`approval.thread`) to the Acting User's complete Card.
-        if (activeId() === approval.chat) scheduler.queueRefresh();
-      }
-      applyApprovalEvents();
-      if (activeId() !== approval.chat) return;
-      if (!isGroupConversation(approval.chat)) showApproval(setChatState, approval);
-      applyApprovalEvents();
-      // The Run stops here until the User answers, and no longer holds a place.
-      if (!runRuntime.isQuiet(approval.run) && !isSubagentRun(approval.run)) {
-        if (isFollowing(approval.run)) advanceRun(approval.run, "waiting");
-        else if (!runRuntime.followed()) followRun(approval.run, "waiting");
-        else if (runRuntime.followed()?.step === "queued")
-          void refreshRunPlace(runRuntime.followed()!.run);
-      }
-    }
-    if (event.kind === "neha.approval.decided") {
-      const approval = typeof event.data.approval === "string" ? event.data.approval : null;
-      forgetAnswerable("approvals", approval);
-      const audience = "conversation" in event.data ? event.data : null;
-      const conversation =
-        audience && typeof audience.conversation === "string" ? audience.conversation : null;
-      if (approval && audience && typeof audience.decided === "boolean") {
-        attention.noteApprovalEvent(approval, { seq: event.seq, decided: audience.decided });
-        applyApprovalEvents();
-      }
-      if (approval && conversation && typeof audience?.decided === "boolean") {
-        answerGroupApproval(approval, audience.decided);
-        if (isBoardConversation(conversation)) {
-          setBoardContentEvents((count) => count + 1);
-        } else {
-          void refreshGroups();
-          if (activeId() === conversation) scheduler.queueRefresh();
-        }
-        return;
-      }
-      const decidedTarget =
-        chat ??
-        (run ? registry.chatOf(run) : undefined) ??
-        (approval ? chatState.pending[approval]?.chat : undefined) ??
-        null;
-      if (decidedTarget !== null && isBoardConversation(decidedTarget)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      const allow = "allow" in event.data ? event.data.allow : null;
-      if (approval && run) applyDecision(approval, run, allow === true, event.seq);
-      if (run) setBackgroundStatus(run, "running");
-      // An answer, allowed or denied, lets its Run work again: a deny rejects
-      // this one action and the Run continues without the User's consent. The
-      // approval no longer waits either way.
-      if (run) {
-        const owner = registry.chatOf(run);
-        if (owner && !runRuntime.isQuiet(run) && !isSubagentRun(run)) {
-          holdChatRun(owner, run, "running");
-        }
-      }
-      forgetAttention(setChatState, approval);
-      return;
-    }
-    // A wait ended and its Run works again: a User gave the screen back, or
-    // answered the takeover request. The record names why, and the page does
-    // not need the screen's own event to clear the Card.
-    if (event.kind === "neha.run.resumed") {
-      if (!run) return;
-      const owner = registry.chatOf(run) ?? null;
-      if (owner !== null && isBoardConversation(owner)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      forgetAnswerable("takeovers", run);
-      resumeScreenWait(run);
-      return;
-    }
-    // A Run stood aside for the User's screen, or its User answered the wait:
-    // the page keeps the wait the record names and moves the Run's place with
-    // it, so the Chat's mark and the takeover Card follow without a read.
-    if (event.kind === "neha.run.waiting") {
-      if (!run) return;
-      if (isSubagentRun(run)) {
-        setBackgroundStatus(run, "waiting");
-        return;
-      }
-      // The wait names no Chat, so only a Run the page already places, or the
-      // Run it follows, has a Chat to show the wait in.
-      const owner = registry.chatOf(run) ?? (isFollowing(run) ? activeId() : null);
-      if (owner === null) return;
-      noteRun(run, owner);
-      if (isBoardConversation(owner)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      const reason =
-        event.data.reason === "control"
-          ? "control"
-          : event.data.reason === "takeover"
-            ? "takeover"
-            : null;
-      if (reason === null) return;
-      if (event.data.answer === "not_now") {
-        // The User declined: the Run continues without them.
-        forgetAnswerable("takeovers", run);
-        resumeScreenWait(run);
-        return;
-      }
-      const text = typeof event.data.text === "string" ? event.data.text : null;
-      const request = typeof event.data.request === "string" ? event.data.request : null;
-      const answer = event.data.answer === "take_control" ? "take_control" : null;
-      // A wait for control that an accepted takeover became carries its
-      // answer; a takeover request stays shown until its claim succeeds.
-      const wait: RunWait =
-        reason === "control"
-          ? { reason: "control", text: null, answer, request }
-          : { reason: "takeover", text, answer, request };
-      setWait(setChatState, run, wait);
-      // The Space's attention list decides whether this takeover request is
-      // answerable; the record event names it now, and a Group or Board's
-      // debounced read confirms or withdraws the identity. A private Chat's
-      // event already owns the answer, so it does not spend a whole calibration on it.
-      if (reason === "takeover") rememberAnswerable("takeovers", run, owner);
-      else forgetAnswerable("takeovers", run);
-      if (reason === "takeover" && (isGroupConversation(owner) || isBoardConversation(owner))) {
-        scheduler.queueAttentionRefresh();
-      }
-      holdChatRun(owner, run, "waiting");
-      if (activeId() === owner) {
-        const current = chatState.activeChat;
-        if (current && current.active_run !== run) {
-          updateChat({ activeChat: { ...current, active_run: run } });
-        }
-        // A followed Run that stands aside moves to its wait; a page that
-        // followed nothing starts following the Run that stopped.
-        if (runRuntime.followed()?.run === run) advanceRun(run, "waiting");
-        else if (!runRuntime.followed()) followRun(run, "waiting");
-      }
-      return;
-    }
-
-    // A screen changed hands. When its User is done, every Run of that Bot
-    // that stood aside for the screen works again; a wait for an Approval
-    // names no screen and keeps its Card.
-    if (event.kind === "neha.computer.control") {
-      const action = typeof event.data.action === "string" ? event.data.action : "";
-      const bot = typeof event.data.bot === "string" ? event.data.bot : null;
-      if (action === "released" || action === "expired" || action === "moved") {
-        for (const [waitingRun, wait] of Object.entries(chatState.waits)) {
-          if (wait.reason !== "control") continue;
-          const owner = registry.chatOf(waitingRun) ?? null;
-          if (owner === null || (bot !== null && botOfChat(owner) !== bot)) continue;
-          resumeScreenWait(waitingRun);
-        }
-      }
-      return;
-    }
-
-    if (event.kind === "neha.vault.requested") {
-      const request = vaultRequested(event);
-      if (!request) return;
-      if (isBoardConversation(request.chat)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      if (!isSubagentRun(request.run) && isBackgroundRun(request.run)) {
-        registry.markSubagent(request.run);
-      }
-      const subagent = isSubagentRun(request.run);
-      noteRun(request.run, request.chat);
-      if (subagent) setBackgroundStatus(request.run, "waiting");
-      holdChatRun(request.chat, request.run, "waiting");
-      // Every credential request that waits is its own entry, wherever it runs.
-      noteVaultRequest(request);
-      rememberRequest(setChatState, request);
-      rememberAnswerable("requests", request.request, request.chat);
-      applyRequestEvents();
-      if (subagent) {
-        // A Subagent's own request still shows its Card where the User reads
-        // the Chat, but it holds no place in the Chat's projection or Composer.
-        if (request.chat === activeId()) {
-          showCredential(setChatState, request);
-          applyRequestEvents();
-        }
-        return;
-      }
-      if (request.chat !== activeId()) return;
-      showCredential(setChatState, request);
-      applyRequestEvents();
-      // The Run stops here until the User answers, and no longer holds a place.
-      if (isFollowing(request.run)) advanceRun(request.run, "waiting");
-      else if (!runRuntime.followed()) followRun(request.run, "waiting");
-      else if (runRuntime.followed()?.step === "queued")
-        void refreshRunPlace(runRuntime.followed()!.run);
-      return;
-    }
-    if (event.kind === "neha.vault.saved") {
-      const request = typeof event.data.request === "string" ? event.data.request : null;
-      if (request === null) {
-        // An entry saved from the CLI answers no Card; the Settings list reads
-        // the entry it added.
-        void refreshVault();
-        return;
-      }
-      const target =
-        chat ??
-        chatState.requests[request]?.chat ??
-        (run ? registry.chatOf(run) : undefined) ??
-        null;
-      if (target !== null && isBoardConversation(target)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      forgetAnswerable("requests", request);
-      vault.noteEvent(request, { seq: event.seq, answer: "saved" });
-      applyCredentialAnswer(request, "saved", null, event.seq);
-      applyRequestEvents();
-      void refreshVault();
-      return;
-    }
-    if (event.kind === "neha.vault.request_granted") {
-      // A User granted a saved entry instead of filling one. The record event
-      // names the request, the Run it releases, and the entry it chose.
-      const data = event.data;
-      const target =
-        chat ?? chatState.requests[data.request]?.chat ?? registry.chatOf(data.run) ?? null;
-      if (target !== null && isBoardConversation(target)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      forgetAnswerable("requests", data.request);
-      vault.noteEvent(data.request, {
-        seq: event.seq,
-        answer: "granted",
-        grantedEntry: data.entry,
-      });
-      applyCredentialAnswer(data.request, "granted", data.run, event.seq, data.entry);
-      applyRequestEvents();
-      // A persistent grant changes the entries' Bots; a one-Run grant only
-      // the Run. Both keep the listing's last use current.
-      void refreshVault();
-      return;
-    }
-    if (event.kind === "neha.vault.declined") {
-      const request = typeof event.data.request === "string" ? event.data.request : null;
-      if (request === null) return;
-      const declinedRun = typeof event.data.run === "string" ? event.data.run : null;
-      const target =
-        chat ??
-        chatState.requests[request]?.chat ??
-        (declinedRun ? registry.chatOf(declinedRun) : undefined) ??
-        null;
-      if (target !== null && isBoardConversation(target)) {
-        setBoardContentEvents((count) => count + 1);
-      }
-      forgetAnswerable("requests", request);
-      vault.noteEvent(request, { seq: event.seq, answer: "declined" });
-      applyCredentialAnswer(request, "declined", declinedRun, event.seq);
-      applyRequestEvents();
-      return;
-    }
-    if (event.kind === "neha.vault.removed") {
-      // A removal, from this page or another client, changes the entries the
-      // Settings section lists.
-      void refreshVault();
-      return;
-    }
-    if (event.kind === "neha.vault.updated") {
-      // A change to an entry, from this page or another client, reaches the
-      // dialog the same way a removal does.
-      void refreshVault();
-      return;
-    }
-    if (event.kind === "neha.vault.used") {
-      // The Vault in Settings shows when a Bot last used an entry.
-      if (settingsOpen()) void refreshVault();
-      return;
-    }
-    if (chat && activeId() === chat) {
-      scheduler.queueRefresh();
-    }
-  }
 
   // A Run the page heard about ended: its Chat keeps whatever else holds it,
   // and the approvals it waited for no longer need attention.
@@ -2317,9 +1168,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // does, so a Chat this page has not read yet still opens by the identifier
   // the Bot carries: the reads answer with the record's own projection. A Chat
   // the Space refuses shows its refusal in the Chat's place.
-
-
-
 
   // What a send left behind, so the composer knows whether to take its Message
   // back. A refusal, an upload that failed, and a reader who moved on before the
@@ -2446,15 +1294,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // said when it made no Bot, so the form that asked can say it in its own
   // words, and nothing when the Bot is there.
 
-
-
   // The screen the User is on, as one history entry.
 
   // Reads the Bot and Chat lists again, so a rename, move, or sharing change
   // shows in the roster and in the Chat already open.
-
-
-
 
   // Edit is a Chat request, never a form in the panel. The draft names the
   // Standing Work by its display name so the Bot can find it without an id.
@@ -2489,11 +1332,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return botPage.updateBot({ name });
   }
 
-
   async function saveBotPicture(picture: BotPicture): Promise<boolean> {
     return botPage.updateBot({ picture }, { surfaceError: false });
   }
-
 
   async function setResponseMode(mode: ResponseMode): Promise<boolean> {
     return botPage.updateBot({ response_mode: mode });
@@ -2551,7 +1392,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-
   // Reads the Computers this Space can use, which the Settings surface lists and
   // a Bot page moves between. The open Chat and Bot page keep their own view,
   // so replace those snapshots when the refreshed list contains them.
@@ -2566,7 +1406,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // Whether the Chat on screen shows an SSH Computer, whose status only the
   // Computer list carries.
-
 
   // A resumed snapshot may have missed ephemeral Computer notices while the
   // browser was offline. Reread until no newer notice arrived during the read.
@@ -2707,6 +1546,64 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computers.dispose();
     scheduler.dispose();
     paneHandoff.dispose();
+  }
+
+  const recordHost: RecordHost = {
+    commands,
+    epochs,
+    chat: chatState,
+    setChatState,
+    updateChat,
+    updateShell,
+    updateSettings,
+    accountId: () => account()?.id ?? null,
+    activeId,
+    pageBotId,
+    view,
+    settingsOpen,
+    searchOpen,
+    isMobile,
+    readsConversation,
+    isBoardConversation,
+    isGroupConversation,
+    botOfChat,
+    record,
+    groupEvents,
+    notifications,
+    registry,
+    retention,
+    run: runRuntime,
+    runUsage,
+    scheduler,
+    takeover,
+    vault,
+    attention,
+    background,
+    groups,
+    computers,
+    bots,
+    botPage,
+    standingWork,
+    activity: runActivity,
+    desktop,
+    forgetGroup: (group) => forgetGroup(group),
+    rememberAnswerable,
+    forgetAnswerable,
+    rememberPendingUnknownUnread,
+    resumeScreenWait,
+    setPageEvents,
+    setBoardEvents,
+    setLibraryEvents,
+    setPeopleEvents,
+    setComputerEvents,
+    setFileEvents,
+    setBoardContentEvents,
+    setProviderEvents,
+    setVaultEvents,
+    setTaskEvents,
+  };
+  function handleRecordEvent(event: RecordEvent) {
+    foldRecordEvent(recordHost, event);
   }
 
   // The port the app model's record feed consumes: this page's event fold and

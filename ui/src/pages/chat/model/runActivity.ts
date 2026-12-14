@@ -299,3 +299,5 @@ export function createRunActivity(deps: RunActivityDeps) {
     reset,
   };
 }
+
+export type RunActivityRuntime = ReturnType<typeof createRunActivity>;

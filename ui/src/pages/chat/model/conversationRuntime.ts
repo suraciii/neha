@@ -17,21 +17,12 @@ import type {
   VaultList,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
-import {
-  isAudienceApproval,
-  mergeApprovals,
-  mergeGroupApprovals,
-} from "@/shared/lib/approvals";
-import {
-  adoptChatCredentials,
-  mergeFiles,
-  rememberApprovalSeqs,
-  setWait,
-} from "./store";
-import type { ChatState } from "./store";
+import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
 import type { RunStep } from "./runs";
-import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatRouteScreen, ChatView, WrittenScreen } from "./runtime";
+import type { RuntimeEpochs } from "./runtimeEpochs";
+import type { ChatState } from "./store";
+import { adoptChatCredentials, mergeFiles, rememberApprovalSeqs, setWait } from "./store";
 
 export interface ConversationDeps {
   commands: Commands;

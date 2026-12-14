@@ -1,7 +1,7 @@
 // The Computers this Space can use: the list read, the authorized BotShow path
 // for a Computer another User owns, and the refresh after a resume or an SSH
 // action. An open Bot page always reloads through its own read generation.
-import type { Computer, Commands } from "@/shared/api";
+import type { Commands, Computer } from "@/shared/api";
 import type { ChatState } from "./store";
 
 export interface ComputerDeps {
@@ -117,3 +117,5 @@ export function createComputerInventory(deps: ComputerDeps) {
     },
   };
 }
+
+export type ComputerInventory = ReturnType<typeof createComputerInventory>;

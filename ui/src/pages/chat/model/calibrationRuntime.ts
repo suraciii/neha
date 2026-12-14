@@ -25,6 +25,7 @@ import {
 import { isRequestAnswered } from "./credentials";
 import { mergeQuestions } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";
+import type { AttentionIdentities, ChatState } from "./store";
 import {
   markUnread,
   mergeFiles,
@@ -33,7 +34,6 @@ import {
   seedRun,
   setWait,
 } from "./store";
-import type { AttentionIdentities, ChatState } from "./store";
 
 export interface CalibrationDeps {
   commands: Commands;
@@ -115,7 +115,9 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         groups = await deps.commands.command("group_list");
         if (session !== deps.epochs.session()) return;
         deps.seedGroups(groups);
-        deps.updateChat({ groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)) });
+        deps.updateChat({
+          groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
+        });
         groupsRead = true;
       } catch {
         // A failed Group read leaves the live membership events as the answer.
@@ -224,7 +226,8 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         }
         // A transient failure keeps the Runs hydrated above and the page's
         // event state; only an answer from the Space may retire them.
-        if (deps.activeConversation()) await deps.refreshActive(deps.activeConversation()!, deps.epochs.run());
+        if (deps.activeConversation())
+          await deps.refreshActive(deps.activeConversation()!, deps.epochs.run());
         return;
       }
       if (session !== deps.epochs.session()) return;
@@ -498,7 +501,8 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
       );
       deps.applyRequestEvents();
     }
-    if (deps.activeConversation()) await deps.refreshActive(deps.activeConversation()!, deps.epochs.run());
+    if (deps.activeConversation())
+      await deps.refreshActive(deps.activeConversation()!, deps.epochs.run());
   }
   return { calibrate };
 }

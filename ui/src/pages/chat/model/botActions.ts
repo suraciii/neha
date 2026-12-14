@@ -10,10 +10,10 @@ import type {
   Provider,
   ThinkingLevel,
 } from "@/shared/api";
-import { messageFor } from "@/shared/lib/errors";
-import { orderBots } from "@/shared/lib/domain";
-import { isWaitingApproval } from "@/shared/lib/approvals";
 import { t } from "@/shared/i18n";
+import { isWaitingApproval } from "@/shared/lib/approvals";
+import { orderBots } from "@/shared/lib/domain";
+import { messageFor } from "@/shared/lib/errors";
 import type { ChatRouteScreen, ChatView } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
@@ -41,10 +41,7 @@ export interface BotActionsDeps {
   settingsOpen(): boolean;
   searchOpen(): boolean;
   pageBotId(): string | null;
-  updateBot(
-    patch: Record<string, unknown>,
-    options?: { surfaceError?: boolean },
-  ): Promise<boolean>;
+  updateBot(patch: Record<string, unknown>, options?: { surfaceError?: boolean }): Promise<boolean>;
   closeBotPage(): void;
   reloadPageBot(bot: string): Promise<void>;
   refreshGroups(): Promise<void>;
@@ -255,7 +252,11 @@ export function createBotActions(deps: BotActionsDeps) {
       const opened = deps.pageBotId() ?? deps.chat.pageBot?.id ?? null;
       const reloadedPage =
         opened === null || opened === bot ? Promise.resolve() : deps.reloadPageBot(opened);
-      await Promise.all([refreshBots({ retireMissing: false }), deps.refreshGroups(), reloadedPage]);
+      await Promise.all([
+        refreshBots({ retireMissing: false }),
+        deps.refreshGroups(),
+        reloadedPage,
+      ]);
     })();
     deletedBotCleanup = { bot, promise };
     try {
@@ -349,3 +350,5 @@ export function createBotActions(deps: BotActionsDeps) {
     saveBotModel,
   };
 }
+
+export type BotActions = ReturnType<typeof createBotActions>;

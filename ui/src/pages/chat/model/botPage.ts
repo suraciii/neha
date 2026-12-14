@@ -508,3 +508,5 @@ export function createBotPage(deps: BotPageDeps) {
     removeMemory,
   };
 }
+
+export type BotPage = ReturnType<typeof createBotPage>;
