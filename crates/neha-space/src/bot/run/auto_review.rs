@@ -205,7 +205,8 @@ fn resolve_review_model(
 /// A server's tool answer, a shell command, a file read, a skill's script, and
 /// a screen or app snapshot all carry text the Run did not write. Plan and
 /// memory answers, questions, and a Space listing are the Run's own state and
-/// never taint it.
+/// never taint it. A `space_read_context` Page read is external text too, but
+/// it is decided by its arguments and outcome through [`reads_library_page`].
 pub(crate) fn action_taints(tool: &str, server: Option<Id>) -> bool {
     if server.is_some() {
         return true;
@@ -217,6 +218,21 @@ pub(crate) fn action_taints(tool: &str, server: Option<Id>) -> bool {
         || tool == neha_loop::tools::READ_FILE
         || tool == neha_loop::tools::RUN_SKILL_SCRIPT
         || neha_loop::tools::is_screen(tool)
+}
+
+/// Returns whether one `space_read_context` call names a Library Page.
+///
+/// The tool answers either a Task Thread (Space-internal Messages) or a
+/// Library Page body written outside this Run. `page` is the one argument
+/// that selects the external body; the caller also requires the Action to
+/// have succeeded, because a refused or missing Page answers an error and
+/// carries no body.
+pub(crate) fn reads_library_page(tool: &str, arguments: &Value) -> bool {
+    tool == neha_loop::tools::SPACE_READ_CONTEXT
+        && arguments
+            .get("page")
+            .and_then(Value::as_str)
+            .is_some_and(|page| !page.is_empty())
 }
 
 /// The prior turns one Subagent continuation reads in its private history.
@@ -253,13 +269,14 @@ enum TaintScan {
 /// Returns whether a Run begins with untrusted text already read.
 ///
 /// A Run is tainted only by external untrusted text: a finished Action that
-/// read a server, shell, file, skill script, screen, or app; a Watcher trigger
-/// whose command output reaches the Run; a Subagent's delivery or detail read
-/// that carried a tainted child, or a continuation turn that reads an earlier
-/// tainted turn's text; and the end of a Run that already recorded its answer.
-/// Space-internal Messages, Group history, and Canvas are a trusted circle and
-/// never taint it. A Run missing from Hot or an unreadable record fails closed
-/// to tainted, so a restart cannot launder a tainted Run.
+/// read a server, shell, file, skill script, screen, app, or Library Page; a
+/// Watcher trigger whose command output reaches the Run; a Subagent's
+/// delivery or detail read that carried a tainted child, or a continuation
+/// turn that reads an earlier tainted turn's text; and the end of a Run that
+/// already recorded its answer. Space-internal Messages, Group history,
+/// Canvas, and a Task Thread read are a trusted circle and never taint it. A
+/// Run missing from Hot or an unreadable record fails closed to tainted, so a
+/// restart cannot launder a tainted Run.
 pub(crate) async fn run_tainted(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
@@ -399,11 +416,12 @@ fn scan_hot_taint_inner(
             hot,
         });
     }
-    if run
-        .actions
-        .iter()
-        .any(|action| action.finished && action_taints(&action.tool, action.server))
-    {
+    if run.actions.iter().any(|action| {
+        action.finished
+            && (action_taints(&action.tool, action.server)
+                || (action.status == neha::record::ActionStatus::Succeeded
+                    && reads_library_page(&action.tool, &action.arguments)))
+    }) {
         tainted = true;
     }
     for reply in state.run_replies(run.id) {
@@ -980,12 +998,67 @@ fn clip_chars(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use neha::id::Id;
     use serde_json::json;
 
     use super::{
         MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, clip_action,
-        mask_sensitive, parse_verdict, request_text, run_tainted, subagent_detail_taint,
+        mask_sensitive, parse_verdict, reads_library_page, request_text, run_tainted,
+        run_tainted_with, subagent_detail_taint,
     };
+
+    /// Appends one finished `space_read_context` Action to a recorded Run.
+    async fn record_context_read(
+        space: &crate::commands::fixtures::TestSpace,
+        (bot, acting, run): (Id, Id, Id),
+        action: Id,
+        arguments: serde_json::Value,
+        status: &str,
+    ) {
+        let started = neha::record::EventDraft::new(
+            neha::record::EventKind::ActionStarted,
+            neha::record::Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": neha_loop::tools::SPACE_READ_CONTEXT,
+                "arguments": arguments,
+            }),
+        )
+        .acting(acting);
+        let finished = neha::record::EventDraft::new(
+            neha::record::EventKind::ActionFinished,
+            neha::record::Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": neha_loop::tools::SPACE_READ_CONTEXT,
+                "status": status,
+                "output": "{\"board\":\"b\"}",
+                "error": (status == "failed").then_some("no such Page"),
+            }),
+        )
+        .acting(acting);
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                format!("context-read-{action}"),
+                vec![started, finished],
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// Replays the whole record into a fresh projection and asks its taint.
+    async fn replayed_taint(space: &crate::commands::fixtures::TestSpace, run: Id) -> bool {
+        let mut replayed = crate::state::State::default();
+        space.plane.store.replay(&mut replayed).await.unwrap();
+        run_tainted_with(&space.plane.store.reader(), &replayed, run).await
+    }
 
     /// The prior turn is known from Hot but has no projected row. Without the
     /// completeness check the empty query would read as clean; the scan must
@@ -1425,6 +1498,166 @@ mod tests {
         assert!(!action_taints("remember", None));
         assert!(!action_taints("space_list_bots", None));
         assert!(!action_taints("write_file", None));
+    }
+
+    /// A successful `space_read_context` Page read is external text, so a
+    /// restart must replay the taint. A Thread read and a refused Page read
+    /// stay clean.
+    #[tokio::test]
+    async fn a_library_page_read_taints_a_replayed_run() {
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::open().await;
+        let (owner, computer, bot, chat, message, run) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        let setup = vec![
+            neha::record::EventDraft::new(
+                neha::record::EventKind::UserJoined,
+                neha::record::Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ComputerCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::BotCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ChatCreated,
+                neha::record::Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::MessageAdded,
+                neha::record::Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "read the page"}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunQueued,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": run,
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": run,
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        ];
+        space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "page-taint-setup".to_owned(),
+                setup,
+            ))
+            .await
+            .unwrap();
+        let recorded = (bot, owner, run);
+        assert!(
+            !replayed_taint(&space, run).await,
+            "a fresh Run starts clean"
+        );
+
+        record_context_read(
+            &space,
+            recorded,
+            Id::new(),
+            json!({"board": Id::new(), "thread": Id::new()}),
+            "succeeded",
+        )
+        .await;
+        assert!(
+            !replayed_taint(&space, run).await,
+            "a Task Thread read is Space-internal text"
+        );
+
+        record_context_read(
+            &space,
+            recorded,
+            Id::new(),
+            json!({"board": Id::new(), "page": Id::new()}),
+            "failed",
+        )
+        .await;
+        assert!(
+            !replayed_taint(&space, run).await,
+            "a refused or missing Page carries no external body"
+        );
+
+        record_context_read(
+            &space,
+            recorded,
+            Id::new(),
+            json!({"board": Id::new(), "page": Id::new()}),
+            "succeeded",
+        )
+        .await;
+        assert!(
+            replayed_taint(&space, run).await,
+            "a Page body the Run did not write marks a replayed Run tainted"
+        );
+    }
+
+    #[test]
+    fn only_a_named_library_page_is_external_text() {
+        let board = Id::new();
+        let context = neha_loop::tools::SPACE_READ_CONTEXT;
+        assert!(reads_library_page(
+            context,
+            &json!({"board": board, "page": Id::new()})
+        ));
+        assert!(!reads_library_page(
+            context,
+            &json!({"board": board, "thread": Id::new()})
+        ));
+        assert!(!reads_library_page(
+            context,
+            &json!({"board": board, "page": null})
+        ));
+        assert!(!reads_library_page(
+            context,
+            &json!({"board": board, "page": ""})
+        ));
+        assert!(!reads_library_page(
+            "space_read_board",
+            &json!({"board": board, "page": Id::new()})
+        ));
     }
 }
 

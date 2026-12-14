@@ -92,6 +92,7 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
         id,
         owner,
         name: data.name,
+        description: data.description,
         created: event.at,
         members: [{ member: { kind: "user", id: owner } }],
         status: "idle",

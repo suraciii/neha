@@ -57,6 +57,17 @@ function updatedEvent(data: Record<string, unknown>): RecordEvent {
   } as unknown as RecordEvent;
 }
 
+function createdEvent(data: Record<string, unknown>): RecordEvent {
+  return {
+    seq: "9",
+    kind: "neha.group.created",
+    version: 1,
+    at: "2026-01-02T11:00:00.000Z",
+    author: { kind: "user", id: "u1" },
+    data,
+  } as unknown as RecordEvent;
+}
+
 describe("Group Canvas events", () => {
   it("updates the matching Group and the active Group from a save", () => {
     const initial = group();
@@ -142,5 +153,27 @@ describe("Group update events", () => {
     applyGroupBoardEvent(world.host, updatedEvent({ group: "g1", clear_description: true }));
     expect(world.write.mock.calls[1]![0][0]?.description).toBeNull();
     expect(world.write.mock.calls[1]![1]?.description).toBeNull();
+  });
+});
+
+describe("Group creation events", () => {
+  it("keeps the new Group's description in the optimistic fold", () => {
+    const world = host([], null);
+    const taken = applyGroupBoardEvent(
+      world.host,
+      createdEvent({
+        group: "g2",
+        owner: "u1",
+        name: "Launch crew",
+        description: "Ships the launch.",
+      }),
+    );
+    expect(taken).toBe(true);
+    const written = world.write.mock.calls[0]?.[0] ?? [];
+    expect(written).toHaveLength(1);
+    expect(written[0]?.name).toBe("Launch crew");
+    expect(written[0]?.description).toBe("Ships the launch.");
+    // The full roster read replaces the optimistic row, so it still follows.
+    expect(world.refreshGroups).toHaveBeenCalled();
   });
 });

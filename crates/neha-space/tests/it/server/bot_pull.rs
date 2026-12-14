@@ -275,6 +275,127 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
     running.shutdown().await;
 }
 
+/// Sends one Message to a Group's Thread, answering with its identifier.
+async fn send_message(socket: &mut Socket, group: Id, reply_to: Option<Id>, text: &str) -> Id {
+    let sent = command(
+        socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            reply_to,
+            text: text.to_owned(),
+            mentions: Vec::new(),
+            all_bots: false,
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    serde_json::from_value(sent["message"].clone()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_tail_reports_omitted_history_and_pages_before_a_cursor() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = create_bot(&mut socket).await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                description: None,
+                name: "Project".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+
+    // 40 short Messages: the root and 39 replies.
+    let root = send_message(&mut socket, group, None, "root").await;
+    for index in 1..40 {
+        let reply = format!("reply {index}");
+        send_message(&mut socket, group, Some(root), &reply).await;
+    }
+    let (run, bot_token) = bot_pull_token(&running, bot, group, owner_of(&running, bot));
+
+    // A 20-Message tail keeps the newest 20 and reports the rest as omitted.
+    let tail: Value = pull(
+        &running,
+        &bot_token,
+        &format!("/api/bot/threads/{root}?tail=20"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let messages = tail["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 20);
+    assert_eq!(tail["truncated"], json!(true));
+    assert_eq!(messages[0]["text"], json!("reply 20"));
+    assert_eq!(messages[19]["text"], json!("reply 39"));
+
+    // Asking for every Message reports no truncation.
+    let all: Value = pull(
+        &running,
+        &bot_token,
+        &format!("/api/bot/threads/{root}?tail=40"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(all["messages"].as_array().unwrap().len(), 40);
+    assert_eq!(all["truncated"], json!(false));
+
+    // The oldest seq the tail showed pages back to the 20 Messages before it.
+    let oldest = messages[0]["seq"].as_str().unwrap();
+    let earlier: Value = pull(
+        &running,
+        &bot_token,
+        &format!("/api/bot/threads/{root}?tail=20&before_seq={oldest}"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let earlier_messages = earlier["messages"].as_array().unwrap();
+    assert_eq!(earlier_messages.len(), 20);
+    assert_eq!(earlier["truncated"], json!(false));
+    assert_eq!(earlier_messages[0]["text"], json!("root"));
+    assert_eq!(earlier_messages[19]["text"], json!("reply 19"));
+
+    // A Thread holding exactly one full tail reports no truncation.
+    let exact_root = send_message(&mut socket, group, None, "exact root").await;
+    for index in 1..20 {
+        let reply = format!("exact {index}");
+        send_message(&mut socket, group, Some(exact_root), &reply).await;
+    }
+    let exact: Value = pull(
+        &running,
+        &bot_token,
+        &format!("/api/bot/threads/{exact_root}?tail=20"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(exact["messages"].as_array().unwrap().len(), 20);
+    assert_eq!(exact["truncated"], json!(false));
+
+    running.finish_run_for_test(run);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_bot_reads_none_of_the_pull_endpoints() {
     let (_dir, running, invite) = running().await;
@@ -450,6 +571,80 @@ async fn a_board_bot_token_reads_its_board_and_its_tasks() {
         .await
         .unwrap();
     assert_eq!(thread["messages"][0]["text"], json!("the board root"));
+
+    running.finish_run_for_test(run);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_task_list_skips_a_task_without_its_hot_row() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = create_bot(&mut socket).await;
+    let board: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::BoardCreate {
+                description: None,
+                name: "Launch".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                claimants: vec![bot],
+                tags: Vec::new(),
+                public: false,
+            },
+        )
+        .await["board"]
+            .clone(),
+    )
+    .unwrap();
+    let mut tasks = Vec::new();
+    for text in ["first", "second"] {
+        let task: Id = serde_json::from_value(
+            command(
+                &mut socket,
+                Id::new(),
+                CommandCall::TaskCreate {
+                    group: board,
+                    text: text.to_owned(),
+                    assignee: None,
+                    tags: Vec::new(),
+                    needs: Vec::new(),
+                },
+            )
+            .await["task"]
+                .clone(),
+        )
+        .unwrap();
+        tasks.push(task);
+    }
+    let (run, bot_token) = bot_pull_token(&running, bot, board, owner_of(&running, bot));
+
+    let listed: Value = pull(&running, &bot_token, "/api/bot/tasks")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["total"], json!(2));
+
+    // The projected Task stays in the store while its Hot row is gone; the
+    // list shows the remaining Task instead of refusing every Task.
+    running
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .tasks
+        .remove(&tasks[0]);
+    let listed: Value = pull(&running, &bot_token, "/api/bot/tasks")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["total"], json!(1));
+    assert_eq!(listed["tasks"][0]["task"], json!(tasks[1]));
 
     running.finish_run_for_test(run);
     socket.close(None).await.unwrap();

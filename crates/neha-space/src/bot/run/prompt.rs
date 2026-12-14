@@ -531,7 +531,7 @@ fn handoff_correction(state: &State, handoff: &Handoff, current_bot: Id) -> Opti
             state
                 .bots
                 .get(bot)
-                .map_or_else(|| bot.to_string(), |view| view.name.clone())
+                .map_or_else(|| bot.to_string(), |view| prompt_line(&view.name))
         })
         .collect::<Vec<_>>()
         .join(" -> ");
@@ -862,10 +862,13 @@ fn handoff_prompt(state: crate::state::StateRef<'_>, chat: Id, source: Id) -> St
                     match bot.description.as_deref() {
                         // Only the discovery pair crosses a Bot boundary: never
                         // its Computer, Skills, MCP servers, or instructions.
-                        Some(description) if !description.trim().is_empty() => format!(
-                            "- {name} ({id}): {}",
-                            truncated(&prompt_line(description.trim()), NEEDS_EVIDENCE_BYTES)
-                        ),
+                        // A description is already bounded at 280 characters
+                        // when recorded, so it is carried whole; cutting it by
+                        // the 120-byte evidence budget would halve a valid
+                        // Chinese description.
+                        Some(description) if !description.trim().is_empty() => {
+                            format!("- {name} ({id}): {}", prompt_line(description.trim()))
+                        }
                         _ => format!("- {name} ({id})"),
                     }
                 })
@@ -1677,10 +1680,10 @@ mod tests {
 
     #[test]
     fn the_static_prompt_constants_shrink_by_at_least_forty_percent() {
-        // The four direct-injected blocks this PR replaced, in bytes:
-        // SPACE_MANAGEMENT_PROMPT 852, HANDOFF_PROMPT 906,
-        // FILE_SKILL_PROMPT 421, PAGE_SKILL_PROMPT 496.
-        const BEFORE: usize = 852 + 906 + 421 + 496;
+        // The four direct-injected blocks this PR replaced, measured at
+        // `ac02989cb~1`: SPACE_MANAGEMENT_PROMPT 956, HANDOFF_PROMPT 898,
+        // FILE_SKILL_PROMPT 419, PAGE_SKILL_PROMPT 494.
+        const BEFORE: usize = 956 + 898 + 419 + 494;
         let after = SPACE_MANAGEMENT_PROMPT.len() + HANDOFF_PROMPT.len() + FILE_SKILL_PROMPT.len();
         assert!(
             after * 100 <= BEFORE * 60,
@@ -2470,6 +2473,48 @@ mod tests {
         assert!(
             prompt(&fixture).contains("reply with exactly `NO_REPLY`"),
             "the rule does not follow the Run's live state"
+        );
+    }
+
+    #[test]
+    fn a_handoff_prompt_carries_a_full_description() {
+        // A second Bot needs the Shared Computer fixture.
+        let mut fixture = fixture(true, true);
+        let helper = Id::new();
+        // 80 Chinese characters are 240 UTF-8 bytes, under the recorded
+        // 280-character bound but well past the 120-byte evidence budget.
+        let description = "协".repeat(80);
+        apply(
+            &mut fixture.state,
+            EventKind::BotCreated,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "bot": helper,
+                "owner": fixture.owner,
+                "name": "Helper",
+                "computer": fixture.computer,
+                "chat": Id::new(),
+                "description": description,
+            }),
+            8,
+        );
+        apply(
+            &mut fixture.state,
+            EventKind::GroupMemberAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "group": fixture.chat,
+                "member": {"kind": "bot", "id": helper},
+                "added_by": fixture.owner,
+            }),
+            9,
+        );
+        let prompt = prompt(&fixture);
+        assert!(
+            prompt.contains(&description),
+            "a valid 240-byte description crosses the handoff prompt whole: {prompt}"
         );
     }
 

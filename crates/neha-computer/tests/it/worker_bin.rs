@@ -30,6 +30,12 @@ const STUB_BOT_ID: &str = "0190a5d0-0000-7000-8000-000000000003";
 const STUB_TASK_ID: &str = "0190a5d0-0000-7000-8000-000000000004";
 /// The Thread the stub Space reads.
 const STUB_THREAD_ID: &str = "0190a5d0-0000-7000-8000-000000000005";
+/// A Thread whose answer left out older Messages by count.
+const STUB_COUNT_TRUNCATED_THREAD_ID: &str = "0190a5d0-0000-7000-8000-000000000006";
+/// A Thread whose answer was cut by the byte bound.
+const STUB_BYTE_TRUNCATED_THREAD_ID: &str = "0190a5d0-0000-7000-8000-000000000007";
+/// A Task whose Thread tail was cut by the byte bound.
+const STUB_BYTE_TRUNCATED_TASK_ID: &str = "0190a5d0-0000-7000-8000-000000000008";
 
 /// One request the stub Space received.
 #[derive(Clone, Debug)]
@@ -161,11 +167,17 @@ fn answer(request: &Request) -> Vec<u8> {
         } else if request.path.starts_with("/api/bot/board") && request.method == "GET" {
             ("application/json", board_read().to_string().into_bytes())
         } else if request.path.starts_with("/api/bot/tasks/") && request.method == "GET" {
-            ("application/json", task_read().to_string().into_bytes())
+            (
+                "application/json",
+                task_read(&request.path).to_string().into_bytes(),
+            )
         } else if request.path.starts_with("/api/bot/tasks") && request.method == "GET" {
             ("application/json", task_list().to_string().into_bytes())
         } else if request.path.starts_with("/api/bot/threads/") && request.method == "GET" {
-            ("application/json", thread_read().to_string().into_bytes())
+            (
+                "application/json",
+                thread_read(&request.path).to_string().into_bytes(),
+            )
         } else if request.path.starts_with("/api/bot/pages/") && request.method == "GET" {
             (
                 "text/html; charset=utf-8",
@@ -283,13 +295,53 @@ fn task_list() -> Value {
 }
 
 /// The answer to `task get`.
-fn task_read() -> Value {
+fn task_read(path: &str) -> Value {
+    if path.contains(STUB_BYTE_TRUNCATED_TASK_ID) {
+        // The byte bound kept fewer Messages than the requested tail.
+        return json!({
+            "task": stub_task(),
+            "messages": [stub_message("m0", "1"), stub_message("m1", "2")],
+            "truncated": true,
+        });
+    }
     json!({"task": stub_task(), "messages": [stub_message("the task root", "7")]})
 }
 
 /// The answer to `thread read`.
-fn thread_read() -> Value {
+fn thread_read(path: &str) -> Value {
+    let tail = query_value(path, "tail")
+        .and_then(|tail| tail.parse::<usize>().ok())
+        .unwrap_or(20);
+    if path.contains(STUB_COUNT_TRUNCATED_THREAD_ID) {
+        // A count-truncated answer holds exactly the requested tail.
+        let messages = (0..tail).map(stub_message_at).collect::<Vec<_>>();
+        return json!({"thread": STUB_COUNT_TRUNCATED_THREAD_ID, "messages": messages, "truncated": true});
+    }
+    if path.contains(STUB_BYTE_TRUNCATED_THREAD_ID) {
+        // The byte bound kept fewer Messages than the requested tail.
+        return json!({
+            "thread": STUB_BYTE_TRUNCATED_THREAD_ID,
+            "messages": [stub_message("m0", "1"), stub_message("m1", "2")],
+            "truncated": true,
+        });
+    }
     json!({"thread": STUB_THREAD_ID, "messages": [stub_message("the task root", "7")]})
+}
+
+/// One short Message for the index-th row of a generated tail.
+fn stub_message_at(index: usize) -> Value {
+    stub_message(&format!("m{index}"), &format!("{}", index + 1))
+}
+
+/// Reads one query value from a request path.
+fn query_value<'a>(path: &'a str, name: &str) -> Option<&'a str> {
+    path.split_once('?')?
+        .1
+        .split('&')
+        .find_map(|pair| match pair.split_once('=') {
+            Some((key, value)) if key == name => Some(value),
+            _ => None,
+        })
 }
 
 /// Clears the Worker's environment while keeping the operating system's.
@@ -483,6 +535,33 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
     assert!(save.path.contains("title=Report"), "{}", save.path);
     assert!(save.path.contains("command="), "{}", save.path);
 
+    // The one positional path is the same save, and the help names `--file`
+    // as the recommended form.
+    let output = run_bot_command(
+        &workspace,
+        &stub.url,
+        chat,
+        &["page", "save", &page.to_string_lossy(), "--title", "Report"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("Saved Page"),
+        "{}",
+        stdout(&output)
+    );
+    let requests = stub.requests();
+    let positional = requests
+        .iter()
+        .rfind(|request| request.path.starts_with("/api/bot/pages") && request.method == "POST")
+        .expect("the positional Page save");
+    assert_eq!(positional.body, b"<html>report</html>");
+    assert!(
+        positional.path.contains("title=Report"),
+        "{}",
+        positional.path
+    );
+
     // `--page <id>` appends a version and sends no title.
     let existing = Id::new();
     let output = run_bot_command(
@@ -644,6 +723,96 @@ async fn the_worker_binary_pulls_a_bots_board_tasks_and_thread() {
         "{}",
         stdout(&output)
     );
+
+    // The `--before-seq` cursor reaches the Space as `before_seq`.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &[
+            "thread",
+            "read",
+            STUB_THREAD_ID,
+            "--tail",
+            "5",
+            "--before-seq",
+            "42",
+        ],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let requests = stub.requests();
+    let paged = requests.last().expect("the paged Thread read");
+    assert!(
+        paged
+            .path
+            .starts_with(&format!("/api/bot/threads/{STUB_THREAD_ID}?")),
+        "{}",
+        paged.path
+    );
+    assert!(paged.path.contains("tail=5"), "{}", paged.path);
+    assert!(paged.path.contains("before_seq=42"), "{}", paged.path);
+}
+
+#[tokio::test]
+async fn the_worker_binary_prints_the_pull_truncation_notice() {
+    let stub = StubSpace::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let chat = Id::new();
+
+    // A count-truncated answer holds the requested tail; raising --tail is a
+    // valid way forward, and --before-seq pages further back.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["thread", "read", STUB_COUNT_TRUNCATED_THREAD_ID],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("older Messages omitted"), "{text}");
+    assert!(text.contains("raise --tail"), "{text}");
+    assert!(text.contains("--before-seq"), "{text}");
+
+    // A byte-capped answer holds fewer Messages than the requested tail;
+    // raising --tail cannot get past the bound, so the notice never says it.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["thread", "read", STUB_BYTE_TRUNCATED_THREAD_ID],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("byte bound"), "{text}");
+    assert!(!text.contains("raise --tail"), "{text}");
+    assert!(text.contains("--before-seq"), "{text}");
+
+    // `task get` prints the same notice for its Thread tail.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["task", "get", STUB_BYTE_TRUNCATED_TASK_ID, "--tail", "5"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("byte bound"), "{text}");
+    assert!(!text.contains("raise --tail"), "{text}");
+
+    // The help names the recommended Page file form and the Thread cursor.
+    let output = run_binary(Path::new(BIN), &["thread", "read", "--help"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let help = stdout(&output);
+    assert!(help.contains("--before-seq <seq>"), "{help}");
+    let output = run_binary(Path::new(BIN), &["page", "save", "--help"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let help = stdout(&output);
+    assert!(help.contains("--file <path>"), "{help}");
+    assert!(help.contains("positional"), "{help}");
 }
 
 #[tokio::test]

@@ -2679,6 +2679,149 @@ fn a_bot_shell_pulls_its_board_tasks_and_thread() {
 }
 
 #[test]
+fn a_bot_shell_reads_threads_before_a_cursor() {
+    use neha::seq::Seq;
+
+    let thread = Id::new();
+    let Top::Thread {
+        command:
+            super::chats::ThreadCommand::Read {
+                thread: shown,
+                before_seq,
+                tail,
+                ..
+            },
+    } = parse(&["thread", "read", &thread.to_string(), "--before-seq", "42"])
+    else {
+        panic!("expected thread read");
+    };
+    assert_eq!(shown, thread);
+    assert_eq!(before_seq, Some(Seq::from_i64(42).unwrap()));
+    assert_eq!(tail, None);
+
+    // `neha task get` reads a Task's Thread forward from its root, so the
+    // before-cursor belongs to `thread read` alone.
+    let task = Id::new();
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "task",
+            "get",
+            &task.to_string(),
+            "--before-seq",
+            "42",
+        ])
+        .is_err()
+    );
+    for cursor in ["-1", "not-a-number", "007"] {
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "thread",
+                "read",
+                &thread.to_string(),
+                "--before-seq",
+                cursor,
+            ])
+            .is_err(),
+            "{cursor}"
+        );
+    }
+}
+
+#[test]
+fn page_save_names_the_html_file_once_as_positional_or_option() {
+    for line in [
+        &["page", "save", "--file", "page.html", "--title", "Report"][..],
+        &["page", "save", "page.html", "--title", "Report"][..],
+    ] {
+        let Top::Page {
+            command:
+                super::pages::PageCommand::Save {
+                    file,
+                    named,
+                    title,
+                    page,
+                },
+        } = parse(line)
+        else {
+            panic!("expected page save: {line:?}");
+        };
+        assert_eq!(
+            file.or(named),
+            Some(std::path::PathBuf::from("page.html")),
+            "{line:?}"
+        );
+        assert_eq!(title.as_deref(), Some("Report"), "{line:?}");
+        assert!(page.is_none(), "{line:?}");
+    }
+
+    let page = Id::new();
+    let Top::Page {
+        command:
+            super::pages::PageCommand::Save {
+                file,
+                named,
+                title,
+                page: shown,
+            },
+    } = parse(&[
+        "page",
+        "save",
+        "--file",
+        "page.html",
+        "--page",
+        &page.to_string(),
+    ])
+    else {
+        panic!("expected a Page update");
+    };
+    assert!(file.is_none());
+    assert_eq!(named, Some(std::path::PathBuf::from("page.html")));
+    assert!(title.is_none());
+    assert_eq!(shown, Some(page));
+
+    // Two names for one file, and two missing names, are both refused.
+    let both = Cli::try_parse_from([
+        "neha",
+        "page",
+        "save",
+        "page.html",
+        "--file",
+        "other.html",
+        "--title",
+        "Report",
+    ])
+    .err()
+    .expect("both file forms are refused")
+    .to_string();
+    assert!(both.contains("cannot be used with"), "{both}");
+    let neither = Cli::try_parse_from(["neha", "page", "save", "--title", "Report"])
+        .err()
+        .expect("a missing file is refused")
+        .to_string();
+    assert!(
+        neither.contains("required arguments were not provided"),
+        "{neither}"
+    );
+}
+
+#[test]
+fn a_bot_shell_notice_separates_count_and_byte_truncation() {
+    use super::chats::truncation_notice;
+
+    assert_eq!(truncation_notice(false, 20, 20), None);
+    let count = truncation_notice(true, 20, 20).expect("a count notice");
+    assert!(count.contains("older Messages omitted"), "{count}");
+    assert!(count.contains("raise --tail"), "{count}");
+    let byte = truncation_notice(true, 12, 20).expect("a byte notice");
+    assert!(byte.contains("byte bound"), "{byte}");
+    assert!(!byte.contains("raise --tail"), "{byte}");
+    assert!(byte.contains("--before-seq"), "{byte}");
+    assert!(count.contains("--before-seq"), "{count}");
+}
+
+#[test]
 fn a_description_is_set_or_cleared_but_never_both() {
     let Top::Bot {
         command: super::bot::BotCommand::Create { description, .. },

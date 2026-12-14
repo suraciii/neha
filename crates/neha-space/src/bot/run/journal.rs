@@ -1160,6 +1160,17 @@ impl CallIndex {
     }
 }
 
+/// What one started Action records and decides when it finishes.
+pub(crate) struct ActionIdentity {
+    /// The tool's recorded name.
+    tool: String,
+    /// The MCP server the tool belongs to, when it has one.
+    server: Option<Id>,
+    /// Whether the call read a Library Page, which taints the Run once it
+    /// succeeds. A Thread read, and a failed or refused read, stays clean.
+    reads_page: bool,
+}
+
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
@@ -1174,7 +1185,7 @@ pub(crate) struct RunRecorder<'a> {
     /// The MCP tools this run offers, by the name the Model sees.
     pub(crate) mcp: McpCatalog,
     /// What each started action records, by its identifier.
-    pub(crate) identities: HashMap<Id, (String, Option<Id>)>,
+    pub(crate) identities: HashMap<Id, ActionIdentity>,
     /// The sentence a started takeover request will record.
     pub(crate) pending_takeover: Option<String>,
     /// Whether the run's takeover wait was recorded with its request.
@@ -1190,12 +1201,13 @@ pub(crate) struct RunRecorder<'a> {
     ///
     /// A Run is tainted by external untrusted text only: an MCP server's tool
     /// answer, shell output, a file read, a skill's script, a screen or app
-    /// snapshot, or a tainted Subagent delivery or detail read. Space-internal
-    /// Messages, Group history, and Canvas are a trusted circle and never set
-    /// it. A resumed Run rebuilds this flag from its recorded Actions,
-    /// deliveries, and detail reads, so a restart cannot launder a tainted
-    /// Run. Silent compaction Note flush is skipped once this is true, so
-    /// untrusted text cannot persist into L0 memory without review.
+    /// snapshot, a successful `space_read_context` Library Page read, or a
+    /// tainted Subagent delivery or detail read. Space-internal Messages,
+    /// Group history, Canvas, and a Task Thread read are a trusted circle and
+    /// never set it. A resumed Run rebuilds this flag from its recorded
+    /// Actions, deliveries, and detail reads, so a restart cannot launder a
+    /// tainted Run. Silent compaction Note flush is skipped once this is true,
+    /// so untrusted text cannot persist into L0 memory without review.
     pub(crate) tainted: bool,
     /// The system Message this Run sends, and whether a compaction asked the
     /// next request to carry a rebuilt one.
@@ -2434,7 +2446,14 @@ impl Recorder for RunRecorder<'_> {
         {
             self.pending_takeover = Some(reason);
         }
-        self.identities.insert(action, (tool.clone(), server));
+        self.identities.insert(
+            action,
+            ActionIdentity {
+                reads_page: crate::bot::run::auto_review::reads_library_page(&tool, &arguments),
+                tool: tool.clone(),
+                server,
+            },
+        );
         self.log
             .append_action_started(vec![self.log.bot_draft(
                 EventKind::ActionStarted,
@@ -2476,16 +2495,20 @@ impl Recorder for RunRecorder<'_> {
         };
         // The identity is the one this action started with, so two calls to
         // one tool and a call whose server went away still name one action.
-        let (tool, server) = match self.identities.get(&action) {
-            Some((tool, server)) => (tool.clone(), *server),
+        let (tool, server, reads_page) = match self.identities.get(&action) {
+            Some(identity) => (identity.tool.clone(), identity.server, identity.reads_page),
             None => match self.mcp.get(&tool) {
-                Some(found) => (found.tool.clone(), Some(found.server)),
-                None => (tool, None),
+                Some(found) => (found.tool.clone(), Some(found.server), false),
+                None => (tool, None, false),
             },
         };
         // A result the Run did not write may carry untrusted text from now on;
-        // every later call that writes something durable is reviewed.
-        if crate::bot::run::auto_review::action_taints(&tool, server) {
+        // every later call that writes something durable is reviewed. A
+        // Library Page counts only when the read succeeded: a refused or
+        // missing Page answers an error and never returns a body.
+        if crate::bot::run::auto_review::action_taints(&tool, server)
+            || (reads_page && status == RecordedActionStatus::Succeeded)
+        {
             self.tainted = true;
         }
         // The Server answered this Run once; its read-only tools need no
