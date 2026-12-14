@@ -58,6 +58,7 @@ import {
 } from "@/shared/ui/ProviderConnectForm";
 import { createAttentionRuntime } from "./attentionRuntime";
 import { createBackgroundProjection } from "./backgroundProjection";
+import { createComputerInventory } from "./computerInventory";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { createComposer } from "./composer";
@@ -548,6 +549,25 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateGroupActivity,
     holdChatRun,
   } = background;
+
+  const computers = createComputerInventory({
+    commands,
+    chat: chatState,
+    updateChat,
+    accountId: () => account()?.id ?? null,
+    readComputers: () => deps.readComputers(),
+    pageBotId,
+    invalidateBotReads: () => botPage.invalidateBotReads(),
+    reloadPageBot: (bot) => botPage.reloadPageBot(bot),
+    computerChangeGeneration: () => computerChangeGeneration,
+  });
+  const {
+    refreshComputers,
+    refreshOpenComputers,
+    refreshAfterResume,
+    refreshComputer,
+    showsSshComputer,
+  } = computers;
 
   const desktop = createDesktopNotifications({
     accountId: () => account()?.id ?? null,
@@ -2095,7 +2115,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // Remember which actions ran on an SSH Computer: a granted one may be
       // shown while the Chat's Home is Local or Hosted.
       const mine = chatState.computers.find((known) => known.id === target);
-      if (mine?.kind === "ssh") sshActions.add(actionOf(event.data));
+      if (mine?.kind === "ssh") computers.noteSshAction(actionOf(event.data));
     }
     if (event.kind === "neha.action.finished" && run) {
       const error = typeof event.data.error === "string" ? event.data.error : null;
@@ -2113,7 +2133,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // after a connection succeeded or failed. A Chat that shows one reads the
       // list again when its action settles.
       const finished = actionOf(event.data);
-      const ranOnSsh = sshActions.delete(finished);
+      const ranOnSsh = computers.takeSshAction(finished);
       if (ranOnSsh || showsSshComputer()) void refreshOpenComputers();
     }
     if (event.kind === "neha.run.finished") {
@@ -2921,99 +2941,28 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  let computersRefreshGeneration = 0;
-  let computerViewGeneration = 0;
 
   // Reads the Computers this Space can use, which the Settings surface lists and
   // a Bot page moves between. The open Chat and Bot page keep their own view,
   // so replace those snapshots when the refreshed list contains them.
-  async function refreshComputers() {
-    const generation = ++computersRefreshGeneration;
-    try {
-      const computers = await deps.readComputers();
-      if (generation !== computersRefreshGeneration || computers === null) return;
-      const activeComputerId =
-        chatState.activeComputer?.id ?? chatState.activeBot?.computer ?? null;
-      const pageComputerId = chatState.pageComputer?.id ?? chatState.pageBot?.computer ?? null;
-      updateChat({
-        activeComputer:
-          activeComputerId === null
-            ? null
-            : (computers.find((known) => known.id === activeComputerId) ??
-              chatState.activeComputer),
-        pageComputer:
-          pageComputerId === null
-            ? null
-            : (computers.find((known) => known.id === pageComputerId) ?? chatState.pageComputer),
-      });
-    } catch {
-      // A failed read keeps the Computers the page already shows.
-    }
-  }
 
   // A BotShow answer is the authorized path for a Computer another User owns,
   // which the personal Computers list never carries.
-  async function refreshBotComputer(id: string) {
-    const generation = ++computerViewGeneration;
-    try {
-      const shown = await commands.command("bot_show", { bot: id });
-      if (generation !== computerViewGeneration || chatState.activeBot?.id !== id) return;
-      updateChat({ activeBot: shown.bot, activeComputer: shown.computer });
-    } catch {
-      // A failed refresh leaves the last authorized view in place.
-    }
-  }
 
   // Refreshes the Settings list and every open Computer snapshot. Owned views
   // come from ComputerList; a Computer another User owns is absent from that
   // list, so its open Chat uses the authorized BotShow path. An open Bot page
   // always reloads through BotShow, which also retires any older page read.
-  // The actions this page saw run on an SSH Computer, so their status is read
-  // again when they settle.
-  const sshActions = new Set<string>();
 
   // Whether the Chat on screen shows an SSH Computer, whose status only the
   // Computer list carries.
-  function showsSshComputer(): boolean {
-    const shown = [chatState.activeComputer, chatState.pageComputer];
-    return shown.some((computer) => computer?.kind === "ssh");
-  }
 
-  async function refreshOpenComputers() {
-    const refreshes = [refreshComputers()];
-    if (chatState.activeBot && chatState.activeComputer?.owner !== account()?.id) {
-      refreshes.push(refreshBotComputer(chatState.activeBot.id));
-    }
-    const opened = pageBotId();
-    if (opened !== null) {
-      // A page read that started before this refresh is older than the live
-      // Computer projection, even when its BotShow answer arrives later.
-      botPage.invalidateBotReads();
-      refreshes.push(botPage.reloadPageBot(opened));
-    }
-    await Promise.all(refreshes);
-  }
 
   // A resumed snapshot may have missed ephemeral Computer notices while the
   // browser was offline. Reread until no newer notice arrived during the read.
-  async function refreshAfterResume() {
-    let generation: number;
-    do {
-      generation = computerChangeGeneration;
-      await refreshOpenComputers();
-    } while (generation !== computerChangeGeneration);
-  }
 
   // Ephemeral capability and permission notices carry no record event. Refresh
   // only when the notice names a Computer this page currently shows.
-  async function refreshComputer(computer: string) {
-    const active =
-      chatState.activeComputer?.id === computer || chatState.activeBot?.computer === computer;
-    const page =
-      chatState.pageComputer?.id === computer || chatState.pageBot?.computer === computer;
-    if (!active && !page && !chatState.computers.some((known) => known.id === computer)) return;
-    await refreshOpenComputers();
-  }
 
   // Clears a Hosted Computer's Workspace from the Computers list, which is
   // where an Admin finds one before they know which Bot works on it.
@@ -3145,8 +3094,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runRuntime.dispose();
     commands.onConnectionChange = null;
     commands.onComputerChanged = null;
-    computersRefreshGeneration += 1;
-    computerViewGeneration += 1;
+    computers.dispose();
     scheduler.dispose();
     paneHandoff.dispose();
   }
