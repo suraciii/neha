@@ -618,7 +618,7 @@ pub struct WorkerRuntime {
     epoch: AtomicU64,
     resets: Mutex<HashMap<Id, ResetTracking>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
-    held_until: Mutex<HashMap<Id, Instant>>,
+    held_until: Mutex<HashMap<Id, Hold>>,
     /// Interactive state recorded for each Computer since its current Worker
     /// booted: the interactive window mark, when real interactive work last
     /// arrived, and a generation naming the latest mark.
@@ -773,6 +773,13 @@ struct InteractiveState {
     /// When real interactive work last arrived. A manual Wake's hold marks
     /// only the window and leaves this untouched.
     last_activity: Option<Instant>,
+}
+
+/// One manual Wake's hold: when the User asked and when it ends on its own.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    started: Instant,
+    until: Instant,
 }
 
 impl WorkerRuntime {
@@ -970,7 +977,7 @@ impl WorkerRuntime {
     /// stops, so it never upgrades a Worker that a later silent Watcher check
     /// wakes.
     pub(crate) fn mark_interactive(&self, computer: Id) {
-        self.record_interactive(computer, Some(Instant::now()));
+        self.record_interactive(computer, true);
     }
 
     /// Marks the interactive idle window without recording work time.
@@ -979,21 +986,27 @@ impl WorkerRuntime {
     /// hold, and it must not move the work clock, or a Wake with no work would
     /// run for a full interactive idle window after the hold expired.
     pub(crate) fn mark_interactive_window(&self, computer: Id) {
-        self.record_interactive(computer, None);
+        self.record_interactive(computer, false);
     }
 
     /// Records one interactive mark: its window and, when this was real work,
     /// its time.
-    fn record_interactive(&self, computer: Id, activity: Option<Instant>) {
-        let generation = self.next_interactive_generation();
+    fn record_interactive(&self, computer: Id, record_activity: bool) {
+        // The generation and the activity time are allocated inside the same
+        // lock as the write, so two concurrent marks cannot reorder: the
+        // entry's last writer always carries the highest generation and a time
+        // no older than the one it replaces. Allocating either before the lock
+        // would let an older mark land last and roll the state back.
         if let Ok(mut interactive) = self.interactive.lock() {
+            let generation = self.next_interactive_generation();
+            let activity = record_activity.then(Instant::now);
             let state = interactive.entry(computer).or_insert(InteractiveState {
                 generation,
                 last_activity: None,
             });
             state.generation = generation;
-            if activity.is_some() {
-                state.last_activity = activity;
+            if let Some(at) = activity {
+                state.last_activity = Some(at);
             }
         }
     }
@@ -1063,8 +1076,8 @@ impl WorkerRuntime {
     /// time passing without sleeping.
     #[cfg(test)]
     pub(crate) fn set_interactive_activity_for_test(&self, computer: Id, at: Instant) {
-        let generation = self.next_interactive_generation();
         if let Ok(mut interactive) = self.interactive.lock() {
+            let generation = self.next_interactive_generation();
             interactive.insert(
                 computer,
                 InteractiveState {
@@ -1740,18 +1753,59 @@ impl WorkerRuntime {
             .lock()
             .ok()
             .and_then(|held| held.get(&computer).copied())
-            .is_some_and(|until| Instant::now() < until)
+            .is_some_and(|hold| Instant::now() < hold.until)
+    }
+
+    /// When the current manual Wake began, while its hold is recorded.
+    #[must_use]
+    pub fn hold_started(&self, computer: Id) -> Option<Instant> {
+        self.held_until
+            .lock()
+            .ok()
+            .and_then(|held| held.get(&computer).map(|hold| hold.started))
+    }
+
+    /// Takes a manual Wake's hold that expired on its own, returning when it
+    /// began.
+    ///
+    /// A hold ended early through [`Self::clear_hold`] is already gone and
+    /// returns nothing: the manager only needs the start time of a hold whose
+    /// ten-minute window ran out with no work in it.
+    pub(crate) fn take_expired_hold(&self, computer: Id, now: Instant) -> Option<Instant> {
+        let mut held = self.held_until.lock().ok()?;
+        let expired = held.get(&computer).is_some_and(|hold| now >= hold.until);
+        if expired {
+            held.remove(&computer).map(|hold| hold.started)
+        } else {
+            None
+        }
     }
 
     /// Holds this Desktop awake for ten minutes without work.
     pub fn hold(&self, computer: Id) {
+        let now = Instant::now();
         if let Ok(mut held) = self.held_until.lock() {
-            held.insert(computer, Instant::now() + WAKE_HOLD);
+            held.insert(
+                computer,
+                Hold {
+                    started: now,
+                    until: now + WAKE_HOLD,
+                },
+            );
         }
         // A User asked for this Desktop: the hold keeps it awake and the wake
         // earns the interactive idle window, but it is not work and must not
         // move the work clock. A Wake with no work stops when its hold ends.
         self.mark_interactive_window(computer);
+    }
+
+    /// Sets a manual Wake's hold window for a test that simulates its natural
+    /// expiry without sleeping.
+    #[cfg(test)]
+    pub(crate) fn set_hold_for_test(&self, computer: Id, started: Instant, until: Instant) {
+        if let Ok(mut held) = self.held_until.lock() {
+            held.insert(computer, Hold { started, until });
+        }
     }
 
     /// Ends a manual hold.

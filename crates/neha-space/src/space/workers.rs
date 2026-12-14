@@ -946,7 +946,7 @@ async fn run_computer_tick(
         mut stopped,
         mut last_work_active,
         reconcile_pending,
-        held,
+        mut held,
         active,
         last_start,
         now,
@@ -958,6 +958,18 @@ async fn run_computer_tick(
     // 50ms command, a screen look, a background process registration): its
     // recorded time is part of the work clock even when no tick saw `active`.
     last_work_active = last_work_active.max(runtime.last_interactive_activity(computer));
+    // A manual Wake's hold that ran out while this task waited is no longer
+    // demand. When no real work happened during it, the Wake is this boot's
+    // whole life: old work from before the Wake must not extend the run past
+    // the hold, so the idle decision below stops the Worker now.
+    let mut expired_hold_started = None;
+    if let Some(started) = runtime.take_expired_hold(computer, now) {
+        held = false;
+        if last_work_active.is_none_or(|last| last < started) {
+            last_work_active = None;
+            expired_hold_started = Some(started);
+        }
+    }
     let mut created_now = false;
     let mut phase = None;
     let mut start_attempted = None;
@@ -1356,7 +1368,14 @@ async fn run_computer_tick(
         // the Desktop away from it, so re-read the live demand and the work's
         // own time immediately before the stop; a new interactive mark also
         // re-arms the full interactive window.
-        last_work_active = last_work_active.max(runtime.last_interactive_activity(computer));
+        // Re-read the activity, but ignore a mark from before a naturally
+        // expired Wake: that Wake already reset the clock, and an old timestamp
+        // must not resurrect it. Work that landed after the Wake still counts.
+        if let Some(activity) = runtime.last_interactive_activity(computer)
+            && expired_hold_started.is_none_or(|started| activity >= started)
+        {
+            last_work_active = last_work_active.max(Some(activity));
+        }
         let live_idle = if runtime.was_interactive_since_boot(computer) {
             idle
         } else {

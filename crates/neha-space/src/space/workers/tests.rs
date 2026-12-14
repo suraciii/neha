@@ -198,6 +198,96 @@ async fn a_queued_manager_task_does_not_restart_a_worker_a_stop_ended() {
     close_space(&server).await;
 }
 
+/// A manual Wake's hold that expires on its own stops the Worker at the hold,
+/// even when the work clock still points at work from before the Wake.
+#[tokio::test]
+async fn a_naturally_expired_wake_hold_stops_even_with_an_older_work_clock() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    // The idle window is longer than the hold, so only the hold can stop it.
+    let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    // Work from before the Wake: the Bot check that woke it earlier.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(700)));
+    // A Wake happened 600s ago and its hold ended one second ago, with no work
+    // during it.
+    let started = Instant::now() - Duration::from_secs(600);
+    let until = Instant::now() - Duration::from_secs(1);
+    runtime.set_hold_for_test(computer, started, until);
+    runtime.mark_interactive_window(computer);
+    assert!(!runtime.held(computer));
+    assert_eq!(runtime.hold_started(computer), Some(started));
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        1,
+        "an expired Wake hold did not stop the Worker at its hold"
+    );
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(!state.running.contains(&computer));
+    assert_eq!(
+        runtime.hold_started(computer),
+        None,
+        "the expired hold was not consumed"
+    );
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A manual Wake's hold that saw real work still gets the normal idle window,
+/// counted from the work, after the hold expires on its own.
+#[tokio::test]
+async fn a_naturally_expired_wake_hold_with_work_uses_the_normal_idle_window() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    // Real work arrived during the Wake 100s ago.
+    let worked = Instant::now() - Duration::from_secs(100);
+    state.last_work_active.insert(computer, Some(worked));
+    runtime.set_interactive_activity_for_test(computer, worked);
+    let started = Instant::now() - Duration::from_secs(600);
+    let until = Instant::now() - Duration::from_secs(1);
+    runtime.set_hold_for_test(computer, started, until);
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "work during the hold was ignored at the hold's natural expiry"
+    );
+    assert_eq!(state.last_work_active.get(&computer), Some(&Some(worked)));
+
+    // The full interactive idle window still applies from the work.
+    let expired = Instant::now() - Duration::from_secs(3601);
+    state.last_work_active.insert(computer, Some(expired));
+    runtime.set_interactive_activity_for_test(computer, expired);
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(recorded_operations(&calls, "stop", computer), 1);
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
 /// The manager reads a Run's guard as demand while its projected Run runs.
 #[tokio::test]
 async fn a_live_run_demand_provisions_and_starts_the_worker() {

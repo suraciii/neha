@@ -2438,3 +2438,132 @@ fn a_wake_window_marks_interactive_without_recording_work_time() {
         "real interactive work lost the interactive generation"
     );
 }
+
+/// The interactive generation and activity time are produced inside one
+/// critical section, so concurrent marks cannot land out of order.
+#[test]
+fn interactive_marks_take_generation_and_time_inside_one_lock() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    let mut previous_generation = 0;
+    for mark in 0..32 {
+        if mark % 2 == 0 {
+            runtime.mark_interactive_window(computer);
+        } else {
+            runtime.mark_interactive(computer);
+        }
+        let generation = runtime.interactive_generation(computer);
+        assert!(
+            generation > previous_generation,
+            "an interactive mark did not advance the generation"
+        );
+        previous_generation = generation;
+    }
+    // A window mark never erases the last activity time, and a later activity
+    // mark never records an older time than the one it replaces.
+    let activity = runtime
+        .last_interactive_activity(computer)
+        .expect("an activity mark recorded its time");
+    runtime.mark_interactive_window(computer);
+    assert_eq!(runtime.last_interactive_activity(computer), Some(activity));
+    runtime.mark_interactive(computer);
+    assert!(
+        runtime
+            .last_interactive_activity(computer)
+            .is_some_and(|latest| latest >= activity),
+        "an activity mark moved the work time backwards"
+    );
+
+    // Concurrent marks: the final generation is exactly the number of marks,
+    // and the stored time is one taken inside the last writer's critical
+    // section. Allocating either outside the lock can leave an older mark last.
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    const THREADS: usize = 8;
+    const MARKS: usize = 50;
+    let before = Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            let runtime = Arc::clone(&runtime);
+            scope.spawn(move || {
+                for _ in 0..MARKS {
+                    runtime.mark_interactive(computer);
+                }
+            });
+        }
+    });
+    let after = Instant::now();
+    assert_eq!(
+        runtime.interactive_generation(computer),
+        u64::try_from(THREADS * MARKS).unwrap(),
+        "concurrent marks lost or reordered their generations"
+    );
+    let activity = runtime
+        .last_interactive_activity(computer)
+        .expect("a concurrent mark recorded no time");
+    assert!(
+        before <= activity && activity <= after,
+        "the recorded activity time was not taken inside a mark"
+    );
+}
+
+/// A hold records when the Wake began, a natural expiry is consumed once, and
+/// an early `clear_hold` leaves nothing for the manager to consume.
+#[test]
+fn a_hold_tracks_its_start_and_only_a_natural_expiry_is_consumed() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+
+    // A live hold reports its start and is not consumed early.
+    runtime.hold(computer);
+    let started = runtime
+        .hold_started(computer)
+        .expect("a hold records when its Wake began");
+    assert_eq!(
+        runtime.take_expired_hold(computer, Instant::now()),
+        None,
+        "a live hold was consumed before it expired"
+    );
+    assert!(runtime.held(computer));
+    runtime.clear_hold(computer);
+    assert_eq!(
+        runtime.take_expired_hold(computer, Instant::now() + Duration::from_secs(3600)),
+        None,
+        "an early-cleared hold was returned as a natural expiry"
+    );
+
+    // A naturally expired hold returns its start exactly once.
+    let past_started = Instant::now() - Duration::from_secs(600);
+    let past_until = Instant::now() - Duration::from_secs(1);
+    runtime.set_hold_for_test(computer, past_started, past_until);
+    assert_eq!(runtime.hold_started(computer), Some(past_started));
+    assert!(!runtime.held(computer));
+    assert_eq!(
+        runtime.take_expired_hold(computer, Instant::now()),
+        Some(past_started)
+    );
+    assert_eq!(
+        runtime.take_expired_hold(computer, Instant::now()),
+        None,
+        "an expired hold was consumed twice"
+    );
+    assert_eq!(runtime.hold_started(computer), None);
+    assert!(started <= Instant::now());
+}
