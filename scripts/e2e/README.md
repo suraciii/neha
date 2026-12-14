@@ -8,7 +8,7 @@ Playwright:
 1. register the Owner on a fresh deployment;
 2. show a clear error for a base URL without `/v1`, then connect;
 3. create the first Bot and finish a Chat whose model writes `smoke.txt`;
-4. assert the finished Run's folded activity summary;
+4. on a narrow screen, check that Copy and the action count sit beside the reply, then open the Run summary and return to Chat;
 5. restart `neha serve` and assert the Chat survived;
 6. run `neha deployment backup`, `verify`, and `restore`, then sign in again and
    assert the restored Chat.
@@ -39,7 +39,3 @@ workflow's `linux` job packages the Linux tarball, unpacks that artifact, and
 runs this smoke against the unpacked `neha` and `ui/` before `publish`, so a
 tag or a `workflow_dispatch` rehearsal on a temporary tag covers the browser
 path end to end.
-
-The smoke depends on the Provider connection diagnostics and the folded Run
-summary landing in their own pull requests; the assertions are written for
-their final behavior.

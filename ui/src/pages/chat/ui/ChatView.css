@@ -1039,9 +1039,16 @@
    without changing the larger break between authors. */
 
   .chat-row,
-  .chat__stream > .approval,
-  .chat__stream > .activity {
+  .chat__stream > .approval {
     margin-top: 16px;
+  }
+
+  .chat__stream > .activity {
+    margin-top: var(--sp-3);
+  }
+
+  .chat-row--bot + .activity {
+    margin-top: var(--sp-1);
   }
 
   .chat-row--bot + .chat-row--bot,
@@ -1248,19 +1255,28 @@
 
   .chat__author-line {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--sp-2);
-    /* The turn's bar floats at the end of this line. The line reserves the
-     bar's height so the bar never reaches the bubble below it, even when the
-     Message is one short line. */
+    gap: 2px var(--sp-2);
+    width: 100%;
     min-height: 26px;
   }
 
+  /* A User turn names its author at the line's end. */
+
+  .chat__turn--user .chat__author-line {
+    justify-content: flex-end;
+  }
+
   .chat__author {
+    min-width: 0;
+    overflow: hidden;
     color: var(--ink-2);
     font-size: var(--text-sm);
     font-weight: 600;
     line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* A handoff stays part of its ordinary Group Message. The marker names the
@@ -1293,19 +1309,21 @@
     overflow-wrap: anywhere;
   }
 
-  /* A turn's actions are one quiet bar at the end of its author line. The bar
-   never changes the row's height: it only turns its opacity, so sweeping the
-   pointer down the stream cannot move a Message. The controls stay in the tab
-   order, and a focused action makes the bar visible through :focus-within. */
+  /* A turn's actions are one quiet bar at the end of its author line, so they
+   never open a second line under the bubble. The bar keeps its slot: it only
+   turns its opacity, so sweeping the pointer down the stream cannot move a
+   Message. The controls stay in the tab order, and a focused action makes the
+   bar visible through :focus-within. A narrow author line wraps its bar
+   instead of letting it cover the name. */
 
   .chat__turn-actions {
-    position: absolute;
-    top: 0;
-    right: 0;
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 2px;
+    min-width: 0;
+    max-width: 100%;
+    margin-inline-start: auto;
     padding: 0 2px;
     border: 1px solid var(--line);
     border-radius: 999px;
@@ -1313,16 +1331,12 @@
     opacity: 0;
     pointer-events: none;
     transition: opacity 140ms var(--ease-soft);
-    /* The bar floats over the turn's content while the stream scrolls: the
-       in-flow sticky tier, below every overlay. */
-    z-index: var(--z-sticky);
   }
 
-  /* On a User turn the name sits at the end and the bar takes the empty start. */
+  /* A User turn names its author at the end; the bar follows that name. */
 
   .chat__turn--user .chat__turn-actions {
-    right: auto;
-    left: 0;
+    margin-inline-start: 0;
   }
 
   .chat__turn:hover .chat__turn-actions,
@@ -1375,15 +1389,15 @@
     justify-content: flex-end;
   }
 
-  /* Quiet action strip for Bot turns (Copy + opt-in Run details): rides in the
-   row right beside the bubble's bottom-trailing edge, so it never floats across
-   empty space on short replies, stays shorter than a single bubble line, and
-   reveals with opacity only so hover or focus never shifts row geometry. A
-   container too narrow to hold it, or a screen without hover, moves the strip
-   below the bubble in flow instead; there it stays visible and reachable. */
+  /* Quiet action strip for Bot turns (Copy + opt-in Run details): one row of
+   small icons immediately after the bubble, vertically centred on it. The
+   strip reveals with opacity only, so hover or focus never shifts row
+   geometry, and it never drops below the bubble. A narrow column or a screen
+   without hover keeps the same row and gives the targets a finger's size. */
 
   .chat__bot-actions {
     flex: none;
+    align-self: center;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -1393,13 +1407,12 @@
   }
 
   /* A Card-only Bot turn (for example a Question Card or a textless Page/App
-   Card) draws no bubble; keep its opt-in Run entry out of vertical flow on
-   wide columns so the hidden control never reserves blank height above the
-   Card. */
-  :where(.chat__bubble-row:not(:has(.chat__bubble))) .chat__bot-actions {
-    position: absolute;
-    inset-inline-end: 0;
-    bottom: 0;
+   Card) draws no bubble. Its opt-in Run entry follows the Card in flow, so the
+   control never covers the Card's content. */
+
+  .chat__body > .chat__bubble-row:not(:has(.chat__bubble)) {
+    order: 1;
+    justify-content: flex-end;
   }
 
   .chat__turn:hover .chat__bot-actions,
@@ -1408,12 +1421,15 @@
     pointer-events: auto;
   }
 
-  .chat__copy {
+  .chat__copy,
+  .chat__run-action {
     display: grid;
+    flex: none;
     place-items: center;
     width: var(--h-pill-bar);
     height: var(--h-pill-bar);
     padding: 0;
+    border: 0;
     border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink-3);
@@ -1423,12 +1439,25 @@
       transform 140ms var(--ease-soft);
   }
 
-  .chat__copy:hover:not(:disabled) {
+  .chat__run-action {
+    display: inline-flex;
+    justify-content: center;
+    gap: 3px;
+    min-width: var(--h-pill-bar);
+    width: auto;
+    padding-inline: var(--sp-1);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .chat__copy:hover:not(:disabled),
+  .chat__run-action:hover {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .chat__copy:active:not(:disabled) {
+  .chat__copy:active:not(:disabled),
+  .chat__run-action:active {
     transform: translateY(1px);
   }
 
@@ -1442,39 +1471,7 @@
     color: var(--danger);
   }
 
-  /* The opt-in Run reader entry reveals with opacity only so it never moves a
-   Message on hover or keyboard focus. */
-
-  .chat__run-entry {
-    display: inline-flex;
-    align-items: center;
-    min-height: 24px;
-    padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: var(--raised);
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 140ms var(--ease-soft);
-    z-index: 1;
-  }
-
-  .chat__run-entry:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .chat__turn:hover .chat__run-entry,
-  .chat__turn:focus-within .chat__run-entry {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  /* A finished Run's folded activity line: one quiet line under its reply,
-     always visible, and no second reading surface until the reader opens it. */
+  /* A finished Run's action list lives in the reader, not in the stream. */
 
   .chat__run-summary {
     display: flex;
@@ -1483,47 +1480,10 @@
     max-width: 100%;
   }
 
-  .chat__run-summary-line {
-    display: inline-flex;
-    align-items: flex-start;
-    gap: 6px;
-    min-height: var(--h-pill-bar);
-    max-width: 100%;
-    overflow-wrap: anywhere;
-    padding: 4px 2px;
-    border: 0;
-    background: transparent;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    text-align: start;
-    transition: color 140ms var(--ease-soft);
-  }
-
-  .chat__run-summary-line:hover {
-    color: var(--ink-2);
-  }
-
-  .chat__run-summary-chev {
-    flex: none;
-    margin-top: 2px;
-    transition: transform 140ms var(--ease-soft);
-  }
-
-  .chat__run-summary-line[aria-expanded="true"] .chat__run-summary-chev {
-    transform: rotate(90deg);
-  }
-
-  .chat__run-summary-text {
-    display: inline-flex;
+  .chat__run-summary .activity-page__heading {
+    width: 100%;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 2px 8px;
-    min-width: 0;
-  }
-
-  .chat__run-summary-label {
-    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .chat__run-summary-meta {
@@ -1553,12 +1513,12 @@
   .chat__run-summary-actions {
     display: grid;
     max-width: 100%;
-    gap: 6px;
-    margin: 0;
-    padding: 2px 2px 4px 20px;
+    gap: var(--sp-4);
+    margin: var(--sp-3) 0;
+    padding: 0;
     list-style: none;
     color: var(--ink-4);
-    font-size: var(--text-sm);
+    font-size: var(--text-md);
   }
 
   .chat__run-summary-action {
@@ -1648,123 +1608,31 @@
   }
 
   @media (max-width: 900px) {
-    .chat__run-summary-line {
-      min-height: 40px;
-      padding-block: 10px;
-    }
-
     .chat__run-summary-details {
       min-height: 40px;
     }
   }
 
-  @container (max-width: 680px) {
-    .chat__bubble-row:has(.chat__run-entry) {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 2px;
-    }
-
-    .chat__bot-actions:has(.chat__run-entry) {
-      position: static;
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .chat__bot-actions:has(.chat__run-entry) .chat__run-entry {
-      opacity: 1;
-      pointer-events: auto;
-    }
-  }
-
-  @container (max-width: 600px) {
-    /* The Group's reply bar takes its own short line; it must stay reachable
-     without a hover, so this one is not deferred to the no-hover screen. */
-
-    .chat__turn-actions {
-      position: static;
-      align-self: flex-end;
-      margin-top: 2px;
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .chat__turn--user .chat__turn-actions {
-      align-self: flex-start;
-    }
-  }
-
-  /* A narrow column still has room for the copy glyph beside the bubble, so
-     only a genuinely tiny column (or a phone) gives the strip its own line.
-     That keeps a laptop-sized Chat with both panels open line-for-line with a
-     wide one instead of adding a blank row under every reply. */
-
-  @container (max-width: 480px) {
-    .chat__bubble-row {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 2px;
-    }
-
-    .chat__turn--user .chat__bubble-row {
-      align-items: flex-end;
-    }
-
-    .chat__bot-actions {
-      position: static;
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .chat__bot-actions .chat__run-entry {
-      opacity: 1;
-      pointer-events: auto;
-    }
-  }
-
-  /* Without a hover the strip cannot be discovered by pointing, so it stays in
-     the flow and visible; the same treatment the tiny-column rule gives it. */
+  /* Without a hover the strip cannot be discovered by pointing, so it stays
+     visible beside the bubble and takes the finger's 40px target floor. The
+     same floor covers the Group's reply bar at the author line's end. */
 
   @media (hover: none) {
-    .chat__bubble-row {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 2px;
-    }
-
-    .chat__turn--user .chat__bubble-row {
-      align-items: flex-end;
-    }
-
-    .chat__bot-actions {
-      position: static;
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .chat__bot-actions .chat__run-entry {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    /* A touch screen has no hover to reveal the Group bar or a finger-sized
-       copy target either, so both take their flow place and the 40px floor. */
-
+    .chat__bot-actions,
     .chat__turn-actions {
-      position: static;
-      align-self: flex-end;
-      margin-top: 2px;
       opacity: 1;
       pointer-events: auto;
     }
 
-    .chat__turn--user .chat__turn-actions {
-      align-self: flex-start;
+    .chat__copy,
+    .chat__run-action {
+      min-width: 40px;
+      height: 40px;
     }
 
-    .chat__copy {
-      width: 40px;
-      height: 40px;
+    .chat__turn-action {
+      min-height: 40px;
+      padding-inline: 10px;
     }
   }
 
@@ -1901,17 +1769,30 @@
    `--chat-gutter` on `.chat` once, and both the stream's padding and this width
    read it, so the pill's edges are the column's edges at every width. */
 
-  .composer {
-    position: relative;
-    flex: none;
-    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
-    margin: 0 auto var(--sp-5);
-  }
-
+  .chat__live,
+  .composer,
   .chat__unavailable {
     flex: none;
     width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
-    margin: 0 auto 18px;
+    margin-inline: auto;
+  }
+
+  /* Parallel Group Runs share a bounded strip above the draft. */
+  .chat__live {
+    max-height: min(40%, 180px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--sp-1);
+    margin-bottom: var(--sp-1);
+  }
+
+  .composer {
+    position: relative;
+    margin-bottom: var(--sp-5);
+  }
+
+  .chat__unavailable {
+    margin-bottom: 18px;
     padding: 10px 6px;
     color: var(--ink-4);
     font-size: var(--text-sm);
@@ -1943,50 +1824,6 @@
   .composer__status .composer__pending,
   .composer__status .composer__queue {
     margin: 0;
-  }
-
-  /* While a Run works, the line directly above the field names what the Bot is
-   doing now: the plan entry it is on, or the step it holds. The picture is a
-   still, so the stream keeps its one animated working indicator. */
-
-  .composer__focus {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    margin: 0 6px 8px;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.4;
-  }
-
-  .composer__focus .bav {
-    --bav-size: 20px;
-  }
-
-  .composer__focus-bot {
-    /* A Group's Bot name yields to the Run's step instead of pushing it out of
-     the line; a Chat keeps no name here, because its header holds one. */
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 40%;
-    overflow: hidden;
-    color: var(--ink-2);
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .composer__focus-sep {
-    flex: none;
-    color: var(--ink-4);
-  }
-
-  .composer__focus-text {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   /* The field wrapper exists for the phone's one pill; above the narrow
@@ -2427,24 +2264,14 @@
       display: none;
     }
 
-    .chat__bubble-row {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 2px;
-    }
-
-    .chat__turn--user .chat__bubble-row {
-      align-items: flex-end;
-    }
-
     .chat__bot-actions {
-      position: static;
       opacity: 1;
       pointer-events: auto;
     }
 
-    .chat__copy {
-      width: 40px;
+    .chat__copy,
+    .chat__run-action {
+      min-width: 40px;
       height: 40px;
     }
 
@@ -2758,17 +2585,13 @@
 
     .composer__queue,
     .composer__pending,
-    .composer__status,
-    .composer__focus {
+    .composer__status {
       margin: 0 8px 6px;
     }
 
-    /* A touch screen has no hover: the bar stays visible and keeps a finger's
-     target, still on its own line rather than over the bubble. */
+    /* A touch screen has no hover: the author-line bar stays visible and keeps
+     a finger's target, so no Group action opens a line of its own. */
     .chat__turn-actions {
-      position: static;
-      justify-content: flex-start;
-      margin-top: var(--sp-1);
       padding: 0;
       border: 0;
       background: transparent;
@@ -2784,16 +2607,6 @@
     /* The compaction mark is a control: a phone gives it a finger's height. */
     .chat__compacted {
       min-height: 40px;
-    }
-
-    .chat__run-entry {
-      position: static;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      min-height: 40px;
-      opacity: 1;
-      pointer-events: auto;
     }
 
     .composer__reply {

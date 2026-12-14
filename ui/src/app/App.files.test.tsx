@@ -58,11 +58,6 @@ function submit(view: ReturnType<typeof render>) {
   fireEvent.submit(element(view, "form.composer"));
 }
 
-// The card starts folded, so a test that reads inside it opens it first.
-function openCard(view: ReturnType<typeof render>) {
-  fireEvent.click(element<HTMLButtonElement>(view, ".activity__head"));
-}
-
 // The record starts a queued Run.
 function startRun(run: string) {
   space.runs[run] = { status: "running" };
@@ -628,7 +623,8 @@ describe("App with Files", () => {
     expect(element(view, ".activity")).toBeTruthy();
 
     // The other Run's reply carries its File and names that Run, so the page
-    // keeps the File out of the work of the Run it follows.
+    // keeps the File out of the work of the Run it follows. Our card still has
+    // nothing to open, and it never names the other Run's File.
     record("neha.message.added", {
       chat: "h1",
       message: "m9",
@@ -637,7 +633,7 @@ describe("App with Files", () => {
       run: "r9",
     });
     await drain();
-    openCard(view);
+    expect(view.baseElement.querySelector("button.activity__head")).toBeNull();
     expect(view.baseElement.querySelector(".activity .file-card")).toBeNull();
     expect(view.baseElement.querySelector(".activity")?.textContent ?? "").not.toContain(
       "theirs.txt",
@@ -652,6 +648,8 @@ describe("App with Files", () => {
       file: "f1",
       run: "r1",
     });
+    const head = await waitFor(() => element<HTMLButtonElement>(view, "button.activity__head"));
+    fireEvent.click(head);
     await waitFor(() =>
       expect(view.baseElement.querySelector(".activity .file-card")).toBeTruthy(),
     );

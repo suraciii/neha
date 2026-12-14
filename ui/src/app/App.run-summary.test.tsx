@@ -33,7 +33,7 @@ function botMessage(overrides: Partial<Message> = {}): Message {
   };
 }
 
-describe("the finished Run's folded line and Automation mark", () => {
+describe("the finished Run's action count and Automation mark", () => {
   it("opens a created Bot by its current identity without a trace, even with no external calls", async () => {
     space.chats = [space.chat, space.otherChat];
     space.messages.push(
@@ -93,7 +93,7 @@ describe("the finished Run's folded line and Automation mark", () => {
     );
   });
 
-  it("folds a finished Run's calls under its reply and opens them", async () => {
+  it("opens a finished Run's actions from the side of its reply, without a trace read", async () => {
     space.messages.push(
       botMessage({
         id: "m2",
@@ -116,12 +116,17 @@ describe("the finished Run's folded line and Automation mark", () => {
     const view = await openChat();
 
     const line = await view.findByRole("button", { name: "3 actions" });
-    expect(line.getAttribute("aria-expanded")).toBe("false");
+    const row = line.closest(".chat__bubble-row");
+    expect(row?.querySelector(".chat__bubble")?.textContent).toBe("Done.");
+    expect(row?.querySelector(".chat__copy")).toBeTruthy();
     expect(view.container.textContent).not.toContain("report.md");
     fireEvent.click(line);
-    await waitFor(() => expect(line.getAttribute("aria-expanded")).toBe("true"));
-    expect(line.textContent).toContain("Shell command ×2, report.md");
-    expect(view.container.textContent).toContain("docs/report.md");
+    const page = await view.findByRole("dialog", { name: "Run details" });
+    expect(page.textContent).toContain("Shell command ×2, report.md");
+    expect(page.textContent).toContain("docs/report.md");
+    expect(space.frames.some(({ name }) => name === "run_trace")).toBe(false);
+    fireEvent.click(view.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(document.activeElement).toBe(line));
   });
 
   it("counts every call while the expanded list stays bounded", async () => {
@@ -146,7 +151,7 @@ describe("the finished Run's folded line and Automation mark", () => {
     const line = await view.findByRole("button", { name: "100 actions" });
     fireEvent.click(line);
     await waitFor(() => expect(view.container.textContent).toContain("+76 calls"));
-    expect(line.textContent).toContain("Shell command ×100");
+    expect(view.getByRole("dialog").textContent).toContain("Shell command ×100");
   });
 
   it("keeps an Automation attribution that only a live Message event named", async () => {
@@ -235,12 +240,10 @@ describe("the finished Run's folded line and Automation mark", () => {
     const view = await openChat();
 
     const line = await view.findByRole("button", { name: /3 actions.*2 failed.*4 s/ });
-    expect(line.getAttribute("aria-expanded")).toBe("false");
-    expect(line.querySelector(".chat__run-summary-failed")?.textContent).toContain("2 failed");
-    expect(line.querySelector(".chat__run-summary-duration")?.textContent).toBe("4 s");
-
     fireEvent.click(line);
-    await waitFor(() => expect(line.getAttribute("aria-expanded")).toBe("true"));
+    const page = await view.findByRole("dialog", { name: "Run details" });
+    expect(page.querySelector(".chat__run-summary-failed")?.textContent).toContain("2 failed");
+    expect(page.querySelector(".chat__run-summary-duration")?.textContent).toBe("4 s");
     expect(view.container.textContent).toContain("uname -a");
     expect(view.container.textContent).toContain("curl -s https://example.com · exit 1");
     expect(view.container.textContent).toContain("the Computer could not be started");

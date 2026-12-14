@@ -444,18 +444,16 @@ describe("App with a Chat the Space already knows", () => {
 
     // The events of the Run the page follows show on its card.
     record("neha.action.started", { run: "r2", step: 1, action: "a9", tool: "read_file" });
-    await waitFor(() =>
-      expect(element(view, ".activity__tools").textContent).toContain("Read file"),
-    );
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Read file"));
     // The events of the Run queued behind it do not.
     record("neha.action.started", { run: "r3", step: 1, action: "a8", tool: "list_dir" });
-    expect(element(view, ".activity__tools").textContent).not.toContain("list_dir");
+    expect(element(view, ".activity__title").textContent).toBe("Read file");
 
     // The late answer about r1 did not take the page back to its wait.
     await drain();
     expect(element(view, ".chat__state").textContent).toBe("Working");
     expect(view.container.querySelector(".chat__state--failed")).toBeNull();
-    expect(element(view, ".activity__tools").textContent).toContain("Read file");
+    expect(element(view, ".activity__title").textContent).toBe("Read file");
     expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
@@ -490,7 +488,7 @@ describe("App with a Chat the Space already knows", () => {
     // page no longer follows, so they do not fill the Chat's card.
     record("neha.action.started", { run: "r1", step: 1, action: "a9", tool: "write_file" });
     await drain();
-    expect(view.container.querySelector(".activity__tools")).toBeNull();
+    expect(view.container.querySelector(".activity")).toBeNull();
     // The Chat waits on r2: its approval is the one that asks.
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
     expect(view.container.querySelector('[data-approval="a1"]')).toBeNull();
@@ -506,7 +504,7 @@ describe("App with a Chat the Space already knows", () => {
     });
     await drain();
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
-    expect(view.container.querySelector(".activity__tools")).toBeNull();
+    expect(view.container.querySelector(".activity")).toBeNull();
     expect(view.container.querySelector('[data-approval="a2"]')).toBeTruthy();
   });
 
@@ -598,8 +596,8 @@ describe("App with a Chat the Space already knows", () => {
     expect(view.container.querySelector(".chat__loading")).toBeTruthy();
     space.releaseRunShow("r2");
     await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    expect(view.container.textContent).not.toContain("write_file");
-    expect(element(view, ".activity__tools").textContent).not.toContain("write_file");
+    expect(element(view, ".activity__title").textContent).toBe("Working");
+    expect(view.container.querySelector(".activity button")).toBeNull();
   });
 
   it("reads the same Run again when the reader returns to its Chat", async () => {
@@ -741,7 +739,7 @@ describe("App with a Chat the Space already knows", () => {
     space.resume([]);
     await waitFor(() => expect(view.container.querySelector(".composer__queue")).toBeNull());
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-    expect(view.container.querySelector(".activity__tools")).toBeNull();
+    expect(view.container.querySelector(".activity")).toBeNull();
 
     // The read answers late, about a Run the Space no longer names: it must not
     // put the Chat back to work or close the composer.
@@ -749,7 +747,7 @@ describe("App with a Chat the Space already knows", () => {
     await drain();
     expect(view.container.querySelector(".composer__queue")).toBeNull();
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-    expect(view.container.querySelector(".activity__tools")).toBeNull();
+    expect(view.container.querySelector(".activity")).toBeNull();
   });
 
   it("follows the Run the Bot names, not the one the list named", async () => {

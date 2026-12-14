@@ -465,7 +465,12 @@ export function createChatSelectors({
     return step === "running" ? shown : null;
   };
   const shownActivities = (): RunActivity[] => {
-    if (chatState.activeGroup) return Object.values(groupActivities());
+    if (chatState.activeGroup) {
+      // A request takes the place of its Run's working row, not the other
+      // Bots' rows. Keep the stored activity for when the Run resumes.
+      const steps = chatState.runs[chatState.activeGroup.id]?.active;
+      return Object.values(groupActivities()).filter(({ run }) => steps?.[run] !== "waiting");
+    }
     const shown = shownActivity();
     return shown ? [shown] : [];
   };

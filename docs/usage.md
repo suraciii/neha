@@ -18,7 +18,7 @@ Check the total against its sources. The price already reflects cache savings; d
 
 When Providers offer Models with the same name, check the source in the Model picker. The usage report keeps separate charges for each Provider, even if their display names match. Each charge keeps the Provider name recorded at the time of the call, so an older name can still appear after a rename or removal.
 
-Expanding a Run's Activity row, opening Run details, or opening **Advanced settings → Usage & runs** in the Bot's settings shows cost and token counters.
+Select a Run's live activity row to see token counters. For both cost and token counts, open Run details or **Advanced settings → Usage & runs** in the Bot's settings.
 
 Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model charges are authoritative debits against the Space's credit balance.
 
@@ -28,13 +28,11 @@ A total that only covers unpriced calls shows Unknown. A total that mixes priced
 
 ## Run activity
 
-While a Run works, the Chat shows one live activity row. After a Run makes external calls and finishes, the Chat shows the number of actions under its reply or last Bot Message. This count appears even when **Run details** is off.
+While a Run works, the Chat shows its current activity above the message field. Select the row when it shows an arrow to open the live plan, actions, Files, and Usage as they become available.
 
-Choose the count to see a summary such as `3 actions · Shell command ×2, report.md` and the list of calls. The summary groups the calls by kind. The count covers every external call, but the list can be shorter. Its last line says how many calls it left out, such as `+76 calls`.
+After a Run makes external calls and finishes, its action count appears beside the reply or last Bot Message, next to Copy. On a desktop, hover over the Message or use Tab to reach the buttons. Select the count to open a summary such as `3 actions · Shell command ×2, report.md` and the list of calls. The count covers every external call, but the list can be shorter. Its last line says how many calls it left out, such as `+76 calls`.
 
-The live activity row and the **Run details** reader keep their own states. Reasoning text and each call's input and output stay behind the **Run details** preference, so the folded line never turns them on by itself.
-
-The folded line counts actions, not tokens; the token counters and cost stay in the Activity expansion and Run details.
+With **Run details** enabled, the same button opens the full process instead. Only this opt-in reader requests reasoning text and each call's input and output. The number beside the reply counts actions, not tokens.
 
 ## Space Member quotas
 

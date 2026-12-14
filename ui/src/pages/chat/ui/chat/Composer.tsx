@@ -25,7 +25,6 @@ type ComposerProps = Pick<
   | "draft"
   | "mobile"
   | "busy"
-  | "activity"
   | "onBotModel"
 > & {
   identity: ChatIdentity;
@@ -81,26 +80,6 @@ export default function Composer(props: ComposerProps) {
       : props.bot
         ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", { name: props.bot.name })
         : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty"));
-  // The Run's current focus. The client receives no model reasoning text, so
-  // the plan is the one place the Bot writes a step in the reader's language:
-  // name the entry it marks doing, and fall back to the step it holds. The
-  // strip is a still summary; the Activity Card keeps the live announcement.
-  const focus = (): string | null => {
-    // Without an activity the record names no step, and a bare "Working" line
-    // would only repeat the header; a Thread always has none.
-    if (!props.busy || !props.activity || status.waitingForAnswer() || status.failed()) {
-      return null;
-    }
-    const doing = (props.activity?.plan ?? []).find((entry) => entry.state === "doing");
-    if (doing && doing.title.trim() !== "") return doing.title;
-    const step = props.activity?.step ?? 0;
-    return step > 0
-      ? `${t("chat.working")} · ${t("chat.activity.step", { count: step })}`
-      : t("chat.working");
-  };
-  // A Group's Runs name their own Bot; a Chat's Run is the Chat's Bot.
-  const focusBot = () =>
-    (props.activity?.bot ? identity.botOf(props.activity.bot) : undefined) ?? props.bot;
   // A Group's header names the wait and its Question wording names the Group,
   // not the Bot, so the Chat-only notice stays out of a Group composer.
   const notice = () => (props.group || status.queueLabel() ? null : status.sendNotice());
@@ -147,24 +126,6 @@ export default function Composer(props: ComposerProps) {
             >
               <Icon name="x" size="sm" />
             </button>
-          </div>
-        )}
-      </Show>
-      <Show when={focus()}>
-        {(text) => (
-          <div class="composer__focus">
-            <Show when={focusBot()}>
-              {(bot) => <BotAvatar name={bot().name} picture={bot().picture} size="sm" />}
-            </Show>
-            <Show when={props.group && focusBot()}>
-              <span class="composer__focus-bot">{focusBot()?.name}</span>
-              <span class="composer__focus-sep" aria-hidden="true">
-                ·
-              </span>
-            </Show>
-            <span class="composer__focus-text" title={text()}>
-              {text()}
-            </span>
           </div>
         )}
       </Show>

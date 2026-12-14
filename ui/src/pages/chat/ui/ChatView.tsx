@@ -40,6 +40,7 @@ import {
   writeGroupView,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
+import type { ActivityNavigation, ActivityTarget } from "./ActivityCard";
 import { COMPUTER_PANEL_MEDIA } from "./ComputerPanel";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -58,13 +59,21 @@ import "./ChatView.css";
 
 export type { ChatViewProps } from "./chat/props";
 
-type ChatOverlay =
+type ChatReader =
   | { kind: "page"; page: string; thread?: string }
+  | ({ kind: "activity" } & ActivityTarget);
+
+type ChatOverlay =
+  | ChatReader
   | { kind: "members" }
   | { kind: "thread"; thread: string }
   | { kind: "group-action"; action: GroupAction };
 
 type TaskForm = { mode: "promote"; root: Message } | { mode: "edit"; task: TaskView };
+
+function isReader(overlay: ChatOverlay | null): overlay is ChatReader {
+  return overlay?.kind === "page" || overlay?.kind === "activity";
+}
 
 function recordedOverlay(conversationId: string): ChatOverlay | null {
   const state = history.state as { chat?: unknown; nehaOverlay?: unknown } | null;
@@ -72,14 +81,17 @@ function recordedOverlay(conversationId: string): ChatOverlay | null {
   const value = state.nehaOverlay;
   if (value === null || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
+  const scope =
+    typeof candidate.thread === "string" && candidate.thread !== ""
+      ? { thread: candidate.thread }
+      : {};
+  if (candidate.kind === "activity" && typeof candidate.run === "string" && candidate.run !== "") {
+    const message =
+      typeof candidate.message === "string" && candidate.message ? candidate.message : undefined;
+    return { kind: "activity", run: candidate.run, message, ...scope };
+  }
   if (candidate.kind === "page" && typeof candidate.page === "string" && candidate.page !== "") {
-    return {
-      kind: "page",
-      page: candidate.page,
-      ...(typeof candidate.thread === "string" && candidate.thread !== ""
-        ? { thread: candidate.thread }
-        : {}),
-    };
+    return { kind: "page", page: candidate.page, ...scope };
   }
   if (candidate.kind === "members") return { kind: "members" };
   if (
@@ -103,6 +115,9 @@ function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boole
   if (left.kind !== right.kind) return false;
   if (left.kind === "page" && right.kind === "page") {
     return left.page === right.page && left.thread === right.thread;
+  }
+  if (left.kind === "activity" && right.kind === "activity") {
+    return left.run === right.run && left.thread === right.thread && left.message === right.message;
   }
   if (left.kind === "thread" && right.kind === "thread") return left.thread === right.thread;
   if (left.kind === "group-action" && right.kind === "group-action") {
@@ -158,6 +173,11 @@ export default function ChatView(props: ChatViewProps) {
   // viewer gives the keyboard back. The viewer is an overlay: the Chat stays
   // mounted underneath with its draft and scroll.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
+  const [activityPage, setActivityPage] = createSignal<Extract<
+    ChatOverlay,
+    { kind: "activity" }
+  > | null>(null);
+  let activityTrigger: HTMLElement | null = null;
   let pageTrigger: HTMLElement | null = null;
   let threadTrigger: HTMLElement | null = null;
   // A phone overlay is a history step of its own. Android's Back action asks
@@ -174,6 +194,9 @@ export default function ChatView(props: ChatViewProps) {
     if (overlay.kind === "page") {
       overlayClosers.push(closePageLayer);
       setOpenPage(overlay.page);
+    } else if (overlay.kind === "activity") {
+      overlayClosers.push(closeActivityLayer);
+      setActivityPage(overlay);
     } else if (overlay.kind === "members") {
       overlayClosers.push(closeMembersLayer);
       setMembersOpen(true);
@@ -187,9 +210,8 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   function openOverlay(overlay: ChatOverlay) {
-    // A Page opened by a Card in the Thread sits above the Thread. Every other
-    // overlay is exclusive, so a second sheet never hides the first closer.
-    if (currentOverlay !== null && !(overlay.kind === "page" && currentOverlay.kind === "thread")) {
+    // A reader opened from the Thread returns to that same Thread.
+    if (currentOverlay && !(isReader(overlay) && currentOverlay.kind === "thread")) {
       return;
     }
     if (props.mobile) {
@@ -204,6 +226,14 @@ export default function ChatView(props: ChatViewProps) {
       if (pageTrigger?.isConnected) pageTrigger.focus();
     });
   };
+  const closeActivityLayer = () => {
+    setActivityPage(null);
+    const trigger = activityTrigger;
+    activityTrigger = null;
+    queueMicrotask(() => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    });
+  };
   const closeMembersLayer = () => setMembersOpen(false);
   const closeThreadLayer = () => {
     setThreadId(null);
@@ -214,6 +244,8 @@ export default function ChatView(props: ChatViewProps) {
   const closeGroupActionLayer = () => setGroupAction(null);
 
   function visibleOverlay(): ChatOverlay | null {
+    const activity = activityPage();
+    if (activity) return activity;
     const page = openPage();
     if (page !== null) return { kind: "page", page };
     const thread = threadId();
@@ -247,6 +279,14 @@ export default function ChatView(props: ChatViewProps) {
 
   const identity = createChatIdentity(props);
   const status = createChatStatus(props, identity);
+  const activityNavigation: ActivityNavigation = {
+    selected: activityPage,
+    open(target, trigger) {
+      activityTrigger = trigger;
+      openOverlay({ kind: "activity", ...target });
+    },
+    close: () => closeOverlay(closeActivityLayer),
+  };
   const unavailable = () => props.chat?.bot_usable === false;
 
   async function loadThreads(group: string) {
@@ -614,7 +654,7 @@ export default function ChatView(props: ChatViewProps) {
   const timeline = createMessageTimeline(props, status, streamMessages, () => {
     if (threadId() !== null) return null;
     const overlay = recordedOverlay(props.conversationId);
-    if (overlay?.kind === "thread" || (overlay?.kind === "page" && overlay.thread)) return null;
+    if (overlay && "thread" in overlay && overlay.thread) return null;
     return props.focusMessage;
   });
 
@@ -846,6 +886,7 @@ export default function ChatView(props: ChatViewProps) {
       </Show>
       <MessageTimeline
         {...props}
+        activityNavigation={activityNavigation}
         identity={identity}
         status={status}
         timeline={timeline}
@@ -901,7 +942,7 @@ export default function ChatView(props: ChatViewProps) {
   function restoreRecordedOverlay(conversationId: string, retiring: boolean) {
     const initial = retiring ? null : recordedOverlay(conversationId);
     if (initial === null || currentOverlay !== null) return;
-    if (initial.kind === "page" && initial.thread) {
+    if (isReader(initial) && initial.thread) {
       showOverlay({ kind: "thread", thread: initial.thread });
     }
     showOverlay(initial);
@@ -919,18 +960,15 @@ export default function ChatView(props: ChatViewProps) {
       const next = recordedOverlay(props.conversationId);
       if (sameOverlay(next, currentOverlay)) return;
       const previous = currentOverlay;
-      // Forward from a Thread to its Page viewer keeps the Thread mounted under
-      // the viewer; only Back from the Page pops the Page's closer.
-      if (next?.kind === "page" && previous?.kind === "thread") {
+      // Keep the Thread mounted beneath its reader on Back and Forward.
+      if (isReader(next) && previous?.kind === "thread") {
         showOverlay(next);
         return;
       }
       overlayClosers.pop()?.();
       overlayStack.pop();
       currentOverlay = next;
-      // Back from a Page returns to the Thread that stayed mounted underneath;
-      // its closer was not popped and must not be pushed a second time.
-      if (next?.kind === "thread" && previous?.kind === "page") return;
+      if (next?.kind === "thread" && isReader(previous)) return;
       if (next !== null) showOverlay(next);
     };
     window.addEventListener("popstate", onPopState);
@@ -1094,6 +1132,7 @@ export default function ChatView(props: ChatViewProps) {
             {(group) => (
               <ThreadView
                 {...props}
+                activityNavigation={activityNavigation}
                 group={group()}
                 thread={thread}
                 summaries={summaries()}
