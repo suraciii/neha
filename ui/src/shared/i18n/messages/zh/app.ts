@@ -1396,7 +1396,7 @@ const app: Record<AppKey, string> = {
   "settings.approvals.model.error": "审批模型未保存。",
   "settings.approvals.model.follow": "自动跟随默认选择",
   "settings.approvals.model.member": "只有 Space 所有者或管理员可以更改审批模型。",
-  "settings.approvals.model.none": "没有审批模型",
+  "settings.approvals.model.none": "没有可用的审批模型",
   "settings.approvals.model.note":
     "审批模型用来判断常规外部写入。先使用 Space 指定的模型，其次是部署配置，然后是 Space 或部署的默认模型；以上都没有时，用你自己的个人模型审批你的运行。",
   "settings.approvals.model.unavailable": "这个审批模型现在无法使用：它的密钥或运行时不可用。",

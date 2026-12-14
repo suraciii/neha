@@ -31,8 +31,8 @@ pub(super) enum PreferenceCommand {
             .required(true)
     ))]
     ReviewModel {
-        /// The Space or deployment Model id; omit to follow the automatic
-        /// choice.
+        /// The Space or deployment Model id; pass --clear to follow the
+        /// automatic choice.
         #[arg(value_name = "MODEL_ID")]
         model: Option<Id>,
         /// Clear the Space's choice and follow the automatic choice.
@@ -42,7 +42,7 @@ pub(super) enum PreferenceCommand {
     /// Choose how often your Bots ask before acting.
     ApprovalMode {
         /// standard asks as the rules say; never-ask skips routine cards;
-        /// auto lets the Space's review Model judge a routine external write.
+        /// auto lets a review Model judge a routine external write.
         #[arg(value_parser = ["standard", "never-ask", "auto"])]
         mode: String,
     },

@@ -300,7 +300,13 @@ impl<'a> ReviewSource<'a> {
                             return self.finish(configured, selection).await;
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.deployment_catalog_failed",
+                            error = %error,
+                            "cannot load the Deployment hosted Model catalog for the recorded review Model"
+                        );
                         return ReviewResolution {
                             configured,
                             effective: None,
@@ -320,7 +326,13 @@ impl<'a> ReviewSource<'a> {
                 Ok(found) => catalog = found,
                 // A failed catalog read would hide the Deployment default and
                 // could switch the reviewer to a Personal key; fail closed.
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.deployment_catalog_failed",
+                        error = %error,
+                        "cannot load the Deployment hosted Model catalog for Auto review"
+                    );
                     return ReviewResolution {
                         configured,
                         effective: None,

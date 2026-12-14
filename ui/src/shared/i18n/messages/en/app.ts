@@ -1445,7 +1445,7 @@ const app = {
   "settings.approvals.model.follow": "Follow the automatic choice",
   "settings.approvals.model.member":
     "Only the Space Owner or an Admin can change the review model.",
-  "settings.approvals.model.none": "No review model",
+  "settings.approvals.model.none": "No usable review model",
   "settings.approvals.model.note":
     "The review model judges routine external writes. A Space model wins, then config.toml, then the Space or deployment default model; your own personal model reviews your Runs only when none of those exist.",
   "settings.approvals.model.unavailable":

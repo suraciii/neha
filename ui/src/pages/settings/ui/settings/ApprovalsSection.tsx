@@ -189,12 +189,13 @@ export default function ApprovalsSection(props: {
   const effectiveLine = () => {
     const current = props.reviewModelEffective;
     if (!current) {
-      // An older Space that knows a config reviewer reports availability but
-      // not the effective fields; do not call that "no review model".
+      // An older Space that knows a config reviewer reports availability (or
+      // nothing) without the effective fields; only a confirmed absence is
+      // "no usable review model".
       return t(
-        props.autoReviewAvailable === true
-          ? "settings.approvals.model.unreported"
-          : "settings.approvals.model.none",
+        props.autoReviewAvailable === false
+          ? "settings.approvals.model.none"
+          : "settings.approvals.model.unreported",
       );
     }
     return t("settings.approvals.model.effective", {

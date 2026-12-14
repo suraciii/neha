@@ -213,7 +213,7 @@ This file is an Operator control, not a product Settings surface. The Admin-wide
 
 ### Auto review
 
-Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Space's review Model in Settings → Approvals or with `neha preference review-model`. A Space Operator can name a fallback review Model in the same `config.toml`:
+Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Space's review Model in Settings → Approvals or with `neha preference review-model <model-id>` (and `--clear` to return to the automatic order). A Space Operator can name a fallback review Model in the same `config.toml`:
 
 ```toml
 [approvals]

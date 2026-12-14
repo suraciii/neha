@@ -266,7 +266,7 @@ Auto review works with any usable Model the Space can reach; it needs no `config
 
 A paused or disabled Provider or Model, a Model that cannot call tools, and another User's Personal Model are skipped at every step. A Space review Model must be a Space or deployment Model; the Space's recorded choice cannot name a Personal Model.
 
-An Admin or Owner sets the Space's review Model in **Settings → Approvals** or with `neha preference review-model <model-id>`. Omit the id, or pass `--clear`, to clear the Space's choice and follow the order above. `neha preference show` prints the Space's recorded review Model choice and the effective review Model with its source: `space`, `config`, `default`, or `personal`.
+An Admin or Owner sets the Space's review Model in **Settings → Approvals** or with `neha preference review-model <model-id>`. Pass `--clear` to clear the Space's choice and follow the order above. `neha preference show` prints the Space's recorded review Model choice and the effective review Model with its source: `space`, `config`, `default`, or `personal`.
 
 A Space Operator can still name a fallback review Model in `config.toml`:
 

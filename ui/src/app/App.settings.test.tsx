@@ -106,7 +106,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const content = panelText(view, "Approvals");
     expect(content).toContain("Approval mode");
-    expect(content).toContain("No review model");
+    expect(content).toContain("No usable review model");
   });
 
   it("does not report an older Space's unstated review model as none", async () => {
@@ -121,7 +121,7 @@ describe("the Settings dialog", () => {
         "This Space does not report its review model.",
       ),
     );
-    expect(panelText(view, "Approvals")).not.toContain("No review model");
+    expect(panelText(view, "Approvals")).not.toContain("No usable review model");
   });
 
   it("removes a saved rule from Approvals", async () => {

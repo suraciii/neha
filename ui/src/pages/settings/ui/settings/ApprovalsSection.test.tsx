@@ -210,8 +210,10 @@ describe("ApprovalsSection approval model", () => {
     ];
     const [configured, setConfigured] = createSignal<string | null>(null);
     const [effective, setEffective] = createSignal<EffectiveReviewModel | null>(null);
+    const [available, setAvailable] = createSignal(false);
     const onReviewModel = vi.fn(async (next: string | null) => {
       setConfigured(next);
+      setAvailable(true);
       setEffective(
         next === null
           ? { id: "m1", name: "Atlas", source: "default" }
@@ -225,10 +227,11 @@ describe("ApprovalsSection approval model", () => {
         {...base}
         reviewModelConfigured={configured()}
         reviewModelEffective={effective()}
+        autoReviewAvailable={available()}
       />
     ));
 
-    expect(view.getByText("No review model")).toBeTruthy();
+    expect(view.getByText("No usable review model")).toBeTruthy();
     const select = view.getByRole("combobox", { name: "Review model" }) as HTMLSelectElement;
     expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
       "Follow the automatic choice",
@@ -288,11 +291,11 @@ describe("ApprovalsSection approval model", () => {
   it("does not call an older Space's unreported review model absent", () => {
     const view = renderSection({
       account: member,
-      autoReviewAvailable: true,
+      autoReviewAvailable: null,
       reviewModelEffective: null,
     });
     expect(view.getByText("This Space does not report its review model.")).toBeTruthy();
-    expect(view.queryByText("No review model")).toBeNull();
+    expect(view.queryByText("No usable review model")).toBeNull();
   });
 
   it("says when the effective review model cannot be called", () => {
