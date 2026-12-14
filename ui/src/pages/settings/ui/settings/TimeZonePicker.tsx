@@ -6,6 +6,7 @@ import {
   setTimeZonePreference,
   systemTimeZone,
   type TimeZoneOption,
+  timeZoneOffsetLabel,
   timeZonePreference,
 } from "@/shared/lib/timeZone";
 import Icon from "@/shared/ui/Icon";
@@ -27,24 +28,21 @@ export default function TimeZonePicker() {
   let searchInput: HTMLInputElement | undefined;
   let list: HTMLDivElement | undefined;
 
-  const options = createMemo(() => listTimeZones(locale()));
-  const zoneOf = (id: string): TimeZoneOption | undefined =>
-    options().find((option) => option.id === id);
+  // The trigger only names the chosen or system zone, so the full list is
+  // built once the popover opens rather than when Settings first paints.
+  const options = createMemo(() => (open() ? listTimeZones(locale()) : []));
   const systemZone = () => systemTimeZone();
-  const systemOption = () => zoneOf(systemZone());
-  const systemLabel = () => {
-    const option = systemOption();
-    return option ? `${option.id} · ${option.offsetLabel}` : systemZone();
+  const formatZoneWithOffset = (id: string): string => {
+    const offset = timeZoneOffsetLabel(id);
+    return offset === null ? id : `${id} · ${offset}`;
   };
+  const systemLabel = () => formatZoneWithOffset(systemZone());
 
   const preference = () => timeZonePreference();
-  const triggerLabel = () => {
-    if (preference() === "system") {
-      return t("settings.preferences.timeZone.followSystem", { zone: systemLabel() });
-    }
-    const offset = zoneOf(preference())?.offsetLabel;
-    return offset === undefined ? preference() : `${preference()} · ${offset}`;
-  };
+  const triggerLabel = () =>
+    preference() === "system"
+      ? t("settings.preferences.timeZone.followSystem", { zone: systemLabel() })
+      : formatZoneWithOffset(preference());
 
   const needle = () => query().trim().toLowerCase();
   // The follow row answers the words a reader would type for it, and the
@@ -111,6 +109,10 @@ export default function TimeZonePicker() {
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    // An input method owns keys while it composes; Escape cancels the
+    // candidate list and Enter confirms the composition, so neither may clear
+    // the search, close the picker, or select the highlighted zone.
+    if (event.isComposing || event.keyCode === 229) return;
     // A non-empty search clears on its own Escape and stops the event before
     // it reaches this panel; when focus sits on a row, the same first Escape
     // clears here and the next one closes the picker.

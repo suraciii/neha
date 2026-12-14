@@ -43,6 +43,7 @@ export default function SearchInput(props: SearchInputProps) {
     if (
       !event.defaultPrevented &&
       !event.isComposing &&
+      event.keyCode !== 229 &&
       event.key === "Escape" &&
       props.value.length > 0
     ) {

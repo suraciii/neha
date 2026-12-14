@@ -108,7 +108,7 @@ function isTrustedUiSender(event) {
  * iframe cannot borrow its page's preferences bridge.
  */
 function isSpaceMainFrameSender(event) {
-  return keyOf(event.sender) !== null && isMainFrameSender(event);
+  return ctx.keyOf(event.sender) !== null && isMainFrameSender(event);
 }
 
 /** The one check every preference handler applies before reading or writing. */
