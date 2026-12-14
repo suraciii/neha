@@ -121,6 +121,7 @@ import {
 import { createRefreshScheduler } from "./refreshScheduler";
 import { createLiveRetention } from "./retention";
 import { createRunActivity } from "./runActivity";
+import { createRunRegistry } from "./runRegistry";
 import type { RunOutcome, RunStep } from "./runs";
 import {
   actionOf,
@@ -693,9 +694,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       expired?: boolean;
     }
   >();
-  // The Chat each Run this page heard about works in, from the events that name
-  // both. A Run's end names no Chat, so the page remembers it here.
-  const runChats = new Map<string, string>();
   // A Message in a Conversation this page has not read yet may be a Group's:
   // the record's snapshot can arrive before the Group list. A User Message
   // from someone else in such a Conversation defers its unread mark until the
@@ -713,20 +711,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     pendingUnknownUnread.add(chat);
   }
-  // The title a Subagent's parent gave it, so a later Approval card can name
-  // the source without waiting for an approval read.
-  const runTitles = new Map<string, string>();
-  // The Subagent Runs the page knows. A snapshot's background list and a live
-  // queue event register one, and its end retires it. The Chat's own state
-  // machine never reads these Runs: a child working in the background must not
-  // move the Chat's status, its Stop, or its Composer.
-  const subagentRuns = new Set<string>();
-  // The Thread root each Run belongs to. A Bot Message event may name only its
-  // Run, so the request that started the Run supplies the missing Thread id.
-  const runThreads = new Map<string, string>();
-  // The Bot behind each Run, so a Group's parallel activity rows resolve their
-  // own identity instead of borrowing one Group Bot.
-  const runBots = new Map<string, string>();
+  const registry = createRunRegistry();
+  // The page keeps calling the registry's Run bookkeeping by name.
+  const {
+    noteRun,
+    isSubagent: isSubagentRun,
+    noteSubagent: noteSubagentRun,
+    forgetSubagent: forgetSubagentRun,
+  } = registry;
+
   // The Space owns counting; this ledger only decides which authoritative
   // whole-Run total is newest and preserves it for duplicate cancelled reads.
   const usageLedger = new UsageLedger();
@@ -735,13 +728,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const usageRefreshes = new Map<string, { generation: number; again: boolean }>();
   const usageRefreshScheduled = new Map<string, number>();
   const retention = createLiveRetention();
-  // The Chats whose Runs the page learned from a snapshot rather than from an
-  // event. When such a Run ends, the Space's word is read once more.
-  const seeded = new Set<string>();
   const runActivity = createRunActivity({
     activeId,
-    runChatOf: (run) => runChats.get(run),
-    botOf: (run) => runBots.get(run),
+    runChatOf: (run) => registry.chatOf(run),
+    botOf: (run) => registry.botOf(run),
     usageOf: acceptedUsage,
   });
   const {
@@ -820,33 +810,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       chatState.activeChat !== null && hasApp(chatState.messages) ? leavingValues() : null,
   });
 
-  function noteRun(run: string, chat: string, bot?: string | null, title?: unknown) {
-    if (!runChats.has(run)) runChats.set(run, chat);
-    if (bot) runBots.set(run, bot);
-    if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
-  }
-
   // One line of a Conversation's background projection.
   type BackgroundItem = NonNullable<Chat["background"]>[number];
-
-  function isSubagentRun(run: string | null | undefined): boolean {
-    return run !== null && run !== undefined && subagentRuns.has(run);
-  }
 
   // Registers one Subagent Run. Its title is the one its parent gave it, kept
   // for the background line and for an Approval card that names the source
   // before the Space's own approval read answers.
-  function noteSubagentRun(run: string, chat: string, title?: unknown, bot?: string | null) {
-    subagentRuns.add(run);
-    if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
-    if (chat.length > 0) noteRun(run, chat, bot);
-  }
-
-  function forgetSubagentRun(run: string) {
-    subagentRuns.delete(run);
-    runTitles.delete(run);
-  }
-
   // Takes a Conversation snapshot's background list for the page's own record:
   // every Run it names is a Subagent, and a Run the page held for that
   // Conversation which the snapshot no longer lists has ended.
@@ -854,8 +823,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (!background) return;
     const listed = new Set(background.map((item) => item.run));
     for (const item of background) noteSubagentRun(item.run, conversation, item.title);
-    for (const run of [...subagentRuns]) {
-      if (runChats.get(run) === conversation && !listed.has(run)) forgetSubagentRun(run);
+    for (const run of registry.subagents()) {
+      if (registry.chatOf(run) === conversation && !listed.has(run)) forgetSubagentRun(run);
     }
   }
 
@@ -958,7 +927,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const existing = items.find((item) => item.subagent === subagent);
       // A started event carries no title: keep the one its queued event or the
       // snapshot gave it instead of falling back to a bare "Subagent".
-      const kept = title ?? existing?.title ?? runTitles.get(run) ?? t("chat.subagent.label");
+      const kept = title ?? existing?.title ?? registry.titleOf(run) ?? t("chat.subagent.label");
       const viewer = account()?.id;
       const canStop =
         existing?.can_stop ?? (viewer !== undefined && event.acting === viewer ? true : undefined);
@@ -991,7 +960,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   function setBackgroundStatus(run: string, status: "running" | "waiting") {
-    const conversation = runChats.get(run);
+    const conversation = registry.chatOf(run);
     if (conversation === undefined) return;
     updateBackground(conversation, (items) => {
       if (!items.some((item) => item.run === run)) return items;
@@ -1021,7 +990,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     for (const message of messages) {
       const thread = message.thread_id ?? message.id;
       for (const run of [message.run, ...(message.runs ?? [])]) {
-        if (run) runThreads.set(run, thread);
+        if (run) registry.setThread(run, thread);
       }
     }
   }
@@ -1032,7 +1001,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     pendingUnknownUnread.delete(group);
     const runs = new Set([
       ...Object.keys(chatState.runs[group]?.active ?? {}),
-      ...[...runChats].filter(([, conversation]) => conversation === group).map(([run]) => run),
+      ...registry
+        .entries()
+        .filter(([, conversation]) => conversation === group)
+        .map(([run]) => run),
     ]);
     clearGroupActivities(runs);
     retention.forgetChat(group);
@@ -1068,11 +1040,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       draft.approvals = draft.approvals.filter((card) => card.chat !== group);
     });
     for (const run of runs) {
-      subagentRuns.delete(run);
-      runChats.delete(run);
-      runTitles.delete(run);
-      runThreads.delete(run);
-      runBots.delete(run);
+      registry.forgetRun(run);
       settledRuns.delete(run);
       forgetPlan(run);
     }
@@ -1137,7 +1105,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     setWait(setChatState, run, null);
-    const owner = runChats.get(run) ?? activeId();
+    const owner = registry.chatOf(run) ?? activeId();
     if (owner === null) return;
     if (isFollowing(run)) {
       resumeRun(run);
@@ -1154,7 +1122,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (isSubagentRun(run)) return;
     if (chatState.waits[run] === undefined) return;
     setWait(setChatState, run, null);
-    const owner = runChats.get(run) ?? null;
+    const owner = registry.chatOf(run) ?? null;
     if (owner === null) return;
     if (followed?.run === run && followed.step === "waiting") {
       resumeRun(run);
@@ -1187,8 +1155,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // write above is staged, not committed, so the page reads the projection
     // with this Run already taken out of it.
     const held = Object.keys(chatState.runs[chat]?.active ?? {}).some((id) => id !== run);
-    if (seeded.has(chat) && !held) {
-      seeded.delete(chat);
+    if (registry.isSeeded(chat) && !held) {
+      registry.unseed(chat);
       record().queueCalibrate();
     }
   }
@@ -1232,7 +1200,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function keepsRun(run: string): boolean {
     if (isSubagentRun(run)) return false;
     if (isFollowing(run)) return true;
-    if (chatState.activeGroup !== null && runChats.get(run) === activeId()) return true;
+    if (chatState.activeGroup !== null && registry.chatOf(run) === activeId()) return true;
     return run === workingPredecessor();
   }
 
@@ -1240,7 +1208,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function initialActivity(run: string): RunActivity {
     return {
       run,
-      bot: runBots.get(run) ?? null,
+      bot: registry.botOf(run) ?? null,
       step: 0,
       actions: [],
       plan: planOf(run),
@@ -1344,7 +1312,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // id. Only the Space's attention answer can say whether one closed; both the
   // ordinary and the Subagent end paths ask for that read.
   function reconcileGroupAudience(run: string) {
-    const owner = runChats.get(run);
+    const owner = registry.chatOf(run);
     if (
       owner !== undefined &&
       chatState.groups.some((group) => group.id === owner) &&
@@ -1609,7 +1577,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setWait(setChatState, run, chat.waiting ?? null);
         if (chat.status !== "working" && chat.status !== "waiting") continue;
         seedRun(setChatState, chat.id, run, chat.status === "waiting" ? "waiting" : "running");
-        seeded.add(chat.id);
+        registry.seed(chat.id);
       }
       // A Group snapshot names every Run it follows, including Runs whose
       // diagnostics belong to another member. They contribute to the Group's
@@ -1628,7 +1596,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
                 ? "queued"
                 : "running",
           );
-          seeded.add(group.id);
+          registry.seed(group.id);
         }
       }
       // The read cannot answer for a request that landed while it was in
@@ -1717,7 +1685,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           noteRun(item.run, item.conversation, item.bot);
           if (!isSubagentRun(item.run)) {
             seedRun(setChatState, item.conversation, item.run, "waiting");
-            seeded.add(item.conversation);
+            registry.seed(item.conversation);
           }
           setWait(setChatState, item.run, item.wait);
           continue;
@@ -1728,7 +1696,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // own state: the snapshot's background list already registered it.
         if (isSubagentRun(item.run)) continue;
         seedRun(setChatState, item.conversation, item.run, "waiting");
-        seeded.add(item.conversation);
+        registry.seed(item.conversation);
       }
       rememberApprovalSeqs(setChatState, fullCards);
       // The Space's answer is the authority: an Approval it no longer lists is
@@ -1990,7 +1958,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             }
           }
           for (const run of Object.keys(next)) {
-            if (runChats.get(run) === group.id && !active.has(run)) delete next[run];
+            if (registry.chatOf(run) === group.id && !active.has(run)) delete next[run];
           }
         }
         return next;
@@ -2122,11 +2090,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.run.finished") {
       const data = event.data;
       if (retiredField(data, "quiet", isBoolean) === true || event.acting !== accountId) return;
-      const owner = runChats.get(data.run);
+      const owner = registry.chatOf(data.run);
       if (owner === undefined) return;
       // The Run names the Bot that worked, wherever its Chat is: the reply of
       // a background Chat is not in this page's Messages.
-      const bot = runBots.get(data.run) ?? null;
+      const bot = registry.botOf(data.run) ?? null;
       // The finished event names no Chat; the page remembered it from the
       // queue event, so every mute scope the User saved still applies.
       if (muted(owner, bot)) return;
@@ -2280,12 +2248,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.run.resumed"
     ) {
       const run = typeof event.data.run === "string" ? event.data.run : null;
-      const owner = chat ?? (run ? runChats.get(run) : null);
+      const owner = chat ?? (run ? registry.chatOf(run) : null);
       // An end names no Subagent, and the caller is about to take its background
       // line away: a Run the page knows only from that line is recognized here,
       // before the line goes, so its end cannot settle the Chat's own state.
       if (event.kind === "neha.run.finished" && run && isBackgroundRun(run)) {
-        subagentRuns.add(run);
+        registry.markSubagent(run);
       }
       applyBackground(event, event.data, owner ?? null, run);
       if (owner && isGroupConversation(owner)) void refreshGroups();
@@ -2529,7 +2497,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           )
         : undefined;
       const runThread = run
-        ? (runThreads.get(run) ?? runMessage?.thread_id ?? runMessage?.id)
+        ? (registry.threadOf(run) ?? runMessage?.thread_id ?? runMessage?.id)
         : undefined;
       const threadId =
         retiredField("thread_id", isString) ??
@@ -2772,7 +2740,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // sibling's card. A Run the page already settled keeps its row.
       if (!settledRuns.has(run)) {
         settledRuns.add(run);
-        settleChat(runChats.get(run), run, outcome, usage);
+        settleChat(registry.chatOf(run), run, outcome, usage);
         // The Run's plan belongs to it and does not outlive it.
         forgetPlan(run);
       }
@@ -2812,7 +2780,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         scheduler.queueAttentionRefresh();
       }
       if (!isSubagentRun(question.run) && isBackgroundRun(question.run)) {
-        subagentRuns.add(question.run);
+        registry.markSubagent(question.run);
       }
       noteRun(question.run, question.chat, question.bot);
       setBackgroundStatus(question.run, "waiting");
@@ -2829,7 +2797,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const id = typeof event.data.question === "string" ? event.data.question : null;
       const decision = questionDecision(event.data.decision);
       if (!id || !decision || !run) return;
-      const target = chat ?? runChats.get(run) ?? chatState.questions[id]?.chat ?? null;
+      const target = chat ?? registry.chatOf(run) ?? chatState.questions[id]?.chat ?? null;
       if (target !== null && isBoardConversation(target)) {
         setBoardContentEvents((count) => count + 1);
       }
@@ -2845,7 +2813,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.question.expired") {
       const id = typeof event.data.question === "string" ? event.data.question : null;
       if (!id || !run) return;
-      const target = chat ?? runChats.get(run) ?? chatState.questions[id]?.chat ?? null;
+      const target = chat ?? registry.chatOf(run) ?? chatState.questions[id]?.chat ?? null;
       if (target !== null && isBoardConversation(target)) {
         setBoardContentEvents((count) => count + 1);
       }
@@ -2877,7 +2845,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         (chat && (isGroupConversation(chat) || isBoardConversation(chat))
           ? chat
           : run
-            ? runChats.get(run)
+            ? registry.chatOf(run)
             : undefined);
       const group = targetChat && isGroupConversation(targetChat) ? targetChat : null;
       const board = targetChat && isBoardConversation(targetChat) ? targetChat : null;
@@ -2902,7 +2870,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const id = typeof event.data.request === "string" ? event.data.request : null;
       if (!id) return;
       const target =
-        chat ?? chatState.requests[id]?.chat ?? (run ? runChats.get(run) : undefined) ?? null;
+        chat ?? chatState.requests[id]?.chat ?? (run ? registry.chatOf(run) : undefined) ?? null;
       if (target !== null && isBoardConversation(target)) {
         setBoardContentEvents((count) => count + 1);
       }
@@ -2939,9 +2907,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setBoardContentEvents((count) => count + 1);
       }
       if (!isSubagentRun(approval.run) && isBackgroundRun(approval.run)) {
-        subagentRuns.add(approval.run);
+        registry.markSubagent(approval.run);
       }
-      const title = runTitles.get(approval.run);
+      const title = registry.titleOf(approval.run);
       if (title) approval.subagent_title = title;
       noteRun(approval.run, approval.chat, approval.bot);
       setBackgroundStatus(approval.run, "waiting");
@@ -2992,7 +2960,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       const decidedTarget =
         chat ??
-        (run ? runChats.get(run) : undefined) ??
+        (run ? registry.chatOf(run) : undefined) ??
         (approval ? chatState.pending[approval]?.chat : undefined) ??
         null;
       if (decidedTarget !== null && isBoardConversation(decidedTarget)) {
@@ -3005,7 +2973,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // this one action and the Run continues without the User's consent. The
       // approval no longer waits either way.
       if (run) {
-        const owner = runChats.get(run);
+        const owner = registry.chatOf(run);
         if (owner && !quietRuns.has(run) && !isSubagentRun(run)) {
           holdChatRun(owner, run, "running");
         }
@@ -3018,7 +2986,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // not need the screen's own event to clear the Card.
     if (event.kind === "neha.run.resumed") {
       if (!run) return;
-      const owner = runChats.get(run) ?? null;
+      const owner = registry.chatOf(run) ?? null;
       if (owner !== null && isBoardConversation(owner)) {
         setBoardContentEvents((count) => count + 1);
       }
@@ -3037,7 +3005,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       // The wait names no Chat, so only a Run the page already places, or the
       // Run it follows, has a Chat to show the wait in.
-      const owner = runChats.get(run) ?? (isFollowing(run) ? activeId() : null);
+      const owner = registry.chatOf(run) ?? (isFollowing(run) ? activeId() : null);
       if (owner === null) return;
       noteRun(run, owner);
       if (isBoardConversation(owner)) {
@@ -3098,7 +3066,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (action === "released" || action === "expired" || action === "moved") {
         for (const [waitingRun, wait] of Object.entries(chatState.waits)) {
           if (wait.reason !== "control") continue;
-          const owner = runChats.get(waitingRun) ?? null;
+          const owner = registry.chatOf(waitingRun) ?? null;
           if (owner === null || (bot !== null && botOfChat(owner) !== bot)) continue;
           resumeScreenWait(waitingRun);
         }
@@ -3113,7 +3081,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setBoardContentEvents((count) => count + 1);
       }
       if (!isSubagentRun(request.run) && isBackgroundRun(request.run)) {
-        subagentRuns.add(request.run);
+        registry.markSubagent(request.run);
       }
       const subagent = isSubagentRun(request.run);
       noteRun(request.run, request.chat);
@@ -3151,7 +3119,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return;
       }
       const target =
-        chat ?? chatState.requests[request]?.chat ?? (run ? runChats.get(run) : undefined) ?? null;
+        chat ??
+        chatState.requests[request]?.chat ??
+        (run ? registry.chatOf(run) : undefined) ??
+        null;
       if (target !== null && isBoardConversation(target)) {
         setBoardContentEvents((count) => count + 1);
       }
@@ -3167,7 +3138,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // names the request, the Run it releases, and the entry it chose.
       const data = event.data;
       const target =
-        chat ?? chatState.requests[data.request]?.chat ?? runChats.get(data.run) ?? null;
+        chat ?? chatState.requests[data.request]?.chat ?? registry.chatOf(data.run) ?? null;
       if (target !== null && isBoardConversation(target)) {
         setBoardContentEvents((count) => count + 1);
       }
@@ -3191,7 +3162,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const target =
         chat ??
         chatState.requests[request]?.chat ??
-        (declinedRun ? runChats.get(declinedRun) : undefined) ??
+        (declinedRun ? registry.chatOf(declinedRun) : undefined) ??
         null;
       if (target !== null && isBoardConversation(target)) {
         setBoardContentEvents((count) => count + 1);
@@ -3405,7 +3376,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       } else {
         settledRuns.add(run);
         settleChat(
-          runChats.get(run) ?? activeId() ?? undefined,
+          registry.chatOf(run) ?? activeId() ?? undefined,
           run,
           {
             failed: false,
@@ -3544,7 +3515,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // newer request must not overwrite that wait.
     if (settledRuns.has(held)) return;
     if (known === undefined || known.run !== held) return;
-    const chat = runChats.get(held) ?? known.chat;
+    const chat = registry.chatOf(held) ?? known.chat;
     if (chatState.runs[chat]?.active[held] !== "waiting") return;
     // The User answered, so the Run works again; the record writes the rest. A
     // decline releases the Run the same way: the Space resumes it instead of
@@ -3690,7 +3661,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // The answer names the wait the Space still holds for this User, so it is
     // answerable until a later read says otherwise.
     setWait(setChatState, run, waiting);
-    const owner = runChats.get(run) ?? chatState.activeChat?.id ?? null;
+    const owner = registry.chatOf(run) ?? chatState.activeChat?.id ?? null;
     if (waiting.reason === "takeover") rememberAnswerable("takeovers", run, owner ?? "");
     else forgetAnswerable("takeovers", run);
     if (owner !== null) holdChatRun(owner, run, "waiting");
@@ -4482,7 +4453,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // into the active projection, and a projected step must not regress.
         if (settledRuns.has(target.run)) continue;
         noteRun(target.run, chat.id, target.bot);
-        if (isGroup(chat)) runThreads.set(target.run, threadId ?? result.message);
+        if (isGroup(chat)) registry.setThread(target.run, threadId ?? result.message);
         // A steered Message joined a Run that was already working; it starts
         // no Run, so the follow state the Run already has stays as it is.
         if (target.kind !== "queued") continue;
@@ -5410,8 +5381,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     groupActivities,
     isSubagentRun,
     plans,
-    runChatOf: (run) => runChats.get(run),
-    runBotOf: (run) => runBots.get(run) ?? null,
+    runChatOf: (run) => registry.chatOf(run),
+    runBotOf: (run) => registry.botOf(run) ?? null,
     workingPredecessor,
   });
 
