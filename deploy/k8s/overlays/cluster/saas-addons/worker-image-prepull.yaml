@@ -1,0 +1,63 @@
+# Pre-pulls the Worker image on every node so a scheduled Worker does not wait
+# for the registry. The container runs the Worker image's `sleep` command; the
+# pull happens in kubelet before the container starts, and the running
+# DaemonSet pod keeps the image hot. Worker Pods use `imagePullPolicy:
+# IfNotPresent`, so they reuse the cached layers.
+#
+# The Pod intentionally carries no `neha.worker=1` label: it is not a Worker,
+# must not match the Worker NetworkPolicies or the Space ingress policy, and
+# must never be seen by the Supervisor. It needs no network access at all.
+#
+# `neha-workers` enforces Pod Security `restricted` and the `neha-worker-limits`
+# LimitRange, so the Pod sets every restricted field and every request/limit
+# explicitly.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: neha-worker-image-prepull
+  namespace: neha-workers
+  labels:
+    app.kubernetes.io/name: neha-worker-image-prepull
+    app.kubernetes.io/part-of: neha
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neha-worker-image-prepull
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neha-worker-image-prepull
+        app.kubernetes.io/part-of: neha
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      # To pre-pull only on the Worker node pool, add its nodeSelector and the
+      # tolerations for its taints here. Without one, every node pre-pulls.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: prepull
+          image: neha-worker
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sleep", "infinity"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 64Mi

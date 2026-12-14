@@ -14,6 +14,25 @@ pub const INTENT_PREPARATION_BUDGET_SECS: u64 = 5;
 
 /// The environment variable that forwards the Worker's orphan-disconnect window.
 pub(crate) const WORKER_ORPHAN_DISCONNECT_ENV: &str = "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS";
+/// The environment variable that enables Leader election between replicas.
+pub(crate) const LEADER_ELECTION_ENV: &str = "NEHA_SUPERVISOR_LEADER_ELECTION";
+/// The environment variable that advertises this Pod's reachable address.
+pub(crate) const POD_ADDR_ENV: &str = "NEHA_POD_ADDR";
+/// The environment variable that names this Pod.
+pub(crate) const POD_ID_ENV: &str = "NEHA_POD_ID";
+/// The environment variable that names the Pod's own namespace.
+pub(crate) const POD_NAMESPACE_ENV: &str = "POD_NAMESPACE";
+/// The default namespace of the Supervisor Pod and its leader Lease.
+pub const DEFAULT_LEADER_NAMESPACE: &str = "neha-system";
+/// The default leader Lease duration.
+pub const DEFAULT_LEADER_LEASE_TTL: Duration = Duration::from_secs(15);
+/// The default leader Lease renewal interval.
+pub const DEFAULT_LEADER_RENEW_INTERVAL: Duration = Duration::from_secs(3);
+/// The default local monotonic watchdog bound without a successful renewal.
+pub const DEFAULT_LEADER_WATCHDOG: Duration = Duration::from_secs(8);
+/// The path of the ServiceAccount namespace token inside a Pod.
+const SERVICE_ACCOUNT_NAMESPACE_PATH: &str =
+    "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
 
 /// Default Worker PVC capacity.
 const DEFAULT_WORKER_STORAGE_SIZE: &str = "5Gi";
@@ -50,6 +69,13 @@ pub struct Config {
     worker_memory_limit: String,
     worker_ephemeral_storage_limit: String,
     worker_orphan_disconnect_seconds: Option<u64>,
+    leader_election: bool,
+    pod_id: String,
+    pod_addr: Option<SocketAddr>,
+    leader_namespace: String,
+    leader_lease_ttl: Duration,
+    leader_renew_interval: Duration,
+    leader_watchdog: Duration,
 }
 
 impl Config {
@@ -117,6 +143,23 @@ impl Config {
             DEFAULT_WORKER_EPHEMERAL_STORAGE_LIMIT,
         )?;
         let worker_orphan_disconnect_seconds = env_optional_seconds(WORKER_ORPHAN_DISCONNECT_ENV)?;
+        let leader_election = env_bool(LEADER_ELECTION_ENV, false)?;
+        let pod_addr = env_pod_addr()?;
+        if leader_election && pod_addr.is_none() {
+            return Err(format!(
+                "{POD_ADDR_ENV} is required when {LEADER_ELECTION_ENV} is true"
+            ));
+        }
+        let pod_id = env_pod_id();
+        if leader_election && !valid_pod_id(&pod_id) {
+            return Err(format!(
+                "{POD_ID_ENV} or HOSTNAME must name this Pod when {LEADER_ELECTION_ENV} is true"
+            ));
+        }
+        let leader_namespace = leader_namespace();
+        if leader_namespace.trim().is_empty() {
+            return Err("the Supervisor Pod namespace must not be empty".to_owned());
+        }
         ensure_request_within_limit(
             "NEHA_WORKER_CPU_REQUEST",
             &worker_cpu_request,
@@ -152,6 +195,13 @@ impl Config {
             worker_memory_limit,
             worker_ephemeral_storage_limit,
             worker_orphan_disconnect_seconds,
+            leader_election,
+            pod_id,
+            pod_addr,
+            leader_namespace,
+            leader_lease_ttl: DEFAULT_LEADER_LEASE_TTL,
+            leader_renew_interval: DEFAULT_LEADER_RENEW_INTERVAL,
+            leader_watchdog: DEFAULT_LEADER_WATCHDOG,
         })
     }
 
@@ -182,6 +232,13 @@ impl Config {
             worker_memory_limit: DEFAULT_WORKER_MEMORY_LIMIT.to_owned(),
             worker_ephemeral_storage_limit: DEFAULT_WORKER_EPHEMERAL_STORAGE_LIMIT.to_owned(),
             worker_orphan_disconnect_seconds: None,
+            leader_election: false,
+            pod_id: String::new(),
+            pod_addr: None,
+            leader_namespace: DEFAULT_LEADER_NAMESPACE.to_owned(),
+            leader_lease_ttl: DEFAULT_LEADER_LEASE_TTL,
+            leader_renew_interval: DEFAULT_LEADER_RENEW_INTERVAL,
+            leader_watchdog: DEFAULT_LEADER_WATCHDOG,
         }
     }
 
@@ -310,6 +367,48 @@ impl Config {
         self.worker_orphan_disconnect_seconds
     }
 
+    /// Returns whether this replica participates in Leader election.
+    #[must_use]
+    pub fn leader_election(&self) -> bool {
+        self.leader_election
+    }
+
+    /// Returns this Pod's name, used as the leader identity prefix.
+    #[must_use]
+    pub fn pod_id(&self) -> &str {
+        &self.pod_id
+    }
+
+    /// Returns this Pod's address, advertised in the leader Lease.
+    #[must_use]
+    pub fn pod_addr(&self) -> Option<SocketAddr> {
+        self.pod_addr
+    }
+
+    /// Returns the namespace of the Supervisor Pod and its leader Lease.
+    #[must_use]
+    pub fn leader_namespace(&self) -> &str {
+        &self.leader_namespace
+    }
+
+    /// Returns the configured leader Lease duration.
+    #[must_use]
+    pub fn leader_lease_ttl(&self) -> Duration {
+        self.leader_lease_ttl
+    }
+
+    /// Returns the configured leader Lease renewal interval.
+    #[must_use]
+    pub fn leader_renew_interval(&self) -> Duration {
+        self.leader_renew_interval
+    }
+
+    /// Returns the local monotonic watchdog bound without a successful renewal.
+    #[must_use]
+    pub fn leader_watchdog(&self) -> Duration {
+        self.leader_watchdog
+    }
+
     /// Sets the unresolved-write intent window for embedded tests.
     #[must_use]
     pub fn with_intent_window_seconds(mut self, seconds: u64) -> Self {
@@ -373,6 +472,36 @@ impl Config {
         self.worker_orphan_disconnect_seconds = Some(seconds);
         self
     }
+
+    /// Enables Leader election for this replica.
+    #[must_use]
+    pub fn with_leader_election(mut self, pod_id: impl Into<String>, pod_addr: SocketAddr) -> Self {
+        self.leader_election = true;
+        self.pod_id = pod_id.into();
+        self.pod_addr = Some(pod_addr);
+        self
+    }
+
+    /// Sets the namespace of the Supervisor Pod and its leader Lease.
+    #[must_use]
+    pub fn with_leader_namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.leader_namespace = namespace.into();
+        self
+    }
+
+    /// Sets the leader Lease timing for embedded tests.
+    #[must_use]
+    pub fn with_leader_timing(
+        mut self,
+        lease_ttl: Duration,
+        renew_interval: Duration,
+        watchdog: Duration,
+    ) -> Self {
+        self.leader_lease_ttl = lease_ttl;
+        self.leader_renew_interval = renew_interval;
+        self.leader_watchdog = watchdog;
+        self
+    }
 }
 
 fn required(name: &str) -> Result<String, String> {
@@ -414,6 +543,87 @@ fn env_optional_seconds(name: &str) -> Result<Option<u64>, String> {
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),
     }
+}
+
+/// Reads one boolean environment variable, or its default.
+fn env_bool(name: &str, default: bool) -> Result<bool, String> {
+    match std::env::var(name) {
+        Ok(raw) => match raw.trim() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(format!("{name} must be true or false, not {other:?}")),
+        },
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),
+    }
+}
+
+/// Reads and validates the Pod's advertised address when present.
+fn env_pod_addr() -> Result<Option<SocketAddr>, String> {
+    match std::env::var(POD_ADDR_ENV) {
+        Ok(raw) => {
+            let address = raw
+                .trim()
+                .parse::<SocketAddr>()
+                .map_err(|_| format!("{POD_ADDR_ENV} is not a socket address"))?;
+            validate_pod_address(address)?;
+            Ok(Some(address))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{POD_ADDR_ENV} is not UTF-8")),
+    }
+}
+
+/// Refuses a Pod address another replica or Gateway could not route to.
+fn validate_pod_address(address: SocketAddr) -> Result<(), String> {
+    if neha::cluster::is_unspecified_ip(address.ip()) {
+        return Err(format!(
+            "{POD_ADDR_ENV} must not use an unspecified IP address"
+        ));
+    }
+    if address.port() == 0 {
+        return Err(format!("{POD_ADDR_ENV} must name a non-zero port"));
+    }
+    Ok(())
+}
+
+/// Reads the Pod name from the explicit override or the Downward API hostname.
+fn env_pod_id() -> String {
+    std::env::var(POD_ID_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// Returns whether a Pod name can form a leader identity prefix.
+fn valid_pod_id(pod_id: &str) -> bool {
+    !pod_id.is_empty()
+        && !pod_id.contains('@')
+        && !pod_id.chars().any(|character| character.is_whitespace())
+}
+
+/// Resolves the Pod's namespace from its environment, ServiceAccount file, or default.
+fn leader_namespace() -> String {
+    if let Ok(namespace) = std::env::var(POD_NAMESPACE_ENV) {
+        let trimmed = namespace.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    if let Ok(contents) = std::fs::read_to_string(SERVICE_ACCOUNT_NAMESPACE_PATH) {
+        let trimmed = contents.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    DEFAULT_LEADER_NAMESPACE.to_owned()
 }
 
 /// Parses a positive whole number of seconds.
@@ -664,5 +874,43 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_supervisor_pod_address_must_be_reachable_and_non_unspecified() {
+        for raw in ["10.0.0.5:8787", "[fd00::5]:8787"] {
+            assert!(validate_pod_address(raw.parse().unwrap()).is_ok(), "{raw}");
+        }
+        for raw in [
+            "0.0.0.0:8787",
+            "[::]:8787",
+            "[::ffff:0.0.0.0]:8787",
+            "10.0.0.5:0",
+        ] {
+            assert!(validate_pod_address(raw.parse().unwrap()).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn leader_defaults_are_off_with_documented_timing() {
+        let config = Config::new("neha-workers", "token");
+        assert!(!config.leader_election());
+        assert_eq!(config.leader_namespace(), "neha-system");
+        assert_eq!(config.leader_lease_ttl(), Duration::from_secs(15));
+        assert_eq!(config.leader_renew_interval(), Duration::from_secs(3));
+        assert_eq!(config.leader_watchdog(), Duration::from_secs(8));
+        let address: SocketAddr = "10.0.0.5:8787".parse().unwrap();
+        let config = config.with_leader_election("supervisor-0", address);
+        assert!(config.leader_election());
+        assert_eq!(config.pod_id(), "supervisor-0");
+        assert_eq!(config.pod_addr(), Some(address));
+    }
+
+    #[test]
+    fn a_pod_id_must_form_a_leader_identity_prefix() {
+        assert!(valid_pod_id("supervisor-0"));
+        for bad in ["", "supervisor 0", "a@b", "supervisor\n"] {
+            assert!(!valid_pod_id(bad), "{bad:?}");
+        }
     }
 }

@@ -46,6 +46,12 @@ spec:
                 secretKeyRef:
                   name: neha-supervisor-token
                   key: token
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: NEHA_POD_ADDR
+              value: "$(POD_IP):8787"
             - name: NEHA_K8S_WORKER_NAMESPACE
               value: neha-workers
             - name: NEHA_WORKER_IMAGE
@@ -90,14 +96,21 @@ spec:
             periodSeconds: 2
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
-            periodSeconds: 5
+            periodSeconds: 2
+            failureThreshold: 1
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 10
+          lifecycle:
+            preStop:
+              exec:
+                # Wait for Kubernetes to remove the Terminating Pod from the
+                # Service EndpointSlice before SIGTERM starts the drain.
+                command: ["/bin/sleep", "5"]
           resources:
             requests:
               cpu: 50m

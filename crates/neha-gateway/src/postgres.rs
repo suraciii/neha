@@ -1,22 +1,39 @@
 //! PostgreSQL-backed Cluster membership and placement reads.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
 
+use futures_util::future::BoxFuture;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
 use sqlx::Row;
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow};
 use uuid::Uuid;
 
 use crate::config::GatewayDatabaseConfig;
-use crate::directory::{
-    ClusterDirectory, ClusterNode, ClusterSnapshot, DirectoryError, SpacePlacement,
-};
+use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
+
+/// Public traffic may only reach active, non-deleted Spaces. The `address`
+/// UNIQUE index keeps this a single-row read.
+const SPACE_ROUTING_BY_ADDRESS: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
+     l.owner_pod_id FROM host_spaces s \
+     LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
+     WHERE s.address = $1 AND s.deleted_at IS NULL AND s.status = 'active'";
+
+/// Internal control must find disabled and soft-deleted Spaces too, so an
+/// owner Pod can still be told to freeze or stop workers while draining.
+const SPACE_ROUTING_BY_ID: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
+     l.owner_pod_id FROM host_spaces s \
+     LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
+     WHERE s.id = $1";
 
 /// The read-only PostgreSQL routing directory.
 #[derive(Clone, Debug)]
 pub struct PostgresDirectory {
     pool: PgPool,
+    /// Owner Pod addresses from the most recent membership snapshot.
+    nodes: Arc<RwLock<HashMap<Uuid, SocketAddr>>>,
 }
 
 impl PostgresDirectory {
@@ -102,38 +119,45 @@ impl PostgresDirectory {
                 "the Gateway routing policy is missing; run schema initialization with NEHA_PG_INIT_DATABASE_URL".to_owned(),
             ));
         }
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            nodes: Arc::new(RwLock::new(HashMap::new())),
+        })
     }
 }
 
 impl ClusterDirectory for PostgresDirectory {
-    fn snapshot(
+    fn nodes_snapshot(&self) -> BoxFuture<'_, Result<Vec<ClusterNode>, DirectoryError>> {
+        Box::pin(self.read_nodes())
+    }
+
+    fn lookup_space_by_address<'a>(
+        &'a self,
+        address: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>> {
+        let address = address.to_owned();
+        Box::pin(async move { self.read_space_by_address(&address).await })
+    }
+
+    fn lookup_space_by_id(
         &self,
-    ) -> futures_util::future::BoxFuture<'_, Result<ClusterSnapshot, DirectoryError>> {
-        Box::pin(self.read_snapshot())
+        id: Id,
+    ) -> BoxFuture<'_, Result<Option<SpacePlacement>, DirectoryError>> {
+        Box::pin(self.read_space_by_id(id))
     }
 }
 
 impl PostgresDirectory {
-    async fn read_snapshot(&self) -> Result<ClusterSnapshot, DirectoryError> {
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .map_err(|error| DirectoryError(format!("Gateway routing snapshot: {error}")))?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| DirectoryError(format!("Gateway routing snapshot: {error}")))?;
+    async fn read_nodes(&self) -> Result<Vec<ClusterNode>, DirectoryError> {
         let node_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT pod_id, pod_addr, draining FROM cluster_nodes \
              WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'",
         )))
-        .fetch_all(&mut *transaction)
+        .fetch_all(&self.pool)
         .await
         .map_err(|error| DirectoryError(format!("Gateway cluster_nodes: {error}")))?;
         let mut nodes = Vec::with_capacity(node_rows.len());
-        let mut by_pod = std::collections::HashMap::new();
+        let mut by_pod = HashMap::with_capacity(node_rows.len());
         for row in node_rows {
             let pod_id: Uuid = row
                 .try_get("pod_id")
@@ -145,63 +169,70 @@ impl PostgresDirectory {
             let Some(addr) = addr.filter(|addr| routable_node_addr(*addr)) else {
                 continue;
             };
-            let node = ClusterNode {
+            by_pod.insert(pod_id, addr);
+            nodes.push(ClusterNode {
                 pod_id,
                 addr,
                 draining: row
                     .try_get("draining")
                     .map_err(|error| DirectoryError(error.to_string()))?,
-            };
-            by_pod.insert(pod_id, node.addr);
-            nodes.push(node);
+            });
         }
-        let space_rows = sqlx::query(
-            "SELECT s.id, s.address, s.status, s.deleted_at, l.owner_pod_id FROM host_spaces s \
-             LEFT JOIN space_leases l ON l.space_id::text = s.id",
-        )
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(|error| DirectoryError(format!("Gateway space_leases: {error}")))?;
-        let mut active = std::collections::HashMap::with_capacity(space_rows.len());
-        let mut by_id = std::collections::HashMap::with_capacity(space_rows.len());
-        for row in space_rows {
-            let id: Id = row
-                .try_get::<String, _>("id")
-                .map_err(|error| DirectoryError(error.to_string()))?
-                .parse()
-                .map_err(|error| DirectoryError(format!("host Space id: {error}")))?;
-            let address: String = row
-                .try_get("address")
-                .map_err(|error| DirectoryError(error.to_string()))?;
-            let status: String = row
-                .try_get("status")
-                .map_err(|error| DirectoryError(error.to_string()))?;
-            let deleted_at: Option<i64> = row
-                .try_get("deleted_at")
-                .map_err(|error| DirectoryError(error.to_string()))?;
-            let owner_pod: Option<Uuid> = row
-                .try_get("owner_pod_id")
-                .map_err(|error| DirectoryError(error.to_string()))?;
-            let owner = owner_pod.and_then(|pod_id| by_pod.get(&pod_id).copied());
-            let placement = SpacePlacement {
-                id,
-                owner,
-                active: deleted_at.is_none() && status == "active",
-            };
-            if placement.active {
-                active.insert(address, placement.clone());
-            }
-            by_id.insert(id, placement);
-        }
-        transaction
-            .commit()
+        *self.nodes.write().expect("Gateway directory nodes lock") = by_pod;
+        Ok(nodes)
+    }
+
+    async fn read_space_by_address(
+        &self,
+        address: &str,
+    ) -> Result<Option<SpacePlacement>, DirectoryError> {
+        let row = sqlx::query(SPACE_ROUTING_BY_ADDRESS)
+            .bind(address)
+            .fetch_optional(&self.pool)
             .await
-            .map_err(|error| DirectoryError(format!("Gateway routing snapshot: {error}")))?;
-        Ok(ClusterSnapshot {
-            active,
-            by_id,
-            nodes,
-        })
+            .map_err(|error| DirectoryError(format!("Gateway host_spaces.address: {error}")))?;
+        self.placement(row)
+    }
+
+    async fn read_space_by_id(&self, id: Id) -> Result<Option<SpacePlacement>, DirectoryError> {
+        let row = sqlx::query(SPACE_ROUTING_BY_ID)
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| DirectoryError(format!("Gateway host_spaces.id: {error}")))?;
+        self.placement(row)
+    }
+
+    fn placement(&self, row: Option<PgRow>) -> Result<Option<SpacePlacement>, DirectoryError> {
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: Id = row
+            .try_get::<String, _>("id")
+            .map_err(|error| DirectoryError(error.to_string()))?
+            .parse()
+            .map_err(|error| DirectoryError(format!("host Space id: {error}")))?;
+        let status: String = row
+            .try_get("status")
+            .map_err(|error| DirectoryError(error.to_string()))?;
+        let deleted_at: Option<i64> = row
+            .try_get("deleted_at")
+            .map_err(|error| DirectoryError(error.to_string()))?;
+        let owner_pod: Option<Uuid> = row
+            .try_get("owner_pod_id")
+            .map_err(|error| DirectoryError(error.to_string()))?;
+        let owner = owner_pod.and_then(|pod_id| {
+            self.nodes
+                .read()
+                .expect("Gateway directory nodes lock")
+                .get(&pod_id)
+                .copied()
+        });
+        Ok(Some(SpacePlacement {
+            id,
+            owner,
+            active: deleted_at.is_none() && status == "active",
+        }))
     }
 }
 

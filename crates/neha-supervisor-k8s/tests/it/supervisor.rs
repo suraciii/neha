@@ -273,6 +273,62 @@ fn labels(computer: &str) -> Value {
     json!({ "neha.worker": "1", "neha.computer": computer, "neha.space_id": SPACE })
 }
 
+fn labels_in(space: &str, computer: &str) -> Value {
+    json!({ "neha.worker": "1", "neha.computer": computer, "neha.space_id": space })
+}
+
+fn computer_id(index: u32) -> String {
+    format!("01a22190-0000-7000-8000-{index:012x}")
+}
+
+fn space_id(index: u32) -> String {
+    format!("01a22200-0000-7000-8000-{index:012x}")
+}
+
+fn worker_body_in(space: &str, computer: &str) -> Value {
+    json!({
+        "computer": computer,
+        "workspace": format!("spaces/{space}/workspaces/{computer}"),
+        "space_id": space,
+        "public_host": "work.neha.test",
+        "token": "worker-token",
+    })
+}
+
+fn assert_no_full_namespace_lists(app: &TestApp) {
+    let offending: Vec<_> = app
+        .mock
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            if request.method != "GET" {
+                return false;
+            }
+            if !request.path.ends_with("/pods") && !request.path.ends_with("/jobs") {
+                return false;
+            }
+            let query = request.query.as_deref().unwrap_or_default();
+            !query.contains("watch=true") && !query.contains("labelSelector=")
+        })
+        .collect();
+    assert!(
+        offending.is_empty(),
+        "a whole-namespace list was issued: {offending:?}"
+    );
+}
+
+fn set_pvc_intent(mock: &MockK8s, computer: &str, annotation: &str, value: &str) {
+    mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(computer),
+        annotation,
+        value,
+    );
+    let mut labels = labels(computer);
+    labels["neha.has-intent"] = json!("1");
+    mock.update_labels("persistentvolumeclaims", &pvc_name(computer), labels);
+}
+
 fn seed_terminating_pod(mock: &MockK8s, computer: &str) {
     mock.seed(
         "pods",
@@ -360,6 +416,27 @@ async fn await_reached(reached: &Arc<Notify>) {
     tokio::time::timeout(Duration::from_secs(1), reached.notified())
         .await
         .expect("the mock barrier was reached");
+}
+
+async fn await_reflector_watches(app: &TestApp) {
+    for _ in 0..200 {
+        let requests = app.mock.requests();
+        let watched = |resource: &str| {
+            requests.iter().any(|request| {
+                request.method == "GET"
+                    && request.path.ends_with(&format!("/{resource}"))
+                    && request
+                        .query
+                        .as_deref()
+                        .is_some_and(|query| query.contains("watch=true"))
+            })
+        };
+        if watched("pods") && watched("jobs") {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the reflectors did not open their watches");
 }
 
 async fn assert_pending<T>(task: &tokio::task::JoinHandle<T>) {
@@ -1614,12 +1691,7 @@ async fn periodic_cleanup_keeps_an_intent_at_the_exact_window_boundary() {
         true,
     )
     .await;
-    app.mock.update_annotation(
-        "persistentvolumeclaims",
-        &pvc_name(COMPUTER),
-        "neha.start-intent",
-        "940",
-    );
+    set_pvc_intent(&app.mock, COMPUTER, "neha.start-intent", "940");
     app.reconcile().await;
     assert_eq!(
         app.mock
@@ -1627,12 +1699,7 @@ async fn periodic_cleanup_keeps_an_intent_at_the_exact_window_boundary() {
             .unwrap()["metadata"]["annotations"]["neha.start-intent"],
         json!("940")
     );
-    app.mock.update_annotation(
-        "persistentvolumeclaims",
-        &pvc_name(COMPUTER),
-        "neha.start-intent",
-        "939",
-    );
+    set_pvc_intent(&app.mock, COMPUTER, "neha.start-intent", "939");
     app.reconcile().await;
     assert!(
         app.mock
@@ -1640,6 +1707,14 @@ async fn periodic_cleanup_keeps_an_intent_at_the_exact_window_boundary() {
             .unwrap()["metadata"]["annotations"]
             .get("neha.start-intent")
             .is_none()
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["labels"]
+            .get("neha.has-intent")
+            .is_none(),
+        "clearing the last intent must remove the label"
     );
 }
 
@@ -2025,6 +2100,7 @@ async fn same_epoch_start_and_reset_have_one_winner() {
         true,
     )
     .await;
+    app.supervisor.wait_cache_synced().await;
     let (reached, release) = app.mock.pause_after_list("jobs");
     let start_app = Arc::clone(&app);
     let start = spawn_call(
@@ -2062,6 +2138,7 @@ async fn a_double_reset_rejects_the_second_request() {
         true,
     )
     .await;
+    app.supervisor.wait_cache_synced().await;
     let (reached, release) = app.mock.pause_after_list("jobs");
     let first_app = Arc::clone(&app);
     let first = spawn_call(
@@ -2140,6 +2217,7 @@ async fn an_unlabeled_pod_mounting_the_pvc_blocks_reset() {
             "status": { "active": 1 },
         }),
     );
+    app.supervisor.resync_cache().await;
     assert_eq!(
         app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(3), true)
             .await
@@ -3730,6 +3808,13 @@ async fn reconciliation_preserves_foreign_objects_with_only_a_space_label() {
             .get("persistentvolumeclaims", "business-pvc")
             .is_some()
     );
+    let tombstone = app.mock.get("configmaps", &config_map_name()).unwrap();
+    assert_eq!(tombstone["data"]["neha.purged-cleaned"], json!("true"));
+    assert!(
+        tombstone["metadata"]["labels"]
+            .get("neha.purge-pending")
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -3774,4 +3859,479 @@ async fn reconciliation_revalidates_identity_before_delete() {
             .get("persistentvolumeclaims", &pvc_name(COMPUTER))
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn the_reflector_cache_reports_sync_and_watches_pods_and_jobs() {
+    let app = TestApp::new();
+    assert!(!app.supervisor.cache_synced());
+    app.supervisor.start_cache();
+    app.supervisor.wait_cache_synced().await;
+    assert!(app.supervisor.cache_synced());
+
+    app.mock.clear_requests();
+    app.supervisor.resync_cache().await;
+    assert!(app.supervisor.cache_synced());
+    await_reflector_watches(&app).await;
+    let requests = app.mock.requests();
+    for resource in ["pods", "jobs"] {
+        assert!(
+            requests.iter().any(|request| {
+                request.method == "GET"
+                    && request.path.ends_with(&format!("/{resource}"))
+                    && request
+                        .query
+                        .as_deref()
+                        .is_some_and(|query| query.contains("watch=true"))
+            }),
+            "the {resource} reflector did not open a watch"
+        );
+    }
+
+    app.supervisor.stop_cache();
+    assert!(!app.supervisor.cache_synced());
+}
+
+#[tokio::test]
+async fn concurrent_worker_lifecycle_never_lists_the_whole_namespace() {
+    let app = Arc::new(TestApp::with_limits("neha.test", REQUEST_BUDGET, 128));
+    let mut workers = Vec::new();
+    for index in 0..100 {
+        let computer = computer_id(index);
+        let space = space_id(index);
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body_in(&space, &computer)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+        workers.push((computer, space));
+    }
+    app.supervisor.wait_cache_synced().await;
+    app.mock.clear_requests();
+
+    let mut tasks = Vec::new();
+    for (index, (computer, space)) in workers.iter().enumerate() {
+        let action = if index % 2 == 0 { "start" } else { "reset" };
+        tasks.push(spawn_call(
+            Arc::clone(&app),
+            "POST",
+            format!("/v1/workers/{computer}/{action}?space_id={space}"),
+            None,
+            Some(2),
+        ));
+    }
+    for (index, task) in tasks.into_iter().enumerate() {
+        let expected = if index % 2 == 0 {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::ACCEPTED
+        };
+        assert_eq!(task.await.unwrap().0, expected);
+    }
+    assert_no_full_namespace_lists(&app);
+
+    app.mock.clear_requests();
+    let mut deletions = Vec::new();
+    for (computer, space) in &workers {
+        deletions.push(spawn_call(
+            Arc::clone(&app),
+            "DELETE",
+            format!("/v1/workers/{computer}?space_id={space}"),
+            None,
+            Some(3),
+        ));
+    }
+    for task in deletions {
+        assert_eq!(task.await.unwrap().0, StatusCode::NO_CONTENT);
+    }
+    assert_no_full_namespace_lists(&app);
+}
+
+#[tokio::test]
+async fn freshly_written_labeled_objects_are_visible_when_the_watch_lags() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.supervisor.wait_cache_synced().await;
+    app.mock.suppress_watch_events();
+
+    // The reset Job is written after the cache synced and the watch never
+    // delivers it, so a cache-only deletion would leave it behind.
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    app.mock.clear_requests();
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/workers/{COMPUTER}?space_id={SPACE}"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock.list("jobs").is_empty(),
+        "the freshly created reset Job was missed"
+    );
+    assert!(
+        app.mock.requests().iter().any(|request| {
+            request.method == "GET"
+                && request.path.ends_with("/jobs")
+                && request
+                    .query
+                    .as_deref()
+                    .is_some_and(|query| query.contains("labelSelector=neha.computer"))
+        }),
+        "the reset Job must be found by its label query"
+    );
+
+    // The same applies to a Pod: occupancy is read with the label query, not
+    // from the stale cache.
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER_2, None)),
+            Some(4),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            None,
+            Some(4),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER_2, "reset"),
+            None,
+            Some(4),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn writing_and_expiring_an_intent_moves_the_label() {
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let app = TestApp::with_clock(Arc::clone(&clock));
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+
+    // A failed Pod create leaves the prepared start intent behind.
+    app.mock.fail_next_create("pods");
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(1), true)
+            .await
+            .0,
+        StatusCode::BAD_GATEWAY
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.start-intent"],
+        json!("1000")
+    );
+    assert_eq!(pvc["metadata"]["labels"]["neha.has-intent"], json!("1"));
+
+    clock.store(2_000, Ordering::SeqCst);
+    app.reconcile().await;
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.start-intent")
+            .is_none()
+    );
+    assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
+}
+
+#[tokio::test]
+async fn periodic_reconciliation_cleans_a_purged_tombstone_and_stops_scanning_it() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let tombstone = app.mock.get("configmaps", &config_map_name()).unwrap();
+    assert_eq!(
+        tombstone["metadata"]["labels"]["neha.purge-pending"],
+        json!("1")
+    );
+    assert!(tombstone["data"].get("neha.purged-cleaned").is_none());
+
+    app.reconcile().await;
+    let tombstone = app.mock.get("configmaps", &config_map_name()).unwrap();
+    assert!(
+        tombstone["metadata"]["labels"]
+            .get("neha.purge-pending")
+            .is_none()
+    );
+    assert_eq!(tombstone["data"]["neha.purged"], json!("true"));
+    assert_eq!(tombstone["data"]["neha.purged-cleaned"], json!("true"));
+
+    app.mock.clear_requests();
+    app.reconcile().await;
+    app.reconcile().await;
+    let requests = app.mock.requests();
+    assert_eq!(
+        requests.len(),
+        4,
+        "a cleaned tombstone and a healthy PVC must cost only two label queries per pass: {requests:?}"
+    );
+    assert!(requests.iter().all(|request| {
+        request.method == "GET"
+            && request
+                .query
+                .as_deref()
+                .is_some_and(|query| query.contains("labelSelector="))
+    }));
+}
+
+#[tokio::test]
+async fn the_legacy_pass_labels_and_cleans_n_minus_one_leftovers() {
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let app = TestApp::with_clock(Arc::clone(&clock));
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    // An N-1 Supervisor wrote the intent without the intent label.
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+        "1000",
+    );
+
+    // An N-1 Supervisor purged Space 2 without a purge-pending label and left
+    // resources behind.
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body_in(SPACE_2, COMPUTER_2)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE_2}/workers?keep_data=false"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    app.mock.update_labels(
+        "configmaps",
+        &format!("neha-space-epoch-{SPACE_2}"),
+        json!({ "neha.space_id": SPACE_2 }),
+    );
+    let leftover_labels = labels_in(SPACE_2, COMPUTER_2);
+    app.mock.seed(
+        "persistentvolumeclaims",
+        json!({
+            "metadata": { "name": pvc_name(COMPUTER_2), "labels": leftover_labels },
+            "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "1Gi" } } },
+        }),
+    );
+    app.mock.seed(
+        "secrets",
+        json!({
+            "metadata": { "name": format!("neha-tok-{COMPUTER_2}"), "labels": leftover_labels },
+            "data": { "token": "d29ya2VyLXRva2Vu" },
+        }),
+    );
+    app.mock.seed(
+        "pods",
+        json!({
+            "metadata": { "name": pod_name(COMPUTER_2), "labels": leftover_labels },
+            "spec": {
+                "containers": [{ "name": "worker", "image": "worker:test" }],
+                "restartPolicy": "Never",
+                "volumes": [{
+                    "name": "workspace",
+                    "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER_2) },
+                }],
+            },
+            "status": { "phase": "Running" },
+        }),
+    );
+    let mut job_labels = leftover_labels.clone();
+    job_labels["neha.reset-generation"] = json!("1");
+    app.mock.seed(
+        "jobs",
+        json!({
+            "metadata": { "name": format!("neha-clean-{COMPUTER_2}-g1"), "labels": job_labels },
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [{ "name": "cleanup", "image": "worker:test" }],
+                        "restartPolicy": "Never",
+                        "volumes": [{
+                            "name": "workspace",
+                            "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER_2) },
+                        }],
+                    },
+                },
+            },
+        }),
+    );
+
+    // The periodic pass only queries labels, so it must leave N-1 leftovers
+    // alone until the Leader runs the legacy pass.
+    app.reconcile().await;
+    assert!(app.mock.get("pods", &pod_name(COMPUTER_2)).is_some());
+    assert!(
+        app.mock
+            .get("jobs", &format!("neha-clean-{COMPUTER_2}-g1"))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &format!("neha-tok-{COMPUTER_2}"))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["labels"]
+            .get("neha.has-intent")
+            .is_none()
+    );
+
+    app.supervisor.reconcile_legacy_once().await.unwrap();
+    for (resource, name) in [
+        ("pods", pod_name(COMPUTER_2)),
+        ("jobs", format!("neha-clean-{COMPUTER_2}-g1")),
+        ("secrets", format!("neha-tok-{COMPUTER_2}")),
+        ("persistentvolumeclaims", pvc_name(COMPUTER_2)),
+    ] {
+        assert!(
+            app.mock.get(resource, &name).is_none(),
+            "{resource}/{name} survived the legacy pass"
+        );
+    }
+    let tombstone = app
+        .mock
+        .get("configmaps", &format!("neha-space-epoch-{SPACE_2}"))
+        .unwrap();
+    assert_eq!(tombstone["data"]["neha.purged-cleaned"], json!("true"));
+    assert!(
+        tombstone["metadata"]["labels"]
+            .get("neha.purge-pending")
+            .is_none()
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(pvc["metadata"]["labels"]["neha.has-intent"], json!("1"));
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.start-intent"],
+        json!("1000")
+    );
+
+    // Once labeled, the regular periodic pass sees and expires the intent;
+    // the cleaned tombstone costs no further requests.
+    clock.store(2_000, Ordering::SeqCst);
+    app.mock.clear_requests();
+    app.reconcile().await;
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.start-intent")
+            .is_none()
+    );
+    assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
+    assert!(
+        !app.mock
+            .requests()
+            .iter()
+            .any(|request| request.path.contains("/configmaps/")),
+        "a cleaned tombstone must not be read again"
+    );
+
+    app.mock.clear_requests();
+    app.reconcile().await;
+    assert_eq!(app.mock.requests().len(), 2);
 }

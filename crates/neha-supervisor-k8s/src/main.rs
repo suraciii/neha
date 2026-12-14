@@ -41,11 +41,11 @@ async fn main() -> ExitCode {
         }
     };
     let supervisor = Arc::new(Supervisor::new(client, config));
-    if let Err(error) = supervisor.reconcile_namespace().await {
+    let leader_election = supervisor.leader_election_enabled();
+    if !leader_election && let Err(error) = supervisor.reconcile_namespace().await {
         eprintln!("neha-supervisor-k8s: startup reconciliation failed: {error}");
         return ExitCode::from(2);
     }
-    let reconciliation = supervisor.clone().spawn_reconciliation();
     let registry = Arc::new(TaskRegistry::default());
     let state = Arc::new(AppState::with_limits_and_registry(
         Arc::clone(&supervisor),
@@ -58,22 +58,42 @@ async fn main() -> ExitCode {
         Ok(listener) => listener,
         Err(error) => {
             eprintln!("neha-supervisor-k8s: cannot listen on {bind}: {error}");
-            reconciliation.abort();
             return ExitCode::FAILURE;
         }
     };
+    let cache_started = std::time::Instant::now();
+    supervisor.start_cache();
+    let sync_supervisor = Arc::clone(&supervisor);
+    tokio::spawn(async move {
+        sync_supervisor.wait_cache_synced().await;
+        tracing::info!(
+            target: "neha::supervisor",
+            event = "supervisor.reflector_synced",
+            elapsed_ms = cache_started.elapsed().as_millis(),
+            "the Pod and Job reflectors completed their initial sync"
+        );
+    });
+    let reconciliation = (!leader_election).then(|| supervisor.clone().spawn_reconciliation());
+    let leader_tasks = leader_election.then(|| supervisor.start_leader());
     tracing::info!(%bind, "the Kubernetes Supervisor is listening");
+    let shutdown_supervisor = Arc::clone(&supervisor);
     let result = axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(shutdown_supervisor))
         .await;
-    let abandoned = registry.drain(Duration::from_secs(25)).await;
+    let abandoned = registry.drain(Duration::from_secs(15)).await;
     if abandoned > 0 {
         tracing::error!(
             operations = abandoned,
             "Supervisor operations abandoned after the shutdown deadline"
         );
     }
-    reconciliation.abort();
+    if let Some(tasks) = leader_tasks {
+        tasks.shutdown(supervisor.leader()).await;
+    }
+    if let Some(reconciliation) = reconciliation {
+        reconciliation.abort();
+    }
+    supervisor.stop_cache();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -83,7 +103,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn shutdown_signal() {
+async fn shutdown_signal(supervisor: Arc<Supervisor>) {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -101,4 +121,10 @@ async fn shutdown_signal() {
         _ = ctrl_c => {}
         _ = terminate => {}
     }
+    supervisor.begin_draining();
+    tracing::info!(
+        target: "neha::supervisor",
+        event = "supervisor.draining",
+        "the Supervisor is draining before shutdown"
+    );
 }

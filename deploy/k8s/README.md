@@ -3,7 +3,8 @@
 This directory contains Kustomize bases for Neha deployments. The `base`,
 `kind`, and `production` overlays run one Space process and one Kubernetes
 Supervisor. The `cluster` overlay runs stateless Gateway and Host replicas,
-three PostgreSQL-backed Space replicas, and the single Kubernetes Supervisor.
+three PostgreSQL-backed Space replicas, and two active/standby Kubernetes
+Supervisor replicas.
 The `cluster-single` overlay keeps that Cluster topology and serves one default
 Space at the root origin.
 The operator guide is [Cluster operations](../../docs/cluster.md).
@@ -25,6 +26,7 @@ Supervisor.
 | `overlays/production/` | Registry images, Kata, an EBS StorageClass, NGINX Ingress, and cert-manager DNS-01 |
 | `overlays/cluster/` | PostgreSQL/S3/KEK Gateway, Host, and multi-Space overlay |
 | `overlays/cluster/saas-egress-proxy/` | Optional component that narrows Worker egress to DNS, the Gateway, and one Egress Proxy |
+| `overlays/cluster/saas-addons/` | Optional Worker image prepull and overprovision add-ons; never part of the default render |
 | `overlays/cluster-single/` | The same Cluster roles with one root origin and default Space |
 | `overlays/cluster/jobs/` | Explicit pre-upgrade expand and post-rollout contract Jobs |
 | `chaos.sh` | Three-node Kind rolling-update and node-drain exercise |
@@ -51,10 +53,16 @@ read-only catalog access with an explicit SELECT policy. The Neha schema owner
 does not need `CREATEROLE`. The generated production overlay includes this SQL
 file.
 
-The Space and Supervisor Deployments each use one replica and `Recreate`. The
+In `base`, `kind`, and `production`, the Space and Supervisor Deployments each
+use one replica and `Recreate`. The Cluster overlay instead runs three Space
+replicas and two active/standby Supervisor replicas with leader election,
+`RollingUpdate` (`maxSurge: 1`, `maxUnavailable: 0`), a
+`PodDisruptionBudget` (`minAvailable: 1`), and the static
+`neha-supervisor-leader` Lease plus its `neha-system` Role and RoleBinding.
+Keep the single-replica overlays on `Recreate`; a multi-replica Supervisor
+requires the Cluster overlay's Lease and leader-election configuration. The
 Supervisor's 45-second termination grace period covers its 25-second operation
-drain with margin. Do not raise either replica count or use a rolling strategy
-while the Supervisor serializes lifecycle operations in one process.
+drain with margin.
 
 The Supervisor's write-intent safety depends on two deployment properties:
 
@@ -215,6 +223,10 @@ That audit needs `kubectl` (for `kubectl kustomize`) or `kustomize`, plus PyYAML
 Standalone `just test-deploy` prints an explicit skip when those optional local
 tools are absent; CI installs them and enforces the audit. The rendered-directory
 mode that `validate.sh` invokes remains mandatory.
+The audit also checks the Supervisor readiness/drain fields, leader-election
+RBAC, the leader Lease, the Supervisor PDB and forwarding policy, and the
+optional `saas-addons` directory, including that the default overlays never
+render those add-ons.
 
 When a cluster is reachable, the script also runs
 `kubectl apply --dry-run=client --validate=false` for every overlay. The

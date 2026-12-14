@@ -31,6 +31,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 
 use crate::error::Error;
+use crate::leader::{FORWARDED_HEADER, FORWARDED_VALUE, LeaderTarget};
 use crate::supervisor::{REQUEST_BUDGET, Supervisor};
 
 /// Tracks detached operations so shutdown can drain them.
@@ -214,15 +215,141 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/spaces/{space_id}/workers",
             delete(delete_space_workers),
         )
-        .layer(from_fn_with_state(Arc::clone(&state), authorize));
+        .layer(from_fn_with_state(Arc::clone(&state), authorize))
+        .layer(from_fn_with_state(Arc::clone(&state), route_to_leader));
     Router::new()
         .route("/healthz", get(health))
+        .route("/readyz", get(readiness))
         .merge(protected)
         .with_state(state)
 }
 
 async fn health() -> Response {
     Json(json!({ "ok": true })).into_response()
+}
+
+async fn readiness(State(state): State<Arc<AppState>>) -> Response {
+    let ready = state.supervisor.cache_synced() && !state.supervisor.is_draining();
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(json!({ "ok": ready }))).into_response()
+}
+
+/// Refuses new work while draining and routes Standby requests to the Leader.
+///
+/// Every replica answers `/healthz` and `/readyz` locally. Mutating and read
+/// API routes are served by the ready Leader; a Standby transparently forwards
+/// them with the anti-loop header, and returns a retryable 503 when no ready
+/// Leader exists or when the request already came from another Supervisor.
+async fn route_to_leader(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let supervisor = &state.supervisor;
+    if supervisor.is_draining() {
+        return Error::NotLeader.into_response();
+    }
+    let leader = supervisor.leader();
+    if !leader.enabled() || leader.is_ready_leader() {
+        return next.run(request).await;
+    }
+    if request.headers().contains_key(FORWARDED_HEADER) {
+        return Error::NotLeader.into_response();
+    }
+    let Some(target) = leader.forward_target() else {
+        return Error::NotLeader.into_response();
+    };
+    match forward_to_leader(supervisor.leader().http_client(), &target, request).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.forward_failed",
+                leader_pod = target.pod_id(),
+                leader_addr = %target.addr(),
+                %error,
+                "a Standby could not forward a request to the Leader"
+            );
+            Error::NotLeader.into_response()
+        }
+    }
+}
+
+/// Forwards one HTTP request to the Leader Pod without following redirects.
+async fn forward_to_leader(
+    client: &reqwest::Client,
+    target: &LeaderTarget,
+    request: Request,
+) -> Result<Response, String> {
+    const MAX_FORWARD_BODY_BYTES: usize = 4 * 1024 * 1024;
+    let (parts, body) = request.into_parts();
+    let path = parts
+        .uri
+        .path_and_query()
+        .map_or("/", |query| query.as_str());
+    let body = axum::body::to_bytes(body, MAX_FORWARD_BODY_BYTES)
+        .await
+        .map_err(|error| format!("the request body could not be read: {error}"))?;
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in &parts.headers {
+        if is_hop_by_hop(name.as_str()) {
+            continue;
+        }
+        headers.insert(name.clone(), value.clone());
+    }
+    headers.insert(
+        reqwest::header::HeaderName::from_static(FORWARDED_HEADER),
+        reqwest::header::HeaderValue::from_static(FORWARDED_VALUE),
+    );
+    let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
+        .map_err(|error| format!("the request method is invalid: {error}"))?;
+    let url = format!("http://{}{}", target.addr(), path);
+    let mut builder = client.request(method, url).headers(headers);
+    if !body.is_empty() {
+        builder = builder.body(body);
+    }
+    let response = builder
+        .send()
+        .await
+        .map_err(|error| format!("the Leader request failed: {error}"))?;
+    let status = StatusCode::from_u16(response.status().as_u16())
+        .map_err(|error| format!("the Leader returned an invalid status: {error}"))?;
+    let response_headers = response.headers().clone();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| format!("the Leader response body failed: {error}"))?;
+    let mut response = Response::builder().status(status);
+    for (name, value) in &response_headers {
+        if is_hop_by_hop(name.as_str()) {
+            continue;
+        }
+        response = response.header(name, value);
+    }
+    response
+        .body(axum::body::Body::from(body))
+        .map_err(|error| format!("the Leader response is invalid: {error}"))
+}
+
+fn is_hop_by_hop(name: &str) -> bool {
+    [
+        "connection",
+        "content-length",
+        "host",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ]
+    .iter()
+    .any(|hop| name.eq_ignore_ascii_case(hop))
 }
 
 async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {

@@ -1,0 +1,41 @@
+# Leader election for the two-replica Supervisor.
+#
+# The Lease is declared statically so the `neha-supervisor` ServiceAccount needs
+# only get/update/patch on this one object. Kubernetes RBAC cannot scope
+# `create` by resourceNames, so a dynamically created Lease would need a
+# broader rule or fail with 403 on first start.
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: neha-supervisor-leader
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-supervisor-k8s
+    app.kubernetes.io/part-of: neha
+spec:
+  leaseDurationSeconds: 15
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: neha-supervisor-leader
+  namespace: neha-system
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["neha-supervisor-leader"]
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: neha-supervisor-leader
+  namespace: neha-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: neha-supervisor-leader
+subjects:
+  - kind: ServiceAccount
+    name: neha-supervisor
+    namespace: neha-system

@@ -1,8 +1,9 @@
 # Cluster overlay
 
 This overlay runs two stateless Gateway replicas, two root-domain Host replicas,
-three Space replicas, and the single Kubernetes Supervisor. It does not change
-the single-active Standalone `base`, `kind`, or `production` overlays.
+three Space replicas, and two active/standby Kubernetes Supervisor replicas. It
+does not change the single-active Standalone `base`, `kind`, or `production`
+overlays.
 
 The overlay is a deployment template, not a running Kubernetes validation. Apply
 it only after the following prerequisites are met:
@@ -56,6 +57,25 @@ The expand and contract Jobs live in separate `jobs/expand/` and
 Deployments; update all three tags when publishing a release. The main overlay
 contains no Jobs. Space Pods serve HTTP `/healthz` and `/readyz` probes so
 Kubernetes observes draining and watchdog self-fencing directly.
+
+The Supervisor pair shares the static `neha-supervisor-leader` Lease in
+`neha-system`. The overlay also creates its Role and RoleBinding (`get`,
+`update`, and `patch` on the named Lease only), the Supervisor
+`PodDisruptionBudget` (`minAvailable: 1`), and the
+`allow-supervisor-to-supervisor` and `allow-supervisor-from-supervisor`
+policies for TCP 8787. The Supervisor ServiceAccount gets `watch` on Pods,
+Jobs, PersistentVolumeClaims, and ConfigMaps in `neha-workers` for its
+Reflector cache. Supervisor Pods expose `/healthz` for startup and liveness and
+`/readyz` for readiness; both replicas stay Ready while their Reflector cache is
+synced and they are not draining, and a Standby forwards requests to the Leader.
+Set `NEHA_SUPERVISOR_LEADER_ELECTION=true` only in a Cluster overlay; the
+single-active overlays leave it off.
+
+`saas-addons/` holds optional Worker image-prepull and overprovision manifests.
+It is not a resource of this overlay; apply it separately with
+`kubectl apply -k deploy/k8s/overlays/cluster/saas-addons`, or compose it in a
+deployment-owned kustomization. See
+[Cold-start add-ons](../../../../docs/cluster.md#cold-start-add-ons-optional).
 
 On upgrade, apply the release's `network.yaml` before the expand Job so an
 existing `default-deny` policy admits the Job labels. Applying the full overlay

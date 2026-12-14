@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit rendered Cluster network and credential boundaries."""
+"""Audit rendered Cluster network, Supervisor HA, RBAC, and add-on boundaries."""
 
 from __future__ import annotations
 
@@ -29,7 +29,36 @@ EGRESS_PROXY_NAMESPACE = "neha-egress"
 EGRESS_PROXY_LABELS = {"app.kubernetes.io/name": "neha-egress-proxy"}
 EGRESS_PROXY_PORT = 3128
 EGRESS_COMPONENT = ROOT / "overlays" / "cluster" / "saas-egress-proxy"
+SAAS_ADDONS = ROOT / "overlays" / "cluster" / "saas-addons"
 WORKER_LIMIT_RANGE = "neha-worker-limits"
+LEADER_LEASE = "neha-supervisor-leader"
+SUPERVISOR_LABELS = {"app.kubernetes.io/name": "neha-supervisor-k8s"}
+PREPULL_DAEMONSET = "neha-worker-image-prepull"
+OVERPROVISION_PRIORITY_CLASS = "neha-worker-overprovision"
+OVERPROVISION_DEPLOYMENT = "neha-worker-overprovision"
+# The Supervisor Reflectors watch these four resources in neha-workers. The
+# write rules stay unchanged; secrets are not watched.
+SUPERVISOR_WORKER_VERBS = {
+    "configmaps": {"create", "get", "list", "patch", "watch"},
+    "persistentvolumeclaims": {"create", "delete", "get", "list", "patch", "watch"},
+    "secrets": {"create", "delete", "get", "list", "patch"},
+    "pods": {"create", "delete", "get", "list", "watch"},
+    "jobs": {"create", "delete", "get", "list", "watch"},
+}
+SUPERVISOR_POD_ENV_NAMES = (
+    "NEHA_SUPERVISOR_TOKEN",
+    "POD_IP",
+    "NEHA_POD_ADDR",
+    "NEHA_K8S_WORKER_NAMESPACE",
+    "NEHA_WORKER_IMAGE",
+    "NEHA_WORKER_STORAGE_CLASS",
+    "NEHA_WORKER_RUNTIME_CLASS",
+    "NEHA_SPACE_URL",
+    "NEHA_PUBLIC_HOST",
+    "NEHA_CLEANUP_IMAGE",
+    "NEHA_SUPERVISOR_MAX_INFLIGHT",
+    "NEHA_SUPERVISOR_INTENT_WINDOW_SECONDS",
+)
 SUPERVISOR_WORKER_DEFAULTS = {
     "NEHA_WORKER_STORAGE_SIZE": "5Gi",
     "NEHA_WORKER_CPU_REQUEST": "250m",
@@ -784,6 +813,7 @@ def cluster_ingress_whitelist() -> frozenset:
             (space, ("pod", SYSTEM, host), port_7337),
             (space, ("pod", SYSTEM, space), port_7337),
             (supervisor, ("pod", SYSTEM, space), port_8787),
+            (supervisor, ("pod", SYSTEM, supervisor), port_8787),
             (system, ("pod", SYSTEM, gateway), port_7337),
         }
     )
@@ -1085,6 +1115,751 @@ def audit_worker_egress_proxy(egress: list[dict[str, Any]]) -> None:
     )
 
 
+def supervisor_workload() -> dict[str, Any]:
+    return {
+        "kind": "Deployment",
+        "metadata": {"name": "neha-supervisor", "namespace": SYSTEM},
+        "spec": {
+            "template": {
+                "metadata": {"labels": dict(SUPERVISOR_LABELS)},
+                "spec": {"containers": []},
+            }
+        },
+    }
+
+
+def validate_supervisor_worker_rbac(documents: list[dict[str, Any]]) -> None:
+    """The Supervisor's neha-workers Role watches its Reflector resources."""
+    role = one(documents, "Role", "neha-supervisor", WORKERS)
+    verbs: dict[str, set[str]] = {}
+    for rule in role["rules"]:
+        assert "resourceNames" not in rule, "the neha-workers Role must cover the namespace"
+        for resource in rule["resources"]:
+            assert resource not in verbs, f"duplicate RBAC resource {resource}"
+            verbs[resource] = set(rule["verbs"])
+            assert rule["apiGroups"] == (["batch"] if resource == "jobs" else [""]), resource
+    assert verbs == SUPERVISOR_WORKER_VERBS, verbs
+    for resource in ("pods", "jobs", "persistentvolumeclaims", "configmaps"):
+        assert "watch" in verbs[resource], f"the Supervisor must watch {resource}"
+    assert "watch" not in verbs["secrets"], "the Supervisor must not watch secrets"
+
+
+def validate_supervisor_self_policies(documents: list[dict[str, Any]]) -> None:
+    """Standby Supervisors forward only to Supervisor Pods on TCP 8787."""
+    egress = one(documents, "NetworkPolicy", "allow-supervisor-to-supervisor", SYSTEM)
+    ingress = one(documents, "NetworkPolicy", "allow-supervisor-from-supervisor", SYSTEM)
+    for policy, field, direction, peer_field in (
+        (egress, "egress", "Egress", "to"),
+        (ingress, "ingress", "Ingress", "from"),
+    ):
+        name = policy["metadata"]["name"]
+        spec = policy["spec"]
+        assert spec["podSelector"] == {"matchLabels": dict(SUPERVISOR_LABELS)}, name
+        assert spec["policyTypes"] == [direction], name
+        rules = spec[field]
+        assert isinstance(rules, list) and len(rules) == 1, name
+        rule = rules[0]
+        assert rule[peer_field] == [
+            {"podSelector": {"matchLabels": dict(SUPERVISOR_LABELS)}}
+        ], f"{name} must target Supervisor Pods in neha-system"
+        assert rule["ports"] == [{"protocol": "TCP", "port": 8787}], (
+            f"{name} must use TCP 8787 only"
+        )
+    workload = supervisor_workload()
+    assert egress_allows(egress, workload, destination=workload, port=8787)
+    assert ingress_allows(ingress, workload, workload, 8787)
+    assert not egress_allows(egress, workload, destination=workload, port=8788)
+    assert not ingress_allows(ingress, workload, workload, 8788)
+
+
+def validate_supervisor_leader_lease(documents: list[dict[str, Any]]) -> None:
+    """The static Lease keeps leader RBAC legal without create+resourceNames."""
+    lease = one(documents, "Lease", LEADER_LEASE, SYSTEM)
+    assert lease["apiVersion"] == "coordination.k8s.io/v1"
+    assert lease["spec"].get("leaseDurationSeconds") == 15
+
+    roles = [
+        document
+        for document in documents
+        if document["kind"] == "Role" and document["metadata"].get("namespace") == SYSTEM
+    ]
+    assert [role["metadata"]["name"] for role in roles] == ["neha-supervisor-leader"], (
+        "the only neha-system Role is the Supervisor leader Lease role"
+    )
+    bindings = [
+        document
+        for document in documents
+        if document["kind"] == "RoleBinding"
+        and document["metadata"].get("namespace") == SYSTEM
+    ]
+    assert [binding["metadata"]["name"] for binding in bindings] == [
+        "neha-supervisor-leader"
+    ]
+    role = roles[0]
+    assert role["rules"] == [
+        {
+            "apiGroups": ["coordination.k8s.io"],
+            "resources": ["leases"],
+            "resourceNames": [LEADER_LEASE],
+            "verbs": ["get", "update", "patch"],
+        }
+    ], role["rules"]
+    for rule in role["rules"]:
+        assert "*" not in rule["verbs"], "wildcard RBAC verbs are forbidden"
+        if rule.get("resourceNames"):
+            assert "create" not in rule["verbs"], (
+                "Kubernetes RBAC cannot scope create by resourceNames and returns 403"
+            )
+    binding = bindings[0]
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "neha-supervisor-leader",
+    }
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": "neha-supervisor", "namespace": SYSTEM}
+    ]
+
+
+def validate_supervisor_availability(
+    documents: list[dict[str, Any]], *, multi_replica: bool
+) -> None:
+    """Checks the Supervisor probes, drain, identity, and HA wiring."""
+    supervisor = one(documents, "Deployment", "neha-supervisor", SYSTEM)
+    spec = supervisor["spec"]
+    pod_spec = pod_template(supervisor)["spec"]
+    container = pod_spec["containers"][0]
+    settings = env(container)
+
+    readiness = container["readinessProbe"]
+    assert readiness["httpGet"] == {"path": "/readyz", "port": "http"}, (
+        "the Supervisor readiness probe must use /readyz"
+    )
+    assert readiness["periodSeconds"] == 2 and readiness["failureThreshold"] == 1
+    for probe_name in ("startupProbe", "livenessProbe"):
+        assert container[probe_name]["httpGet"]["path"] == "/healthz", probe_name
+
+    assert pod_spec["terminationGracePeriodSeconds"] == 45
+    lifecycle = container.get("lifecycle", {})
+    assert (
+        lifecycle.get("preStop", {}).get("exec", {}).get("command")
+        == ["/bin/sleep", "5"]
+    ), "the Supervisor preStop must wait for EndpointSlice removal"
+
+    for name in SUPERVISOR_POD_ENV_NAMES:
+        assert name in settings, f"the Supervisor Deployment must set {name}"
+    assert settings["POD_IP"]["valueFrom"]["fieldRef"]["fieldPath"] == "status.podIP"
+    assert value(settings["NEHA_POD_ADDR"]) == "$(POD_IP):8787"
+    ports = {port["name"]: port["containerPort"] for port in container.get("ports", [])}
+    assert ports.get("http") == 8787
+    assert pod_spec["serviceAccountName"] == "neha-supervisor"
+    assert pod_spec["automountServiceAccountToken"] is True
+    assert pod_spec["securityContext"]["runAsNonRoot"] is True
+    assert pod_spec["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+
+    validate_supervisor_worker_rbac(documents)
+
+    if multi_replica:
+        assert spec["replicas"] == 2, "the Cluster Supervisor must run two replicas"
+        assert spec["strategy"]["type"] == "RollingUpdate"
+        assert spec["strategy"]["rollingUpdate"] == {
+            "maxSurge": 1,
+            "maxUnavailable": 0,
+        }
+        election = settings.get("NEHA_SUPERVISOR_LEADER_ELECTION")
+        assert election is not None and value(election) == "true", (
+            "the Cluster overlay must enable NEHA_SUPERVISOR_LEADER_ELECTION"
+        )
+        budget = one(documents, "PodDisruptionBudget", "neha-supervisor", SYSTEM)
+        assert budget["apiVersion"] == "policy/v1"
+        assert budget["spec"]["minAvailable"] == 1
+        assert budget["spec"]["selector"] == {"matchLabels": dict(SUPERVISOR_LABELS)}
+        assert selector_matches(budget["spec"]["selector"], pod_labels(supervisor))
+        validate_supervisor_self_policies(documents)
+        validate_supervisor_leader_lease(documents)
+    else:
+        assert spec["replicas"] == 1, "single-active overlays keep one Supervisor replica"
+        assert spec["strategy"] == {"type": "Recreate"}
+        election = settings.get("NEHA_SUPERVISOR_LEADER_ELECTION")
+        assert election is None or value(election) == "false", (
+            "only the Cluster overlay enables Supervisor leader election"
+        )
+        assert not any(document["kind"] == "Lease" for document in documents), (
+            "single-active overlays must not declare the leader Lease"
+        )
+        assert not any(
+            document["kind"] in {"Role", "RoleBinding"}
+            and document["metadata"].get("namespace") == SYSTEM
+            for document in documents
+        ), "single-active overlays must not grant neha-system Lease RBAC"
+        for name in (
+            "allow-supervisor-to-supervisor",
+            "allow-supervisor-from-supervisor",
+        ):
+            assert not any(
+                document["kind"] == "NetworkPolicy"
+                and document["metadata"]["name"] == name
+                for document in documents
+            ), f"single-active overlays must not include {name}"
+
+
+def audit_supervisor_negative_controls(
+    cluster: list[dict[str, Any]], single_active: list[dict[str, Any]]
+) -> None:
+    """Proves the Supervisor HA checks reject realistic regressions."""
+
+    def supervisor(documents: list[dict[str, Any]]) -> dict[str, Any]:
+        return one(documents, "Deployment", "neha-supervisor", SYSTEM)
+
+    def container(documents: list[dict[str, Any]]) -> dict[str, Any]:
+        return pod_template(supervisor(documents))["spec"]["containers"][0]
+
+    def rejects(
+        label: str,
+        mutator: Any,
+        *,
+        multi_replica: bool = True,
+        source: list[dict[str, Any]] | None = None,
+    ) -> None:
+        documents = copy.deepcopy(cluster if source is None else source)
+        mutator(documents)
+        assert_rejected(
+            label,
+            lambda: validate_supervisor_availability(
+                documents, multi_replica=multi_replica
+            ),
+        )
+
+    def readiness_healthz(documents: list[dict[str, Any]]) -> None:
+        container(documents)["readinessProbe"]["httpGet"]["path"] = "/healthz"
+
+    rejects("Supervisor readiness probing /healthz", readiness_healthz)
+
+    def election_disabled(documents: list[dict[str, Any]]) -> None:
+        for entry in container(documents)["env"]:
+            if entry["name"] == "NEHA_SUPERVISOR_LEADER_ELECTION":
+                entry["value"] = "false"
+
+    rejects("Supervisor leader election disabled in Cluster", election_disabled)
+
+    def single_replica(documents: list[dict[str, Any]]) -> None:
+        supervisor(documents)["spec"]["replicas"] = 1
+
+    rejects("single-replica Cluster Supervisor", single_replica)
+
+    def recreate_strategy(documents: list[dict[str, Any]]) -> None:
+        supervisor(documents)["spec"]["strategy"] = {"type": "Recreate"}
+
+    rejects("Recreate strategy on Cluster Supervisor", recreate_strategy)
+
+    def missing_prestop(documents: list[dict[str, Any]]) -> None:
+        container(documents).pop("lifecycle")
+
+    rejects("missing Supervisor preStop", missing_prestop)
+
+    def short_grace(documents: list[dict[str, Any]]) -> None:
+        pod_template(supervisor(documents))["spec"]["terminationGracePeriodSeconds"] = 30
+
+    rejects("Supervisor grace period below 45 seconds", short_grace)
+
+    def missing_pod_address(documents: list[dict[str, Any]]) -> None:
+        entries = container(documents)["env"]
+        entries[:] = [
+            entry for entry in entries if entry["name"] not in {"POD_IP", "NEHA_POD_ADDR"}
+        ]
+
+    rejects("missing POD_IP and NEHA_POD_ADDR", missing_pod_address)
+
+    def wrong_pod_address(documents: list[dict[str, Any]]) -> None:
+        for entry in container(documents)["env"]:
+            if entry["name"] == "NEHA_POD_ADDR":
+                entry["value"] = "$(POD_IP):7337"
+
+    rejects("Supervisor NEHA_POD_ADDR outside port 8787", wrong_pod_address)
+
+    def remove_pdb(documents: list[dict[str, Any]]) -> None:
+        documents[:] = [
+            document
+            for document in documents
+            if not (
+                document["kind"] == "PodDisruptionBudget"
+                and document["metadata"]["name"] == "neha-supervisor"
+            )
+        ]
+
+    rejects("missing Supervisor PodDisruptionBudget", remove_pdb)
+
+    def zero_pdb(documents: list[dict[str, Any]]) -> None:
+        one(documents, "PodDisruptionBudget", "neha-supervisor", SYSTEM)["spec"][
+            "minAvailable"
+        ] = 0
+
+    rejects("Supervisor PodDisruptionBudget minAvailable 0", zero_pdb)
+
+    def remove_supervisor_egress(documents: list[dict[str, Any]]) -> None:
+        documents[:] = [
+            document
+            for document in documents
+            if not (
+                document["kind"] == "NetworkPolicy"
+                and document["metadata"]["name"] == "allow-supervisor-to-supervisor"
+            )
+        ]
+
+    rejects("missing allow-supervisor-to-supervisor", remove_supervisor_egress)
+
+    def widen_supervisor_egress(documents: list[dict[str, Any]]) -> None:
+        policy = one(
+            documents, "NetworkPolicy", "allow-supervisor-to-supervisor", SYSTEM
+        )
+        policy["spec"]["egress"][0]["ports"] = [{"protocol": "TCP", "port": 8788}]
+
+    rejects(
+        "allow-supervisor-to-supervisor on a port other than 8787",
+        widen_supervisor_egress,
+    )
+
+    def remove_supervisor_ingress(documents: list[dict[str, Any]]) -> None:
+        documents[:] = [
+            document
+            for document in documents
+            if not (
+                document["kind"] == "NetworkPolicy"
+                and document["metadata"]["name"] == "allow-supervisor-from-supervisor"
+            )
+        ]
+
+    rejects("missing allow-supervisor-from-supervisor", remove_supervisor_ingress)
+
+    def remove_lease(documents: list[dict[str, Any]]) -> None:
+        documents[:] = [
+            document for document in documents if document["kind"] != "Lease"
+        ]
+
+    rejects("missing leader Lease", remove_lease)
+
+    def wrong_lease_duration(documents: list[dict[str, Any]]) -> None:
+        one(documents, "Lease", LEADER_LEASE, SYSTEM)["spec"][
+            "leaseDurationSeconds"
+        ] = 30
+
+    rejects("leader Lease with a different duration", wrong_lease_duration)
+
+    def create_with_resource_names(documents: list[dict[str, Any]]) -> None:
+        one(documents, "Role", "neha-supervisor-leader", SYSTEM)["rules"][0][
+            "verbs"
+        ].append("create")
+
+    rejects("Lease role granting create with resourceNames", create_with_resource_names)
+
+    def wildcard_lease_verbs(documents: list[dict[str, Any]]) -> None:
+        one(documents, "Role", "neha-supervisor-leader", SYSTEM)["rules"][0][
+            "verbs"
+        ] = ["*"]
+
+    rejects("Lease role with wildcard verbs", wildcard_lease_verbs)
+
+    def missing_resource_names(documents: list[dict[str, Any]]) -> None:
+        one(documents, "Role", "neha-supervisor-leader", SYSTEM)["rules"][0].pop(
+            "resourceNames"
+        )
+
+    rejects("Lease role without resourceNames", missing_resource_names)
+
+    def wrong_binding_subject(documents: list[dict[str, Any]]) -> None:
+        one(documents, "RoleBinding", "neha-supervisor-leader", SYSTEM)["subjects"] = [
+            {"kind": "ServiceAccount", "name": "neha-space", "namespace": SYSTEM}
+        ]
+
+    rejects("leader RoleBinding for the wrong ServiceAccount", wrong_binding_subject)
+
+    def missing_worker_watch(documents: list[dict[str, Any]]) -> None:
+        role = one(documents, "Role", "neha-supervisor", WORKERS)
+        for rule in role["rules"]:
+            if "pods" in rule["resources"]:
+                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "watch"]
+
+    rejects("Supervisor neha-workers Role without pods watch", missing_worker_watch)
+
+    def secret_watch(documents: list[dict[str, Any]]) -> None:
+        role = one(documents, "Role", "neha-supervisor", WORKERS)
+        for rule in role["rules"]:
+            if "secrets" in rule["resources"]:
+                rule["verbs"].append("watch")
+
+    rejects("Supervisor neha-workers Role watching secrets", secret_watch)
+
+    def single_active_election(documents: list[dict[str, Any]]) -> None:
+        container(documents)["env"].append(
+            {"name": "NEHA_SUPERVISOR_LEADER_ELECTION", "value": "true"}
+        )
+
+    rejects(
+        "leader election enabled on a single-active overlay",
+        single_active_election,
+        multi_replica=False,
+        source=single_active,
+    )
+
+    def single_active_two_replicas(documents: list[dict[str, Any]]) -> None:
+        supervisor(documents)["spec"]["replicas"] = 2
+
+    rejects(
+        "two replicas on a single-active overlay",
+        single_active_two_replicas,
+        multi_replica=False,
+        source=single_active,
+    )
+
+    def single_active_lease(documents: list[dict[str, Any]]) -> None:
+        documents.append(copy.deepcopy(one(cluster, "Lease", LEADER_LEASE, SYSTEM)))
+
+    rejects(
+        "leader Lease on a single-active overlay",
+        single_active_lease,
+        multi_replica=False,
+        source=single_active,
+    )
+
+
+def container_resource_shape(
+    container: dict[str, Any], label: str, limit_range_entry: dict[str, Any]
+) -> dict[str, dict[str, str]]:
+    """Requires explicit requests/limits and simulates LimitRanger admission."""
+    resources = container.get("resources", {})
+    shape = {
+        "requests": dict(resources.get("requests", {})),
+        "limits": dict(resources.get("limits", {})),
+    }
+    assert_managed_shape_is_explicit(shape, label)
+    container_admission(label, shape, limit_range_entry)
+    return shape
+
+
+def saas_addon_objects(
+    addons: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    priority_class = one(addons, "PriorityClass", OVERPROVISION_PRIORITY_CLASS)
+    prepull = one(addons, "DaemonSet", PREPULL_DAEMONSET, WORKERS)
+    deployment = one(addons, "Deployment", OVERPROVISION_DEPLOYMENT, WORKERS)
+    for document in addons:
+        if document["kind"] == "PriorityClass":
+            assert document["metadata"]["name"] == OVERPROVISION_PRIORITY_CLASS
+        elif document["kind"] in {"DaemonSet", "Deployment"}:
+            assert document["metadata"].get("namespace") == WORKERS, (
+                f"optional add-on {document['kind']}/{document['metadata']['name']} "
+                f"must stay in {WORKERS}"
+            )
+        else:
+            raise AssertionError(f"unexpected saas-addons kind {document['kind']}")
+    return priority_class, prepull, deployment
+
+
+def assert_pod_security_restricted(document: dict[str, Any], label: str) -> None:
+    """Checks the fields the neha-workers restricted PodSecurity profile binds."""
+    template = pod_template(document)
+    labels = template.get("metadata", {}).get("labels", {})
+    for key in ("neha.worker", "neha.computer", "neha.space_id"):
+        assert key not in labels, f"{label} must not carry the {key} label"
+    pod = template["spec"]
+    assert pod.get("automountServiceAccountToken") is False, label
+    for field in ("hostNetwork", "hostPID", "hostIPC"):
+        assert not pod.get(field), f"{label} must not set {field}"
+    pod_context = pod.get("securityContext", {})
+    assert pod_context.get("runAsNonRoot") is True, label
+    assert pod_context.get("seccompProfile", {}).get("type") == "RuntimeDefault", label
+    for volume in pod.get("volumes", []):
+        assert "hostPath" not in volume, f"{label} must not mount a hostPath"
+    containers = [*pod.get("containers", []), *pod.get("initContainers", [])]
+    assert containers, label
+    for container in containers:
+        context = container.get("securityContext", {})
+        name = container.get("name", "?")
+        assert context.get("allowPrivilegeEscalation") is False, (
+            f"{label}/{name} must disable privilege escalation"
+        )
+        capabilities = context.get("capabilities", {})
+        assert capabilities.get("drop") == ["ALL"], (
+            f"{label}/{name} must drop ALL capabilities"
+        )
+        assert "add" not in capabilities, f"{label}/{name} must not add capabilities"
+        assert context.get("readOnlyRootFilesystem") is True, (
+            f"{label}/{name} must use a read-only root filesystem"
+        )
+        assert context.get("privileged") in (None, False), label
+        assert context.get("runAsNonRoot") is True or (
+            pod_context.get("runAsNonRoot") is True
+        ), label
+        seccomp = context.get("seccompProfile", pod_context.get("seccompProfile", {}))
+        assert seccomp.get("type") == "RuntimeDefault", label
+
+
+def validate_saas_addon_objects(
+    addons: list[dict[str, Any]], cluster: list[dict[str, Any]]
+) -> None:
+    """Audits the optional cold-start add-ons against the Cluster Supervisor."""
+    priority_class, prepull, overprovision = saas_addon_objects(addons)
+    assert priority_class["apiVersion"] == "scheduling.k8s.io/v1"
+    assert priority_class["value"] == -10
+    assert priority_class.get("globalDefault") is False
+    assert priority_class.get("preemptionPolicy") == "PreemptLowerPriority"
+
+    limit_range = worker_container_limit_range(cluster)
+    supervisor = one(cluster, "Deployment", "neha-supervisor", SYSTEM)
+    settings = env(pod_template(supervisor)["spec"]["containers"][0])
+    resources = supervisor_worker_resources(settings)
+    worker_image = value(settings["NEHA_WORKER_IMAGE"])
+
+    assert prepull["apiVersion"] == "apps/v1"
+    assert selector_matches(prepull["spec"]["selector"], pod_labels(prepull))
+    assert_pod_security_restricted(prepull, "prepull DaemonSet")
+    prepull_container = pod_template(prepull)["spec"]["containers"][0]
+    assert prepull_container["image"] == worker_image, (
+        "the prepull DaemonSet must use the same Worker image as the Supervisor"
+    )
+    assert prepull_container.get("command") == ["/bin/sleep", "infinity"]
+    assert prepull_container.get("imagePullPolicy") == "IfNotPresent"
+    container_resource_shape(prepull_container, "prepull DaemonSet", limit_range)
+
+    assert overprovision["apiVersion"] == "apps/v1"
+    assert overprovision["spec"]["replicas"] >= 1
+    assert selector_matches(
+        overprovision["spec"]["selector"], pod_labels(overprovision)
+    )
+    assert_pod_security_restricted(overprovision, "overprovision Deployment")
+    template = pod_template(overprovision)
+    assert template["spec"]["priorityClassName"] == OVERPROVISION_PRIORITY_CLASS
+    overprovision_container = template["spec"]["containers"][0]
+    assert "pause" in overprovision_container["image"], (
+        "the overprovision Deployment must run a lightweight pause image"
+    )
+    assert overprovision_container.get("imagePullPolicy") == "IfNotPresent"
+    shape = container_resource_shape(
+        overprovision_container, "overprovision Deployment", limit_range
+    )
+    assert shape["requests"] == {
+        "cpu": resources["NEHA_WORKER_CPU_REQUEST"],
+        "memory": resources["NEHA_WORKER_MEMORY_REQUEST"],
+        "ephemeral-storage": resources["NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT"],
+    }, "each overprovision placeholder must request exactly one Worker slot"
+
+    policies = [document for document in cluster if document["kind"] == "NetworkPolicy"]
+    default_deny = one(policies, "NetworkPolicy", "default-deny", WORKERS)
+    for workload in (prepull, overprovision):
+        name = f"{workload['kind']}/{workload['metadata']['name']}"
+        assert selects(default_deny, workload), name
+        selected = [
+            policy["metadata"]["name"]
+            for policy in policies
+            if policy["metadata"].get("namespace") == WORKERS
+            and selects(policy, workload)
+        ]
+        assert selected == ["default-deny"], (
+            f"{name} must only be selected by {WORKERS}/default-deny, got {selected}"
+        )
+
+
+def assert_saas_addons_absent(documents: list[dict[str, Any]], label: str) -> None:
+    """The optional add-ons never join a default overlay render."""
+    for kind, name in (
+        ("PriorityClass", OVERPROVISION_PRIORITY_CLASS),
+        ("DaemonSet", PREPULL_DAEMONSET),
+        ("Deployment", OVERPROVISION_DEPLOYMENT),
+    ):
+        assert not any(
+            document["kind"] == kind and document["metadata"]["name"] == name
+            for document in documents
+        ), f"{label} must not include the optional add-on {kind}/{name}"
+    assert not any(document["kind"] == "DaemonSet" for document in documents), (
+        f"{label} must not include the prepull DaemonSet"
+    )
+
+
+def audit_saas_addon_negative_controls(
+    addons: list[dict[str, Any]], cluster: list[dict[str, Any]]
+) -> None:
+    """Proves the add-on compliance checks reject realistic regressions."""
+
+    def prepull(documents: list[dict[str, Any]]) -> dict[str, Any]:
+        return one(documents, "DaemonSet", PREPULL_DAEMONSET, WORKERS)
+
+    def overprovision(documents: list[dict[str, Any]]) -> dict[str, Any]:
+        return one(documents, "Deployment", OVERPROVISION_DEPLOYMENT, WORKERS)
+
+    def priority_class(documents: list[dict[str, Any]]) -> dict[str, Any]:
+        return one(documents, "PriorityClass", OVERPROVISION_PRIORITY_CLASS)
+
+    def rejects(label: str, mutator: Any) -> None:
+        documents = copy.deepcopy(addons)
+        mutator(documents)
+        assert_rejected(
+            label, lambda: validate_saas_addon_objects(documents, cluster)
+        )
+
+    def worker_label(documents: list[dict[str, Any]]) -> None:
+        pod_template(prepull(documents))["metadata"]["labels"]["neha.worker"] = "1"
+
+    rejects("prepull Pod carrying neha.worker=1", worker_label)
+
+    def privilege_escalation(documents: list[dict[str, Any]]) -> None:
+        container = pod_template(prepull(documents))["spec"]["containers"][0]
+        container["securityContext"]["allowPrivilegeEscalation"] = True
+
+    rejects("prepull Pod allowing privilege escalation", privilege_escalation)
+
+    def kept_capabilities(documents: list[dict[str, Any]]) -> None:
+        container = pod_template(prepull(documents))["spec"]["containers"][0]
+        container["securityContext"]["capabilities"]["drop"] = []
+
+    rejects("prepull Pod keeping capabilities", kept_capabilities)
+
+    def root_prepull(documents: list[dict[str, Any]]) -> None:
+        template = pod_template(prepull(documents))
+        template["spec"]["securityContext"]["runAsNonRoot"] = False
+        template["spec"]["containers"][0]["securityContext"]["runAsNonRoot"] = False
+
+    rejects("prepull Pod allowing root", root_prepull)
+
+    def writable_rootfs(documents: list[dict[str, Any]]) -> None:
+        container = pod_template(prepull(documents))["spec"]["containers"][0]
+        container["securityContext"]["readOnlyRootFilesystem"] = False
+
+    rejects("prepull Pod with a writable root filesystem", writable_rootfs)
+
+    def missing_seccomp(documents: list[dict[str, Any]]) -> None:
+        template = pod_template(prepull(documents))
+        template["spec"]["securityContext"].pop("seccompProfile", None)
+        template["spec"]["containers"][0]["securityContext"].pop(
+            "seccompProfile", None
+        )
+
+    rejects("prepull Pod without RuntimeDefault seccomp", missing_seccomp)
+
+    def missing_prepull_resources(documents: list[dict[str, Any]]) -> None:
+        container = pod_template(prepull(documents))["spec"]["containers"][0]
+        del container["resources"]["requests"]["ephemeral-storage"]
+
+    rejects("prepull Pod omitting an explicit request", missing_prepull_resources)
+
+    def wrong_worker_image(documents: list[dict[str, Any]]) -> None:
+        pod_template(prepull(documents))["spec"]["containers"][0][
+            "image"
+        ] = "neha-worker:dev"
+
+    rejects("prepull Pod using a different Worker image", wrong_worker_image)
+
+    def worker_label_overprovision(documents: list[dict[str, Any]]) -> None:
+        pod_template(overprovision(documents))["metadata"]["labels"][
+            "neha.worker"
+        ] = "1"
+
+    rejects("overprovision Pod carrying neha.worker=1", worker_label_overprovision)
+
+    def priority_not_lowest(documents: list[dict[str, Any]]) -> None:
+        priority_class(documents)["value"] = 0
+
+    rejects("overprovision PriorityClass that is not -10", priority_not_lowest)
+
+    def priority_global_default(documents: list[dict[str, Any]]) -> None:
+        priority_class(documents)["globalDefault"] = True
+
+    rejects("overprovision PriorityClass made global default", priority_global_default)
+
+    def wrong_priority_class(documents: list[dict[str, Any]]) -> None:
+        pod_template(overprovision(documents))["spec"][
+            "priorityClassName"
+        ] = "default"
+
+    rejects("overprovision Pod not using the low-priority class", wrong_priority_class)
+
+    def heavy_image(documents: list[dict[str, Any]]) -> None:
+        pod_template(overprovision(documents))["spec"]["containers"][0][
+            "image"
+        ] = "busybox:1.36"
+
+    rejects("overprovision Pod without a pause image", heavy_image)
+
+    def request_drift(documents: list[dict[str, Any]]) -> None:
+        container = pod_template(overprovision(documents))["spec"]["containers"][0]
+        container["resources"]["requests"]["cpu"] = "100m"
+        container["resources"]["limits"]["cpu"] = "100m"
+
+    rejects("overprovision placeholder not reserving one Worker slot", request_drift)
+
+    def above_limit_range(documents: list[dict[str, Any]]) -> None:
+        container = pod_template(overprovision(documents))["spec"]["containers"][0]
+        container["resources"]["requests"]["memory"] = "3Gi"
+        container["resources"]["limits"]["memory"] = "3Gi"
+
+    rejects("overprovision placeholder above the LimitRange max", above_limit_range)
+
+    def allow_policy_matches_addons() -> None:
+        mutated = copy.deepcopy(cluster)
+        for policy in mutated:
+            if (
+                policy["kind"] == "NetworkPolicy"
+                and policy["metadata"].get("namespace") == WORKERS
+                and policy["metadata"]["name"] == "allow-dns"
+            ):
+                policy["spec"]["podSelector"] = {
+                    "matchLabels": dict(pod_labels(prepull(addons)))
+                }
+        validate_saas_addon_objects(addons, mutated)
+
+    assert_rejected(
+        "NetworkPolicy matching an optional add-on Pod", allow_policy_matches_addons
+    )
+
+    def default_render_with_addons() -> None:
+        mutated = copy.deepcopy(cluster)
+        mutated.extend(copy.deepcopy(addons))
+        assert_saas_addons_absent(mutated, "cluster")
+
+    assert_rejected(
+        "default Cluster render including saas-addons", default_render_with_addons
+    )
+
+
+def render_cluster_with_addons() -> list[dict[str, Any]]:
+    """Renders the Cluster overlay composed with the optional add-ons."""
+    with tempfile.TemporaryDirectory(prefix="neha-k8s-addons-") as temporary:
+        wrapper = Path(temporary)
+        (wrapper / "kustomization.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "apiVersion": "kustomize.config.k8s.io/v1beta1",
+                    "kind": "Kustomization",
+                    "resources": [
+                        os.path.relpath(ROOT / "overlays" / "cluster", wrapper),
+                        os.path.relpath(SAAS_ADDONS, wrapper),
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return render(wrapper, load_restrictor=True)
+
+
+def audit_saas_addon_composition() -> None:
+    composed = render_cluster_with_addons()
+    one(composed, "Deployment", "neha-supervisor", SYSTEM)
+    one(composed, "Lease", LEADER_LEASE, SYSTEM)
+    validate_supervisor_availability(composed, multi_replica=True)
+    addons = [
+        document
+        for document in composed
+        if document["kind"] in {"PriorityClass", "DaemonSet"}
+        or (
+            document["kind"] == "Deployment"
+            and document["metadata"]["name"] == OVERPROVISION_DEPLOYMENT
+        )
+    ]
+    validate_saas_addon_objects(addons, composed)
+
+
 def audit(
     cluster: list[dict[str, Any]], jobs: list[dict[str, Any]], multi_space: str
 ) -> None:
@@ -1313,6 +2088,28 @@ def main() -> None:
     audit(cluster_single, [*expand, *contract], "0")
     audit_single_origin(cluster_single)
     audit_worker_egress_proxy(egress)
+
+    base = render(ROOT / "base")
+    kind = render(ROOT / "overlays" / "kind")
+    production = render(ROOT / "overlays" / "production")
+    addons = render(SAAS_ADDONS)
+    for label, documents in (
+        ("base", base),
+        ("kind", kind),
+        ("production", production),
+    ):
+        validate_supervisor_availability(documents, multi_replica=False)
+        assert_saas_addons_absent(documents, label)
+    for label, documents in (
+        ("cluster", cluster),
+        ("cluster-single", cluster_single),
+    ):
+        validate_supervisor_availability(documents, multi_replica=True)
+        assert_saas_addons_absent(documents, label)
+    audit_supervisor_negative_controls(cluster, kind)
+    validate_saas_addon_objects(addons, cluster)
+    audit_saas_addon_negative_controls(addons, cluster)
+    audit_saas_addon_composition()
 
 
 if __name__ == "__main__":
