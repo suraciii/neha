@@ -40,6 +40,7 @@ function openMenu(options: { refuseAll?: boolean } = {}) {
         ref={setAnchor}
         type="button"
         aria-expanded={open() ? "true" : "false"}
+        onClick={() => setOpen(!open())}
         onFocus={() => {
           menuOpenOnFocus = open();
           menuPresentOnFocus = document.querySelector("[role='menuitem']") !== null;
@@ -101,6 +102,25 @@ describe("the menu panel", () => {
     expect(document.activeElement).toBe(trigger);
     // The trigger hears the focus with the menu already shut.
     expect(focusSeen()).toEqual({ open: false, present: false });
+  });
+
+  it("stays open when its own trigger takes the keyboard, and closes on the press", async () => {
+    const { trigger, closed } = openMenu();
+    await settle();
+
+    // A real press focuses the trigger before its click toggles the menu, so
+    // the panel hears a focus-out whose relatedTarget is the trigger itself.
+    // That is not the User leaving the menu: closing here would fight the
+    // press that is about to close it.
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+    trigger.focus();
+    expect(closed).not.toHaveBeenCalled();
+    expect(document.querySelector("[role='menuitem']")).toBeTruthy();
+
+    fireEvent.click(trigger);
+    await settle();
+    expect(document.querySelector("[role='menuitem']")).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("keeps the keyboard on the control a press outside chose", async () => {

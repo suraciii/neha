@@ -35,6 +35,7 @@ import { botModelReadiness } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
@@ -237,7 +238,6 @@ export default function Roster(props: RosterProps) {
     },
   );
   let botMenuTrigger: HTMLElement | undefined;
-  let groupMenuTrigger: HTMLElement | undefined;
   let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
   let longPressTrigger: HTMLElement | null = null;
   let longPressMouseDown: HTMLElement | null = null;
@@ -594,22 +594,13 @@ export default function Roster(props: RosterProps) {
 
   function openGroupMenu(group: Group, trigger: HTMLElement) {
     closePeek();
-    groupMenuTrigger = trigger;
     setGroupMenuAnchor(trigger);
     setGroupMenu(group.id);
   }
 
-  function closeGroupMenu(returnFocus = true) {
-    const id = groupMenu();
+  function closeGroupMenu() {
     setGroupMenu(null);
     setGroupMenuAnchor(undefined);
-    if (id !== null && returnFocus) {
-      const trigger = groupMenuTrigger;
-      groupMenuTrigger = undefined;
-      focusQuiet(trigger ?? list?.querySelector<HTMLElement>(`[data-group-row="${id}"]`));
-    } else if (id !== null) {
-      groupMenuTrigger = undefined;
-    }
   }
 
   async function setPrimary(bot: Bot) {
@@ -679,18 +670,6 @@ export default function Roster(props: RosterProps) {
       queueMicrotask(() => {
         document
           .querySelector<HTMLElement>(`[data-bot-menu-panel="${id}"] [role="menuitem"]`)
-          ?.focus();
-      });
-    },
-  );
-
-  createEffect(
-    () => groupMenu(),
-    (id) => {
-      if (id === null) return;
-      queueMicrotask(() => {
-        document
-          .querySelector<HTMLElement>(`[data-group-menu-panel="${id}"] [role="menuitem"]`)
           ?.focus();
       });
     },
@@ -1322,34 +1301,22 @@ export default function Roster(props: RosterProps) {
                         <Icon name="more" />
                       </button>
                     </Show>
-                    <Popover
+                    <MenuPanel
                       anchor={groupMenuAnchor()}
                       open={groupMenu() === group.id}
-                      onClose={(reason) => closeGroupMenu(reason === "escape")}
+                      onClose={() => closeGroupMenu()}
                       align="start"
                       minWidth={200}
                       maxWidth={248}
-                      role="menu"
                       label={t("group.more", { name: group.name })}
-                      id={`group-menu-${group.id}`}
-                      class="action-menu"
-                      data-group-menu-panel={group.id}
-                      onKeyDown={onMenuKeydown}
                     >
-                      <button
-                        class="action-menu__item"
-                        type="button"
-                        role="menuitem"
+                      <MenuItem
+                        icon="gear"
+                        label={t("group.settings.open")}
                         data-group-settings={group.id}
-                        onClick={() => {
-                          closeGroupMenu();
-                          props.onGroupSettings?.(group);
-                        }}
-                      >
-                        <Icon name="gear" size="sm" />
-                        {t("group.settings.open")}
-                      </button>
-                    </Popover>
+                        onSelect={() => props.onGroupSettings?.(group)}
+                      />
+                    </MenuPanel>
                   </div>
                 )}
               </For>

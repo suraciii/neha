@@ -61,15 +61,21 @@ export default function MenuPanel(props: MenuPanelProps) {
     },
   );
 
-  function restoreFocus(): void {
-    // The trigger is read where the effect runs, not as a tracked source.
-    const anchor = untrack(() => props.anchor);
+  function restoreFocus(anchor: HTMLElement | undefined): void {
     if (anchor?.isConnected) anchor.focus({ preventScroll: true });
   }
 
+  // The trigger is captured before the close runs: a caller may drop its own
+  // anchor while closing (the roster clears the row it opened from), and the
+  // keyboard still has to land on the control that opened the menu.
+  function currentAnchor(): HTMLElement | undefined {
+    return untrack(() => props.anchor);
+  }
+
   function choose(action: () => void): void {
+    const anchor = currentAnchor();
     props.onClose("select");
-    restoreFocus();
+    restoreFocus(anchor);
     action();
   }
 
@@ -125,7 +131,10 @@ export default function MenuPanel(props: MenuPanelProps) {
         onClose={(why) => {
           // A press outside already moved the keyboard to the control the
           // reader chose; taking it back would undo that choice.
-          if (why === "escape") afterClose = restoreFocus;
+          if (why === "escape") {
+            const anchor = currentAnchor();
+            afterClose = () => restoreFocus(anchor);
+          }
           props.onClose(why ?? "outside");
         }}
         align={props.align}
@@ -140,6 +149,17 @@ export default function MenuPanel(props: MenuPanelProps) {
           props.panelRef?.(element);
         }}
         onKeyDown={onKeyDown}
+        onFocusOut={(event) => {
+          // A keyboard that moves on has left the menu the way a press
+          // elsewhere does: close without touching where it landed.
+          const next = event.relatedTarget;
+          if (!(next instanceof Node) || panel()?.contains(next)) return;
+          // Pressing the trigger focuses it before the click toggles the menu;
+          // treating that as "left the menu" would close and reopen it in one
+          // press, so the menu could never be closed from its own trigger.
+          if (props.anchor?.contains(next)) return;
+          props.onClose("outside");
+        }}
       >
         {props.header}
         {props.children}

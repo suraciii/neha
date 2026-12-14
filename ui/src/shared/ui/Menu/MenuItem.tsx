@@ -4,7 +4,11 @@ import { useMenu } from "./MenuPanel";
 export interface MenuItemProps {
   label: string;
   ariaLabel?: string;
+  /** The keyboard shortcut a reader can press instead, as the platform spells it. */
+  ariaKeyshortcuts?: string;
   icon?: IconName;
+  /** A trailing mark, such as the one an external link carries. */
+  iconEnd?: IconName;
   danger?: boolean;
   disabled?: boolean;
   class?: string;
@@ -44,6 +48,7 @@ export default function MenuItem(props: MenuItemProps) {
     <>
       {props.icon ? <Icon name={props.icon} size="sm" /> : null}
       {props.label}
+      {props.iconEnd ? <Icon name={props.iconEnd} size="sm" /> : null}
     </>
   );
 
@@ -57,6 +62,7 @@ export default function MenuItem(props: MenuItemProps) {
         target={props.target}
         rel={props.rel}
         aria-label={props.ariaLabel}
+        aria-keyshortcuts={props.ariaKeyshortcuts}
         aria-disabled={props.disabled ? "true" : undefined}
         onClick={(event) => {
           if (props.disabled) {
@@ -78,6 +84,7 @@ export default function MenuItem(props: MenuItemProps) {
       type="button"
       role="menuitem"
       aria-label={props.ariaLabel}
+      aria-keyshortcuts={props.ariaKeyshortcuts}
       disabled={props.disabled}
       onClick={() => menu.choose(() => props.onSelect?.())}
     >
