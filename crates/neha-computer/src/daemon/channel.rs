@@ -194,7 +194,20 @@ fn spawn_event_forwarder(
         let mut events = events;
         let mut pending = Vec::new();
         let mut stopped = stop.subscribe();
-        while let Some(event) = events.recv().await {
+        loop {
+            // `changed()` only reports a later change; a teardown that set the
+            // flag before this task's first poll must be seen here. Close the
+            // receiver first so no event can land after the final drain.
+            if *stopped.borrow() {
+                events.close();
+                while let Ok(event) = events.try_recv() {
+                    pending.push(event);
+                }
+                break;
+            }
+            let Some(event) = events.recv().await else {
+                break;
+            };
             let frame = event_frame(event.clone());
             // A channel that is ending while this event waits for room in the
             // answer queue must not take the event with it: the teardown stops
@@ -213,6 +226,10 @@ fn spawn_event_forwarder(
                 // connection drains.
                 Some(Err(QueueError::TooLarge | QueueError::Broken)) | None => {
                     pending.push(event);
+                    // Close before draining: a publish racing this teardown
+                    // would otherwise land between the final try_recv and the
+                    // drop below and be lost.
+                    events.close();
                     while let Ok(event) = events.try_recv() {
                         pending.push(event);
                     }
@@ -2301,6 +2318,76 @@ mod background_channel_tests {
             .await
             .expect("the second channel ends")
             .expect("the second channel task ends");
+        assert_eq!(processes.shutdown_and_wait().await, 0);
+    }
+
+    /// A teardown that landed before the forwarding task's first poll must
+    /// still requeue the events it finds; otherwise a dying socket's live
+    /// answer queue swallows them and the reconnect never sees the watch.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forwarder_stopped_before_its_first_poll_requeues_events() {
+        let workspace = tempfile::tempdir().expect("a temporary directory");
+        let runtime = crate::local::LocalRuntime::new(workspace.path()).expect("a managed runtime");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-boot"));
+        let bot = neha::id::Id::new().to_string();
+        let events = processes.attach_events();
+        processes
+            .start_now(
+                &runtime,
+                crate::local::ProcessStartRequest {
+                    bot: &bot,
+                    run: "run-1",
+                    command: "sleep 5",
+                    cwd: None,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                    background: true,
+                    owner_key: Some("owner-1"),
+                    label: Some("watch target"),
+                    notify_on_exit: true,
+                    watch: Some(crate::local::WatchRequest {
+                        idle: Duration::from_millis(20),
+                        max_wait: Duration::from_millis(40),
+                    }),
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
+                },
+            )
+            .await
+            .expect("the session starts");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // The answer queue is alive, but the channel was already stopped. The
+        // event must not enter that queue.
+        let (answers, mut frames) = tokio::sync::mpsc::channel(8);
+        let (stop, _stop_receiver) = tokio::sync::watch::channel(true);
+        let forwarder = super::spawn_event_forwarder(
+            events,
+            Arc::clone(&processes),
+            answers,
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            stop,
+        );
+        tokio::time::timeout(Duration::from_secs(10), forwarder)
+            .await
+            .expect("the forwarder ends")
+            .expect("the forwarder task ends");
+        assert!(
+            frames.try_recv().is_err(),
+            "an event never reaches a channel that already stopped"
+        );
+
+        let mut replay = processes.attach_events();
+        let event = tokio::time::timeout(Duration::from_secs(10), replay.recv())
+            .await
+            .expect("the requeued event arrives")
+            .expect("the replay channel is open");
+        assert!(
+            matches!(event, crate::local::SessionEvent::WatchFired(_)),
+            "the fired watch is replayed: {event:?}"
+        );
         assert_eq!(processes.shutdown_and_wait().await, 0);
     }
 

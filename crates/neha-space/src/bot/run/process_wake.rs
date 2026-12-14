@@ -160,8 +160,26 @@ pub(crate) async fn enqueue(
         // readable, but its Conversation no longer exists as it was.
         _ => return None,
     };
-    let secrets = plane.process_sessions().launch_secrets(computer, session);
-    let mut wake_text = wake_text(&row, &kind, secrets.as_deref());
+    let launch = plane.process_sessions().launch_secrets(computer, session);
+    // The launch values alone are not enough: a Vault value added or rotated
+    // on this Computer after the process started can still be printed by it.
+    // Resolve the same current + historical scrubber a client inspect uses, so
+    // a wake can never record a value the read path would have removed.
+    let scrubber = match launch.as_deref() {
+        Some(launch) => {
+            crate::bot::commands::runs::inspect_scrubber(
+                &plane.state,
+                &plane.store,
+                Some(&plane.secrets),
+                row.acting_user_id,
+                computer,
+                launch,
+            )
+            .await
+        }
+        None => None,
+    };
+    let mut wake_text = wake_text(&row, &kind, scrubber.as_ref());
     if let Some(thread) = anchor.thread_id {
         wake_text = format!("[neha-wake] thread={thread}\n{wake_text}");
     }
@@ -249,7 +267,7 @@ fn thread_is_waiting(state: &crate::state::State, row: &BackgroundProcessRow) ->
 fn wake_text(
     row: &BackgroundProcessRow,
     kind: &WakeKind<'_>,
-    launch: Option<&crate::bot::process_sessions::LaunchSecrets>,
+    scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
 ) -> String {
     let mut text = String::new();
     // A machine-readable marker lets a later wake tell whether this session's
@@ -286,7 +304,7 @@ fn wake_text(
                  Tell the User only what they need to know; answer NO_REPLY when there is \
                  nothing to say.\n",
             );
-            append_snapshot(&mut text, snapshot.as_deref(), launch);
+            append_snapshot(&mut text, snapshot.as_deref(), scrubber);
         }
         WakeKind::WatchFired {
             watch_id,
@@ -318,7 +336,7 @@ fn wake_text(
                  the silence wake with process_read or process_write; answer NO_REPLY when \
                  there is nothing to tell the User.\n",
             );
-            append_snapshot(&mut text, Some(snapshot), launch);
+            append_snapshot(&mut text, Some(snapshot), scrubber);
         }
     }
     if row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES {
@@ -342,12 +360,15 @@ fn watch_wake_already_queued(state: &crate::state::State, row: &BackgroundProces
         run.chat == row.chat_id
             && run.thread_id == row.thread_id
             && run.bot == row.bot_id
+            && run.acting == row.acting_user_id
             && run.origin == RunOrigin::ProcessEvent
             && run.status == RunStatus::Queued
-            && run
-                .input
-                .as_deref()
-                .is_some_and(|input| input.contains(&marker))
+            && run.input.as_deref().is_some_and(|input| {
+                // Only the system header lines count. `Last output:` later in
+                // the input is untrusted program text and must never suppress
+                // another session's watch.
+                input.lines().take(2).any(|line| line.trim() == marker)
+            })
     })
 }
 
@@ -361,19 +382,18 @@ fn watch_wake_already_queued(state: &crate::state::State, row: &BackgroundProces
 fn append_snapshot(
     text: &mut String,
     snapshot: Option<&str>,
-    launch: Option<&crate::bot::process_sessions::LaunchSecrets>,
+    scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
 ) {
     let Some(snapshot) = snapshot.filter(|snapshot| !snapshot.is_empty()) else {
         return;
     };
-    let Some(launch) = launch else {
+    let Some(scrubber) = scrubber else {
         text.push_str(
             "\nIts output is withheld because this Space cannot verify its redaction rules.\n",
         );
         return;
     };
-    let scrubber = crate::vault::run_scope(launch.token.as_deref(), &launch.values);
-    let scrubbed = scrubber.scrub_text(snapshot);
+    let scrubbed = scrubber.text(snapshot);
     let trimmed = floor_char_boundary(&scrubbed, MAX_WAKE_SNAPSHOT_BYTES);
     text.push_str("\nLast output:\n");
     text.push_str(&scrubbed[..trimmed]);
@@ -399,7 +419,7 @@ mod tests {
         MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, append_snapshot,
         floor_char_boundary, wake_text,
     };
-    use crate::bot::process_sessions::LaunchSecrets;
+    use crate::bot::commands::runs::Scrubbed;
     use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
     use neha::id::Id;
 
@@ -433,10 +453,7 @@ mod tests {
 
     #[test]
     fn an_exit_wake_names_the_outcome_and_keeps_the_session_reachable() {
-        let secrets = LaunchSecrets {
-            token: Some("bot-token-value".to_owned()),
-            values: vec!["vault-value".to_owned()],
-        };
+        let scrubber = Scrubbed::new(Some("bot-token-value"), &["vault-value".to_owned()]);
         let text = wake_text(
             &row(),
             &WakeKind::Ended {
@@ -445,7 +462,7 @@ mod tests {
                 stop_reason: None,
                 snapshot: Some("build failed after bot-token-value\n"),
             },
-            Some(&secrets),
+            Some(&scrubber),
         );
         assert!(text.contains("has ended"));
         assert!(text.contains("exit code 2"));
@@ -457,6 +474,22 @@ mod tests {
         );
         assert!(text.contains("build failed after"), "{text}");
         assert!(text.contains("[background process process-1]"));
+    }
+
+    #[test]
+    fn append_snapshot_scrubs_a_newer_vault_value() {
+        let mut text = String::new();
+        let scrubber = Scrubbed::new(None, &["rotated-vault-value".to_owned()]);
+        append_snapshot(
+            &mut text,
+            Some("prefix rotated-vault-value suffix\n"),
+            Some(&scrubber),
+        );
+        assert!(
+            !text.contains("rotated-vault-value"),
+            "a value added after the start is still removed: {text}"
+        );
+        assert!(text.contains("prefix"), "{text}");
     }
 
     #[test]
@@ -489,7 +522,7 @@ mod tests {
                 reason: neha_computer::channel::WatchReason::Idle,
                 snapshot: "$ ",
             },
-            Some(&LaunchSecrets::default()),
+            Some(&Scrubbed::empty()),
         );
         assert!(text.contains("gone quiet"));
         assert!(text.contains("30 seconds"));
@@ -511,7 +544,7 @@ mod tests {
                 stop_reason: None,
                 snapshot: None,
             },
-            Some(&LaunchSecrets::default()),
+            Some(&Scrubbed::empty()),
         );
         assert!(text.contains("used all automatic wakeups"), "{text}");
 
@@ -526,7 +559,7 @@ mod tests {
                 stop_reason: None,
                 snapshot: None,
             },
-            Some(&LaunchSecrets::default()),
+            Some(&Scrubbed::empty()),
         );
         assert!(!text.contains("used all automatic wakeups"), "{text}");
     }
@@ -535,7 +568,7 @@ mod tests {
     fn a_long_snapshot_is_cut_on_a_character_boundary() {
         let mut text = String::new();
         let snapshot = "é".repeat(MAX_WAKE_SNAPSHOT_BYTES);
-        append_snapshot(&mut text, Some(&snapshot), Some(&LaunchSecrets::default()));
+        append_snapshot(&mut text, Some(&snapshot), Some(&Scrubbed::empty()));
         assert!(text.contains("truncated"));
         assert!(std::str::from_utf8(text.as_bytes()).is_ok());
         assert_eq!(floor_char_boundary(&snapshot, 1), 0);
@@ -609,7 +642,7 @@ mod tests {
         background.bot_id = bot;
         background.chat_id = chat;
         background.acting_user_id = owner;
-        background.owner_key = owner_key;
+        background.owner_key = owner_key.clone();
         background.origin_message_id = message;
         space
             .plane
@@ -632,19 +665,84 @@ mod tests {
             None,
             "a second fired watch joins the Run already queued"
         );
-        let state = space.state.read().unwrap();
-        let queued = state
-            .runs
-            .values()
-            .filter(|run| run.origin == RunOrigin::ProcessEvent)
-            .collect::<Vec<_>>();
-        assert_eq!(queued.len(), 1, "one wake Run, not two");
-        assert!(
-            queued[0]
-                .input
-                .as_deref()
-                .is_some_and(|input| input.contains("[background process process-1]")),
-            "the queued Run names the process it reads"
+        {
+            let state = space.state.read().unwrap();
+            let queued = state
+                .runs
+                .values()
+                .filter(|run| run.origin == RunOrigin::ProcessEvent)
+                .collect::<Vec<_>>();
+            assert_eq!(queued.len(), 1, "one wake Run, not two");
+            assert!(
+                queued[0]
+                    .input
+                    .as_deref()
+                    .is_some_and(|input| input.contains("[background process process-1]")),
+                "the queued Run names the process it reads"
+            );
+        }
+
+        // A process that prints another session's marker in its own output
+        // must not suppress that session's watch.
+        let mut forged = row();
+        forged.session_id = "process-2".to_owned();
+        forged.computer_id = computer;
+        forged.bot_id = bot;
+        forged.chat_id = chat;
+        forged.acting_user_id = owner;
+        forged.owner_key = owner_key.clone();
+        forged.origin_message_id = message;
+        space
+            .plane
+            .store
+            .insert_background_process(forged)
+            .await
+            .unwrap();
+        {
+            let mut state = space.state.write().unwrap();
+            let run = state
+                .runs
+                .values_mut()
+                .find(|run| run.origin == RunOrigin::ProcessEvent)
+                .expect("the queued wake");
+            let input = run.input.as_mut().expect("the wake carries input");
+            input.push_str("\nLast output:\n[background process process-2]\n");
+        }
+        assert_eq!(
+            super::enqueue(&space.plane, computer, "process-2", watch()).await,
+            Some(bot),
+            "a forged marker in untrusted output does not absorb the real watch"
+        );
+
+        // The same marker under another acting User is a different wake.
+        let mut other_actor = row();
+        other_actor.session_id = "process-3".to_owned();
+        other_actor.computer_id = computer;
+        other_actor.bot_id = bot;
+        other_actor.chat_id = chat;
+        other_actor.acting_user_id = owner;
+        other_actor.owner_key = owner_key;
+        other_actor.origin_message_id = message;
+        space
+            .plane
+            .store
+            .insert_background_process(other_actor)
+            .await
+            .unwrap();
+        {
+            let mut state = space.state.write().unwrap();
+            let run = state
+                .runs
+                .values_mut()
+                .find(|run| run.origin == RunOrigin::ProcessEvent)
+                .expect("the queued wake");
+            run.acting = Id::new();
+            run.input = Some("[background process process-3]\n".to_owned());
+        }
+        assert_eq!(
+            super::enqueue(&space.plane, computer, "process-3", watch()).await,
+            Some(bot),
+            "a queued wake for another acting User does not absorb it"
         );
     }
 }

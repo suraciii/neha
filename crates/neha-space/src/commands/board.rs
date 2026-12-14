@@ -1409,6 +1409,48 @@ pub(crate) async fn board_grant(
             }
         }
     }
+    // Lowering a Grant to Read also lowers the authority its holder had to
+    // start work here. End their background processes and sealed launch rules,
+    // while keeping a User who still posts through Everyone and explicit Post
+    // holders / the Owner.
+    if role.is_some_and(|role| !role.includes(GroupRole::Post))
+        && let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context)
+    {
+        match principal {
+            GroupPrincipal::User { id } => {
+                let everyone_post = context.state.read().ok().is_some_and(|state| {
+                    state.boards.get(&board).is_some_and(|view| {
+                        view.everyone
+                            .is_some_and(|role| role.includes(GroupRole::Post))
+                    })
+                });
+                if !everyone_post {
+                    cleanup.chat_acting(board, id).await;
+                }
+            }
+            GroupPrincipal::Bot { id } => cleanup.chat_bot(board, id).await,
+            GroupPrincipal::Everyone => {
+                let keep = context.state.read().ok().and_then(|state| {
+                    let view = state.boards.get(&board)?;
+                    let mut keep: HashSet<Id> = view
+                        .members
+                        .iter()
+                        .filter_map(|grant| match grant.member {
+                            GroupMemberRef::User { id } if grant.role.includes(GroupRole::Post) => {
+                                Some(id)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    keep.insert(view.owner);
+                    Some(keep)
+                });
+                if let Some(keep) = keep {
+                    cleanup.chat_except(board, &keep).await;
+                }
+            }
+        }
+    }
     // A new Grant or claimant makes an already ready Task runnable. Waiting
     // for the next unrelated commit would leave it ready indefinitely, so the
     // Board is scheduled once its lock is released.

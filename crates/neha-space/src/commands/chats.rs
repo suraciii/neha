@@ -1319,6 +1319,25 @@ pub(crate) async fn group_grant_set(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    // Lowering a Group role ends the background processes of the Users who
+    // lost Post as well as the Runs the cascade above stopped. An Owner and an
+    // explicitly retained Post holder keep theirs.
+    if let (Some(cleanup), Some(affected)) = (
+        crate::bot::commands::bots::background_cleanup(context),
+        affected.as_ref(),
+    ) {
+        match affected {
+            StopGroup::User(id) => cleanup.chat_acting(group, *id).await,
+            StopGroup::Everyone {
+                owner,
+                explicit_post,
+            } => {
+                let mut keep = explicit_post.clone();
+                keep.insert(*owner);
+                cleanup.chat_except(group, &keep).await;
+            }
+        }
+    }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

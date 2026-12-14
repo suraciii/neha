@@ -504,11 +504,16 @@ fn plan_approval_bound_with_taint(
     // when the session started, so no command rule applies again.
     if neha_loop::tools::is_process_lifecycle(&call.tool) {
         let writes = call.tool == neha_loop::tools::PROCESS_WRITE
-            && call
+            && (call
                 .arguments
                 .get("input")
                 .and_then(Value::as_str)
-                .is_some_and(|input| !input.is_empty());
+                .is_some_and(|input| !input.is_empty())
+                || call
+                    .arguments
+                    .get("signal")
+                    .and_then(Value::as_str)
+                    .is_some_and(|signal| !signal.is_empty()));
         // A write into a background process another Run started reaches the
         // same Local Computer without any first use of this Run's own. A
         // Group's first-use answer is deliberately Run-scoped, so the later
@@ -2555,6 +2560,21 @@ mod tests {
                 "the human's first-use answer is asked again for this Run"
             ),
             _ => panic!("expected a first-use card"),
+        }
+        // A signal is a write into the same terminal even with no input text.
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "signal": "interrupt"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => assert_eq!(
+                card.reason,
+                neha::record::ApprovalReason::FirstUseLocal,
+                "a signal asks the human first too"
+            ),
+            _ => panic!("expected a first-use card for a signal"),
         }
     }
 }
