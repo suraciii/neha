@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use super::{
     Cursors, MAX_OFFLINE_EVENTS, MAX_READ_BYTES, Owner, ProcessManager, Session, SessionEvent,
-    SessionOwner, StartRequest, WatchReason, WatchRequest, WatchUpdate, exit_publish_pause,
-    render_screen,
+    SessionOwner, StartRequest, WatchRequest, WatchUpdate, exit_publish_pause, render_screen,
 };
 use crate::channel::ProcessReadView as View;
+use crate::channel::WatchReason;
 
 /// One temporary workspace and its managed runtime.
 fn workspace() -> (tempfile::TempDir, super::super::LocalRuntime) {
