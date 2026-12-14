@@ -16,6 +16,7 @@ import type {
   User,
 } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
+import { watchProcessChanges } from "@/shared/lib/processes";
 import { createSettings, type SettingsSection } from "../model/settings";
 import type { SettingsState } from "../model/store";
 import SettingsDialog, {
@@ -148,8 +149,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     onShare: settings.shareComputer,
     onReset: settings.resetComputer,
     // The stop and reset confirmations name the background processes that end
-    // with the machine. A failed read answers zero, so the confirmation never
-    // promises sessions it could not see.
+    // with the machine. A failed read answers null, so the confirmation never
+    // promises a count it could not see.
     onRunningProcesses: async (computer: string) => {
       try {
         const answer = await commands.command("process_session_list", { computer });
@@ -159,6 +160,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         return null;
       }
     },
+    onWatchProcessChanges: (listener) => watchProcessChanges(commands, listener),
     onAdd: settings.addComputer,
     onRevoke: settings.revokeComputer,
     onGrantBot: settings.grantBot,

@@ -487,9 +487,12 @@ pub(crate) async fn clear_background_process_watch(
 /// row: a concurrent exit or cascade must never be overwritten by a stale
 /// snapshot, and an UPDATE against a row that is already gone changes zero
 /// rows instead of recreating a live process from a tombstone.
+///
+/// The ownership key already names the Conversation, its Thread, and the
+/// acting User, so every Bot's processes in that domain reset together: one
+/// human Message answers them whether or not its Group named the Bot.
 pub(crate) async fn reset_background_process_auto_wakes(
     exec: &mut DbExec<'_>,
-    bot: Id,
     owner_key: &str,
 ) -> Result<u64, StoreError> {
     let mut q = exec.sql();
@@ -500,9 +503,7 @@ pub(crate) async fn reset_background_process_auto_wakes(
     .bind(now_millis())
     .push(" WHERE ")
     .where_space()
-    .push("bot_id = ")
-    .bind(bot)
-    .push(" AND owner_key = ")
+    .push("owner_key = ")
     .bind(owner_key)
     .push(" AND status = 'running'");
     exec.execute(q).await.map_err(StoreError::from)
@@ -521,72 +522,6 @@ pub(crate) async fn delete_background_process(
         .bind(computer)
         .push(" AND session_id = ")
         .bind(session);
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Removes every background process one owner holds in one Bot.
-pub(crate) async fn delete_background_processes_for_owner(
-    exec: &mut DbExec<'_>,
-    bot: Id,
-    owner_key: &str,
-) -> Result<(), StoreError> {
-    let mut q = exec.sql();
-    q.push("DELETE FROM background_processes WHERE ")
-        .where_space()
-        .push("bot_id = ")
-        .bind(bot)
-        .push(" AND owner_key = ")
-        .bind(owner_key);
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Removes every background process one Bot started.
-///
-/// Bot deletion, a move to another Computer, or a narrowing update must stop
-/// them all; a cascade that only stopped the live sessions would leave the
-/// rows to be rebound by the next hydration.
-pub(crate) async fn delete_background_processes_for_bot(
-    exec: &mut DbExec<'_>,
-    bot: Id,
-) -> Result<(), StoreError> {
-    let mut q = exec.sql();
-    q.push("DELETE FROM background_processes WHERE ")
-        .where_space()
-        .push("bot_id = ")
-        .bind(bot);
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Removes every background process of one Conversation.
-pub(crate) async fn delete_background_processes_for_chat(
-    exec: &mut DbExec<'_>,
-    chat: Id,
-) -> Result<(), StoreError> {
-    let mut q = exec.sql();
-    q.push("DELETE FROM background_processes WHERE ")
-        .where_space()
-        .push("chat_id = ")
-        .bind(chat);
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Removes every background process of one Group Thread.
-pub(crate) async fn delete_background_processes_for_thread(
-    exec: &mut DbExec<'_>,
-    chat: Id,
-    thread: Id,
-) -> Result<(), StoreError> {
-    let mut q = exec.sql();
-    q.push("DELETE FROM background_processes WHERE ")
-        .where_space()
-        .push("chat_id = ")
-        .bind(chat)
-        .push(" AND thread_id = ")
-        .bind(thread);
     exec.execute(q).await?;
     Ok(())
 }

@@ -1075,10 +1075,9 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         watch_id: u64,
     ) -> BoxFuture<'_, Result<u64, StoreError>>;
     /// Clears the automatic-wake budget of every running process one owner
-    /// holds in one Bot, and returns how many rows changed.
+    /// holds, and returns how many rows changed.
     fn reset_background_process_auto_wakes(
         &self,
-        bot: Id,
         owner_key: String,
     ) -> BoxFuture<'_, Result<u64, StoreError>>;
     /// Removes one background process.
@@ -1087,27 +1086,6 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         computer: Id,
         session: String,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Removes every background process one owner holds in one Bot.
-    fn delete_background_processes_for_owner(
-        &self,
-        bot: Id,
-        owner_key: String,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Removes every background process one Bot started.
-    fn delete_background_processes_for_bot(&self, bot: Id)
-    -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Removes every background process of one Conversation.
-    fn delete_background_processes_for_chat(
-        &self,
-        chat: Id,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Removes every background process of one Group Thread.
-    fn delete_background_processes_for_thread(
-        &self,
-        chat: Id,
-        thread: Id,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>>;
     fn save_push_subscriptions(
         &self,
@@ -2522,15 +2500,14 @@ impl Store {
     }
 
     /// Clears the automatic-wake budget of every running process one owner
-    /// holds in one Bot.
+    /// holds.
     #[allow(dead_code)]
     pub(crate) async fn reset_background_process_auto_wakes(
         &self,
-        bot: Id,
         owner_key: String,
     ) -> Result<u64, StoreError> {
         self.backend
-            .reset_background_process_auto_wakes(bot, owner_key)
+            .reset_background_process_auto_wakes(owner_key)
             .await
     }
 
@@ -2543,50 +2520,6 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.backend
             .delete_background_process(computer, session)
-            .await
-    }
-
-    /// Removes every background process one owner holds in one Bot.
-    #[allow(dead_code)]
-    pub(crate) async fn delete_background_processes_for_owner(
-        &self,
-        bot: Id,
-        owner_key: String,
-    ) -> Result<(), StoreError> {
-        self.backend
-            .delete_background_processes_for_owner(bot, owner_key)
-            .await
-    }
-
-    /// Removes every background process one Bot started.
-    #[allow(dead_code)]
-    pub(crate) async fn delete_background_processes_for_bot(
-        &self,
-        bot: Id,
-    ) -> Result<(), StoreError> {
-        self.backend.delete_background_processes_for_bot(bot).await
-    }
-
-    /// Removes every background process of one Conversation.
-    #[allow(dead_code)]
-    pub(crate) async fn delete_background_processes_for_chat(
-        &self,
-        chat: Id,
-    ) -> Result<(), StoreError> {
-        self.backend
-            .delete_background_processes_for_chat(chat)
-            .await
-    }
-
-    /// Removes every background process of one Group Thread.
-    #[allow(dead_code)]
-    pub(crate) async fn delete_background_processes_for_thread(
-        &self,
-        chat: Id,
-        thread: Id,
-    ) -> Result<(), StoreError> {
-        self.backend
-            .delete_background_processes_for_thread(chat, thread)
             .await
     }
 

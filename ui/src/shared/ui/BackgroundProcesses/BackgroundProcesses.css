@@ -154,6 +154,12 @@
     white-space: pre;
   }
 
+  /* The header's popover is narrow, so its preview keeps a shorter viewport:
+     the rows beside it stay reachable without a nested scroll fight. */
+  .process-terminal--preview .process-screen {
+    max-height: 160px;
+  }
+
   /* The Chat header's pill: the terminal glyph and the count of the
      Conversation's running processes, the same quiet surface as the
      Subagent pill beside it. */
@@ -211,11 +217,33 @@
 
   @media (max-width: 560px) {
     .chat__processes {
+      position: relative;
       width: 40px;
       min-width: 40px;
       padding: 0;
       justify-content: center;
-      gap: 4px;
+      gap: 0;
+      overflow: visible;
+    }
+
+    /* The count rides the circle's corner the way the Subagent pill's badge
+       does, so a two-digit count keeps the 40px touch target instead of
+       squeezing the glyph. */
+    .chat__processes-count {
+      position: absolute;
+      top: -4px;
+      right: -4px;
+      display: grid;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      place-items: center;
+      border-radius: 999px;
+      background: var(--ink);
+      color: var(--attention-ink);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      line-height: 1;
     }
   }
 }

@@ -113,6 +113,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onShare: async () => true,
     onReset: async () => true,
     onRunningProcesses: async () => 0,
+    onWatchProcessChanges: () => () => {},
     onAdd: async () => true,
     onRevoke: async () => true,
     onGrantBot: async () => true,
@@ -2088,5 +2089,85 @@ describe("ComputersSection background processes", () => {
       ).toBeTruthy(),
     );
     expect(view.getByText(/ends 1 background process running there\./)).toBeTruthy();
+  });
+
+  it("keeps the confirmation's count live while it is open", async () => {
+    let count = 2;
+    const listeners = new Set<(computer: string) => void>();
+    const view = renderSection({
+      computers: [makeComputer()],
+      onRunningProcesses: async () => count,
+      onWatchProcessChanges: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+
+    rowMenu(view, "Work");
+    press(menuItem(view, "Stop Work"));
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Stop Work and 2 background processes?" }),
+      ).toBeTruthy(),
+    );
+
+    // The wake names this Computer: the count follows the live process list so
+    // a confirmation that waits does not name a stale total.
+    count = 1;
+    for (const listener of listeners) listener("c1");
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Stop Work and 1 background process?" }),
+      ).toBeTruthy(),
+    );
+
+    // Another Computer's wake is not this confirmation's business.
+    count = 3;
+    for (const listener of listeners) listener("c9");
+    flush();
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Stop Work and 1 background process?" }),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("keeps the newest count when an older read answers late", async () => {
+    const answers: ((count: number | null) => void)[] = [];
+    const listeners = new Set<(computer: string) => void>();
+    const view = renderSection({
+      computers: [makeComputer()],
+      onRunningProcesses: () =>
+        new Promise<number | null>((resolve) => {
+          answers.push(resolve);
+        }),
+      onWatchProcessChanges: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+
+    rowMenu(view, "Work");
+    press(menuItem(view, "Stop Work"));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    // The confirmation opens while the first read is still in flight; a wake
+    // starts a newer read.
+    for (const listener of listeners) listener("c1");
+    await waitFor(() => expect(answers).toHaveLength(2));
+
+    answers[1]?.(1);
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Stop Work and 1 background process?" }),
+      ).toBeTruthy(),
+    );
+    // The stale first answer must not overwrite the newer count.
+    answers[0]?.(5);
+    flush();
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Stop Work and 1 background process?" }),
+      ).toBeTruthy(),
+    );
   });
 });

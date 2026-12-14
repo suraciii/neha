@@ -782,28 +782,6 @@ pub(crate) async fn finish_run_with(
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
 
-    // A User Message is the human's answer to a process loop, so it resets
-    // the automatic-wake budget of this ownership domain. A ProcessEvent Run
-    // is the wake itself and must not reset it; Standing Work has no human
-    // sender; a Subagent inherits its parent's consent and adds none.
-    if pending.origin == neha::record::RunOrigin::User && pending.subagent.is_none() {
-        let domain = state.read().ok().and_then(|state| {
-            state
-                .runs
-                .get(&pending.run)
-                .map(|run| (run.chat, run.thread_id))
-        });
-        if let Some((chat, thread)) = domain {
-            crate::bot::process_events::clear_auto_wakes(
-                plane,
-                pending.bot.id,
-                chat,
-                thread,
-                pending.acting,
-            )
-            .await;
-        }
-    }
     let computer = pending.computer;
     // A Vault entry that cannot be read no longer stops the run: each
     // action resolves its own entries, delivers the readable ones, and leaves

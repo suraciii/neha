@@ -801,7 +801,12 @@ pub struct ComputerLinks {
     /// manager's reconcile or backoff loop.
     channel_changes: tokio::sync::broadcast::Sender<Id>,
     /// Background-process changes, so a capable client re-reads its view.
-    background_changes: tokio::sync::broadcast::Sender<Id>,
+    ///
+    /// The payload names the acting User whose process changed; `None` is a
+    /// whole-Computer change (reset, drain) every reader of the machine must
+    /// re-read. A change is private conversation activity between one User and
+    /// a shared Bot, so it must not ping every other User of the same Computer.
+    background_changes: tokio::sync::broadcast::Sender<(Id, Option<Id>)>,
     /// Whether Hosted Computers run in worker containers, so a Hosted
     /// Computer's channel is as necessary as a Local Computer's.
     hosted_workers: bool,
@@ -975,13 +980,17 @@ impl ComputerLinks {
     }
 
     /// Subscribes to background-process changes.
-    pub(crate) fn background_changes(&self) -> tokio::sync::broadcast::Receiver<Id> {
+    pub(crate) fn background_changes(&self) -> tokio::sync::broadcast::Receiver<(Id, Option<Id>)> {
         self.background_changes.subscribe()
     }
 
     /// Tells capable clients that one Computer's background processes changed.
-    pub(crate) fn notify_background_changed(&self, computer: Id) {
-        let _ = self.background_changes.send(computer);
+    ///
+    /// `acting` is the User whose process changed, so only that User and the
+    /// Computer's Owner re-read. `None` is reserved for a change to the whole
+    /// machine, which every User of its Bots must see.
+    pub(crate) fn notify_background_changed(&self, computer: Id, acting: Option<Id>) {
+        let _ = self.background_changes.send((computer, acting));
     }
 
     pub(crate) fn update_permissions(

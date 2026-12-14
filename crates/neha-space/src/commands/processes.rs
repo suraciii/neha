@@ -104,18 +104,27 @@ pub(crate) async fn process_session_inspect(
     request: ProcessSessionInspect,
 ) -> Result<Outcome, ApiError> {
     let row = readable_row(context, account, request.computer, &request.session_id).await?;
+    // A pipe session has no terminal to render. Answering it as `Unavailable`
+    // would look like a disconnected Computer; the caller named the wrong view
+    // for this process, so the refusal names the view that works.
+    if request.view == ProcessSessionView::Screen && !row.pty {
+        return Err(ApiError::invalid_argument(
+            "this background process has no terminal screen; pass --stream to read its output",
+        ));
+    }
+    let scrubber = inspect_scrubber(context, account, &row).await?;
     let reply = read_reply(context, &row, request.view).await?;
     let screen = reply.screen.map(|screen| ProcessSessionScreen {
         columns: screen.columns,
         rows: screen.rows,
         cursor_row: screen.cursor_row,
         cursor_col: screen.cursor_col,
-        content: screen.content,
+        content: scrubber.text(&screen.content),
     });
     let stream = match request.view {
         ProcessSessionView::Screen => None,
         ProcessSessionView::Stream => Some(ProcessSessionStream {
-            text: format!("{}{}", reply.stdout.text, reply.stderr.text),
+            text: scrubber.text(&stream_text(&reply.stdout.text, &reply.stderr.text)),
             stdout_cursor: reply.stdout.cursor,
             next_stdout_cursor: reply.stdout.next_cursor,
             lost_bytes: reply.stdout.lost_bytes + reply.stderr.lost_bytes,
@@ -146,6 +155,64 @@ pub(crate) async fn process_session_inspect(
     })
 }
 
+/// Renders one stream answer, keeping stdout and stderr distinguishable.
+///
+/// Both streams share one budget and one answer, so concatenating them would
+/// run a program's last stdout line into its error text. Each stream gets a
+/// header when both carry output; a single stream is answered as itself.
+fn stream_text(stdout: &str, stderr: &str) -> String {
+    match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => format!("[stdout]\n{stdout}\n[stderr]\n{stderr}"),
+        (false, true) => stdout.to_owned(),
+        (true, false) => stderr.to_owned(),
+        (true, true) => String::new(),
+    }
+}
+
+/// Resolves the scrubber one terminal read must pass through.
+///
+/// The launch rules are the session's own, loaded from this Space's cache or,
+/// after a restart, unsealed from its named secret. A session whose rules
+/// cannot be named is withheld: the Space cannot prove the output is free of
+/// a value the process still holds, so it must not answer the raw text.
+async fn inspect_scrubber(
+    context: &CommandContext<'_>,
+    account: Id,
+    row: &BackgroundProcessRow,
+) -> Result<crate::bot::commands::runs::Scrubbed, ApiError> {
+    let launch = match context
+        .processes
+        .launch_secrets(row.computer_id, &row.session_id)
+    {
+        Some(launch) => launch,
+        None => crate::bot::process_events::load_launch_secrets(
+            context.secrets,
+            row.computer_id,
+            &row.session_id,
+        )
+        .await
+        .ok_or_else(|| {
+            ApiError::unavailable(
+                "this background process's launch rules are unavailable, so its output is withheld",
+            )
+        })?,
+    };
+    crate::bot::commands::runs::inspect_scrubber(
+        context.state,
+        context.store,
+        Some(context.secrets),
+        account,
+        row.computer_id,
+        &launch,
+    )
+    .await
+    .ok_or_else(|| {
+        ApiError::unavailable(
+            "this background process's redaction rules cannot be verified, so its output is withheld",
+        )
+    })
+}
+
 /// Stops one process the caller may stop.
 pub(crate) async fn process_session_stop(
     context: &CommandContext<'_>,
@@ -166,7 +233,9 @@ pub(crate) async fn process_session_stop(
     if row.status == BackgroundProcessStatus::Running {
         stop_row(context, &row)?;
     }
-    context.links.notify_background_changed(row.computer_id);
+    context
+        .links
+        .notify_background_changed(row.computer_id, Some(row.acting_user_id));
     let result = ProcessSessionStopResult {
         session_id: row.session_id,
         stopped: true,
@@ -334,9 +403,10 @@ async fn read_reply(
     }
     let link = live_link(context, row.computer_id, "read its output")?;
     if link.channel_version() < neha_computer::PROCESS_PEEK_VERSION {
-        return Err(ApiError::unavailable(
-            "this Computer is too old to inspect a terminal; update and reconnect it",
-        ));
+        return Err(ApiError::unavailable(format!(
+            "this Computer is too old to inspect a background terminal; update it to channel version {} and reconnect it",
+            neha_computer::PROCESS_PEEK_VERSION
+        )));
     }
     let id = context.links.next_id();
     let answer = link

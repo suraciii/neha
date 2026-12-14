@@ -1131,15 +1131,13 @@ impl RecordBackend for SqliteStore {
 
     fn reset_background_process_auto_wakes(
         &self,
-        bot: Id,
         owner_key: String,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        background::reset_background_process_auto_wakes(&mut exec, bot, &owner_key)
-                            .await
+                        background::reset_background_process_auto_wakes(&mut exec, &owner_key).await
                     })
                 })
                 .await
@@ -1156,72 +1154,6 @@ impl RecordBackend for SqliteStore {
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
                         background::delete_background_process(&mut exec, computer, &session).await
-                    })
-                })
-                .await
-        })
-    }
-
-    fn delete_background_processes_for_owner(
-        &self,
-        bot: Id,
-        owner_key: String,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::delete_background_processes_for_owner(
-                            &mut exec, bot, &owner_key,
-                        )
-                        .await
-                    })
-                })
-                .await
-        })
-    }
-
-    fn delete_background_processes_for_bot(
-        &self,
-        bot: Id,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::delete_background_processes_for_bot(&mut exec, bot).await
-                    })
-                })
-                .await
-        })
-    }
-
-    fn delete_background_processes_for_chat(
-        &self,
-        chat: Id,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::delete_background_processes_for_chat(&mut exec, chat).await
-                    })
-                })
-                .await
-        })
-    }
-
-    fn delete_background_processes_for_thread(
-        &self,
-        chat: Id,
-        thread: Id,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::delete_background_processes_for_thread(&mut exec, chat, thread)
-                            .await
                     })
                 })
                 .await

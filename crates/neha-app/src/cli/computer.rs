@@ -225,17 +225,24 @@ pub(super) enum ProcessCommand {
         /// Only processes in this Chat or Group.
         #[arg(long)]
         chat: Option<Id>,
+        /// Only processes in this Group Thread; pass its Group with --chat.
+        #[arg(long)]
+        thread: Option<Id>,
         /// Print the full result as JSON.
         #[arg(long)]
         json: bool,
     },
     /// Read one background process's terminal screen or output stream.
+    ///
+    /// Without --screen or --stream, a process that runs a terminal reads its
+    /// screen and one that runs over pipes reads its output stream.
     Show {
         /// The Computer that runs the session.
         computer: Id,
         /// The Computer's session id.
         session_id: String,
-        /// Render the terminal screen; this is the default.
+        /// Render the terminal screen; refused for a process that runs over
+        /// pipes.
         #[arg(long, conflicts_with = "stream")]
         screen: bool,
         /// Read the raw stdout and stderr stream.
@@ -456,13 +463,14 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 ProcessCommand::List {
                     computer,
                     chat,
+                    thread,
                     json,
                 } => {
                     let mut result: ProcessSessionListResult = client::command_typed(
                         &credential,
                         CommandCall::ProcessSessionList(ProcessSessionList {
                             chat,
-                            thread: None,
+                            thread,
                             computer,
                         }),
                     )
@@ -480,14 +488,16 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 ProcessCommand::Show {
                     computer,
                     session_id,
-                    screen: _,
+                    screen,
                     stream,
                     json,
                 } => {
                     let view = if stream {
                         ProcessSessionView::Stream
-                    } else {
+                    } else if screen {
                         ProcessSessionView::Screen
+                    } else {
+                        default_process_view(&credential, computer, &session_id).await?
                     };
                     let result: ProcessSessionSnapshot = client::command_typed(
                         &credential,
@@ -500,10 +510,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     .await?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&result)?);
-                    } else if stream {
-                        print_process_stream(&result)?;
                     } else {
-                        print_process_screen(&result)?;
+                        match view {
+                            ProcessSessionView::Stream => print_process_stream(&result)?,
+                            ProcessSessionView::Screen => print_process_screen(&result)?,
+                        }
                     }
                 }
                 ProcessCommand::Stop {
@@ -641,6 +652,39 @@ fn process_capabilities(item: &ProcessSessionItem) -> &'static str {
         (false, true) => "stop",
         (false, false) => "-",
     }
+}
+
+/// Returns the view `show` reads when the caller named none.
+///
+/// A process that runs a terminal has a rendered screen, while one that runs
+/// over pipes has only its raw stream. The list names which shape the target
+/// is, so an ordinary read never asks for a view the Computer cannot answer.
+/// A session the list does not name falls back to the screen; its answer tells
+/// the caller what is wrong instead of guessing twice.
+async fn default_process_view(
+    credential: &Credential,
+    computer: Id,
+    session_id: &str,
+) -> Result<ProcessSessionView> {
+    let list: ProcessSessionListResult = client::command_typed(
+        credential,
+        CommandCall::ProcessSessionList(ProcessSessionList {
+            chat: None,
+            thread: None,
+            computer: Some(computer),
+        }),
+    )
+    .await?;
+    let pty = list
+        .sessions
+        .iter()
+        .find(|item| item.session_id == session_id && item.can_inspect)
+        .and_then(|item| item.pty);
+    Ok(if pty == Some(false) {
+        ProcessSessionView::Stream
+    } else {
+        ProcessSessionView::Screen
+    })
 }
 
 /// Prints one process's rendered terminal screen exactly as the Computer
@@ -1166,8 +1210,10 @@ mod tests {
     fn the_process_commands_parse_their_filters_and_view() {
         let computer = Id::new();
         let chat = Id::new();
+        let thread = Id::new();
         let computer_text = computer.to_string();
         let chat_text = chat.to_string();
+        let thread_text = thread.to_string();
         match Cli::try_parse_from([
             "neha",
             "computer",
@@ -1177,6 +1223,8 @@ mod tests {
             computer_text.as_str(),
             "--chat",
             chat_text.as_str(),
+            "--thread",
+            thread_text.as_str(),
             "--json",
         ])
         .unwrap()
@@ -1189,12 +1237,14 @@ mod tests {
                             ProcessCommand::List {
                                 computer: shown,
                                 chat: shown_chat,
+                                thread: shown_thread,
                                 json,
                             },
                     },
             } => {
                 assert_eq!(shown, Some(computer));
                 assert_eq!(shown_chat, Some(chat));
+                assert_eq!(shown_thread, Some(thread));
                 assert!(json);
             }
             _ => panic!("computer process list did not parse"),

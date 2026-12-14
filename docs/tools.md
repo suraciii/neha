@@ -49,7 +49,7 @@ With `notify_on_exit` (the default for a background start), the Computer wakes t
 
 Each background process may wake its Conversation up to eight times between your messages. After that the Bot must wait for you, although a final exit notice still arrives once. A Hosted Computer also ends a background process after two hours, or after thirty minutes with no watch and no output, so a forgotten server cannot keep billing. The token a Run uses is not given to a background process: when a later turn needs `neha file` or `neha page`, its own Run token does the work.
 
-The Bot uses the same tools for a coded agent's long session: a background terminal running `codex`, `claude`, `pi`, or `grok`, a test suite, or a development server. Nothing needs to be installed as a plugin; the CLI is ordinary software on the Computer. [Computers](computer.md#use-an-installed-coding-agent-cli) covers full access and installing a CLI.
+The Bot uses the same tools for a coding agent's long session: a background terminal running `codex`, `claude`, `pi`, or `grok`, a test suite, or a development server. Nothing needs to be installed as a plugin; the CLI is ordinary software on the Computer. [Computers](computer.md#use-an-installed-coding-agent-cli) covers full access and installing a CLI.
 
 ## Ask for work
 

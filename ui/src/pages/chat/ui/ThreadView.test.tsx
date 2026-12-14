@@ -85,7 +85,31 @@ function threadView(
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; thread?: string }) => {
-    if (name === "process_session_list") return { sessions: options.processes ?? [] };
+    // A list answer is a fresh wire object every time, never the fixture the
+    // previous answer handed back.
+    if (name === "process_session_list") {
+      return { sessions: (options.processes ?? []).map((session) => ({ ...session })) };
+    }
+    if (name === "process_session_inspect") {
+      return {
+        session_id: "s1",
+        computer: "p1",
+        bot: "b1",
+        status: "running",
+        pty: true,
+        can_stop: true,
+        label: "Test suite",
+        command: "bun test",
+        started_at: new Date().toISOString(),
+        screen: {
+          columns: 80,
+          rows: 24,
+          cursor_row: 1,
+          cursor_col: 0,
+          content: "$ bun test\nall green",
+        },
+      };
+    }
     if (name === "conversation_read") return [root];
     if (name === "subagent_show") {
       return {
@@ -185,7 +209,7 @@ function threadView(
       onOpenPage={() => {}}
     />
   );
-  return { ...render(Harness), command, setThread, setThreadBackground };
+  return { ...render(Harness), command, commands, setThread, setThreadBackground };
 }
 
 afterEach(() => {
@@ -407,5 +431,59 @@ describe("ThreadView background processes", () => {
       chat: "g1",
       thread: "t1",
     });
+  });
+
+  it("keeps a process's open output in the pill across a live wake", async () => {
+    const view = threadView({
+      processes: [
+        {
+          session_id: "s1",
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          started_at: new Date(Date.now() - 60_000).toISOString(),
+          can_inspect: true,
+          can_stop: true,
+          label: "Test suite",
+          command: "bun test",
+          cwd: "/workspace/neha/ui",
+          pty: true,
+        },
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view__head .chat__processes")).not.toBeNull(),
+    );
+    fireEvent.click(
+      element<HTMLButtonElement>(view.container, ".thread-view__head .chat__processes"),
+    );
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".chat__processes-panel");
+      if (!found) throw new Error("the process panel did not open");
+      return found;
+    });
+    fireEvent.click(
+      [...panel.querySelectorAll<HTMLButtonElement>(".process-expand")].find(
+        (button) => button.textContent === "Show terminal",
+      )!,
+    );
+    await waitFor(() =>
+      expect(panel.querySelector(".process-screen")?.textContent).toContain("all green"),
+    );
+
+    // The Group Thread receives a live wake. The refreshed list carries a new
+    // object for the same session; its open terminal must stay where it is.
+    view.commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(
+      () =>
+        expect(
+          view.command.mock.calls.filter(([name]) => name === "process_session_list").length,
+        ).toBeGreaterThanOrEqual(2),
+      { timeout: 2000 },
+    );
+    await waitFor(() =>
+      expect(panel.querySelector(".process-screen")?.textContent).toContain("all green"),
+    );
+    expect(panel.querySelector(".process-expand")?.getAttribute("aria-expanded")).toBe("true");
   });
 });

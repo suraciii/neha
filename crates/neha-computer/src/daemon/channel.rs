@@ -177,25 +177,56 @@ fn event_frame(event: crate::local::SessionEvent) -> DeviceFrame {
 /// queue, which keeps the channel's byte budget and its back-pressure. It
 /// ends when the manager detaches: the sender is dropped, so every event that
 /// was already delivered is drained before the task returns.
+///
+/// A queue that refuses a frame does not lose the events: the failing event and
+/// everything the manager already handed over go back to the offline queue, so
+/// the next connection replays them. A wake is the only reason a background
+/// process is worth keeping, and the Space that was connected to a dying socket
+/// never saw it.
 fn spawn_event_forwarder(
     events: mpsc::UnboundedReceiver<crate::local::SessionEvent>,
+    processes: Arc<crate::ProcessManager>,
     answers: mpsc::Sender<(String, usize)>,
     outbound: Arc<AtomicUsize>,
     stop: watch::Sender<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut events = events;
+        let mut pending = Vec::new();
+        let mut stopped = stop.subscribe();
         while let Some(event) = events.recv().await {
-            match queue_frame(&answers, &outbound, &event_frame(event)).await {
-                Ok(()) => {}
+            let frame = event_frame(event.clone());
+            // A channel that is ending while this event waits for room in the
+            // answer queue must not take the event with it: the teardown stops
+            // the forwarding task after a grace, so an event still held here
+            // would be lost.
+            let queued = tokio::select! {
+                biased;
+                _ = stopped.changed() => None,
+                queued = queue_frame(&answers, &outbound, &frame) => Some(queued),
+            };
+            match queued {
+                Some(Ok(())) => {}
                 // A notice the byte budget cannot take must not be dropped
-                // silently: closing the channel leaves the event in the
-                // manager's offline queue for the next connection.
-                Err(QueueError::TooLarge) | Err(QueueError::Broken) => {
-                    let _ = stop.send(true);
+                // silently: the current event and everything queued behind it
+                // go back to the manager, whose offline queue the next
+                // connection drains.
+                Some(Err(QueueError::TooLarge | QueueError::Broken)) | None => {
+                    pending.push(event);
+                    while let Ok(event) = events.try_recv() {
+                        pending.push(event);
+                    }
                     break;
                 }
             }
+        }
+        // The receiver must be gone before the events go back: the hub still
+        // holds this channel's sender, and a send would otherwise land in the
+        // queue this task just stopped reading.
+        drop(events);
+        if !pending.is_empty() {
+            processes.requeue_events(pending);
+            let _ = stop.send(true);
         }
     })
 }
@@ -696,6 +727,7 @@ pub(super) async fn serve_channel(
     });
     let mut event_task = spawn_event_forwarder(
         events,
+        Arc::clone(&processes),
         answers.clone(),
         Arc::clone(&outbound_bytes),
         stop.clone(),
@@ -1095,16 +1127,16 @@ pub(super) async fn serve_channel(
         }
     };
     let _ = stop.send(true);
+    // Detach before waiting for anything: the socket is gone, so every event
+    // published from here on must go to the offline queue for the next
+    // connection. Waiting for the process tasks first would leave a window in
+    // which their exits are published to a sender nobody will read.
+    processes.detach_events();
     // Every process-frame task ends now: a start still waiting for its first
     // output must not outlive the channel it would answer, and its ticket
     // then kills the process it made.
     process_tasks.abort_and_join().await;
     background_reaper.abort();
-    // The manager keeps running for the next connection. Detaching drops its
-    // sender, so this channel's forwarder drains the events it already holds
-    // and then ends; anything published afterwards waits for the next channel
-    // instead of being dropped.
-    processes.detach_events();
     let joined = finish_channel_task(&mut event_task).await;
     if matches!(&joined, Err(error) if error.is_panic()) {
         panic = true;
@@ -2236,10 +2268,14 @@ mod background_channel_tests {
         assert_eq!(sessions[0].owner_key, "owner-1");
         assert!(!sessions[0].running);
         assert_eq!(sessions[0].exit_code, Some(5));
-        // The queue may also hold the Run-bound session's exit: its tree was
-        // ended by the disconnect, and the Space ignores a notice for a Run
-        // whose record it already dropped. The background session's own exit
-        // must arrive too.
+        assert!(
+            sessions[0].has_pending_exit_event,
+            "the sync promises the exit it is about to replay"
+        );
+        // The offline queue keeps background exits only: the Run-bound
+        // session's tree was ended by the disconnect, but its notice has no
+        // reader on the next connection, so the background session's own exit
+        // is what the replay must carry.
         let mut replayed = None;
         for _ in 0..4 {
             let DeviceFrame::ProcessEnded {
@@ -2265,6 +2301,99 @@ mod background_channel_tests {
             .await
             .expect("the second channel ends")
             .expect("the second channel task ends");
+        assert_eq!(processes.shutdown_and_wait().await, 0);
+    }
+
+    /// A channel whose answer queue breaks must hand the events it already
+    /// took back to the manager: a reconnect replays the fired watch and the
+    /// exit instead of losing them with the socket.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_broken_answer_queue_keeps_the_events_for_the_next_connection() {
+        let workspace = tempfile::tempdir().expect("a temporary directory");
+        let runtime = crate::local::LocalRuntime::new(workspace.path()).expect("a managed runtime");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-boot"));
+        let bot = neha::id::Id::new().to_string();
+        // A channel attaches, and its answer queue is already gone: every
+        // forwarded frame fails.
+        let events = processes.attach_events();
+        let (answers, receiver) = tokio::sync::mpsc::channel(8);
+        drop(receiver);
+        let (stop, _stop_receiver) = tokio::sync::watch::channel(false);
+        let forwarder = super::spawn_event_forwarder(
+            events,
+            Arc::clone(&processes),
+            answers,
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            stop,
+        );
+        // A watch fires while the process keeps running, then the process
+        // exits; both events must survive the broken channel.
+        let started = processes
+            .start_now(
+                &runtime,
+                crate::local::ProcessStartRequest {
+                    bot: &bot,
+                    run: "run-1",
+                    command: "sleep 0.4",
+                    cwd: None,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                    background: true,
+                    owner_key: Some("owner-1"),
+                    label: None,
+                    notify_on_exit: true,
+                    watch: Some(crate::local::WatchRequest {
+                        idle: Duration::from_millis(50),
+                        max_wait: Duration::from_millis(100),
+                    }),
+                    max_ttl: None,
+                    unwatched_idle_ttl: None,
+                },
+            )
+            .await
+            .expect("the session starts");
+        tokio::time::timeout(Duration::from_secs(10), forwarder)
+            .await
+            .expect("the forwarder gives up on the broken queue")
+            .expect("the forwarder task ends");
+        // The process exits after the channel is gone: that event waits too.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !processes
+            .background_sessions()
+            .iter()
+            .any(|info| info.session == started.session && info.exited)
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session exits while offline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The next connection learns that the exit it must wait for follows.
+        assert!(
+            processes.sync_sessions()[0].has_pending_exit_event,
+            "the buffered exit is announced"
+        );
+        // Reconnecting replays both events: the watch first, then the exit.
+        let mut replayed = processes.attach_events();
+        let mut kinds = Vec::new();
+        for _ in 0..2 {
+            let event = tokio::time::timeout(Duration::from_secs(10), replayed.recv())
+                .await
+                .expect("a buffered event replays")
+                .expect("the channel stays open");
+            kinds.push(match event {
+                crate::local::SessionEvent::Ended(_) => "ended",
+                crate::local::SessionEvent::WatchFired(_) => "watch",
+            });
+        }
+        assert!(
+            kinds.contains(&"watch"),
+            "the fired watch survived: {kinds:?}"
+        );
+        assert!(kinds.contains(&"ended"), "the exit survived: {kinds:?}");
         assert_eq!(processes.shutdown_and_wait().await, 0);
     }
 }

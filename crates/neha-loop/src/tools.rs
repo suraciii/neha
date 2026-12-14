@@ -2862,16 +2862,39 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                 None => None,
             };
             let label = clean_process_label(arguments.label);
-            // Zero is the explicit disarm; any positive request is held to the
-            // same window a start can arm.
-            let watch = arguments.watch_idle_secs.map(process_watch_idle);
-            let watch_max = watch.map(|_| {
-                arguments
-                    .watch_max_secs
-                    .map_or(DEFAULT_PROCESS_WATCH_MAX_SECS, |secs| {
-                        secs.clamp(MIN_PROCESS_WATCH_MAX_SECS, MAX_PROCESS_WATCH_MAX_SECS)
-                    })
-            });
+            // A watch or an exit notice belongs to a background session: a
+            // Run-bound start ends with its Run and has no Conversation to
+            // wake. Refusing the combination keeps a typo from being silently
+            // swallowed, or from turning into an owner-checked `Some(0)` the
+            // daemon would read as "disarm".
+            if !arguments.background
+                && (arguments.watch_idle_secs.is_some()
+                    || arguments.watch_max_secs.is_some()
+                    || arguments.notify_on_exit == Some(true))
+            {
+                return Err(
+                    "a silence watch or notify_on_exit belongs to a background process_start; set background to true or drop them"
+                        .to_owned(),
+                );
+            }
+            // Zero disarms an armed watch on a read or a write; a start has
+            // none, so the schema's lower bound is enforced rather than
+            // clamped into a watch the caller did not ask for.
+            let watch = arguments
+                .watch_idle_secs
+                .map(process_start_watch_idle)
+                .transpose()?;
+            let watch_max = match (watch, arguments.watch_max_secs) {
+                (Some(_), Some(secs)) => {
+                    Some(secs.clamp(MIN_PROCESS_WATCH_MAX_SECS, MAX_PROCESS_WATCH_MAX_SECS))
+                }
+                (Some(_), None) => Some(DEFAULT_PROCESS_WATCH_MAX_SECS),
+                // An upper bound without a window would silently do nothing.
+                (None, Some(_)) => {
+                    return Err("process_start watch_max_secs needs watch_idle_secs".to_owned());
+                }
+                (None, None) => None,
+            };
             Ok(neha_computer::ProcessCall::Start {
                 command: arguments.command,
                 cwd,
@@ -2979,6 +3002,21 @@ fn process_watch_idle(secs: u32) -> u32 {
     }
 }
 
+/// Holds one start's watch window to the schema's exact bounds.
+///
+/// A start arms the first watch rather than replacing one, so `0` has no
+/// meaning to spend here: the tool refuses it instead of quietly starting a
+/// process with no watch the caller asked for.
+fn process_start_watch_idle(secs: u32) -> Result<u32, String> {
+    if (MIN_PROCESS_WATCH_IDLE_SECS..=MAX_PROCESS_WATCH_IDLE_SECS).contains(&secs) {
+        Ok(secs)
+    } else {
+        Err(format!(
+            "process_start watch_idle_secs is {MIN_PROCESS_WATCH_IDLE_SECS}..={MAX_PROCESS_WATCH_IDLE_SECS}, not {secs}"
+        ))
+    }
+}
+
 fn parse_process_read_view(
     view: Option<&str>,
 ) -> Result<neha_computer::channel::ProcessReadView, String> {
@@ -3000,6 +3038,7 @@ fn parse_process_read_view(
 fn clean_process_label(label: Option<String>) -> Option<String> {
     let label = label?;
     let cleaned: String = label
+        .trim()
         .chars()
         .filter(|character| {
             !character.is_control()
@@ -3016,7 +3055,7 @@ fn clean_process_label(label: Option<String>) -> Option<String> {
         })
         .take(MAX_PROCESS_LABEL_CHARS)
         .collect();
-    Some(cleaned.trim().to_owned()).filter(|cleaned| !cleaned.is_empty())
+    Some(cleaned).filter(|cleaned| !cleaned.is_empty())
 }
 
 /// Refuses a session id a Computer could not name.
@@ -3886,21 +3925,22 @@ mod tests {
         APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST,
         AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ,
         CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
-        DEFAULT_PROCESS_WATCH_MAX_SECS, DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
-        GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS,
-        LIST_FILES, LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
+        DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
+        HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
+        LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
         MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES,
-        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS, MAX_WAIT_MS,
-        MemoryCall, NAMES, PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP,
-        PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES,
-        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT,
-        SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall,
-        SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE,
-        TRANSFER_FILE, VaultCall, WRITE_FILE, action, granted_output, is_automation, is_builtin,
-        is_computer, is_credential, is_load_mcp_tools, is_memory, is_plan, is_question, is_screen,
-        is_space_management, is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs,
-        observes_screen, parse, plan_output, request_output, screen_specs, space_management_specs,
-        specs, takeover_spec, vault,
+        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
+        MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
+        PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
+        PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
+        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
+        SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
+        action, granted_output, is_automation, is_builtin, is_computer, is_credential,
+        is_load_mcp_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
+        is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs, observes_screen,
+        parse, plan_output, request_output, screen_specs, space_management_specs, specs,
+        takeover_spec, vault,
     };
 
     #[test]
@@ -6175,31 +6215,57 @@ mod tests {
         assert_eq!(watch_idle_secs, Some(30));
         assert_eq!(watch_max_secs, Some(900));
 
-        // A Run-bound start never notifies on exit, even when the Model asks.
-        let run_bound = parse(
-            PROCESS_START,
-            r#"{"command":"make","notify_on_exit":true,"watch_idle_secs":10}"#,
-        )
-        .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Start {
-            notify_on_exit,
-            watch_idle_secs,
-            watch_max_secs,
-            ..
-        }) = run_bound
-        else {
-            panic!("a start parses");
-        };
-        assert!(!notify_on_exit);
-        assert_eq!(
-            watch_idle_secs,
-            Some(10),
-            "the window is clamped, not dropped"
-        );
-        assert_eq!(
-            watch_max_secs,
-            Some(DEFAULT_PROCESS_WATCH_MAX_SECS),
-            "a watch with no upper bound takes the default"
+        // A Run-bound start never notifies on exit and never carries a watch:
+        // both belong to a background session that outlives its Run.
+        for arguments in [
+            r#"{"command":"make","notify_on_exit":true}"#,
+            r#"{"command":"make","watch_idle_secs":10}"#,
+            r#"{"command":"make","watch_max_secs":600}"#,
+        ] {
+            assert!(
+                parse(PROCESS_START, arguments).is_err(),
+                "a Run-bound start refuses background-only arguments: {arguments}"
+            );
+        }
+
+        // A start's watch has no armed watch to disarm, so the schema's lower
+        // bound is a refusal, not a clamp.
+        for secs in [0, 1, 4, 301] {
+            let arguments = serde_json::json!({
+                "command": "make",
+                "background": true,
+                "watch_idle_secs": secs,
+            })
+            .to_string();
+            assert!(
+                parse(PROCESS_START, &arguments).is_err(),
+                "a start refuses watch_idle_secs {secs}"
+            );
+        }
+        for secs in [MIN_PROCESS_WATCH_IDLE_SECS, MAX_PROCESS_WATCH_IDLE_SECS] {
+            let arguments = serde_json::json!({
+                "command": "make",
+                "background": true,
+                "watch_idle_secs": secs,
+            })
+            .to_string();
+            let start = parse(PROCESS_START, &arguments).expect("a legal window parses");
+            let Call::Process(neha_computer::ProcessCall::Start {
+                watch_idle_secs, ..
+            }) = start
+            else {
+                panic!("a start parses");
+            };
+            assert_eq!(watch_idle_secs, Some(secs));
+        }
+        // An upper bound without a window would silently do nothing.
+        assert!(
+            parse(
+                PROCESS_START,
+                r#"{"command":"make","background":true,"watch_max_secs":600}"#
+            )
+            .is_err(),
+            "watch_max_secs needs watch_idle_secs"
         );
     }
 

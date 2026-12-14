@@ -1408,15 +1408,13 @@ impl RecordBackend for PostgresStore {
 
     fn reset_background_process_auto_wakes(
         &self,
-        bot: Id,
         owner_key: String,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
             let changed =
-                background::reset_background_process_auto_wakes(&mut tx.exec(), bot, &owner_key)
-                    .await?;
+                background::reset_background_process_auto_wakes(&mut tx.exec(), &owner_key).await?;
             tx.commit().await?;
             Ok(changed)
         })
@@ -1431,62 +1429,6 @@ impl RecordBackend for PostgresStore {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
             background::delete_background_process(&mut tx.exec(), computer, &session).await?;
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    fn delete_background_processes_for_owner(
-        &self,
-        bot: Id,
-        owner_key: String,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            let _write = self.write_lock.lock().await;
-            let (mut tx, _) = self.begin_fenced_write().await?;
-            background::delete_background_processes_for_owner(&mut tx.exec(), bot, &owner_key)
-                .await?;
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    fn delete_background_processes_for_bot(
-        &self,
-        bot: Id,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            let _write = self.write_lock.lock().await;
-            let (mut tx, _) = self.begin_fenced_write().await?;
-            background::delete_background_processes_for_bot(&mut tx.exec(), bot).await?;
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    fn delete_background_processes_for_chat(
-        &self,
-        chat: Id,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            let _write = self.write_lock.lock().await;
-            let (mut tx, _) = self.begin_fenced_write().await?;
-            background::delete_background_processes_for_chat(&mut tx.exec(), chat).await?;
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    fn delete_background_processes_for_thread(
-        &self,
-        chat: Id,
-        thread: Id,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            let _write = self.write_lock.lock().await;
-            let (mut tx, _) = self.begin_fenced_write().await?;
-            background::delete_background_processes_for_thread(&mut tx.exec(), chat, thread)
-                .await?;
             tx.commit().await?;
             Ok(())
         })

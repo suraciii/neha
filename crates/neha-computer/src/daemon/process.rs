@@ -131,8 +131,14 @@ struct Served {
     answer: DeviceFrame,
     /// The committed start this answer names. Its answer is queued through
     /// the ticket, which rolls the session back when the answer is refused or
-    /// cannot be queued.
+    /// cannot be queued, and settles the start only after the enqueue.
     start: Option<StartTicket>,
+    /// Whether the start's answer already carries the session's exit.
+    ///
+    /// The ticket settles the transaction with this: the answer is queued
+    /// first, then the start is settled as ended, so a quick exit never wakes
+    /// the Space a second time.
+    start_exited: bool,
     /// Serializes a read or stop answer through its channel enqueue.
     ///
     /// It is held until the answer is queued, so the queue order is the commit
@@ -146,6 +152,7 @@ impl Served {
         Self {
             answer,
             start: None,
+            start_exited: false,
             _answer_guard: None,
         }
     }
@@ -238,8 +245,10 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
         // the channel, and queues the answer, all in one step against the
         // registry: a Cancel the reader served cannot be overtaken by the
         // answer of the start it cancelled. A refused or lost answer rolls
-        // the session back, because the Space never learned its id.
-        let _ = start.answer(|| context.answer(served.answer));
+        // the session back, because the Space never learned its id. Only after
+        // the answer is queued does the start settle, so a watch or an exit
+        // event can never overtake the `ProcessStart` result.
+        let _ = start.answer(served.start_exited, || context.answer(served.answer));
     });
     tasks.track(task);
 }
@@ -426,6 +435,7 @@ async fn serve(
                 // The start committed and owes this answer. The ticket leaves
                 // with it; dropping it unanswered rolls the session back.
                 Ok(reply) => Served {
+                    start_exited: reply.exited,
                     answer: session_answer(id, Ok(reply)),
                     start: Some(ticket),
                     _answer_guard: None,
@@ -555,6 +565,7 @@ async fn serve(
     Served {
         answer,
         start: None,
+        start_exited: false,
         _answer_guard: answer_guard,
     }
 }
@@ -1229,5 +1240,56 @@ mod tests {
         // Read acquired `answer_lock` first, so commit/enqueue order stays [2, 3].
         assert_eq!(ids, vec![2, 3]);
         tasks.join_all().await;
+    }
+
+    /// A process that exits while its start waits for the first output must
+    /// still answer, and must not name a watch it can no longer arm.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_quick_exit_background_start_answers_without_a_watch() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let bot = neha::id::Id::new().to_string();
+        let processes = Arc::new(ProcessManager::new());
+        let (answers, mut outgoing) = mpsc::channel(16);
+        let (stop, _stop_receiver) = watch::channel(false);
+        let tasks = Arc::new(ProcessTasks::default());
+        spawn(
+            context(&workspace, &bot, &processes, answers, stop, &tasks),
+            HostFrame::ProcessStart {
+                id: 7,
+                bot: bot.clone(),
+                run: "run-1".to_owned(),
+                command: "true".to_owned(),
+                pty: false,
+                working_dir: None,
+                cwd: None,
+                access: AccessFrame::default(),
+                env: Vec::new(),
+                secret_files: Vec::new(),
+                wait_ms: 5_000,
+                background: true,
+                owner_key: Some("owner-1".to_owned()),
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: Some(10),
+                watch_max_secs: Some(60),
+                max_ttl_secs: None,
+                unwatched_idle_ttl_secs: None,
+            },
+        );
+        let (text, _) = tokio::time::timeout(Duration::from_secs(10), outgoing.recv())
+            .await
+            .expect("the start answers")
+            .expect("the channel stays open");
+        let DeviceFrame::Result { output, .. } =
+            serde_json::from_str::<DeviceFrame>(&text).expect("a result frame")
+        else {
+            panic!("a quick exit must answer, not fail: {text}");
+        };
+        let reply: crate::ProcessReply = serde_json::from_str(&output.text).expect("a reply");
+        assert!(reply.exited, "the answer carries the exit");
+        assert_eq!(reply.watch_id, None, "an ended session names no watch");
+        tasks.join_all().await;
+        assert_eq!(processes.shutdown_and_wait().await, 0);
     }
 }

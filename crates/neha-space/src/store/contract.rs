@@ -6536,59 +6536,15 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
     assert_eq!(exited.exit_code, Some(7));
     assert_eq!(exited.exited_at, Some(5_000));
 
-    // Cascade deletes are scoped to their own key and never touch another row.
+    // A row is removed by its own identity, and another Computer's row stays.
     first
         .store
-        .delete_background_processes_for_owner(bot, "owner-a".to_owned())
-        .await
-        .unwrap();
-    assert_eq!(
-        first
-            .store
-            .background_process(computer, "ps-session".to_owned())
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        first.store.background_processes_all().await.unwrap().len(),
-        2
-    );
-    first
-        .store
-        .delete_background_processes_for_thread(thread_chat, thread)
-        .await
-        .unwrap();
-    assert_eq!(
-        first.store.background_processes_all().await.unwrap(),
-        vec![foreign.clone()]
-    );
-    first
-        .store
-        .delete_background_processes_for_chat(chat)
-        .await
-        .unwrap();
-    assert!(
-        first
-            .store
-            .background_processes_all()
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    first
-        .store
-        .insert_background_process(owned.clone())
+        .delete_background_process(computer, "ps-session".to_owned())
         .await
         .unwrap();
     first
         .store
-        .insert_background_process(foreign.clone())
-        .await
-        .unwrap();
-    first
-        .store
-        .delete_background_processes_for_bot(bot)
+        .delete_background_process(other_computer, "ps-threaded".to_owned())
         .await
         .unwrap();
     assert_eq!(

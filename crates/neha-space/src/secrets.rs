@@ -768,9 +768,6 @@ impl Secrets {
     /// `bg_proc:{computer_id}:{session_id}` so the launch secrets share the
     /// existing master key, KEK rotation, RLS, and SQLite-to-PostgreSQL
     /// migration instead of introducing a second encryption domain.
-    // Called by the persistent-background-terminal runtime slice; until it
-    // lands, only the named-secret unit test exercises this path.
-    #[allow(dead_code)]
     pub(crate) async fn put_named_secret(
         &self,
         name: &str,
@@ -784,7 +781,6 @@ impl Secrets {
 
     /// Removes one named auxiliary secret. An absent row is already clean, so
     /// a repeated cleanup of a stopped process is safe.
-    #[allow(dead_code)]
     pub(crate) async fn delete_named_secret(&self, name: &str) -> Result<(), SecretsError> {
         self.ensure_secrets_ready()?;
         self.store.delete_secret(name.to_owned()).await?;

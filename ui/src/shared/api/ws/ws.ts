@@ -1,7 +1,15 @@
+import { createSignal } from "solid-js";
+
 import { pageRelease } from "@/shared/lib/pwa";
 import { uuidv7 } from "@/shared/lib/uuid";
 import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
+
+// The protocol that first carried the background-process commands and the
+// `background_processes_changed` frame. A client at this version must not ask
+// an older Space for either: the frame is not in its CommandCall and the Space
+// answers with a protocol error.
+const BACKGROUND_PROCESSES_VERSION = 35;
 
 export class ProtocolError extends Error {
   readonly code: string;
@@ -430,6 +438,8 @@ export class Commands {
   onOutdated: ((release: string | null) => void) | null = null;
 
   private connected = false;
+  /** Bumps once per successful hello; process surfaces depend on it. */
+  private readonly connectionEpoch = createSignal(0);
   // Successful hellos, so a reconnect can re-read the ephemeral projections
   // whose change frames it missed while the socket was down.
   private connectionGeneration = 0;
@@ -444,9 +454,32 @@ export class Commands {
     return this.serverVersion !== null && this.serverVersion >= PROTOCOL_VERSION;
   }
 
+  /**
+   * Whether this Space offers the background-process commands and wake. Before
+   * the hello names its version the answer stays optimistic: the read waits for
+   * the greeting, which is better than a surface that never asks.
+   */
+  supportsBackgroundProcesses(): boolean {
+    return (
+      this.connected &&
+      this.serverVersion !== null &&
+      this.serverVersion >= BACKGROUND_PROCESSES_VERSION
+    );
+  }
+
+  /**
+   * A reactive hello count. A surface mounted before the greeting reads this
+   * to wait for it, and an older Space is then never asked for a command it
+   * cannot answer.
+   */
+  connectionRevision(): number {
+    return this.connectionEpoch[0]();
+  }
+
   private setConnected(connected: boolean): void {
     if (this.connected === connected) return;
     this.connected = connected;
+    if (connected) this.connectionEpoch[1]((value) => value + 1);
     this.onConnectionChange?.(connected);
     this.onConnectionState?.(connected);
   }

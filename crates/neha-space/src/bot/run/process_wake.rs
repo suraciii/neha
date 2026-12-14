@@ -137,6 +137,12 @@ pub(crate) async fn enqueue(
         if kind.is_soft() && thread_is_waiting(&state, &row) {
             return None;
         }
+        if kind.is_soft() && watch_wake_already_queued(&state, &row) {
+            // A slow lane can leave the previous silence wake queued while a
+            // second watch fires. The queued wake will read the same session,
+            // so a second Run would only spend another provider call.
+            return None;
+        }
     }
     // The anchor Message routes the Run into its Thread. Hot state keeps no
     // Message history (a commit evicts it to keep the control state small), so
@@ -315,7 +321,7 @@ fn wake_text(
             append_snapshot(&mut text, Some(snapshot), launch);
         }
     }
-    if row.consecutive_auto_wakes >= MAX_PROCESS_AUTO_WAKES {
+    if row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES {
         text.push_str(
             "\nYou have used all automatic wakeups for this process. No further silence \
              wake will fire, and a new watch will be refused, until the User writes again. \
@@ -323,6 +329,26 @@ fn wake_text(
         );
     }
     text
+}
+
+/// Whether one queued ProcessEvent Run already waits to read this session.
+///
+/// The wake text's first line is the machine-readable marker every wake
+/// carries, so a queued Run for the same `(Conversation, Thread, Bot)` naming
+/// the same session is this wake's own Row still waiting for the lane.
+fn watch_wake_already_queued(state: &crate::state::State, row: &BackgroundProcessRow) -> bool {
+    let marker = format!("[background process {}]", row.session_id);
+    state.runs.values().any(|run| {
+        run.chat == row.chat_id
+            && run.thread_id == row.thread_id
+            && run.bot == row.bot_id
+            && run.origin == RunOrigin::ProcessEvent
+            && run.status == RunStatus::Queued
+            && run
+                .input
+                .as_deref()
+                .is_some_and(|input| input.contains(&marker))
+    })
 }
 
 /// Appends the process's own output, scrubbed and bounded.
@@ -472,9 +498,11 @@ mod tests {
     }
 
     #[test]
-    fn the_last_allowed_wake_says_the_budget_is_spent() {
+    fn the_eighth_wake_says_the_budget_is_spent() {
         let mut row = row();
-        row.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES;
+        // The counter holds the wakes already spent, so the eighth and last
+        // allowed wake is composed while it reads seven.
+        row.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES - 1;
         let text = wake_text(
             &row,
             &WakeKind::Ended {
@@ -486,6 +514,21 @@ mod tests {
             Some(&LaunchSecrets::default()),
         );
         assert!(text.contains("used all automatic wakeups"), "{text}");
+
+        // The seventh wake still has one left, so it must not claim the budget
+        // is spent.
+        row.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES - 2;
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: None,
+            },
+            Some(&LaunchSecrets::default()),
+        );
+        assert!(!text.contains("used all automatic wakeups"), "{text}");
     }
 
     #[test]
@@ -497,5 +540,111 @@ mod tests {
         assert!(std::str::from_utf8(text.as_bytes()).is_ok());
         assert_eq!(floor_char_boundary(&snapshot, 1), 0);
         assert_eq!(floor_char_boundary(&snapshot, 2), 2);
+    }
+
+    /// A second fired watch must join the wake that is still queued for the
+    /// same process instead of stacking another provider call behind a slow
+    /// lane.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_queued_watch_wake_absorbs_a_second_fired_watch() {
+        use neha::record::{Author, EventDraft, EventKind, RunOrigin};
+        use serde_json::json;
+
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        space
+            .record(
+                Id::new(),
+                "process-wake-merge",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": message, "chat": chat, "text": "run it"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let owner_key = crate::bot::process_events::owner_key(chat, None, owner);
+        let mut background = row();
+        background.computer_id = computer;
+        background.bot_id = bot;
+        background.chat_id = chat;
+        background.acting_user_id = owner;
+        background.owner_key = owner_key;
+        background.origin_message_id = message;
+        space
+            .plane
+            .store
+            .insert_background_process(background)
+            .await
+            .unwrap();
+        let watch = || WakeKind::WatchFired {
+            watch_id: 1,
+            reason: neha_computer::channel::WatchReason::Idle,
+            snapshot: "$ ",
+        };
+        assert_eq!(
+            super::enqueue(&space.plane, computer, "process-1", watch()).await,
+            Some(bot),
+            "the first fired watch queues its Run"
+        );
+        assert_eq!(
+            super::enqueue(&space.plane, computer, "process-1", watch()).await,
+            None,
+            "a second fired watch joins the Run already queued"
+        );
+        let state = space.state.read().unwrap();
+        let queued = state
+            .runs
+            .values()
+            .filter(|run| run.origin == RunOrigin::ProcessEvent)
+            .collect::<Vec<_>>();
+        assert_eq!(queued.len(), 1, "one wake Run, not two");
+        assert!(
+            queued[0]
+                .input
+                .as_deref()
+                .is_some_and(|input| input.contains("[background process process-1]")),
+            "the queued Run names the process it reads"
+        );
     }
 }

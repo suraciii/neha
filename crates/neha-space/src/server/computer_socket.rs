@@ -1,14 +1,16 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions `N` and `N - 1` (currently 17 and
-//! 16). Every accepted version supports screen capabilities, platform
+//! A Space accepts Worker channel versions `N` and `N - 1` (currently 18 and
+//! 17). Every accepted version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
 //! `HostFrame::ProcessStart` and `wait_for_exit` (plus waits up to five
-//! minutes) on `HostFrame::ProcessRead`. When a version 16 Computer is
-//! connected during a rolling upgrade, the Space refuses `cwd` and
-//! `wait_for_exit` before approval or dispatch and caps plain `process_read`
-//! waits to 30 seconds at the wire boundary.
+//! minutes) on `HostFrame::ProcessRead`; version 18 adds persistent background
+//! sessions, the rendered terminal screen, the one-shot silence watch, the
+//! reconnect synchronization frames, and the cursor-free `HostFrame::ProcessPeek`.
+//! When an older Computer is connected during a rolling upgrade, the Space
+//! refuses newer fields before approval or dispatch and caps plain
+//! `process_read` waits to 30 seconds at the wire boundary.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -28,7 +30,7 @@ use neha::id::Id;
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
     CANCEL_VERSION, CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
-    MAX_SCREEN_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION,
+    MAX_SCREEN_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SECRET_FILES_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -409,6 +411,9 @@ fn guard_process_frame_for_version(frame: &mut HostFrame, version: u32) -> Optio
             ..
         } if owner_key.is_some() || *include_all_background => {
             crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
+        }
+        HostFrame::ProcessPeek { id, .. } if version < PROCESS_PEEK_VERSION => {
+            crate::remote::process_peek_version_refusal(version).map(|reason| (*id, reason))
         }
         HostFrame::ProcessStart {
             id, cwd: Some(_), ..
@@ -1191,32 +1196,43 @@ async fn handle_computer_socket(
                             }
                             continue;
                         }
-                        let event =
-                            crate::bot::process_events::PendingEvent::Ended(
-                                neha_computer::SessionEnded {
-                                    bot,
-                                    run,
-                                    session,
-                                    owner_key,
-                                    exit_code,
-                                    signal,
-                                    stop_reason,
-                                    snapshot,
-                                },
-                            );
-                        if session_events.try_send(event).is_err() {
-                            // An exit is the one event whose loss would strand
-                            // a durable row as running. The read loop still
-                            // must not await a write, so the event is dropped
-                            // with a report: the calibration sweep asks the
-                            // Computer what it really runs and records the end
-                            // from its absence within one sweep interval.
+                        let ended = neha_computer::SessionEnded {
+                            bot,
+                            run,
+                            session,
+                            owner_key,
+                            exit_code,
+                            signal,
+                            stop_reason,
+                            snapshot,
+                        };
+                        if session_events
+                            .try_send(crate::bot::process_events::PendingEvent::Ended(
+                                ended.clone(),
+                            ))
+                            .is_err()
+                        {
+                            // An exit is the one event whose loss would strand a
+                            // durable row as running. The read loop must still
+                            // not await a write, so the exit is applied by a
+                            // spawned task instead of being dropped: the socket
+                            // stays responsive, and the durable state is not
+                            // left waiting for the next calibration sweep.
                             tracing::warn!(
                                 target: "neha::process",
                                 event = "process.event_queue_full",
                                 computer = %computer,
-                                "a Computer's session event queue is full; applying an exit off-queue"
+                                "a Computer's session event queue is full; applying the exit off-queue"
                             );
+                            let scope = crate::bot::process_events::EventScope::from_deps(
+                                &server.run_deps(),
+                            );
+                            tokio::spawn(async move {
+                                crate::bot::process_events::apply_exit_off_queue(
+                                    scope, computer, ended,
+                                )
+                                .await;
+                            });
                         }
                     }
                     Ok(DeviceFrame::ProcessWatchFired {
@@ -1677,7 +1693,9 @@ mod version_tests {
         PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
         guard_process_frame_for_version, process_frame_reaches, strip_unsupported_secret_files,
     };
-    use neha_computer::channel::{CANCEL_VERSION, HostFrame, PROCESS_CWD_WAIT_VERSION, WireAction};
+    use neha_computer::channel::{
+        CANCEL_VERSION, HostFrame, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, WireAction,
+    };
 
     fn action(secret_files: Vec<(String, String)>) -> HostFrame {
         HostFrame::Action {
@@ -1861,6 +1879,19 @@ mod version_tests {
         };
         assert!(guard_process_frame_for_version(&mut screen, v17).is_some());
         assert!(guard_process_frame_for_version(&mut screen, PROCESS_BACKGROUND_VERSION).is_none());
+        let mut peek = HostFrame::ProcessPeek {
+            id: 4,
+            bot: "b1".to_owned(),
+            session: "s1".to_owned(),
+            owner_key: "owner".to_owned(),
+            view: neha_computer::channel::ProcessReadView::Screen,
+        };
+        assert!(
+            guard_process_frame_for_version(&mut peek, v17)
+                .is_some_and(|(_, reason)| reason.contains("inspect")),
+            "a v17 Computer refuses the cursor-free inspect"
+        );
+        assert!(guard_process_frame_for_version(&mut peek, PROCESS_PEEK_VERSION).is_none());
         let mut watch = HostFrame::ProcessWrite {
             id: 3,
             bot: "b1".to_owned(),
