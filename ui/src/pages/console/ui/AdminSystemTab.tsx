@@ -1,0 +1,212 @@
+//! Operator System tab: server runtime status, mail test, and Standalone Hosted Compute.
+
+import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { t } from "@/shared/i18n";
+import type { AdminBillingController } from "../model/adminBillingActions";
+import type { AdminSystemView } from "../model/hostTypes";
+import HostedComputeCard from "./HostedComputeCard";
+
+export interface AdminSystemTabProps {
+  system: AdminSystemView | null;
+  loading: boolean;
+  singleSpace: boolean;
+  busy: boolean;
+  operatorEmail?: string | null;
+  billing: AdminBillingController;
+  onTestMail: (to: string) => Promise<boolean>;
+}
+
+function deploymentModeLabel(mode: AdminSystemView["deployment_mode"]): string {
+  switch (mode) {
+    case "local":
+      return t("console.admin.system.mode.local");
+    case "standalone":
+      return t("console.admin.system.mode.standalone");
+    case "cluster":
+      return t("console.admin.system.mode.cluster");
+  }
+}
+
+function addressModeLabel(mode: AdminSystemView["address_mode"]): string {
+  return mode === "subdomain"
+    ? t("console.admin.system.topology.subdomain")
+    : t("console.admin.system.topology.singleOrigin");
+}
+
+function databaseLabel(backend: string): string {
+  if (backend === "postgres") return "PostgreSQL";
+  if (backend === "sqlite") return "SQLite";
+  return backend;
+}
+
+function storageLabel(backend: string): string {
+  if (backend === "s3") return "S3";
+  if (backend === "local") return t("console.admin.system.storage.local");
+  return backend;
+}
+
+export default function AdminSystemTab(props: AdminSystemTabProps) {
+  const [mailTo, setMailTo] = createSignal(untrack(() => props.operatorEmail ?? ""));
+
+  createEffect(
+    () => props.operatorEmail,
+    (email) => {
+      if (email && mailTo().trim() === "") setMailTo(email);
+    },
+  );
+
+  async function submitMailTest(event: SubmitEvent) {
+    event.preventDefault();
+    if (mailTo().trim() === "") return;
+    await props.onTestMail(mailTo());
+  }
+
+  const mailSummary = (sys: AdminSystemView) => {
+    if (!sys.mail_configured) return t("console.admin.system.notConfigured");
+    const transport = (sys.mail_transport ?? "").toUpperCase();
+    return sys.mail_from ? `${transport} · ${sys.mail_from}` : transport;
+  };
+
+  const workersSummary = (sys: AdminSystemView) => {
+    if (!sys.workers_enabled) return t("console.admin.system.disabled");
+    return sys.workers_always_on
+      ? t("console.admin.system.workers.alwaysOn")
+      : t("console.admin.system.enabled");
+  };
+
+  const authSummary = (sys: AdminSystemView) => {
+    const methods: string[] = [];
+    if (sys.password_login) methods.push(t("console.admin.system.auth.password"));
+    if (sys.passkey_enabled) methods.push(t("console.admin.system.auth.passkeys"));
+    for (const provider of sys.external_providers) methods.push(provider.display_name);
+    return methods.length > 0 ? methods.join(" · ") : t("console.admin.system.notConfigured");
+  };
+
+  return (
+    <div
+      id="host-admin-panel-system"
+      class="host__admin-stack"
+      role="tabpanel"
+      aria-labelledby="host-admin-tab-system"
+      tabindex={0}
+    >
+      <Show when={props.singleSpace && props.system?.workers_enabled}>
+        <HostedComputeCard
+          rateMicroUsdPerHour={
+            props.billing.deploymentConfig()?.hosted_compute_rate_micro_usd_per_hour ?? 0
+          }
+          paused={props.billing.deploymentConfig()?.hosted_compute_paused === true}
+          busy={props.busy}
+          armedPause={props.billing.armedComputePause()}
+          onSaveRate={props.billing.saveHostedComputeRate}
+          onTogglePause={props.billing.toggleHostedComputePaused}
+          onCancelPause={() => props.billing.setArmedComputePause(false)}
+        />
+      </Show>
+
+      <section class="host__card" aria-labelledby="host-admin-mail-title">
+        <h2 id="host-admin-mail-title">{t("console.admin.system.mail.title")}</h2>
+        <Show
+          when={props.system?.mail_configured}
+          fallback={<p class="host__muted">{t("console.admin.system.mail.unconfigured")}</p>}
+        >
+          <p class="host__muted">{t("console.admin.system.mail.hint")}</p>
+          <form class="host__admission-form" onSubmit={(event) => void submitMailTest(event)}>
+            <label class="field host__admission-field">
+              <span class="field__label">{t("console.admin.system.mail.recipient")}</span>
+              <input
+                class="input"
+                type="email"
+                name="test_mail_to"
+                autocomplete="email"
+                placeholder="operator@example.com"
+                value={mailTo()}
+                disabled={props.busy}
+                onInput={(event) => setMailTo(event.currentTarget.value)}
+              />
+            </label>
+            <button
+              class="btn btn--primary"
+              type="submit"
+              disabled={props.busy || mailTo().trim() === ""}
+            >
+              {t("console.admin.system.mail.send")}
+            </button>
+          </form>
+        </Show>
+      </section>
+
+      <section class="host__card" aria-labelledby="host-admin-system-title">
+        <h2 id="host-admin-system-title">{t("console.admin.system.title")}</h2>
+        <p class="host__muted">{t("console.admin.system.hint")}</p>
+        <Show when={props.loading && props.system === null}>
+          <p class="host__muted" role="status">
+            {t("common.loading")}
+          </p>
+        </Show>
+        <Show when={props.system}>
+          {(sys) => (
+            <dl class="host__system-grid">
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.version")}</dt>
+                <dd class="mono">
+                  v{sys().version} ·{" "}
+                  {t("console.admin.system.schema", { version: sys().schema_version })}
+                </dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.mode")}</dt>
+                <dd>
+                  {deploymentModeLabel(sys().deployment_mode)} ·{" "}
+                  {addressModeLabel(sys().address_mode)}
+                </dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.origin")}</dt>
+                <dd class="mono">{sys().origin}</dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.database")}</dt>
+                <dd>{databaseLabel(sys().database_backend)}</dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.storage")}</dt>
+                <dd>{storageLabel(sys().storage_backend)}</dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.auth")}</dt>
+                <dd>{authSummary(sys())}</dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.mail")}</dt>
+                <dd>{mailSummary(sys())}</dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.workers")}</dt>
+                <dd>{workersSummary(sys())}</dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.egress")}</dt>
+                <dd>
+                  {sys().allow_private_endpoints
+                    ? t("console.admin.system.egress.privateAllowed")
+                    : t("console.admin.system.egress.publicOnly")}
+                  {" · "}
+                  {sys().outbound_proxy_configured
+                    ? t("console.admin.system.egress.proxyOn")
+                    : t("console.admin.system.egress.direct")}
+                </dd>
+              </div>
+              <Show when={!props.singleSpace && sys().max_spaces !== null}>
+                <div class="host__system-item">
+                  <dt>{t("console.admin.system.maxSpaces")}</dt>
+                  <dd class="host__num">{sys().max_spaces}</dd>
+                </div>
+              </Show>
+            </dl>
+          )}
+        </Show>
+      </section>
+    </div>
+  );
+}

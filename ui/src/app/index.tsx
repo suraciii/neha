@@ -68,12 +68,13 @@ function startWhenReady(): void {
 // The desktop shell's saved language and time zone are read before the first
 // catalog loads, so a Local Space on a fresh random port opens in the language
 // the reader chose rather than the device default. A browser resolves at once.
+// The Console copy loads only when the root fallback or the Console entry asks
+// for it.
 void hydrateDesktopPreferences()
   .then(() =>
     useCatalogs(
       "core",
       "app",
-      "host",
       "botGrants",
       "chatActions",
       "chatGrants",

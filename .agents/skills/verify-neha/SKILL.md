@@ -31,6 +31,8 @@ node .agents/skills/verify-neha/control-neha.mjs launch --state "$STATE" --with-
 
 `launch` waits for the printed browser origin and HTTP 200 on `/api/host/config` before returning JSON containing `pid`, `mockPid`, `origin`, `setupUrl`, `mockUrl`, and `home`.
 
+A Hosted Deployment needs PostgreSQL. Pass `--hosted single|multi` with an explicit `--port`; `launch` starts a disposable PostgreSQL container on an ephemeral loopback port unless `NEHA_DATABASE_URL` names one (Docker required). `setup-owner --username owner@example.test` posts the email a Hosted Account uses. `create-space --name Work --address work` adds a second Space to a multi-Space run.
+
 ## Drive
 
 1. Read [features/README.md](features/README.md) and open only the feature file matching the change.

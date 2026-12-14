@@ -192,7 +192,7 @@ describe("the Settings dialog", () => {
     const head = element<HTMLElement>(view, ".settings .dialog__head");
     expect(head.contains(element(view, ".settings__back"))).toBe(true);
     expect(element(view, ".settings__body").contains(element(view, ".settings__back"))).toBe(false);
-    expect(element(view, ".dialog__title").textContent).toBe("Members & invites");
+    expect(element(view, ".dialog__title").textContent).toBe("Members & invitations");
     // Back holds the keyboard as the pane opens.
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".settings__back")));
 
@@ -235,7 +235,6 @@ describe("the Settings dialog", () => {
       ["Channels", "channels"],
       ["Vault", "vault"],
       ["Personal Computers", "computers"],
-      ["Account", "account"],
       ["General", "general"],
       ["Models", "models"],
       ["Usage & Limits", "space-usage"],
@@ -274,12 +273,17 @@ describe("the Settings dialog", () => {
           "Channels",
           "Vault",
           "Personal Computers",
-          "Account & security",
         ],
       },
       {
         title: "Space",
-        sections: ["General", "Models", "Usage & Limits", "Space Computers", "Members & invites"],
+        sections: [
+          "General",
+          "Models",
+          "Usage & Limits",
+          "Space Computers",
+          "Members & invitations",
+        ],
       },
     ]);
     // The first group is the one the wide pane opens on.
@@ -335,7 +339,7 @@ describe("the Settings dialog", () => {
     const spaceGroup = groups.find(
       (group) => group.querySelector(".settings__group-title")?.textContent === "Space",
     );
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
     expect(
       Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
@@ -589,7 +593,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(12);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(11);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     const inventoryReads = () =>
@@ -606,7 +610,7 @@ describe("the Settings dialog", () => {
 
     await waitFor(() => expect(panelText(view, "Preferences")).toBeTruthy());
     expect(settingsSection(view, "Preferences").getAttribute("aria-current")).toBe("page");
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
     expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     expect(inventoryReads()).toBe(before);

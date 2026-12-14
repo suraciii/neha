@@ -16,15 +16,15 @@ The first User of a Space becomes its Space Owner.
 
 ## See who is in the Space
 
-In a shared Space, open Settings → Space → **Members** to see each User's role. Owners and Admins see **Members & invites** instead. The CLI equivalent is `neha user list`.
+In a shared Space, open Settings → Space → **Members** to see each User's role. Owners and Admins see **Members & invitations** instead. The CLI equivalent is `neha user list`.
 
 ## Invite someone
 
-An Admin opens **Members & invites**, then chooses **Invite member**. Share the link or its QR code before choosing **Done**. The browser cannot show the link again after that. **Done** closes the result; **Revoke link** stops the link from admitting anyone else.
+An Admin opens **Members & invitations**, then chooses **Invite member**. Share the link or its QR code before choosing **Done**. The browser cannot show the link again after that. **Done** closes the result; **Revoke link** stops the link from admitting anyone else.
 
 Each Space invitation defaults to one use, or an Admin can set a higher use limit (including unlimited until revoked or expired) to onboard a team with one link. Every invitation expires after seven days. Pending Space invitations stay until they reach their use limit, are revoked, or expire, so you can invite several people at once.
 
-An optional note helps Admins tell links apart. It does not send the invitation or restrict who can use the link. **Members & invites** shows only active links, their use limits and expiry. In a single-Space Deployment, the Space Owner can also switch Registration between **Invite only** and **Open registration** in Settings → Space → General (or with `neha operator admission --mode open|invite-only`).
+An optional note helps Admins tell links apart. It does not send the invitation or restrict who can use the link. **Members & invitations** shows only active links, their use limits and expiry. On a Hosted Deployment, an Operator switches Registration between **Invite only** and **Open registration** in the Console's **Administration** → **Registration**. The CLI equivalent is `neha operator admission --mode open|invite-only`.
 
 You can also create the Space invitation from the CLI, with a label and optional `--max-uses` (`0` means unlimited):
 
@@ -40,13 +40,13 @@ target/debug/neha invitation list
 target/debug/neha invitation revoke <invitation-id>
 ```
 
-The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. A used or revoked Space invitation admits no one.
+The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. On a multi-Space Hosted Deployment, a signed-in Account can also paste the link into the Console's **Invitations** page (`/console/invitations`). A used or revoked Space invitation admits no one.
 
 A Local Space's link works only from a device that can reach the machine that runs the Space.
 
 ## Make someone an Admin
 
-Only the Space Owner changes a role, on Local, Standalone, and Hosted Spaces. In **Members & invites**, open that User's actions, choose the new role and confirm the change. Or run:
+Only the Space Owner changes a role, on Local, Standalone, and Hosted Spaces. In **Members & invitations**, open that User's actions, choose the new role and confirm the change. Or run:
 
 ```bash
 target/debug/neha user list
@@ -57,7 +57,7 @@ The same command with `member` makes that User a Member again. The command takes
 
 ## Transfer the Space
 
-Only the Space Owner transfers the Space, including on a Hosted Space. The Space has one Space Owner at a time; the previous Owner becomes an Admin. In **Members & invites**, expand **Transfer ownership** and choose the new Space Owner, or run:
+Only the Space Owner transfers the Space, including on a Hosted Space. The Space has one Space Owner at a time; the previous Owner becomes an Admin. In **Members & invitations**, expand **Transfer ownership** and choose the new Space Owner, or run:
 
 ```bash
 target/debug/neha user transfer <name>
@@ -115,11 +115,15 @@ A Page a Bot saves in a Group starts with Group access: every member of that Gro
 
 [Chat in a Group](groups.md) covers member management, full history, `@Bot`, `@User`, `@all`, Replies, parallel Bots, and the Group limits.
 
+## Account & security
+
+An Account's sign-in settings—email, password, passkeys, external sign-in, Authenticator, Sessions, and device connections—live together in **Account & security**. On a Hosted Deployment, open your Account menu in any Space and choose **Account & security** (`/console/account`); Space Settings links there instead of repeating the forms. On a Local Deployment, open Settings → Personal → **Account & security**. The sections below use this one name for that place.
+
 ## Signing in with a passkey
 
-Where passkey sign-in is available, open Settings → Personal → Account & security → **Manage passkeys**, then choose **Add a passkey**. Let your fingerprint, face, or security key make one. The Space never receives the private key. A loopback-only Local Space hides these sign-in options until Remote Access is on.
+Where passkey sign-in is available, open **Account & security** → **Manage passkeys**, then choose **Add a passkey**. Let your fingerprint, face, or security key make one. The Space never receives the private key. A loopback-only Local Space hides these sign-in options until Remote Access is on.
 
-To sign in, type your username in a Local Deployment or email in a Hosted Deployment and choose Use a passkey, then confirm with the same authenticator. Settings lists your passkeys, and Remove ends one and the sessions it signed in.
+To sign in, type your username in a Local Deployment or email in a Hosted Deployment and choose Use a passkey, then confirm with the same authenticator. **Account & security** lists your passkeys, and Remove ends one and the sessions it signed in.
 
 A client that signed in with your password first is its own session, so removing the passkey leaves it signed in. Sign out everywhere ends it. If someone signed in with this passkey before your Space started recording which passkey each session used, removing it leaves that session signed in. Use Sign out everywhere to end it.
 
@@ -131,7 +135,7 @@ When the Operator configured a provider, the sign-in page offers one button per
 provider. Choose yours and the provider proves who you are; you never type your
 Neha password, and an Authenticator code is not asked for either.
 
-To add another way in, open Settings → Personal → Account & security and find External
+To add another way in, open **Account & security** and find External
 sign-in. Each configured provider has a row: Link starts the provider's round
 trip, and Unlink ends one you no longer want. A provider you linked also signs
 you in, so you can leave the password unused.
@@ -146,7 +150,7 @@ link needs a browser, because the provider has to ask you there.
 
 ## Sessions and passwords
 
-Open Settings → Personal → Account & security → **Sessions**. The same device can have more than one session. The current session appears first when identified. Other sessions show their last activity. Open a session's menu to see when it signed in or to sign it out. Identically named clients are numbered in sign-in order.
+Open **Account & security** → **Sessions**. The same device can have more than one session. The current session appears first when identified. Other sessions show their last activity. Open a session's menu to see when it signed in or to sign it out. Identically named clients are numbered in sign-in order.
 
 A client that goes thirty days without acting signs in again, and so does one that signed in a hundred and eighty days ago or more. Nothing else ends a session on its own.
 
@@ -173,15 +177,15 @@ Both commands end every session, Space sign-in, and pending handoff of that Acco
 
 An Authenticator is an app such as Google Authenticator that shows a six-digit code. Once you add one, signing in asks for a code after your password.
 
-To add one, open Settings → Personal → Account & security and choose Add an Authenticator. Scan the QR code with the app, or type the key it shows into the app, then enter the code the app shows to confirm. The key appears only once.
+To add one, open **Account & security** and choose Add an Authenticator. Scan the QR code with the app, or type the key it shows into the app, then enter the code the app shows to confirm. The key appears only once.
 
 Each code works once. The code that turned the Authenticator on is spent, so when you sign in right after, wait for the next code the app shows.
 
-To remove yours, choose Remove in Settings → Personal → Account & security and enter a code. If another User loses their app, only an Operator can reset it: on a single-Space Deployment the Space Owner resets it in Settings → Space → Members & invites, and on a multi-Space Deployment an Operator resets it in `/admin`. That User then signs in with the password alone and adds a new Authenticator. Changing your password also ends any sign-in that was waiting for a code.
+To remove yours, choose Remove in **Account & security** and enter a code. If another User loses their app, only an Operator can reset it: on a Hosted Deployment, open the Console's **Administration** → Accounts (`/console/admin`) and choose Reset Authenticator, or run `neha operator account reset-authenticator <account>`. That User then signs in with the password alone and adds a new Authenticator. Changing your password also ends any sign-in that was waiting for a code.
 
 From a terminal, `neha authenticator setup` prints the key, `neha authenticator confirm <code>` turns it on, and `neha authenticator remove <code>` removes it. An Operator runs `neha operator account reset-authenticator <account>` for another User. `neha login --name` asks for the code when the Account has one.
 
 ## Limits
 
 - Choosing Group access for a Page in the viewer or the CLI. A Page created in a Group starts with Group access; [Pages](pages.md#share-a-page) covers the three choices the viewer offers.
-- Deleting the default Space of a single-Space Deployment. A multi-Space Deployment deletes an owned Space from Your Spaces; [Host many Spaces on one deployment](multi-space.md#deleting-a-space) covers it.
+- Deleting the default Space of a single-Space Deployment. A multi-Space Deployment deletes an owned Space from the Console's **Your Spaces** (`/console/spaces`); [Host many Spaces on one deployment](multi-space.md#deleting-a-space) covers it.

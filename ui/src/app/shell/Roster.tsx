@@ -37,6 +37,7 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
+import type { ConsoleLinks } from "./consoleLinks";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
 import NewBotForm from "./NewBotForm";
@@ -181,8 +182,9 @@ interface RosterProps {
   hostedSpace?: { name: string | null; yourSpacesUrl: string } | null;
   // Opens Settings on this Space's Space group, from the Hosted chip.
   onSpaceSettings?: () => void;
-  // Admin Console URL for Hosted Deployment Operators (absent for Local or non-Operators).
-  adminUrl?: string | null;
+  // The Console pages the account menu links to on a Hosted Space; null on a
+  // Local Space, whose account menu keeps Settings and Sign out alone.
+  consoleLinks?: ConsoleLinks | null;
   onSignOut: () => void;
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -749,7 +751,6 @@ export default function Roster(props: RosterProps) {
               name={hosted().name}
               yourSpacesUrl={hosted().yourSpacesUrl}
               role={roleLabel()}
-              adminUrl={props.adminUrl}
               onSettings={() => props.onSpaceSettings?.()}
             />
           )}
@@ -1339,8 +1340,7 @@ export default function Roster(props: RosterProps) {
         <RosterAccountMenu
           accountName={props.account.display_name}
           role={roleLabel()}
-          hasHostedSpace={props.hostedSpace != null}
-          adminUrl={props.adminUrl}
+          consoleLinks={props.consoleLinks}
           onSettings={props.onSettings}
           onSignOut={props.onSignOut}
           onOpenChange={noteResidentMenu}

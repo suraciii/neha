@@ -3,12 +3,14 @@ import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import type { ConsoleLinks } from "./consoleLinks";
 
 export default function RosterAccountMenu(props: {
   accountName: string;
   role: string;
-  hasHostedSpace: boolean;
-  adminUrl?: string | null;
+  // The Console pages this Hosted Space links to; null on a Local Space, which
+  // keeps Settings and Sign out alone.
+  consoleLinks?: ConsoleLinks | null;
   onSettings: () => void;
   onSignOut: () => void;
   onOpenChange?: (open: boolean) => void;
@@ -62,19 +64,25 @@ export default function RosterAccountMenu(props: {
           </div>
         }
       >
-        <MenuItem icon="settings" label={t("roster.settings")} onSelect={props.onSettings} />
-        <Show when={!props.hasHostedSpace && props.adminUrl} keyed>
-          {(url) => (
-            <MenuItem
-              icon="shield"
-              iconEnd="arrow-up-right"
-              label={t("settings.adminConsole")}
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-            />
+        <Show when={props.consoleLinks} keyed>
+          {(links) => (
+            <>
+              <MenuItem icon="shield" label={t("roster.accountSecurity")} href={links.account} />
+              <MenuItem icon="repeat" label={t("roster.yourSpaces")} href={links.spaces} />
+              <Show when={links.invitations} keyed>
+                {(url) => <MenuItem icon="inbox" label={t("roster.invitations")} href={url} />}
+              </Show>
+              <Show when={links.admin} keyed>
+                {(url) => <MenuItem icon="shield" label={t("roster.administration")} href={url} />}
+              </Show>
+            </>
           )}
         </Show>
+        <MenuItem
+          icon="settings"
+          label={t(props.consoleLinks ? "spaces.hosted.settings" : "roster.settings")}
+          onSelect={props.onSettings}
+        />
         <MenuItem icon="arrow-right" label={t("roster.signOut")} onSelect={props.onSignOut} />
       </MenuPanel>
     </div>

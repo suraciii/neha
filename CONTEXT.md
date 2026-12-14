@@ -19,7 +19,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing them | Plugin: Plugin, the Space's Skills, MCP server |
 | Model access | Generic | Choosing what a Bot thinks with | Model access: Provider (Personal, Space, Deployment), Model |
 | Billing | Supporting | Metering what a Space and its Members consume, and settling who pays | Billing: Model and Compute usage ledgers, Compute session, Deployment credit, Space Member quota, Hourly rate |
-| Client, CLI | Generic | Reaching a Space from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
+| Client, CLI | Generic | Reaching Spaces and Deployments from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
 
 A Grant is not one context's aggregate: each resource owns the Grants over it, and Identity supplies the Accounts and roles they name.
 
@@ -78,6 +78,10 @@ _Avoid_: installation, instance, site
 **Control Plane**:
 The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, admission policy, Space directory, Deployment Providers, Space credit balances, and Deployment usage ledger. Each Space owns its business data and delegates identity, Membership changes, and Deployment Model execution and debits to the Control Plane.
 _Avoid_: host server, identity service, deployment root
+
+**Console**:
+The Control Plane's browser surface for every Account on a Hosted Deployment: its Spaces, received Space invitations, Account and security settings, and—for an Operator—Deployment administration.
+_Avoid_: admin console, host app, host pages, deployment root, root view, account portal, space client (use Space view)
 
 **Account**:
 A User's sign-in identity in a Deployment's Control Plane. One Account signs in to every Space the User belongs to, and Hosted Deployments identify it by email while Local Deployments identify it by username.

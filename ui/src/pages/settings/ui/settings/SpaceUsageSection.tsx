@@ -1025,7 +1025,7 @@ export default function SpaceUsageSection(props: {
                       </th>
                       <th scope="col">
                         <span class="space-usage__sr-only">
-                          {t("host.admin.credits.col.actions")}
+                          {t("console.admin.credits.col.actions")}
                         </span>
                       </th>
                     </tr>

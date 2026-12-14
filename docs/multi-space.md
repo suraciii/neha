@@ -1,8 +1,8 @@
 # Host many Spaces on one deployment
 
 One Neha deployment can host several Spaces for the same people. The root
-domain signs an Account in and lists **Your Spaces**; every Space answers on its
-own address, such as `work.example.com`.
+domain signs an Account in to its **Console** and opens **Your Spaces**; every
+Space answers on its own address, such as `work.example.com`.
 
 Each Space keeps its own record, files, keys, Bots, and settings. One Space never
 reads another's data.
@@ -54,7 +54,9 @@ An operator has three ways to configure tenant outbound egress:
 The default is the unified single-Space runtime on one origin. Multi-Space is
 the explicit opt-in; it keeps subdomain isolation and the `/__auth` handoff. A
 single-Space Cluster is the same Control Plane and Space runtime with one
-default Space at the root origin; it does not use the Your Spaces view.
+default Space at the root origin; its root opens that Space view directly, and
+**Your Spaces** in the Account menu lists it. A Local Deployment has no
+Console.
 
 ```bash
 NEHA_HOME=/srv/neha \
@@ -91,7 +93,8 @@ For Kubernetes, use
 with the same Host, Gateway, Space, and Supervisor images. Run the expand Job
 first, apply the overlay, then open `https://<domain>/setup#<token>` and sign
 in at the root. One-step email setup creates the Operator and default Space;
-the next page is the Space itself. `/api/host/config` reports
+the next page is the Space itself, whose Account menu opens the Console.
+`/api/host/config` reports
 `address_mode: "single_origin"` and its `default_space_id`.
 
 The overlay starts the Host and Space roles without a mode flag and must not set
@@ -116,24 +119,37 @@ Later visits use the email and password at the root domain.
 
 ## Your Spaces
 
-The root domain lists the Spaces the Account owns or belongs to. **Make a
-Space** asks for a name and, optionally, the address:
+Every Account on a Hosted Deployment has a Console. A multi-Space Deployment
+opens it at the root domain; on a single-origin Hosted Deployment, open it from
+the Account menu inside the default Space. The Console's **Your Spaces** page
+(`/console/spaces`) lists the Spaces the Account owns or belongs to;
+**Invitations** (`/console/invitations`) joins a Space from an invitation link;
+**Account & security** (`/console/account`) holds the Account's sign-in
+settings; and **Administration** (`/console/admin`) appears only to an
+Operator. The old `/admin`, `/your-spaces`, and `/account` addresses redirect
+to these pages. Space Settings on Hosted keeps Space administration and links
+to **Account & security** instead of repeating the forms; a Local Deployment
+has no Console and keeps the account panel inside Settings → Personal.
+
+**Create Space** asks for a name and, optionally, the address:
 
 - an address is 3 to 48 lowercase letters, digits, and hyphens;
 - it starts and ends with a letter or digit and has no `--`;
 - it never changes after the Space is made;
 - a name with only non-ASCII characters gets a generated address.
 
-The row opens the Space at its address. Renaming changes the name the list
-shows, not the address.
+Each Space card offers **Open** for the Space view and **Space settings** for
+that Space's settings. Renaming happens in the Space's Settings → Space →
+General, or with `neha space rename`; it changes the name the list shows, not
+the address.
 
-**Join a Space** is on Your Spaces for every signed-in Account. Paste a Space
-invitation link (`/space-invite#<token>`) or an Account invitation link
-(`/invite#<token>`) from this deployment; the relative path alone works too.
-The page opens that invitation in place. Any other address is refused with one
-line that says where an invitation comes from.
+**Join a Space** is on the Console's **Invitations** page for every signed-in
+Account. Paste a Space invitation link (`/space-invite#<token>`) or an Account
+invitation link (`/invite#<token>`) from this deployment; the relative path
+alone works too. The page opens that invitation in place. Any other address is
+refused with one line that says where an invitation comes from.
 
-**Make a Space** appears only while the Account's Space quota has room. With no
+**Create Space** appears only while the Account's Space quota has room. With no
 quota the page says so and points at **Join a Space**; with the whole quota
 used it states the count and offers deletion instead of a form the Space would
 refuse.
@@ -145,17 +161,19 @@ the same chip with the name the deployment directory gives the Space; a Space
 that cannot read the name shows its host.
 
 The desktop app's **Spaces** picker also lists hosted Spaces saved on this
-computer. Opening it asks each deployment root the Account has visited for the
-active Spaces it can open. **Sync deployments** repeats that read and reports
-whether the Space list changed; a root with no session leaves the saved list
-alone. A Space added by address does not record a root origin, because cookies
-ignore the port and an inferred origin could receive another origin's Session.
+computer. Opening it asks each deployment origin the Account has visited for
+the active Spaces it can open. **Sync deployments** repeats that read and
+reports whether the Space list changed; a root with no session leaves the
+saved list alone. A Space added by address does not record a root origin,
+because cookies ignore the port and an inferred origin could receive another
+origin's Session.
 
 **Add a Space** in that picker takes a Space address, or an invitation link
-that Space itself serves. An invitation from a deployment root — the
-`/space-invite#<token>` or `/invite#<token>` page — belongs in **Your Spaces**,
-which the picker's foot opens once this app knows a root. That page keeps the
-one-time handoff in the root view, where the shell can follow it.
+that Space itself serves. An invitation from a deployment origin — the
+`/space-invite#<token>` or `/invite#<token>` page — belongs in the Console's
+**Invitations** page. The picker's foot opens the Console once this app knows a
+root, and that invitation page keeps the one-time handoff in the root view,
+where the shell can follow it.
 
 ## Use it from the CLI
 
@@ -363,8 +381,8 @@ and `default_space_quota` (`1` by default in multi-Space mode).
 
 - Set startup defaults with `NEHA_REGISTRATION_MODE=open` (or `invite_only`) and
   `NEHA_DEFAULT_SPACE_QUOTA=<n>`.
-- Change the live policy without restarting from `/admin` → Invitations (or
-  Settings → Space → General in a single-Space Deployment), or run
+- Change the live policy without restarting from the Console's
+  **Administration** → **Registration**, or run
   `neha operator admission --mode open --default-space-quota 1`.
 - In `invite_only` mode, new people join through an Account invitation or a
   Space invitation; open registration returns `403 registration_closed` and
@@ -374,8 +392,8 @@ and `default_space_quota` (`1` by default in multi-Space mode).
   single-Space Deployment adds the new Account to the default Space as a Member;
   a multi-Space Deployment with `default_space_quota >= 1` creates a starter
   Space immediately and hands the browser straight into it. Passwordless
-  Accounts can set a password later in Account settings without entering a
-  current password.
+  Accounts can set a password later in the Console's **Account & security**
+  without entering a current password.
 
 A reset request says `sent` even when delivery fails, so it never reveals
 whether an email belongs to an Account; an Operator reads the
@@ -544,9 +562,10 @@ Account's sign-in methods, and turn password sign-in off again.
 
 ## Account invitations
 
-An Operator makes an Account invitation from **Admin → Invitations** (`/admin`)
-or with `neha operator invite`. The invitation carries a Space quota and
-opens at `/invite#<token>`. It lasts seven days and may be revoked until used.
+An Operator makes an Account invitation from the Console's **Administration** →
+**Invitations** (`/console/admin/invitations`) or with `neha operator invite`. The
+invitation carries a Space quota and opens at `/invite#<token>`. It lasts seven
+days and may be revoked until used.
 
 A new Account redeems the invitation at that page: it chooses an email,
 display name, and password, and the Account, its quota, the invitation use, and
@@ -560,7 +579,7 @@ Account invitation does not make its holder an Operator.
 ## Space invitations
 
 A Space Owner or Admin may invite another Account to a Space from the Space's
-Settings → Space → Members & invites, or with `neha invitation create` for the selected Space.
+Settings → Space → Members & invitations, or with `neha invitation create` for the selected Space.
 The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
 
@@ -588,9 +607,9 @@ own name. A person who already belongs to the Space joins without using
 the invitation. The link does not grant a Space quota.
 
 An Account already signed in to the deployment can paste the same link into
-**Join a Space** on Your Spaces, or into the Space chip's menu while inside
-another Space. Both read it with the same rule and open its invitation page at
-the deployment root.
+**Join a Space** on the Console's **Invitations** page (`/console/invitations`),
+or into the Space chip's menu while inside another Space. Both read it with
+the same rule and open its invitation page at the deployment root.
 
 The link admits up to its configured `max_uses` Accounts (default `1`, `0` for
 unlimited until revoked or expired), existing or new. A new Account starts with no
@@ -646,7 +665,7 @@ the deployment starts, following
 
 ## Leaving a Space
 
-A non-Owner Member may leave a joined Space from Your Spaces or with
+A non-Owner Member may leave a joined Space from the Console's **Your Spaces** or with
 `neha space leave <address>`. Access and every Session in that Space end
 immediately. The root Account, its quota, and the Account's other Spaces and
 Sessions stay unchanged. The Space disappears from Your Spaces even when
@@ -688,7 +707,7 @@ continues in the background.
 
 ## Deleting a Space
 
-A Space Owner may delete an owned Space from Your Spaces or with
+A Space Owner may delete an owned Space from the Console's **Your Spaces** or with
 `neha space delete <address> --name <name>`. The Owner types the exact Space
 name; the deployment then stops serving it, removes it from every Space listing,
 and releases the Owner's Space quota at once. Its address stays sealed, so a
@@ -700,7 +719,8 @@ every object under its File store prefix, removes its home, and removes its
 Hosting row. A File store that is unreachable keeps the row for the next
 maintenance round to retry. Within those seven days
 an Operator may restore it with `neha operator space restore <address-or-id>`
-or the Restore button on `/admin`. Restoration returns the Space to its Owner,
+or the Restore button in the Console's **Administration** → **Spaces**.
+Restoration returns the Space to its Owner,
 keeps the address sealed, and ends every old Session, invitation, handoff, and
 Worker token, and every Local Computer must pair again; everyone signs in
 again, and hosted Workers are recreated when the Space runs.
@@ -714,9 +734,9 @@ an address does not restore anything.
 
 ## Operator administration
 
-An Operator opens `/admin` for three metadata views: Invitations, Accounts, and
-Spaces. The views never show a Space's Record, Files, Vault, Bots, or Provider
-keys.
+An Operator opens the Console's **Administration** (`/console/admin`) for three
+metadata views: Invitations, Accounts, and Spaces. The views never show a
+Space's Record, Files, Vault, Bots, or Provider keys.
 
 An Operator may disable an Account that is not an Operator. Disabling ends its
 root Sessions immediately, cancels its queued and running Runs in every open
@@ -746,7 +766,7 @@ The commands are also available as `neha operator admission`, `neha operator acc
   best-effort; an unreachable Supervisor may leave a container until the next
   cleanup.
 - Self-service restore during the seven-day retention is not here yet; an
-  Operator restores it from `/admin` or the CLI.
+  Operator restores it from the Console's **Administration** or the CLI.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or
   Board cards.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and

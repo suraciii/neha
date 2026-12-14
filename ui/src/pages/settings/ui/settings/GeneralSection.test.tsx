@@ -96,6 +96,8 @@ describe("GeneralSection", () => {
 
     expect(view.queryByRole("switch")).toBeNull();
     expect(view.container.textContent).toContain("Running");
-    expect(view.container.textContent).toContain("Only the Owner and Admins can change these.");
+    expect(view.container.textContent).toContain(
+      "Only the Space Owner and Admins can change these.",
+    );
   });
 });

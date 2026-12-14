@@ -34,7 +34,7 @@ function preloadTarget(
   options: {
     storage?: Pick<Storage, "getItem" | "setItem">;
     onLine?: boolean;
-    hostPage?: boolean;
+    pageClass?: "console-page" | "host-page";
   } = {},
 ) {
   let handler: ((event: Event) => void) | null = null;
@@ -49,7 +49,7 @@ function preloadTarget(
     document: {
       documentElement: {
         classList: {
-          contains: (name: string) => options.hostPage === true && name === "host-page",
+          contains: (name: string) => options.pageClass === name,
         },
       },
     },
@@ -205,10 +205,8 @@ describe("the dynamic-import fallback", () => {
   it("reloads once when reachable and refuses a second reload inside the latch window", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => shell()),
-    );
+    const fetchMock = vi.fn(async () => shell());
+    vi.stubGlobal("fetch", fetchMock);
     const { target, reload, fire } = preloadTarget();
     installPreloadReload(target);
 
@@ -216,6 +214,11 @@ describe("the dynamic-import fallback", () => {
     await settle();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(first.preventDefault).toHaveBeenCalled();
+    // A Space page verifies the Space's own recovery route, not the Console.
+    expect(fetchMock).toHaveBeenCalledWith("/api/shell", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
 
     vi.advanceTimersByTime(9_999);
     fire();
@@ -359,25 +362,30 @@ describe("the dynamic-import fallback", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("probes the Host config on host pages and creates no shell cache", async () => {
-    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
-    const keys = vi.fn(async () => []);
-    const open = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    vi.stubGlobal("caches", { keys, open });
-    const { target, reload, fire } = preloadTarget({ hostPage: true });
-    installPreloadReload(target);
+  // The Console page replaced the Host page; both marks must reach the Control
+  // Plane's config probe and create no Space shell cache.
+  it.each(["console-page", "host-page"] as const)(
+    "probes the Host config on a %s page and creates no shell cache",
+    async (pageClass) => {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+      const keys = vi.fn(async () => []);
+      const open = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("caches", { keys, open });
+      const { target, reload, fire } = preloadTarget({ pageClass });
+      installPreloadReload(target);
 
-    fire();
-    await settle();
+      fire();
+      await settle();
 
-    expect(fetchMock).toHaveBeenCalledWith("/api/host/config", {
-      cache: "no-store",
-      credentials: "same-origin",
-    });
-    expect(open).not.toHaveBeenCalled();
-    expect(reload).toHaveBeenCalledTimes(1);
-  });
+      expect(fetchMock).toHaveBeenCalledWith("/api/host/config", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      expect(open).not.toHaveBeenCalled();
+      expect(reload).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("keeps the page when the latch cannot be recorded", async () => {
     const fetchMock = vi.fn(async () => shell());

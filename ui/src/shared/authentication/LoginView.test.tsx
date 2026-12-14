@@ -454,7 +454,7 @@ describe("LoginView external sign-in", () => {
     ],
     [
       "verify_first",
-      "That email already belongs to an Account that has not verified it. Sign in the way you did before, verify the email, then link this provider from Account.",
+      "That email already belongs to an Account that has not verified it. Sign in the way you did before, verify the email, then link this provider from Account & security.",
     ],
     [
       "domain",

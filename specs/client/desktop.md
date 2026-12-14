@@ -7,7 +7,7 @@ Installing Neha on a laptop lets someone start chatting on their computer with o
 ## Why this way
 
 - **Zero-friction Local start**: With no saved Spaces, the app offers a calm welcome to start locally (running a Local Space and fenced Local Computer). Users can also connect remotely via address or invitation link.
-- **Three-tier renderer isolation**: Only bundled `neha://ui` views (launcher and Space picker) are trusted with saved Space lists, Remote Access, and updater IPC. Saved Space views run sandboxed with only a narrow per-Space bridge, and multi-Space roots or foreign pages get no bridge.
+- **Three-tier renderer isolation**: Only bundled `neha://ui` views (launcher and Space picker) are trusted with saved Space lists, Remote Access, and updater IPC. Saved Space views run sandboxed with only a narrow per-Space bridge, and Console views or foreign pages get no bridge.
 - **Background-friendly lifecycle**: Closing the window hides to the macOS menu bar or Windows tray so Local Space and Local Computers keep working; explicit quit cleanly stops both.
 - **Per-Space Local Computer isolation**: Hosted Spaces never auto-start a Local Space or Local Computer. Each paired Space owns its own credential, controller, and sibling Workspace so removing one never affects another.
 

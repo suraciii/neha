@@ -2,19 +2,19 @@
 
 ## Why
 
-Neha serves one Space-hosted web client over HTTP and WebSocket so any browser—on desktop, tablet, or phone—opens a calm workspace immediately with zero client install. Optional [Desktop](desktop.md), [Android](android.md), and [CLI](cli.md) clients wrap or complement the same Space without duplicating domain rules.
+Neha serves one web client over HTTP and WebSocket from Control Plane and Space origins so any browser opens a calm workspace immediately with zero install. Optional [Desktop](desktop.md), [Android](android.md), and [CLI](cli.md) clients connect to one or more Spaces across one or more Deployments without duplicating domain rules.
 
 ## Why this way
 
-- **Space-served canonical origin**: Serving the web client from the Space's own origin keeps browser cookies tightly scoped, works offline/locally without external CDNs, and guarantees version alignment between client and server.
+- **Origin-served web client**: Serving the web client from Control Plane and Space origins keeps cookies scoped, works offline without external CDNs, and guarantees client-server version alignment.
 - **No client-side second Record**: Reading all persistent Space state from the Space's Record and projections prevents split-brain sync bugs; only personal UI preferences live locally in the browser.
 - **Calm, progressive surface**: Everyday Chat opens immediately; Boards, Plugins, Automations, Settings, and tool execution traces stay folded out of sight until asked for. Background processes appear only while they exist or run.
 - **One responsive client across desktop and phone**: Wide screens pair roster, conversation, and optional Computer panel. Narrow screens show one surface at a time with predictable Back unwinding.
-- **Console and Space client are separate surfaces**: One browser build serves both. The Console is the Control Plane's browser surface; a Space client owns one Space's work and administration.
-- **Multi-Space Console**: In a multi-Space Deployment every Account has a Console for Your Spaces, account and security, received invitations, and the accessible-Space directory.
-- **Link, do not duplicate**: The Console links to a Space's administration instead of duplicating it.
-- **Administration is a capability**: In the Console, only an Operator sees Deployment Administration; a Member sees none. The server MUST still authorize every administrative command.
-- **Single-Space exception**: A single-Space Deployment opens its default Space directly. Its account settings remain in Settings, and it shows no Your Spaces.
+- **Console and Space view are separate surfaces**: One web client renders both. The Console serves a Deployment's Control Plane; a Space view serves one Space's work, settings, and administration.
+- **One Hosted model**: Every Account on a Hosted Deployment has a Console for its Spaces, Account and security settings, and received Space invitations. This model stays the same whether the Deployment hosts one Space or many.
+- **Entry by topology**: Single-origin Hosted opens its default Space view directly with the Console in the Account menu; multi-Space Hosted opens the Console at its root origin. A Local Deployment stays inside its Space view without a separate Console.
+- **One owner per object**: Account and Deployment settings belong to the Console on Hosted Deployments; Space settings, Space-scoped personal settings, and Space administration belong to the Space. The Console links to a Space's settings instead of duplicating them.
+- **Administration is a capability**: In the Console, only an Operator sees Deployment administration; every other Account sees none. The Console MAY hide unavailable sections, and the Control Plane MUST still authorize every administrative action.
 
 ## Principles
 
@@ -28,7 +28,7 @@ Neha serves one Space-hosted web client over HTTP and WebSocket so any browser�
 ## Gaps
 
 - Remote keyboard/mouse control is available only on worker-backed Hosted Computers; composed IME text input does not yet reach controlled Screens.
-- A general Console entry for every Deployment is not implemented; single-Space deployments keep account settings in Settings and show no Your Spaces.
+- Received Space invitations in the Console are not yet implemented; Accounts join another Space through an invitation link.
 
 ## User stories
 

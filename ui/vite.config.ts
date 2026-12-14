@@ -57,7 +57,7 @@ export default defineConfig({
         app: fileURLToPath(new URL("./index.html", import.meta.url)),
         desktop: fileURLToPath(new URL("./desktop.html", import.meta.url)),
         spaces: fileURLToPath(new URL("./spaces.html", import.meta.url)),
-        host: fileURLToPath(new URL("./host.html", import.meta.url)),
+        console: fileURLToPath(new URL("./console.html", import.meta.url)),
       },
     },
   },

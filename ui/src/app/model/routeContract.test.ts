@@ -113,4 +113,71 @@ describe("the Android root-state contract", () => {
     // A surface over the root is still a step: Back closes it.
     expect(androidSaysRoot()).toBe(false);
   });
+
+  it("opens a Settings deep link as the root under the dialog", async () => {
+    history.replaceState(null, "", "/settings/general");
+    mobile();
+    const before = history.length;
+    const view = renderApp();
+
+    // The Console card's link lands on the dialog with the Space root beneath
+    // it: one step pushed over the entry the page loaded.
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    expect(history.length).toBe(before + 1);
+    expect(location.pathname).toBe("/settings/general");
+    expect(history.state?.settings).toBe(true);
+    expect(history.state?.section).toBe("general");
+    // Entering Settings is a step inside the app, not the root.
+    expect(androidSaysRoot()).toBe(false);
+
+    // The system Back returns to the root the dialog was opened over, and the
+    // address bar names it.
+    history.back();
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(location.pathname).toBe("/");
+    expect(history.state?.chat).toBeNull();
+    expect(history.state?.view).toBe("chats");
+    expect(history.state?.settings).toBe(false);
+    expect(history.state?.section).toBeNull();
+    expect(androidSaysRoot()).toBe(true);
+  });
+
+  it("falls back to General for a Settings section this build does not know", async () => {
+    history.replaceState(null, "", "/settings/not-a-section");
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    expect(location.pathname).toBe("/settings/general");
+    expect(history.state?.section).toBe("general");
+  });
+
+  it("leaves the root address when Settings closes on a wide window", async () => {
+    history.replaceState(null, "", "/settings/general");
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    expect(location.pathname).toBe("/settings/general");
+
+    fireEvent.click(element(view, ".settings .dialog__close"));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(location.pathname).toBe("/");
+  });
+
+  it("returns a Local Space's old Console address to the Space root", async () => {
+    history.replaceState(null, "", "/account");
+    const view = renderApp({
+      deployment: {
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        ux_mode: "single",
+        default_space_id: "s1",
+        root_origin: window.location.origin,
+      },
+    });
+
+    // A Local Space renders no Console, so the shell puts the reader back on
+    // the Space root instead of a page that never shows there.
+    await waitFor(() => expect(location.pathname).toBe("/"));
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+  });
 });

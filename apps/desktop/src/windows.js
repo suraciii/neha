@@ -97,6 +97,15 @@ function showMainWindow() {
   }
 }
 
+/** The URL path a navigation names, or null when the value is no URL. */
+function pathnameOf(value) {
+  try {
+    return new URL(String(value)).pathname;
+  } catch {
+    return null;
+  }
+}
+
 /** A view that runs one page, with the shell's preload and no Node. */
 function createView(
   url,
@@ -150,6 +159,25 @@ function createView(
         );
         return;
       }
+      // A SingleOrigin Console shares its Space's origin, and that origin
+      // serves every non-Console path from the Space page. Such a navigation
+      // is an ordinary move back into the Space's own bridged view; the root
+      // view never renders a Space page.
+      const rootNextPath = pathnameOf(next);
+      if (
+        rootNextPath !== null &&
+        selection.originKey(next) === viewRoot &&
+        ctx.rootReturnKey !== null &&
+        selection.singleOriginRootFor(ctx.model, ctx.rootReturnKey) === viewRoot &&
+        !selection.isConsolePath(rootNextPath)
+      ) {
+        event.preventDefault();
+        const key = ctx.rootReturnKey;
+        void ctx.returnToRootSpaceAt(next).catch((error) =>
+          ctx.logLoadError("could not return to the Space", key, error),
+        );
+        return;
+      }
     }
     const spaceRoot = spaceRootForView();
     if (spaceKey !== null && selection.canonicalRootLogin(spaceRoot, next)) {
@@ -164,6 +192,33 @@ function createView(
         );
         return;
       }
+    }
+    // A SingleOrigin Hosted Space serves its Console from the Space's own
+    // origin, so this click would otherwise load console.html with the Space's
+    // bridge. The root view is the only place the Console may render.
+    const consoleRoot =
+      entry === null || entry.key === selection.LOCAL_KEY
+        ? null
+        : selection.singleOriginRootFor(ctx.model, entry.key);
+    const nextPath = pathnameOf(next);
+    if (
+      nextPath !== null &&
+      consoleRoot !== null &&
+      consoleRoot === spaceKey &&
+      selection.originKey(next) === consoleRoot &&
+      selection.isConsolePath(nextPath)
+    ) {
+      event.preventDefault();
+      // The first load's redirect is handed to `showSpace` after it settles,
+      // the same way the deployment root's sign-in redirect is.
+      if (entry.loading) {
+        entry.rootRedirect = next;
+      } else {
+        void ctx.openRoot(consoleRoot, next, entry.key, { rememberRoot: false }).catch((error) =>
+          ctx.logLoadError("could not open the Console", consoleRoot, error),
+        );
+      }
+      return;
     }
     if (!ctx.navigationAllowed(spaceKey, next, viewRoot, spaceRoot)) {
       event.preventDefault();
@@ -401,7 +456,7 @@ function showRemoteAccessSettings() {
 
 // ---------------------------------------------------------------------- space ---
 
-async function openRoot(value, url = `${value}/`, returnKey = null) {
+async function openRoot(value, url = `${value}/`, returnKey = null, options = {}) {
   if (!ctx.mainWindow) throw new Error("the desktop window is not open");
   const root = selection.normalizedRoot(value);
   if (root === null) throw new Error("this Space has no deployment root");
@@ -414,10 +469,12 @@ async function openRoot(value, url = `${value}/`, returnKey = null) {
   if (target.origin !== root || target.username || target.password) {
     throw new Error("the deployment root address is not allowed");
   }
-  if (returnKey !== null && selection.savedRootFor(ctx.model, returnKey) !== root) {
+  if (returnKey !== null && !selection.rootReturnAllowed(ctx.model, root, returnKey)) {
     throw new Error("the return Space belongs to another deployment");
   }
-  ctx.rememberRoot(root);
+  // A SingleOrigin Space's Console shares the Space's origin; that origin is
+  // not a deployment root whose catalog is read, so it is not remembered.
+  if (options.rememberRoot !== false) ctx.rememberRoot(root);
   if (!ctx.rootView || ctx.rootOrigin !== root || ctx.rootView.webContents.isDestroyed()) {
     if (ctx.rootView) ctx.rootView.webContents.close();
     ctx.rootView = ctx.createView(`${root}/`, null, "root");
@@ -449,6 +506,27 @@ async function openRootHandoff(handoff, rootOrigin = ctx.rootOrigin) {
 async function returnToRootSpace() {
   if (ctx.rootReturnKey === null) return;
   await ctx.showSpace(ctx.rootReturnKey, null, true);
+}
+
+/**
+ * Leaves the Console for the Space that opened it, at `url`.
+ *
+ * A SingleOrigin deployment serves its Console and its Spaces from one origin,
+ * so a Console link back to the Space is an ordinary same-origin navigation.
+ * The Space's own bridged view shows the page; the root view, which has no
+ * bridge, never renders Space UI.
+ */
+async function returnToRootSpaceAt(url) {
+  const key = ctx.rootReturnKey;
+  if (key === null) return;
+  await ctx.showSpace(key, null, true);
+  const entry = ctx.spaces.get(key);
+  if (!entry) return;
+  try {
+    await entry.view.webContents.loadURL(url);
+  } catch (error) {
+    ctx.logLoadError("could not show that Space page", key, error);
+  }
 }
 
 /**
@@ -533,6 +611,31 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
     key === selection.LOCAL_KEY
       ? await ctx.ensureLocalSpace({ fromRestart: options.fromRestart === true })
       : address;
+  // An address saved by an earlier release may name the Console, including
+  // one whose SingleOrigin metadata the probe above just stamped. A Hosted
+  // Console shares the Space's origin, so it opens in the bridge-less root
+  // view; the shared view (or the native menu) returns to this Space after.
+  // When the probe could not prove a topology (an N-1 server during a rolling
+  // upgrade), a Console address must still never load in the bridged view:
+  // the Space root is the only page that is safe under every topology.
+  let targetUrl = url;
+  if (url !== null && key !== selection.LOCAL_KEY) {
+    const sharedRoot = selection.singleOriginRootFor(ctx.model, key);
+    let savedPath = null;
+    try {
+      savedPath = new URL(url).pathname;
+    } catch {
+      savedPath = null;
+    }
+    if (savedPath !== null && selection.isConsolePath(savedPath)) {
+      if (sharedRoot !== null) {
+        await openRoot(sharedRoot, url, key);
+        return;
+      }
+      const origin = selection.originKey(url);
+      targetUrl = origin === null ? null : `${origin}/`;
+    }
+  }
   entry = ctx.spaces.get(key);
   let fresh = false;
   if (!entry) {
@@ -541,8 +644,8 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
       view: null,
       waiting: 0,
       lastUsed: 0,
-      url: url ?? key,
-      origin: selection.originKey(url ?? key),
+      url: targetUrl ?? key,
+      origin: selection.originKey(targetUrl ?? key),
       online: true,
     };
     entry.view = ctx.createView(entry.url, entry, "space", knownRoot);
@@ -595,11 +698,17 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
   const rootRedirect = entry.rootRedirect;
   delete entry.rootRedirect;
   if (rootRedirect) {
-    const root = selection.savedRootFor(ctx.model, entry.key) ?? knownRoot;
+    const savedRoot = selection.savedRootFor(ctx.model, entry.key);
+    // A SingleOrigin Console shares the Space's origin; the Console opens
+    // there, but that origin is not a deployment root worth remembering.
+    const sharedConsoleOrigin = selection.singleOriginRootFor(ctx.model, entry.key);
+    const root = savedRoot ?? knownRoot ?? sharedConsoleOrigin;
     if (root !== null) {
-      const returnKey = selection.savedRootFor(ctx.model, entry.key) === root ? entry.key : null;
+      const returnKey = selection.rootReturnAllowed(ctx.model, root, entry.key) ? entry.key : null;
       if (returnKey !== null) ctx.writeModel({ ...ctx.model, last: entry.key });
-      await ctx.openRoot(root, rootRedirect, returnKey);
+      await ctx.openRoot(root, rootRedirect, returnKey, {
+        rememberRoot: savedRoot !== null || knownRoot !== null,
+      });
       return;
     }
   }
@@ -793,5 +902,5 @@ function closePicker() {
 // ----------------------------------------------------------------------- menu ---
 
 
-  return { activeView, allViews, applyWindowTitle, attach, clearSpaceCookies, closePicker, createView, createWindow, evictBeyondCap, isExternalHttp, layout, liveView, navigationAllowed, notePage, openPicker, openRoot, openRootHandoff, pickerBounds, pushAttention, refreshPicker, refreshSpaceLists, removeView, returnToRootSpace, setOnline, settleEntry, showLauncher, showMainWindow, showRemoteAccessSettings, showSpace, spaceEntries, watchTitle };
+  return { activeView, allViews, applyWindowTitle, attach, clearSpaceCookies, closePicker, createView, createWindow, evictBeyondCap, isExternalHttp, layout, liveView, navigationAllowed, notePage, openPicker, openRoot, openRootHandoff, pickerBounds, pushAttention, refreshPicker, refreshSpaceLists, removeView, returnToRootSpace, returnToRootSpaceAt, setOnline, settleEntry, showLauncher, showMainWindow, showRemoteAccessSettings, showSpace, spaceEntries, watchTitle };
 };

@@ -39,6 +39,7 @@ import {
   type Commands,
   deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
+  isLocalDeployment,
   ProtocolError,
 } from "@/shared/api";
 import { providerWriteError } from "@/shared/lib/errors";
@@ -315,14 +316,6 @@ export function createSettings(deps: SettingsDeps) {
       if (request !== policiesRequest) return false;
       patch({
         deployment,
-        yourSpacesUrl:
-          deployment.address_mode === "subdomain"
-            ? `${deployment.root_origin.replace(/\/$/, "")}/your-spaces`
-            : null,
-        accountUrl:
-          deployment.address_mode === "subdomain"
-            ? `${deployment.root_origin.replace(/\/$/, "")}/account`
-            : null,
         welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
@@ -1369,8 +1362,10 @@ export function createSettings(deps: SettingsDeps) {
     () => ({
       shown: deps.open() ? (deps.section() ?? "preferences") : null,
       // The section reads Sessions only where Account security renders inline,
-      // so the mode belongs to the effect's tracked input.
-      inline: state.deployment?.address_mode === "single_origin",
+      // which is a Local Deployment's SingleOrigin Space: a Hosted Deployment
+      // keeps its Account in the Console.
+      inline:
+        isLocalDeployment(state.deployment) && state.deployment?.address_mode === "single_origin",
     }),
     ({ shown, inline }) => {
       if (shown === "account" && inline) {
